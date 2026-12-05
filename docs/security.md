@@ -245,7 +245,12 @@ approval card for the call (R9-CARD-2): the domain card of `ask` mode named
 the host the rules read in a URL that was never requested. Each hop of a
 redirect is refused for its writing the same way, before the rules are
 asked about it (R9-CARD-3): no card is raised for a `Location` written so,
-and under `allowlist` the answer is that refusal and not the list's. What
+and under `allowlist` the answer is that refusal and not the list's. A host
+with a `*` in it, as the client reads it (`http://*.example/x`,
+`https://*/x`, `%2A`), is refused the same way (item 22): no one host is
+requested for it, and the domain card and a download's own card named
+`*.example` or `*`, which "always allow" saved as a rule for every host it
+matches. What
 is judged for a host that is not ASCII is what the client would put in
 `Host`: the host, a user name before it and the port after it, with the
 escapes decoded.
@@ -535,7 +540,18 @@ another tool (a paper by its DOI, a dataset import) follows redirects as
 before. So does a page fetched by the Ollama web tools, where those are
 configured: that service is handed the URL of the call and follows a
 redirect on its own side, where neither the network rules nor this deny is
-asked about it.
+asked about it. That route is not taken where it matters (item 23): where
+the egress mode is `ask` or `allowlist`, or a deny rule for `web_fetch` or
+for `request_network_access` stands in the call's scopes (its conversation,
+its project or global, a rule written for every tool included), the daemon
+fetches the page itself, and every hop is checked as one of its own fetches
+is: against the tool's deny, and under `ask` or `allowlist` against the
+network rules (owner decision 23 added `ask` and the deny for
+`request_network_access`). Under the mode `off` nothing asks a deny for
+`request_network_access` about the page or its redirects: in that mode the
+network rules are asked about no fetch, and of each hop only the deny for
+`web_fetch` is asked. There that deny changes only who fetches the page. A
+page is handed to the service only under the mode `off` with no such deny.
 
 ### Egress allowlist requires a proven kernel boundary
 
@@ -693,7 +709,18 @@ the next request, from the Host tools or this proxy, asks again (R1-NET-5). A
 grant bound to one session is listed with
 `DELETE /frames/{session}/network-grants/{host}` instead, which takes it from
 that session alone and is open to whoever controls the session, a team member
-included (R3-NET-3). An approval reaches only as far as its card
+included (R3-NET-3). A request asks about one host (item 18): one whose
+domain has a wildcard in it (`*`, `*.example.org`) or names no host is refused
+before any card, through the model's tool and from a Cell alike, whatever rule
+stands. Asked, `*` raised a card that read `*`, and "always allow" saved a rule
+that answered every request without a card; a person can still write such a
+rule in Settings -> Permissions. The domain is judged as a client dials it and
+as the rule its card would remember is stored: refused too is a name the IDNA
+codec cannot spell as a host in ASCII, and one whose rule would be a glob or
+would not be saved because it matches no request (item 14). `＊.com.` (a
+full-width star) with a soft hyphen after the last dot had no ASCII wildcard
+in it: it raised a card that read it as typed, and "always allow" was stored
+in its ASCII spelling as `*.com`. An approval reaches only as far as its card
 said (R1-NET-13): one answered "once" (or allowed with no rule saved) is a grant
 bound to the session that asked, scope `session`, consulted with the asking
 session's id, so another session, another member's, or a caller that names no
@@ -725,7 +752,15 @@ reading it as a host in effect. A host in a switched-on category is never
 marked: the catalog answers it before any rule is read, so a deny does not
 close it (R4-GATE-2). A grant covers the names below
 it the way such a rule does (R3-NET-4): from a name below the top label (a
-grant of `com` opens `com` alone), and an address only whole. A grant and
+grant of `com` opens `com` alone), and an address only whole. Nor does either
+reach below a shared suffix (item 7): a name on a short built-in list
+(`egress.SHARED_SUFFIXES`) under which unrelated parties each register a site
+-- two-level country suffixes such as `co.uk` and `ac.jp`, hosting platforms
+such as `github.io` and `amazonaws.com` -- is approved for itself alone. As an
+ordinary domain, `github.io` opened every GitHub Pages site. The list is
+deliberately short, a few dozen names kept in that one place: the Public
+Suffix List has tens of thousands of entries and changes every week, and a
+suffix it lists and this does not is approved as any other name is. A grant and
 a saved rule are kept under the host as a client dials it: lower case, without
 a trailing dot or port, and an international name in its ASCII (IDNA) form, so
 `Bücher.Example.`, `bücher.example:443` and `xn--bcher-kva.example` are one
@@ -736,13 +771,28 @@ Settings -> Permissions -- is stored the same way (R3-NET-6); as typed,
 nothing and a deny denied nothing. A rule that reaches the card through its
 tool name's glob (`*`, `request_*`, no tool name) is kept as typed, since for
 another tool its pattern may be a file path or a command, and a rule saved
-before this keeps its spelling until it is written again. For the card, the
+before this keeps its spelling until it is written again, unless it was
+written for `request_network_access` itself: migration 52 rewrites such a row
+the way the save path stores it (item 9), keeping its id, scope and decision,
+and keeps one unchanged only where it names no host, where an allow would be
+stored as a glob with no text of a name in it (a full-width `＊`, `* ` or
+`*.*:*`, which matched no host as typed and as `*` or `*.*` would allow every
+request, or every request for a dotted name), where a deny or an ask would
+match less or an ask would rank below an allow it ranks above, or where its
+decision is none of the three; rows of one scope that would hold one text
+become one rule with the strictest of their decisions, and what was done with
+each row is listed in the setting `network_rules_v52`, a global rule's texts
+by their host and port alone (no user name, password, path, query or
+fragment it was pasted with). A checkpoint holds its conversation's rules as
+they stood when it was taken, and activating one (a branch switch, a revert
+or its undo) stores each network rule it holds the same way. For the card, the
 gate reads such a pattern both ways, as it is stored and as a network rule
 would be stored (R7-REV-3). A deny or an ask applies where either reading
 matches the host: typed `Example.ORG`, as a URL or with a port it denied no
 network request, and now it denies that host. An allow applies only where both
 readings match, so it approves nothing it did not approve as typed
-(`Example.ORG` still opens nothing until it is written again), and an allow
+(`Example.ORG` kept as typed still opens nothing until it is written again),
+and an allow
 `[::1]*` kept as typed is no longer the character class that approved every
 host beginning with `1` or `:`. Settings -> Network lists such an allow only
 when some request can match both readings. A full
@@ -772,14 +822,15 @@ zero-width space or joiner, a direction mark, a byte-order mark, a variation
 selector) is dropped. With one of those in it, a glob such as
 `*.blocked.example` or a name with a port was kept as typed and, as a deny,
 denied nothing. What follows a host's colon is a port and what stands before
-`://` is a scheme, or the text names no host and is kept as typed (R6-REV-3):
-`2001:db8::1` pasted with an invisible character, or set between the brackets
-of a URL with a zone id no interface has, was stored as the host `2001`, which
-an allow then opened and a deny closed in place of the address. A pattern that
-begins with a bracket group holding a colon is read as a bracketed address;
-when it is not one, or other text follows it (`[::1]*`, a slip for `[::1]:*`),
-its bracket is stored as a literal one (`[[]::1]*`) and the rule matches no
-host (R6-REV-4). Kept as typed, the group was a character class, and that rule
+`://` is a scheme, or the text names no host (R6-REV-3), and such a rule is
+not saved (item 14, below). `2001:db8::1` pasted with an invisible character,
+or set between the brackets of a URL with a zone id no interface has, was
+stored as the host `2001`, which an allow then opened and a deny closed in
+place of the address. A pattern that begins with a bracket group holding a
+colon is read as a bracketed address; when it is not one, or other text
+follows it (`[::1]*`, a slip for `[::1]:*`), an allow reads its bracket as a
+literal one (`[[]::1]*`) and matches no host (R6-REV-4), so such an allow is
+not saved (item 14). Kept as typed, the group was a character class, and that rule
 answered every host that begins with `1` or `:`. That reading is an allow's,
 which is never wider than what was typed. A deny or an ask typed with a
 character class keeps its ASCII spelling as typed (R7-REV-6): stored the
@@ -798,7 +849,14 @@ pattern of only spaces or of only invisible characters, a path with no scheme
 such as `10.0.0.0/8`, a spelling saved before R3-NET-6 and never written again,
 or in a rule for every tool a file path -- is in effect for nothing here and is
 not a row of the list (R4-LEAD-2); Settings -> Permissions still shows and
-removes it. A glob is judged the same way where it is certain (R5-REV-7,
+removes it. Such a rule for `request_network_access` is not saved any more
+(item 14): `POST /permissions` and the remembered answer of an approval card
+are refused with `400 network_rule_refused` and a message naming the forms a
+network rule takes (a host, a glob of hosts, an IP address, a URL), and the
+card stays up. It is judged as the gate reads its decision -- an allow where
+both of its readings must match, a deny or an ask where any reading may -- so
+no rule that matches a request is refused. A row saved before that stays as
+it was. A glob is judged the same way where it is certain (R5-REV-7,
 R6-REV-9). A request names a host in lower case that does not begin with a
 bracket, holds none of `/` `]` `@` `#` `?` and no input method's stop, and has
 no dot at its end; a glob that asks for one of those literally matches none
@@ -854,7 +912,8 @@ of a label with a wildcard or a character class in it (`bü*.example`): the
 ASCII form of part of a label is no part of the label's ASCII form, so such a
 label is kept as typed and matches no host a client dials. A glob with a dot
 inside a character class is kept whole. A rule saved earlier with the raw
-label keeps its text. Read both ways by the gate (R7-REV-3), as a deny it
+label is rewritten by migration 52 where it can be (item 9); one that keeps
+its text is read both ways by the gate (R7-REV-3): as a deny it
 denies and as an allow it answers nothing; the list leaves it out where its
 two readings begin or end with different text, and still shows one with a
 wildcard at both ends (`*.bücher.*`).

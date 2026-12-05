@@ -21,6 +21,10 @@ rest of a pattern with a class in it is judged like any other; only the dot
 at its end used to be.) Settings -> Permissions still shows every rule, and
 removes it.
 
+Item 14: a name that is no host is not saved for ``request_network_access``
+any more (``NetworkRuleRefused``); the text it was stored as before is put
+in here as that release saved it, and is still no row.
+
 Offline: nothing here dials out.
 """
 
@@ -29,6 +33,7 @@ from __future__ import annotations
 import pytest
 
 from openai4s import egress
+from openai4s.storage.permissions import NetworkRuleRefused
 from tests import test_r1_net_approval_scope as _scope
 from tests.test_r4_lead_network_list_inert_rules import _allow, _legacy
 
@@ -102,10 +107,12 @@ def test_a_glob_saved_in_a_spelling_no_request_carries_is_not_a_row(
 )
 def test_a_name_that_is_no_host_is_not_a_row(daemon, typed, stored):
     _config, store, handler = daemon
-    _allow(store, typed)
+    with pytest.raises(NetworkRuleRefused):
+        _allow(store, typed)
+    assert store.get_permission_rules_for_tool(TOOL) == []
 
-    (rule,) = store.get_permission_rules_for_tool(TOOL)
-    assert rule["pattern"] == stored
+    assert egress.rule_pattern(typed) == stored
+    _legacy(store, stored)
     assert not {typed, stored} & set(_listed(handler))
 
 

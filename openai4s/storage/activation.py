@@ -20,6 +20,8 @@ import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, Callable
 
+from openai4s.storage.permissions import normalise_network_rules
+
 ACTIVATION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS session_branch_selection (
     root_frame_id       TEXT PRIMARY KEY,
@@ -299,6 +301,14 @@ class SessionActivationRepository:
                             now,
                         ),
                     )
+                # Owner decision 9: a checkpoint holds the conversation's rules
+                # as they stood when it was taken, and one taken before
+                # migration 52 holds a network rule as an earlier release kept
+                # it (``Example.ORG:443``, an allow that opened nothing). Each
+                # is stored as that migration stores a saved rule.
+                normalise_network_rules(
+                    self._connection, only=("conversation", root_frame_id)
+                )
 
                 self._connection.execute(
                     "UPDATE artifacts SET latest_version_id=NULL,updated_at=? "

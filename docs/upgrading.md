@@ -22,7 +22,7 @@ tested on one upgrade path before it is published; "How a release tests the
 upgrade" at the end of this page says which data and which channel that covers
 and how to roll back.
 
-## Upgrading to the release after 1.0.2 (schema 45 → 51)
+## Upgrading to the release after 1.0.2 (schema 45 → 52)
 
 Stop the daemon (`openai4s stop`, then check `openai4s status`) and copy the
 whole data directory while nothing is running, including any
@@ -35,10 +35,12 @@ cp -a ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.2
 Where the data directory is, and what to back up for a container, is the same
 as in "Upgrading to 1.0.1" below.
 
-The first command that opens the database migrates it from schema 45 to 51.
-Each of the six migrations adds tables, columns or an index and records
-itself in `schema_migrations`. New tables start empty, nothing is backfilled,
-and no row that 1.0.2 stored is rewritten or removed:
+The first command that opens the database migrates it from schema 45 to 52.
+Each migration records itself in `schema_migrations`. The first six (46 to
+51) add tables, columns or an index: new tables start empty, nothing is
+backfilled, and no row that 1.0.2 stored is rewritten or removed by them.
+The seventh (52) rewrites saved network rules and is the one that changes
+rows 1.0.2 stored:
 
 | Version | Adds |
 | --- | --- |
@@ -48,6 +50,7 @@ and no row that 1.0.2 stored is rewritten or removed:
 | 49 | `usage_purpose`: `llm_usage_calls` and `llm_turn_purposes`, which record what each metered model call was for. An agent call made before the upgrade reads as `unattributed` |
 | 50 | `execution_log_egress_blocked`: a nullable `execution_log.egress_blocked`, how many of a Cell's requests the network policy refused. A Cell recorded before the upgrade keeps NULL |
 | 51 | `memory_replaces`: a nullable `memories.replaces`, the memory a proposed correction would take the place of. Only a proposal that automatic capture makes from a correction carries it; every memory stored before the upgrade keeps NULL |
+| 52 | `network_rules_stored_form`: each saved rule for `request_network_access` that an earlier release kept as it was typed (`Example.ORG:443`, a URL, `*.Example.ORG`) is rewritten the way a rule is stored today (`example.org`, `*.example.org`), by the code that stores one, keeping its id, scope, decision and times. Kept as it was, never dropped: a rule that names no host (`10.0.0.0/8`), an allow that would be stored as a glob with no text of a name in it (`＊` typed in full width, `* `, `*.*:*`: as typed it matched no host, and stored as `*` or `*.*` it would allow every request, or every request for a dotted name, with no card), a deny or an ask that would match less once rewritten, an ask that would then rank below an allow beside it, and a rule whose decision is none of allow, ask and deny. Rows of one scope that would hold one text become one rule with the strictest of their decisions (deny, then ask, then allow). What was done with each row is listed in the setting `network_rules_v52`, a global rule with the host and port of its texts alone (no user name, password, path, query or fragment it was pasted with), and the opening command prints how many were rewritten, merged and kept. A checkpoint taken before the upgrade holds its conversation's rules as they were typed; activating it (switching to its branch, a revert or its undo) stores each network rule among them the same way, rewritten, kept or made one rule as here |
 
 As in every upgrade, the migration first copies the database to a file named
 for the schema it is leaving (`openai4s.db.v45.bak` for a 1.0.2 database). Up
@@ -72,7 +75,7 @@ schema 32 or older (0.3.0 and earlier) keeps no copy and deletes the kept one,
 because it rewrites stored `judge` rows that a copy would still hold (see
 "Upgrading to 0.3.1").
 
-Downgrade is unsupported: 1.0.2 refuses a schema 51 database with
+Downgrade is unsupported: 1.0.2 refuses a schema 52 database with
 `future_schema` before it writes anything. To go back to 1.0.2, stop the new
 daemon, move the upgraded directory aside (keep it: it is the only copy of
 anything created after the upgrade) and restore the copy you made:
@@ -390,15 +393,22 @@ What changes with no route to show it:
   A card names such a host in that form. A rule for
   `request_network_access` typed by hand, on the card or through
   `POST /permissions`, is stored in that form from now on, and a URL or a
-  name with a port as its host. A rule saved before the upgrade keeps its
-  spelling, and one whose spelling is not the dialled form matches nothing,
-  as it did. An IPv6 address is one host; it used to be cut at its first
-  colon.
+  name with a port as its host. Migration 52 rewrites a rule saved before
+  the upgrade into that form; one it keeps as it was (see the table) and
+  whose spelling is not the dialled form matches nothing as an allow, as it
+  did. An IPv6 address is one host; it used to be cut at its first colon.
 - A saved deny rule for `request_network_access` closes a host that was
   already approved. The approval used to stay in effect, for the Host tools
   and for code in the kernel, until the daemon stopped. An approval of a
   name with no dot in it opens that name alone; it used to open every name
-  under it. An approval of any other name still covers the names below it.
+  under it. So does an approval of a shared suffix on a short built-in list:
+  two-level country suffixes such as `co.uk` and `ac.jp`, and hosting
+  platforms such as `github.io` and `amazonaws.com`, under which unrelated
+  parties each register a site. An approval of `github.io` used to open
+  every GitHub Pages site; it now opens `github.io`, and a site below it
+  (`lab.github.io`) is approved by its own name. The list is deliberately
+  short, a few dozen names, and is not the Public Suffix List. An approval
+  of any other name still covers the names below it.
 - A Python worker whose daemon has died stops itself and the shell
   commands it started, instead of running on with nothing to read its
   output. A sub-agent's background jobs stop when the sub-agent ends.
@@ -446,21 +456,23 @@ What changes with no route to show it:
   an empty pattern or a star alone is `*`, and a dot is dropped from the
   end of a glob only after a letter or digit. A rule written for every
   tool, or for a tool name that covers the network card (`request_*`), is
-  kept as typed, since its pattern may be a file path or a command, and a
-  rule saved before the upgrade keeps its spelling. For a network request
-  such a rule is read both as it is stored and as it would be stored
-  today. A deny or an ask applies where either reading matches: a deny
-  saved as `Example.ORG`, as a URL or with a port used to deny no network
-  request, and now denies that host without being saved again. An allow
-  applies only where both readings match: one saved in a spelling no
-  request carries still approves nothing, so save it again.
+  kept as typed, since its pattern may be a file path or a command, and so
+  is a rule saved before the upgrade that migration 52 keeps as it was. For
+  a network request such a rule is read both as it is stored and as it
+  would be stored today. A deny or an ask applies where either reading
+  matches: a deny saved as `Example.ORG`, as a URL or with a port used to
+  deny no network request, and now denies that host without being saved
+  again. An allow applies only where both readings match: one kept in a
+  spelling no request carries still approves nothing, so save it again.
 - A network rule that begins with a bracket group holding a colon is
   read as a bracketed IPv6 address. When it is not one, or other text
-  follows the bracket, an allow rule now matches no host: `[::1]*` is stored as
-  `[[]::1]*`, with its bracket as a literal one. It used to be a character
-  class, and `[::1]*` approved every host that begins with `1` or `:`,
-  `10.0.0.5` among them. Write `::1`, `[::1]` or `[::1]:*` for the
-  address. An allow saved that way before the upgrade, or written for a
+  follows the bracket, an allow rule reads `[::1]*` as `[[]::1]*`, with its
+  bracket as a literal one, which matches no host, so such an allow is not
+  saved (see the note on network rules that match no request, below). It
+  used to be a character class, and `[::1]*` approved every host that
+  begins with `1` or `:`, `10.0.0.5` among them. Write `::1`, `[::1]` or
+  `[::1]:*` for the address. An allow saved that way before the upgrade,
+  or written for a
   tool name that covers the network card (`request_*`, `*`), keeps its
   pattern as typed and approves no host either: an allow answers only a
   host that the pattern matches both as stored and as it would be stored
@@ -623,8 +635,8 @@ What changes with no route to show it:
   URL saved as a rule is read like a request for it, so a rule pasted with
   an escape in its host now names that host, and `%25` before an IPv6 zone
   id is the `%` it stands for (`http://[fe80::1%25eth0]/` is
-  `fe80::1%eth0`); a rule saved earlier under the escaped spelling keeps
-  it and matches nothing. A URL the rules and the client still read
+  `fe80::1%eth0`); migration 52 rewrites a rule saved earlier under the
+  escaped spelling as that host. A URL the rules and the client still read
   differently is not requested: one with a user name before the host
   (`http://user@host/`, `http://user:password@host/`; send credentials
   in a header), one whose escapes decode to a `/`, an `@` or a space in
@@ -735,9 +747,8 @@ What changes with no route to show it:
   address in one spelling, the compressed lower-case form, and a mapped
   one as its IPv4 address; a zone id stays only on a link-local or
   multicast address. A rule typed in any spelling is stored in that one.
-  A rule saved earlier in another spelling keeps its text: as a deny it
-  still denies, and as an allow it answers nothing and is left out of
-  Settings -> Network until it is saved again. NAT64 (`64:ff9b::/96`) and
+  Migration 52 rewrites a rule saved earlier in another spelling into that
+  one. NAT64 (`64:ff9b::/96`) and
   6to4 (`2002::/16`) addresses stay IPv6 destinations: a rule for the
   IPv4 address inside one does not apply to it.
 - A glob typed with a port for a network rule is stored as the glob.
@@ -751,10 +762,10 @@ What changes with no route to show it:
   typed with a character class keeps the class as typed and is stored
   without its port as well: `[!:]*.evil.example:443` as
   `[!:]*.evil.example` (kept whole, and denying nothing, in the six
-  releases from 0.2.0 to 1.0.2). A rule saved earlier
-  with its port keeps its text: as a deny it now denies, and as an allow
-  it answers nothing and is left out of Settings -> Network until it is
-  saved again.
+  releases from 0.2.0 to 1.0.2). Migration 52 rewrites a rule saved
+  earlier with its port the way it is stored today. One it keeps as it was
+  is read both ways: as a deny it now denies, and as an allow it answers
+  nothing and is left out of Settings -> Network until it is saved again.
 - A network rule typed as a glob with an international label is stored
   with that label in its ASCII form. `*.bücher.example` was kept as typed,
   and a request's host is asked about as `shop.xn--bcher-kva.example`: as
@@ -763,8 +774,9 @@ What changes with no route to show it:
   stored as `*.xn--bcher-kva.example`. A label with a wildcard or a
   character class in it (`bü*.example`) has no ASCII form: it is kept as
   typed, matches no host a client dials, and is still listed, so name
-  such a label in full. A rule saved earlier with the raw label keeps its
-  text: as a deny it now denies; as an allow it answers nothing until it
+  such a label in full. Migration 52 rewrites a rule saved earlier with
+  the raw label into its ASCII form. One it keeps as it was is read both
+  ways: as a deny it now denies; as an allow it answers nothing until it
   is saved again, and Settings -> Network leaves it out unless it has a
   wildcard at both ends (`*.bücher.*`).
 - A URL typed for a network rule with a full stop after it is stored as
@@ -772,9 +784,8 @@ What changes with no route to show it:
   holds for an IPv6 host in its brackets
   (`https://[2606:4700:4700::1111]:443.`) and for a URL with a `*` before
   an `@` (`https://*@example.org:443.`) as it does for
-  `https://example.org:443.`. A deny saved with such a text before the
-  upgrade keeps its spelling and now denies that host; an allow saved
-  that way answers nothing until it is saved again.
+  `https://example.org:443.`. Migration 52 rewrites a rule saved with
+  such a text before the upgrade as that host.
 - A character class in a network rule is not made wider by lower case.
   Every release to 1.0.2 kept a rule as typed and matched it against a
   host in lower case, so a class of capitals named nothing:
@@ -805,7 +816,8 @@ What changes with no route to show it:
 - Changing the decision of a network rule in Settings -> Permissions
   stores the rule again as it would be typed with that decision. 1.0.2
   kept a rule's text as typed and changed the decision beside it. A rule
-  kept from before the upgrade as `Example.ORG` and changed from a deny
+  kept from before the upgrade as `Example.ORG` (migration 52 rewrites
+  such a rule first; this is how one it keeps is changed) and changed from a deny
   to an allow is now `example.org`, in the same rule. Changed back, it
   is a deny of `example.org`, the text as it is stored today, and denies
   what it did. A kept allow comes back that way too, and can then open a
@@ -825,8 +837,9 @@ What changes with no route to show it:
   `POST /permissions` answers these with 409 `rule_change_refused`, and
   with 400 a field that is not a string or a `decision` other than
   `allow`, `ask` or `deny`. An approval card whose answer is remembered
-  is not refused: where the text typed on it would be one of these two
-  changes, the answer is stored as a rule typed anew is, in the rule
+  is not refused for either of these reasons: where the text typed on it
+  would be one of these two changes, the answer is stored as a rule
+  typed anew is, in the rule
   that holds the stored text or in a new one, and the rule that was not
   changed stays as it was.
 - `web_fetch`, `web_download` and `web_probe` request a URL whose host is
@@ -1010,7 +1023,9 @@ What changes with no route to show it:
   for another tool follow redirects as before. So does a page fetched by
   the Ollama web tools, where those are configured: that service follows
   a redirect on its own side, and neither the network rules nor the tool's
-  deny is asked about it.
+  deny is asked about it. That route is not taken under the egress mode
+  `ask` or `allowlist`, or where a deny of `web_fetch` or of
+  `request_network_access` applies (below).
 - An endpoint's readiness probe follows a redirect only within the origin
   it was sent to: the same scheme, host and port. It used to follow any
   redirect, so an endpoint that answered its live route with
@@ -1127,6 +1142,62 @@ What changes with no route to show it:
   declares its task `partial`, `blocked` or `failed` is not sent back.
   The system prompt, the `delegate_task` tool and `help(host.delegate)`
   describe the parameter.
+- A network rule that would match no request is not saved. `10.0.0.0/8`,
+  a text of only spaces, a name with a path (`example.org/data`), and an
+  allow that begins with a bracket that opens no address (`[::1]*`, which
+  was stored with a literal bracket no host begins with) were saved and
+  matched nothing; Settings -> Network left them out of what is in effect,
+  and nothing told whoever wrote them. Settings -> Permissions and
+  `POST /permissions` now refuse such a rule with `400
+  network_rule_refused` and a message naming the forms a network rule
+  takes: a host (`example.org`, which covers the names below it), a glob
+  of hosts (`*.example.org`), an IP address, or a URL, which is stored as
+  its host. A rule is judged the way the gate reads its decision, so a
+  deny typed with a character class that matches hosts (`[::1]*` denies
+  every host that begins with `1` or `:`) is saved as before. An approval
+  card answered for the session, the project or always, with such a text
+  in its box, is not taken: `POST /frames/{fid}/decision` answers `400
+  network_rule_refused`, nothing is recorded, and the card stays up to be
+  answered again. A rule saved before the upgrade that matches nothing is
+  kept by migration 52 and listed there as kept; changing its decision to
+  one under which it would still match nothing is refused, and it can be
+  deleted. A session package whose network rule matches nothing is
+  imported without that rule.
+- `request_network_access` asks about one host. A request whose domain has
+  a wildcard in it (`*`, `*.example.org`) or names no host is refused
+  before any card, through the model's tool and from a Cell alike,
+  whatever rule stands, with a message saying to name the one host. The
+  card used to read `*`, and "always allow" saved a rule that answered
+  every later request without a card. A person can still write a wildcard
+  rule in Settings -> Permissions. The domain is judged as a client dials
+  it, in ASCII, and as the rule its card would remember is stored, so a
+  name the IDNA codec cannot spell as a host in ASCII is refused the same
+  way: `＊.com.` (a full-width star) with a soft hyphen after the last dot
+  raised a card, and "always allow" saved the rule `*.com`.
+- A `web_fetch` or `web_download` URL whose host has a `*` in it
+  (`http://*.example/x`, `https://*/x`, or `%2A` in the host) is refused
+  for the way it is written, before any card, as one with a user name
+  before the host is: the first URL and a redirect alike, and whatever
+  route the fetch would have gone by. No one host was ever requested for
+  such a URL, but under `ask` the domain card, and a download's own card,
+  named `*.example` or `*`, and "always allow" saved a rule for every host
+  it matches. A `*` in a path or a query is sent as before.
+- Where the egress mode is `ask` or `allowlist`, or a deny rule for
+  `web_fetch` or for `request_network_access` applies to the session (in
+  its conversation, its project or globally, a rule written for every tool
+  included), `web_fetch` no longer hands a page to the Ollama web tools,
+  even where those are configured: the daemon fetches the page itself, so
+  that every redirect is checked as one of its own fetches is, against the
+  `web_fetch` deny and, under `ask` or `allowlist`, against the network
+  rules. Under the mode `off` nothing asks a deny for
+  `request_network_access` about the page or its redirects: in that mode
+  the network rules are asked about no fetch, and of each hop only the
+  `web_fetch` deny is asked. There that deny changes only who fetches the
+  page. `ask` is the default mode, so with the defaults the daemon fetches
+  every such page itself. The cost is the conversion: such a page is turned
+  into markdown by the daemon's own converter, not by that service, and its
+  result carries no `source: "ollama"`. Under the mode `off` with no such
+  deny, a markdown or text page is handed to the service as before.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 

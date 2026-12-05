@@ -21,6 +21,10 @@ Settings -> Permissions is refused as before.
 
 Found by the review of R9-LOOK-2.
 
+Item 14: an answer whose text would be a rule that matches no request is
+refused before it is recorded, and the card stays up
+(``tests/test_net_item_14_a_network_rule_that_matches_nothing_is_not_saved.py``).
+
 Offline: nothing here is looked up or dialled.
 """
 
@@ -250,11 +254,32 @@ def test_an_answer_is_stored_whatever_rule_stands_beside_it(daemon):
 
     _config, store, _handler = daemon
     texts = look.TYPED + [text for text, _denied, _allow in look.CLASSES]
-    in_the_row = anew = held_rows = 0
+    in_the_row = anew = held_rows = not_taken = 0
     asked = 0
     for typed, was, allow in itertools.product(texts, look.DECISIONS, (True, False)):
         to = "allow" if allow else "deny"
         if was == to:
+            continue
+        if look._names_no_host(typed, to):
+            # Item 14: the answer is refused before it is recorded, and the
+            # card stays pending; the kept row is as it was.
+            look._kept_as_typed(store, typed, was)
+            kept = look._texts(store)
+            asked += 1
+            decision_id = f"perm-look3-sweep-{asked}"
+            _asked_before_a_restart(store, decision_id)
+            answer = _answered_after_a_restart(
+                store, decision_id, allow=allow, typed=typed
+            )
+            case = ascii((typed, was, to))
+            assert (answer["ok"], answer["code"]) == (
+                False,
+                "network_rule_refused",
+            ), case
+            assert store.get_permission_request(decision_id)["state"] == "pending"
+            assert look._texts(store) == kept, case
+            store.delete_permission_rule("perm_kept")
+            not_taken += 1
             continue
         key = look._stored_as(typed, to)
         alone = _denied_by_it_alone(store, typed) if not allow else []
@@ -305,3 +330,7 @@ def test_an_answer_is_stored_whatever_rule_stands_beside_it(daemon):
         anew,
         held_rows,
     )
+    # Item 14: an allow of the four texts that begin with a class holding a
+    # colon, and either answer for the URL with a wildcard host and a path,
+    # each beside a kept row under the other two decisions.
+    assert not_taken == (4 + 2) * 2, not_taken

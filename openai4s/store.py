@@ -1827,12 +1827,18 @@ class Store:
                         self._apply_execution_log_egress_blocked,
                     ),
                     51: ("memory_replaces", self._apply_memory_replaces),
+                    52: (
+                        "network_rules_stored_form",
+                        self._apply_network_rules_stored_form,
+                    ),
                 },
                 created=created,
                 scrubs=self._SCRUBBING_MIGRATIONS,
             )
             if report["migrated"]:
                 harden_db(self.db_path)
+            if 52 in report["applied"]:
+                self._say_what_network_rules_became()
             # Versions are numbered per branch: a database that applied another
             # branch's version 35 skips this step, so make sure the (idempotent)
             # column exists either way. One table_info read of a small table.
@@ -1946,6 +1952,54 @@ class Store:
         from openai4s.storage.memories import create_memory_replaces_schema
 
         create_memory_replaces_schema(conn)
+
+    def _apply_network_rules_stored_form(self, conn: sqlite3.Connection) -> None:
+        """Version 52: saved network rules in the form a rule is stored today.
+
+        Item 9: each rule for ``request_network_access`` an earlier release
+        kept as typed (``Example.ORG:443``, a URL) is rewritten as the save
+        path stores it, by the code it runs
+        (``storage.permissions.normalise_network_rules``). A rule that cannot
+        be is kept unchanged, and rows that would hold one text become one
+        rule with the strictest of their decisions. What was done with each
+        row is kept in the setting ``network_rules_v52``; a summary is
+        printed once the migration has committed.
+        """
+        from openai4s.storage.permissions import (
+            keep_network_rules_report,
+            normalise_network_rules,
+        )
+
+        report = normalise_network_rules(conn)
+        self._network_rules_report = report
+        keep_network_rules_report(conn, report, now_ms=_now_ms())
+
+    def _say_what_network_rules_became(self) -> None:
+        """One line on stderr for what migration 52 did, when it did anything.
+
+        Each rule is counted once, by what became of it last (owner decision
+        9): the report lists a row held at its own text as kept, and again
+        as rewritten where another row's stricter decision then became its.
+        """
+
+        report = getattr(self, "_network_rules_report", None) or []
+        if not report:
+            return
+        from openai4s.storage.permissions import NETWORK_RULES_REPORT_SETTING
+
+        became = {entry["rule_id"]: entry["outcome"] for entry in report}
+        counts = {
+            outcome: sum(1 for last in became.values() if last == outcome)
+            for outcome in ("rewritten", "merged", "kept")
+        }
+        print(
+            f"openai4s: schema 52 rewrote {counts['rewritten']} saved network "
+            f"rule(s) as a rule is stored today, merged {counts['merged']} into "
+            f"a rule beside them with the strictest decision, and kept "
+            f"{counts['kept']} as typed; each is listed in the setting "
+            f"{NETWORK_RULES_REPORT_SETTING!r} of {self.db_path}",
+            file=sys.stderr,
+        )
 
     def _apply_execution_log_inlined_script(self, conn: sqlite3.Connection) -> None:
         """Version 44: the script a run-this-file Cell executed, kept with it.
@@ -4999,6 +5053,17 @@ class Store:
             tool=tool,
             pattern_input=pattern_input,
             also_asked=also_asked,
+        )
+
+    def permission_denies_any(
+        self,
+        *,
+        tool: str,
+        root_frame_id: str | None = None,
+        project_id: str | None = None,
+    ) -> bool:
+        return self._permissions.denies_any(
+            tool=tool, root_frame_id=root_frame_id, project_id=project_id
         )
 
     def seed_default_permission_rules(self, *, force: bool = False) -> None:

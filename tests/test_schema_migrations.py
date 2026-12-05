@@ -201,6 +201,9 @@ def test_a_new_store_is_stamped_and_recorded(tmp_path):
         # R1-MEM-12 (51): the memory a proposed correction would replace.
         # One nullable column; existing rows stay NULL.
         "memory_replaces",
+        # Item 9 (52): saved network rules rewritten as a rule is stored
+        # today; a rule that cannot be is kept and reported.
+        "network_rules_stored_form",
     ]
     assert state["applied"][0]["checksum"]
     assert state["applied"][0]["applied_at"] > 0

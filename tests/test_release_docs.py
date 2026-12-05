@@ -745,11 +745,11 @@ def test_the_102_section_matches_the_migrations_it_describes():
     assert "不支持降级" in chinese
 
 
-# -- upgrading to the release after 1.0.2 (schema 45 → 51) ---------------------
+# -- upgrading to the release after 1.0.2 (schema 45 → 52) ---------------------
 
 #: Written as "the release after 1.0.2" until that release is numbered.
-TO_NEXT_EN = "## Upgrading to the release after 1.0.2 (schema 45 → 51)"
-TO_NEXT_ZH = "## 升级到 1.0.2 之后的版本（schema 45 → 51）"
+TO_NEXT_EN = "## Upgrading to the release after 1.0.2 (schema 45 → 52)"
+TO_NEXT_ZH = "## 升级到 1.0.2 之后的版本（schema 45 → 52）"
 
 
 def test_the_next_section_matches_the_migrations_it_describes():

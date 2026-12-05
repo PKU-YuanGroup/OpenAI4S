@@ -21,6 +21,12 @@ matches. An allow is stored as before.
 
 Offline: nothing here dials out. No one attends this daemon (unattended
 approval is ``deny``), so a request is approved only when a rule approves it.
+
+Item 14: a rule that would match no request is not saved. Stored the
+allow's way, most of the classes here begin with a literal bracket and match
+no host, so the allow of them is refused; a deny or an ask of them is kept
+as typed, as before, and a deny that matches nothing in any reading is
+refused too.
 """
 
 from __future__ import annotations
@@ -28,7 +34,7 @@ from __future__ import annotations
 import pytest
 
 from openai4s import egress
-from openai4s.storage.permissions import perm_match
+from openai4s.storage.permissions import NetworkRuleRefused, perm_match
 from tests import test_r1_net_approval_scope as _scope
 
 daemon = _scope.daemon
@@ -130,8 +136,19 @@ def test_such_a_deny_is_kept_as_typed_and_an_allow_is_stored_as_before(
     # where no rule holds the text: beside the ask above it would be a change
     # to that rule, and one that is refused (R9-LOOK-2).
     store.delete_permission_rule(rule_id)
-    assert _stored(store, _rule(store, typed, "allow")) == egress.rule_pattern(typed)
     assert egress.rule_pattern(typed) != kept
+    if kept in _NO_HOST_AS_AN_ALLOW:
+        # Item 14: the allow's text begins with a literal bracket, which no
+        # host does, so it is not saved.
+        assert egress.rule_pattern(typed).startswith("[[]")
+        with pytest.raises(NetworkRuleRefused):
+            _rule(store, typed, "allow")
+        return
+    assert _stored(store, _rule(store, typed, "allow")) == egress.rule_pattern(typed)
+
+
+#: Of the kept texts above, those an allow stores with a literal bracket.
+_NO_HOST_AS_AN_ALLOW = {"[!:]*", "[0-9a-f:]*", "[::1]*", "[a:b]"}
 
 
 @pytest.mark.parametrize(
@@ -162,8 +179,14 @@ def test_a_deny_with_no_class_to_keep_is_stored_as_before(daemon, typed, stored)
     _config, store, _handler = daemon
 
     assert egress.deny_rule_pattern(typed) == stored
-    assert _stored(store, _rule(store, typed, "deny")) == stored
     assert egress.rule_pattern(typed) == stored
+    if stored.startswith("[[]"):
+        # Item 14: a literal bracket begins no host, so the deny matches
+        # none and is not saved.
+        with pytest.raises(NetworkRuleRefused):
+            _rule(store, typed, "deny")
+        return
+    assert _stored(store, _rule(store, typed, "deny")) == stored
 
 
 def test_a_deny_kept_as_typed_still_denies_what_a_network_rule_names(daemon):
@@ -213,9 +236,21 @@ def test_no_deny_is_narrower_than_the_text_typed_for_it(daemon):
     """Each swept text saved as a deny for the card, alone."""
 
     _config, store, _handler = daemon
-    by_class_alone = 0
+    by_class_alone = not_saved = 0
     for typed in SWEPT:
-        rule_id = _rule(store, typed, "deny")
+        try:
+            rule_id = _rule(store, typed, "deny")
+        except NetworkRuleRefused:
+            # Item 14: refused only where no reading of it matches a host;
+            # as typed it denied none of these either.
+            readings = (typed, *egress.deny_readings(typed))
+            assert not [
+                host
+                for host in ASKED
+                if any(perm_match(host, read) for read in readings)
+            ], typed
+            not_saved += 1
+            continue
         denied = {host for host in ASKED if _decides(store, host) == "deny"}
         store.delete_permission_rule(rule_id)
         read = egress.rule_pattern(typed)
@@ -240,3 +275,6 @@ def test_no_deny_is_narrower_than_the_text_typed_for_it(daemon):
         by_class_alone += bool(as_typed - as_read)
 
     assert by_class_alone > 20, by_class_alone
+    # 158 of the 428 texts swept: with a "/", a "]" that closes no class, a
+    # colon after a name or a dot at its end, no reading matches a host.
+    assert 150 < not_saved < len(SWEPT) - 200, not_saved

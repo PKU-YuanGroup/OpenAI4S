@@ -8,6 +8,7 @@ import {
   installRule,
   ruleCategory,
   ruleCount,
+  ruleRefusalText,
   toolDescription,
   type PermRule,
 } from "./permissions";
@@ -145,5 +146,46 @@ describe("toolDescription", () => {
     for (const r of seeded) expect(toolDescription(r.tool)).toBeTruthy();
     expect(toolDescription("grep")).toBe("Search inside files for text");
     expect(toolDescription("some_plugin_tool")).toBeNull();
+  });
+});
+
+// Item 14: a network rule that would match no request is not saved.
+describe("ruleRefusalText", () => {
+  const refused = { code: "network_rule_refused", message: "Not saved: ..." };
+
+  it("says which forms a network rule takes, in both languages", async () => {
+    const { setLang } = await import("../../i18n/runtime");
+    for (const lang of ["en", "zh"] as const) {
+      await setLang(lang);
+      const said = ruleRefusalText(refused, "10.0.0.0/8")!;
+      expect(said).toContain("“10.0.0.0/8”");
+      for (const form of ["example.org", "*.example.org", "192.0.2.1", "2001:db8::1"]) {
+        expect(said).toContain(form);
+      }
+    }
+    await setLang("en");
+    expect(ruleRefusalText(refused, "   ")).toMatch(/^Not saved: no host is written/);
+  });
+
+  // Owner decision 14: the server refuses a text of only spaces as well, and
+  // the page named a range and a path alone among the texts that name no host.
+  it("names a text of only spaces among those that name no host, in both languages", async () => {
+    const { setLang } = await import("../../i18n/runtime");
+    const named = {
+      en: "A range such as 10.0.0.0/8, a path, or a text of only spaces names no host.",
+      zh: "10.0.0.0/8 这样的网段、路径，或者只有空格的文字，都不是主机。",
+    };
+    for (const lang of ["en", "zh"] as const) {
+      await setLang(lang);
+      expect(ruleRefusalText(refused, "   ")).toContain(named[lang]);
+    }
+    await setLang("en");
+  });
+
+  it("leaves any other refusal to the server's own words", () => {
+    expect(ruleRefusalText({ code: "rule_change_refused" }, "x")).toBeNull();
+    expect(ruleRefusalText({ code: "install_rule_refused" }, "x")).toBeNull();
+    expect(ruleRefusalText(new Error("network down"), "x")).toBeNull();
+    expect(ruleRefusalText(null, "x")).toBeNull();
   });
 });
