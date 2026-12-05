@@ -271,7 +271,7 @@ def test_every_domain_asked_about_is_remembered_as_one_host():
             assert egress.rule_names_host(stored), (ascii(domain), stored)
             assert network_rule_refusal(target, decision) is None, ascii(domain)
     # Not every domain is refused: one host is still asked about.
-    assert "a.com" in asked, sorted(asked)
+    assert {"a.com"} <= asked, sorted(asked)
 
 
 def test_a_wildcard_is_refused_beside_a_rule_that_answers_every_request(

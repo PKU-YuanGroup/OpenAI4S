@@ -23582,6 +23582,9 @@
                 "confirmed": {
                   "type": "boolean"
                 },
+                "digest": {
+                  "type": "string"
+                },
                 "license": {
                   "type": "string"
                 },
@@ -23594,6 +23597,7 @@
               },
               "required": [
                 "confirmed",
+                "digest",
                 "license",
                 "name",
                 "note"
@@ -65450,6 +65454,9 @@
                 "confirmed": {
                   "type": "boolean"
                 },
+                "digest": {
+                  "type": "string"
+                },
                 "license": {
                   "type": "string"
                 },
@@ -65462,6 +65469,7 @@
               },
               "required": [
                 "confirmed",
+                "digest",
                 "license",
                 "name",
                 "note"
