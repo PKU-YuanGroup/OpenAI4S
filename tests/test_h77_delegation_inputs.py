@@ -74,14 +74,23 @@ def _runner(tmp_path):
     )
 
 
-def _how_it_ended(result: dict) -> dict:
+def _how_it_ended(result: dict) -> str:
     """A child envelope's own account of its end, for an assertion message.
 
     PR #317's CI saw a child with no submitted output once (``deviations``
-    None), and the log could not say whether its run raised or stopped.
+    None), and the log could not say whether its run raised or stopped. A
+    string, because pytest prints one whole and cuts a dict at 240 characters.
     """
-    keys = ("child_id", "stop_reason", "task_status", "error", "turns")
-    return {key: result.get(key) for key in keys}
+    keys = (
+        "child_id",
+        "stop_reason",
+        "task_status",
+        "error",
+        "turns",
+        "max_turns",
+        "final_message",
+    )
+    return str({key: result.get(key) for key in keys})
 
 
 def _honest(brief: str, turn: int) -> str:
