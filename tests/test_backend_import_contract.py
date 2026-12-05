@@ -209,6 +209,9 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             # matches no less, and an ask only where no allow may outrank it.
             "deny_reads_no_less",
             "may_both_match",
+            # Owner decision 9: and keeps an allow it would store as a glob
+            # with no text of a name in it.
+            "names_no_part_of_a_name",
             # R7-REV-1: a fetch is sent only to the host the rules read in its URL.
             "reads_as",
             # R7-LEAD-6: a host written as numbers is asked about by nobody.

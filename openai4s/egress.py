@@ -1348,6 +1348,29 @@ def may_both_match(one: str, other: str) -> bool:
     return not _cannot_both_match(one, other)
 
 
+def names_no_part_of_a_name(pattern: str) -> bool:
+    """Whether a glob for the card holds no text of a host's name (owner decision 9).
+
+    What the matcher takes literally in it (:func:`_glob_tokens`) is dots
+    alone: ``*``, ``*.*``, ``?*``, ``[a-z]*``. Such a glob matches a host by
+    the shape of its name, whatever the name is: every host, every host with
+    a dot in it, every host that begins with a letter. A host's name, a
+    pattern of only spaces and the empty pattern (the matcher's ``*``) are
+    no glob here.
+
+    Item 9: migration 52 keeps an allow as typed that it would store as such
+    a glob. Kept as a full-width star, as ``* `` or as ``*.*:*`` by an
+    earlier release, the allow matched no host; stored as ``*`` or ``*.*``
+    it would answer every request, or every request for a dotted name,
+    without a card.
+    """
+
+    text = str(pattern or "")
+    if not text.strip() or rule_names_host(text):
+        return False
+    return all(value == "." for kind, value in _glob_tokens(text) if kind == "literal")
+
+
 @functools.lru_cache(maxsize=1024)
 def asked_readings(host: str) -> tuple[str, ...]:
     """The spellings of its name a host is asked about for a deny or an ask (R9-REV-3).

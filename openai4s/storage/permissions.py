@@ -635,6 +635,11 @@ def _rewritten_as(text: str, decision: str) -> tuple[str, str | None]:
     if network_rule_refusal(text, decision) is not None:
         return text, "names_no_host"
     stored = network_rule_text(text, decision)
+    if stored != text and decision == "allow":
+        from openai4s.egress import names_no_part_of_a_name
+
+        if names_no_part_of_a_name(stored):
+            return text, "any_name"
     if stored != text and decision != "allow":
         from openai4s.egress import deny_reads_no_less
 
@@ -657,6 +662,11 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     * its decision is none of the three (``decision``), or it would match no
       request stored as a rule is stored today, which the save path refuses
       since item 14 (``names_no_host``);
+    * it is an allow, and it would be stored as a glob with no text of a
+      host's name in it (``any_name``, ``egress.names_no_part_of_a_name``):
+      kept as a full-width star, as ``* `` or as ``*.*:*``, it matched no
+      host, and stored as ``*`` or ``*.*`` it would answer every request,
+      or every request for a dotted name, without a card (owner decision 9);
     * it is a deny or an ask, and one of the readings it has kept as typed
       may match a host that the rewritten one does not
       (``reading``, ``egress.deny_reads_no_less``), or an ask whose rewritten
@@ -674,8 +684,9 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     the text, or else the first saved, keeps its id and times, and each
     other row is reported as merged into it. So no rule answers more loosely
     than the rows it was made of, except an allow that matched nothing as
-    typed and now matches the host it names; and every row ends at a text no
-    other row of its scope holds (``ux_perm``).
+    typed and now matches the host it names, never one whose text names no
+    part of any host's name; and every row ends at a text no other row of
+    its scope holds (``ux_perm``).
 
     Runs inside the transaction ``run_migrations`` owns; it must not commit.
     Returns one entry per row it rewrote, merged or kept for a reason.

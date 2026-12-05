@@ -9,13 +9,15 @@ allow, and a deny written so was read two ways by the gate.
 Migration 52 rewrites each such row in place, with the code the save path
 runs (``storage.permissions.network_rule_text``), keeping its id, scope and
 times. A row it cannot rewrite is kept unchanged and reported, never
-dropped: one that would match no request (``10.0.0.0/8``), a deny or an ask
-whose reading as typed matches a host its stored form does not, an ask that
-would rank below an allow it ranks above now, a decision that is none of
-the three. Rows of one scope that would hold one text become one rule with
-the strictest of their decisions, never the looser. What was done with each
-row is kept in the setting ``network_rules_v52`` and summed up on stderr
-once the migration commits, and it runs with the usual pre-migration copy.
+dropped: one that would match no request (``10.0.0.0/8``), an allow that
+would be stored as a glob with no text of a name in it (``*``, ``*.*``), a
+deny or an ask whose reading as typed matches a host its stored form does
+not, an ask that would rank below an allow it ranks above now, a decision
+that is none of the three. Rows of one scope that would hold one text
+become one rule with the strictest of their decisions, never the looser.
+What was done with each row is kept in the setting ``network_rules_v52``
+and summed up on stderr once the migration commits, and it runs with the
+usual pre-migration copy.
 
 Owner decision 9, after review: a row held at its own text (the text it
 would get is held by a row of a decision that is none of the three) is the
@@ -31,6 +33,12 @@ as well. Merged into an older row it ranked below an allow saved between
 the two; it is kept as typed there, and in seeded sets of rows at times of
 their own no host is answered more loosely, except by an allow that matched
 nothing as kept.
+
+Owner decision 9, after a third review: that allow is never one for every
+host. Kept as a full-width star, as ``* `` or as ``*.*:*``, an allow matched
+no host, and the rewrite stored it as ``*`` or ``*.*``, which answered
+every request, or every request for a dotted name, without a card. Such an
+allow is kept as typed (``any_name``).
 
 Offline: nothing here is looked up or dialled.
 """
@@ -318,6 +326,100 @@ def test_a_rule_that_cannot_be_rewritten_is_kept_and_reported(tmp_path, capsys):
     assert "and kept 6 as typed" in capsys.readouterr().err
 
 
+#: Owner decision 9, after a third review: allows an earlier release kept as
+#: typed, each matching no host, that stored today would be a glob with no
+#: text of a name in it: ``*`` (a full-width star, with a soft hyphen, a
+#: space after it, a zero-width space after it), ``*.*`` (a port after it)
+#: and ``[a-z]*``.
+WHATEVER_THE_NAME = [
+    "＊",
+    "＊­",
+    "* ",
+    "*​",
+    "*.*:*",
+    "*.*:443",
+    "[A-Z]*",
+]
+HOSTS_OF_EVERY_SHAPE = ["example.org", "a.b", "localhost", "10.0.0.5", "2001:db8::1"]
+
+
+def test_an_allow_that_matched_no_host_is_not_made_one_for_every_host(tmp_path, capsys):
+    """Rewritten, each allow answered every request, or every request for a
+    dotted name, without a card: it is kept as typed, and reported."""
+
+    rows = [
+        (f"perm_w{number}", "global", "", TOOL, typed, "allow")
+        for number, typed in enumerate(WHATEVER_THE_NAME)
+    ]
+    before_store = get_store(Config(data_dir=tmp_path / "before").db_path)
+    try:
+        _insert(before_store, rows)
+        for host in HOSTS_OF_EVERY_SHAPE:
+            assert _decides(before_store, host) == "ask", host
+    finally:
+        before_store.close()
+    db = _at_51_with(tmp_path, rows)
+    store = get_store(db)
+    try:
+        assert store.schema_state()["version"] == 52
+        assert {rule_id: row[2:4] for rule_id, row in _network_rows(store).items()} == {
+            row[0]: (row[4], "allow") for row in rows
+        }
+        assert [
+            (entry["rule_id"], entry["outcome"], entry["reason"])
+            for entry in _report(store)
+        ] == [(row[0], "kept", "any_name") for row in rows]
+        for host in HOSTS_OF_EVERY_SHAPE:
+            assert _decides(store, host) == "ask", host
+    finally:
+        store.close()
+    assert f"and kept {len(rows)} as typed" in capsys.readouterr().err
+
+
+#: Hosts no two of which share a character but the dot: a glob with any text
+#: of a name in it matches one of them at most.
+UNLIKE_HOSTS = ["a.b", "c.d.e", "f", "g.hi", "jk.l", "m.n.o", "p", "q.r", "2.3"]
+
+
+def test_no_allow_that_matched_no_host_answers_whatever_the_name_once_rewritten(
+    tmp_path,
+):
+    """Each swept text, kept as typed as an allow: where it matched none of
+    the hosts as kept, it matches one of them at most once rewritten. Kept
+    as typed as a full-width star, ``*.?:*`` or ``*.?:443``, it would match
+    every one of them, or every one with a dot."""
+
+    store = get_store(Config(data_dir=tmp_path).db_path)
+    asked = sorted(set(ASKED) | set(UNLIKE_HOSTS))
+    outcomes: dict[str, int] = {}
+    try:
+        for typed in SWEPT:
+            case = ascii(typed)
+            _insert(store, [("perm_swept", "global", "", TOOL, typed, "allow")])
+            with store._lock:
+                report = rules.normalise_network_rules(store._conn)
+                store._conn.commit()
+            now = _network_rows(store)["perm_swept"][2]
+            (entry,) = [e for e in report if e["rule_id"] == "perm_swept"] or [
+                {"outcome": "unchanged"}
+            ]
+            outcome = entry.get("reason") or entry["outcome"]
+            outcomes[outcome] = outcomes.get(outcome, 0) + 1
+            if not any(rules._target_matches(TOOL, "allow", h, typed) for h in asked):
+                matched = [
+                    host
+                    for host in UNLIKE_HOSTS
+                    if rules._target_matches(TOOL, "allow", host, now)
+                ]
+                assert len(matched) <= 1, (case, now, matched)
+            store.delete_permission_rule("perm_swept")
+        # Kept for this and rewritten both happen: of 462 allows, 12 and 99.
+        assert outcomes.get("any_name", 0) >= 4, outcomes
+        assert outcomes.get("rewritten", 0) > 50, outcomes
+    finally:
+        store.close()
+
+
 def test_an_ask_is_kept_where_it_would_rank_below_an_allow(tmp_path):
     """The longer pattern wins: written as ``example.org`` the ask would be
     shorter than the allow beside it, which would then answer first."""
@@ -450,7 +552,7 @@ def test_no_old_row_answers_more_loosely_once_rewritten(tmp_path):
                 assert entry["stored"] == stored, case
             store.delete_permission_rule("perm_swept")
         # Rewritten, kept and left as they were all happen: of 1386 rows,
-        # 257, 591 and 538.
+        # 245, 603 and 538.
         assert outcomes.get("rewritten", 0) > 200, outcomes
         assert outcomes.get("kept", 0) > 500, outcomes
         assert outcomes.get("unchanged", 0) > 500, outcomes

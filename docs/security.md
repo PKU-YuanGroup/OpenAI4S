@@ -731,9 +731,12 @@ another tool its pattern may be a file path or a command, and a rule saved
 before this keeps its spelling until it is written again, unless it was
 written for `request_network_access` itself: migration 52 rewrites such a row
 the way the save path stores it (item 9), keeping its id, scope and decision,
-and keeps one unchanged only where it names no host, where a deny or an ask
-would match less or an ask would rank below an allow it ranks above, or where
-its decision is none of the three; rows of one scope that would hold one text
+and keeps one unchanged only where it names no host, where an allow would be
+stored as a glob with no text of a name in it (a full-width `＊`, `* ` or
+`*.*:*`, which matched no host as typed and as `*` or `*.*` would allow every
+request, or every request for a dotted name), where a deny or an ask would
+match less or an ask would rank below an allow it ranks above, or where its
+decision is none of the three; rows of one scope that would hold one text
 become one rule with the strictest of their decisions, and what was done with
 each row is listed in the setting `network_rules_v52`. For the card, the
 gate reads such a pattern both ways, as it is stored and as a network rule
