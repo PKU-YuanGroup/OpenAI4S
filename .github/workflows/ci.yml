@@ -209,16 +209,17 @@ jobs:
         run: |
           cd "${RUNNER_TEMP}"
           "${RUNNER_TEMP}/openai4s-release-venv/bin/python" "${GITHUB_WORKSPACE}/scripts/release_import_smoke.py"
-      # The one interpreter pyproject claims that no offline-tests leg runs.
-      # CPython 3.11 rejects a dataclass default 3.10 and 3.12+ both accept
-      # (a ``MappingProxyType`` was unhashable there), and one such default
-      # made the whole agent package unimportable on 3.11 while every job
-      # stayed green. Installing and importing the same wheel under 3.11 is
-      # cheap and catches that class without a fourth ten-minute matrix leg.
+      # The floor interpreter, from the built wheel. The py3.11 row of the
+      # offline-test matrix runs the suite from the source tree through
+      # `uv sync`; these two steps install the wheel itself and import it on
+      # the floor. CPython 3.11 rejects a dataclass default 3.10 and 3.12+
+      # both accept (a ``MappingProxyType`` was unhashable there), and one
+      # such default made the whole agent package unimportable on 3.11 while
+      # every job stayed green.
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.11"
-      - name: Install the core wheel under the untested-but-claimed CPython 3.11
+      - name: Install the core wheel under the floor CPython 3.11
         env:
           PIP_DISABLE_PIP_VERSION_CHECK: "1"
           PIP_NO_INDEX: "1"
@@ -294,8 +295,8 @@ jobs:
       fail-fast: false
       matrix:
         # 3.13 is here because the macOS .dmg embeds it, and 3.14 because the
-        # container image runs it. 3.10 is the floor from requires-python.
-        python-version: ["3.10", "3.12", "3.13", "3.14"]
+        # container image runs it. 3.11 is the floor from requires-python.
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -318,7 +319,7 @@ jobs:
       # Keep one science-only job to exercise the no-RDKit fallback. Ubuntu's
       # Python 3.12 job also covers the optional chemistry rendering path.
       - name: Install dev and science dependencies
-        if: matrix.python-version == '3.10'
+        if: matrix.python-version == '3.11'
         run: uv sync --locked --extra science
       - name: Install dev, science, and chemistry dependencies
         if: matrix.python-version == '3.12'
@@ -367,15 +368,7 @@ jobs:
       # landed, or a lockfile/extras drift turns this job green while it
       # validates nothing the .dmg ships.
       - name: Assert the science stack actually installed
-        # matplotlib is Python >=3.11. It depends on Pillow, and Pillow 13 is
-        # the first release that closes the current Pillow advisories; Pillow
-        # 13 does not support 3.10, so that row installs numpy/pandas/sklearn
-        # only. 3.12 and newer still fail here when matplotlib is missing,
-        # which is what keeps their plotting tests from silently skipping.
-        run: |
-          uv run python -c 'import numpy, pandas, sklearn, sys
-          if sys.version_info >= (3, 11):
-              import matplotlib'
+        run: uv run python -c 'import numpy, pandas, sklearn, matplotlib'
 
   singlecell-skill:
     name: Single-cell workflow (Python 3.11)

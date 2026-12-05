@@ -612,8 +612,8 @@ def _verify_metadata(payload: bytes) -> None:
             "wheel metadata is missing Project-URL entries: " + ", ".join(missing_urls)
         )
     requires_python = message.get("Requires-Python") or ""
-    if ">=3.10" not in requires_python.replace(" ", ""):
-        raise ReleaseCheckError("wheel metadata must preserve Requires-Python >=3.10")
+    if ">=3.11" not in requires_python.replace(" ", ""):
+        raise ReleaseCheckError("wheel metadata must preserve Requires-Python >=3.11")
     core_requirements = []
     for requirement in message.get_all("Requires-Dist", []):
         marker = requirement.partition(";")[2].replace(" ", "").casefold()
