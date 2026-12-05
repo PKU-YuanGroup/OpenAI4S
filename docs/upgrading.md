@@ -243,6 +243,11 @@ What an API client sees change:
   `memory.json` still lists only the project's own memories. In the
   workbench, the session menu's "Export session package with all memories"
   asks for `?memories=all`.
+- An imported session offers no Undo for a memory change: the import
+  restores each memory step with `undo: null` in `output.memory`. The
+  memory ids those steps name are the exporting installation's; imported
+  back into it, an Undo would change that installation's memory from a
+  view-only copy.
 - Tools. `verify_dois` takes `references` and no longer requires `dois`; a
   row may carry `verified_by`, `registry` and `datacite_error`, and the
   result carries `note`. `load_skill` answers `helpers`, one line for each

@@ -290,6 +290,36 @@ def test_a_default_package_still_imports(tmp_path):
     store.close()
 
 
+def test_an_imported_memory_step_offers_no_undo(tmp_path):
+    """The memory ids an imported memory step names are the exporting
+    installation's: imported back into it, the step's Undo changed that
+    memory from the view-only copy. The import keeps what changed and drops
+    the undo, from a package that kept every memory's text as well."""
+
+    store, domain, package, files, about, own = _exported(
+        tmp_path, include_all_memories=True
+    )
+    exported = {
+        step["input"]["memory_id"]: step["output"]["memory"]
+        for frame in json.loads(files["runtime/activity.json"])["frames"]
+        for step in frame["steps"]
+        if step["kind"] == "memory"
+    }
+    assert exported[about["memory_id"]]["undo"]["body"]["content"] == ABOUT_YOU
+
+    imported = domain.session_import(package["data"])
+
+    changes = {
+        step["input"]["memory_id"]: step["output"]["memory"]
+        for step in store.list_steps(imported["root_frame_id"])
+        if step["kind"] == "memory"
+    }
+    assert set(changes) == {about["memory_id"], own["memory_id"]}
+    for memory_id, change in changes.items():
+        assert change == {**exported[memory_id], "undo": None}
+    store.close()
+
+
 # --- what names no memory ------------------------------------------------------
 
 #: A reference list: it starts with a bracket and names Snakemake's `mem_mb`.

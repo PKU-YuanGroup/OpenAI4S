@@ -233,6 +233,21 @@ def _imported_step_status(raw: Any) -> str:
     return "stopped"
 
 
+def _imported_memory_change(output: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A ``memory`` card's output with no undo for the change it records.
+
+    The memory id the change names is the exporting installation's. Imported
+    back into that installation, the conversation's Undo would change the
+    memory from a view-only copy; anywhere else the id names nothing. The
+    card still says what changed.
+    """
+
+    change = output.get("memory") if output else None
+    if not isinstance(change, Mapping) or change.get("undo") is None:
+        return output
+    return {**output, "memory": {**change, "undo": None}}
+
+
 def package_annotation(row: Mapping[str, Any]) -> dict[str, Any]:
     """One annotation, as an exported *record* of what happened.
 
@@ -4789,8 +4804,11 @@ class SessionPackageService:
 
         Only the source root's cards are kept: delegated children's cards were
         already relayed into the root's own rows at the time, and the root is
-        the only frame an imported session has.
+        the only frame an imported session has. A memory change's card keeps
+        no undo (``_imported_memory_change``).
         """
+
+        from openai4s.host.memory import STEP_KIND as MEMORY_STEP_KIND
 
         name = package_runtime.ACTIVITY_FILE
         if name not in files:
@@ -4828,6 +4846,8 @@ class SessionPackageService:
             kind = str(item.get("kind") or "")
             if not _STEP_KIND.fullmatch(kind):
                 kind = "imported"
+            if kind == MEMORY_STEP_KIND:
+                payloads["output"] = _imported_memory_change(payloads["output"])
             stamps: list[int | None] = []
             for key in ("created_at", "updated_at"):
                 value = item.get(key)
