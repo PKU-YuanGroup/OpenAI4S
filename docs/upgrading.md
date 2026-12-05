@@ -414,11 +414,13 @@ What changes with no route to show it:
   `PUT /licensing` naming it. In team mode a member reads the rows of their
   own projects, an administrator every project's. The same Skill installed
   in several places is one row.
-- Under a commercial use intent a Python kernel does not import a Skill
-  that is refused for its licence: not its `kernel.py`, and no other module
-  in its directory, by any spelling. Such a Skill was already neither
-  loaded nor read out, and its helper code could still be imported and
-  run. A kernel reads the licence when it starts, so a confirmation given
+- Under a commercial use intent a session's Python kernel does not import
+  a Skill that is refused for its licence: not its `kernel.py`, and no
+  other module in its directory, by any spelling. Such a Skill was already
+  neither loaded nor read out, and its helper code could still be imported
+  and run. Under that intent a Skill whose `SKILL.md` cannot be read is
+  refused the same way, restricted or not. A kernel reads the licence when
+  it starts, so a confirmation given
   or withdrawn on Settings → Licensing reaches a running kernel when it is
   restarted, respawned after a crash, or recovered. A recovery from a
   checkpoint judges the licence as it stands when the recovery runs; one
@@ -430,7 +432,10 @@ What changes with no route to show it:
   say), or that no Skill is now installed under; a restart imports the
   Skill installed now. Under that intent, too, a recovery from a checkpoint
   that names no directory for each Skill, as one taken by 0.1.0 does,
-  fails.
+  fails. This licence gate is part of the Skill bootstrap the session's
+  kernel runs: at its first start, a restart, a respawn and a recovery. A
+  background kernel (`host.exec_background`) and a kernel the Jupyter
+  bridge starts run no Skill bootstrap, and have no licence gate.
 - A licence confirmation on Settings → Licensing names the Skill's
   `SKILL.md` as well as its name. Two different restricted Skills of one
   name, say one in each of two projects, used to be confirmed by one tick,
@@ -440,6 +445,10 @@ What changes with no route to show it:
   refused until it is confirmed again. Confirmations recorded before the
   upgrade are not read: under a commercial use intent every restricted
   Skill is refused until someone confirms it again, once. A Skill whose
+  `SKILL.md` cannot be read has no document to name, so it can no longer be
+  confirmed: under a commercial use intent its files stay refused to
+  `host.skills.read` and `read_skill_file`, where confirming its name used
+  to let them out. A Skill whose
   frontmatter says `commercial_use: no` or `commercial_use: non-commercial`
   is restricted as one that says `restricted` is; such a Skill used to load
   with no notice under any intent.

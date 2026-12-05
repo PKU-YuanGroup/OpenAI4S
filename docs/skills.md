@@ -162,8 +162,9 @@ The declaration is read the way the rest of the frontmatter is read: the key
 in any case, the value quoted or not, with a comment after it, or written as
 a block scalar. `restricted`, `no` and `non-commercial` restrict, in any case;
 any other value declares nothing. The gate covers the
-recipe and the files beside it, and the kernel's imports: a Python kernel that
-starts while the Skill is refused cannot import its `kernel.py` or any other
+recipe and the files beside it, and the imports of a session's kernel: a
+Python kernel a session starts while the Skill is refused cannot import its
+`kernel.py` or any other
 module in its directory, by any spelling (`<dir>.kernel`, `skills.<dir>.kernel`,
 `<collection>.<dir>.kernel`). A kernel reads the licence when it starts, so a
 confirmation, or its withdrawal, reaches a kernel already running at its next
@@ -180,8 +181,12 @@ after the checkpoint under a personal Skill's name, say), or that no Skill is
 now installed under, by each spelling that bootstrap imports it under; a
 restart imports the Skill installed now. Under that intent a recovery from a
 checkpoint whose bootstrap names no directory for each Skill, as 0.1.0's did,
-fails. A Cell can still read the Skill's files from
-disk where its sandbox allows it; what is refused is the import.
+fails. The licence gate is part of the Skill bootstrap a session's kernel
+runs: at its first start, a restart, a respawn and a recovery. A background
+kernel (`host.exec_background`) and a kernel the Jupyter bridge starts run
+no Skill bootstrap, and have no licence gate. A Cell can still read the
+Skill's files from disk where its sandbox allows it; what is refused is the
+import.
 
 ### Network manifest
 
