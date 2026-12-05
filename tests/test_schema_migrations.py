@@ -1376,6 +1376,9 @@ def test_an_upgrade_repairs_bad_rows_before_stamping_the_version(tmp_path):
 
 
 def test_successful_migration_cleans_up_its_backup(tmp_path):
+    """An unversioned database crosses version 33, whose judge redaction a
+    copy from before it would undo, so this upgrade keeps no copy. Any other
+    successful upgrade keeps one: tests/test_pre_upgrade_copy_kept.py."""
     db = _make_legacy_db(tmp_path)
     store = Store(db)
     try:

@@ -50,12 +50,27 @@ and no row that 1.0.2 stored is rewritten or removed:
 | 51 | `memory_replaces`: a nullable `memories.replaces`, the memory a proposed correction would take the place of. Only a proposal that automatic capture makes from a correction carries it; every memory stored before the upgrade keeps NULL |
 
 As in every upgrade, the migration first copies the database to a file named
-for the schema it is leaving (`openai4s.db.v45.bak` for a 1.0.2 database) and
-deletes that copy once it succeeds, so it is not a way back. Downgrade is
-unsupported: 1.0.2 refuses a schema 51 database with `future_schema` before it
-writes anything. To go back to 1.0.2, stop the new daemon, move the upgraded
-directory aside (keep it: it is the only copy of anything created after the
-upgrade) and restore the copy you made:
+for the schema it is leaving (`openai4s.db.v45.bak` for a 1.0.2 database). Up
+to 1.0.2 a successful upgrade deleted that copy; from this release on it is
+kept. Once the upgrade succeeds, the copy is renamed
+`openai4s.db.pre-upgrade.bak`, beside `openai4s.db` in the data directory
+(`~/.openai4s/openai4s.db.pre-upgrade.bak` by default), and the next
+successful upgrade replaces it, so there is one at most. It is the database as
+1.0.2 left it: it takes as much disk space as the database and holds
+everything the database held, credentials stored in it included. As with the
+database, only your account can read it and a Cell cannot; Settings → Storage
+counts it under Other. Delete it once you no longer need it. It is the
+database alone, not the rest of the data directory, so it does not replace
+the copy you made above. An upgrade that fails keeps its `openai4s.db.v45.bak`
+as before and leaves `openai4s.db.pre-upgrade.bak` as it was. An upgrade from
+schema 32 or older (0.3.0 and earlier) keeps no copy and deletes the kept one,
+because it rewrites stored `judge` rows that a copy would still hold (see
+"Upgrading to 0.3.1").
+
+Downgrade is unsupported: 1.0.2 refuses a schema 51 database with
+`future_schema` before it writes anything. To go back to 1.0.2, stop the new
+daemon, move the upgraded directory aside (keep it: it is the only copy of
+anything created after the upgrade) and restore the copy you made:
 
 ```bash
 mv ~/.openai4s ~/.openai4s-after-upgrade

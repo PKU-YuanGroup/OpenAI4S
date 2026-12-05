@@ -1329,6 +1329,12 @@ class Store:
         self.db_path = Path(db_path)
         self._closed = False
         preflight_schema(self.db_path)
+        # Read before the schema script below writes the file: a database
+        # this open creates has no state from before it to keep a copy of.
+        try:
+            created = self.db_path.stat().st_size == 0
+        except OSError:
+            created = True
         # mode= on mkdir is masked by the umask and only applies on creation,
         # so harden explicitly and unconditionally afterwards.
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1359,7 +1365,7 @@ class Store:
         # -wal/-shm sidecar, which would otherwise be born world-readable
         # carrying the same rows.
         harden_db(self.db_path)
-        self._migrate()
+        self._migrate(created=created)
         self._rl = RLRepository(self._conn, self._lock, clock_ms=lambda: _now_ms())
         self._actions = ActionLedgerRepository(
             self._conn,
@@ -1675,12 +1681,20 @@ class Store:
         ],
     }
 
-    def _migrate(self) -> None:
+    #: Steps that remove data a copy of the database from before them would
+    #: still hold: version 33 redacts raw ``judge`` state in the audit log. An
+    #: upgrade that applies one keeps no pre-upgrade copy (``run_migrations``).
+    _SCRUBBING_MIGRATIONS = frozenset({33})
+
+    def _migrate(self, *, created: bool = False) -> None:
         """Bring the database to SCHEMA_VERSION, transactionally and once.
 
         The fast path is a ``PRAGMA user_version`` read: an already-current
         database does no probing at all, where previously every open re-derived
         the schema shape with a table_info scan per table.
+
+        ``created``: this open created the database, so the upgrade keeps no
+        copy of it from before (``run_migrations``).
         """
         with self._lock:
             report = run_migrations(
@@ -1814,6 +1828,8 @@ class Store:
                     ),
                     51: ("memory_replaces", self._apply_memory_replaces),
                 },
+                created=created,
+                scrubs=self._SCRUBBING_MIGRATIONS,
             )
             if report["migrated"]:
                 harden_db(self.db_path)

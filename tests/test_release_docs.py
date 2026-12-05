@@ -433,10 +433,51 @@ MIGRATIONS = ROOT / "openai4s" / "storage" / "migrations.py"
 V020_SCHEMA = 27
 
 
+def _copies_left_by_a_successful_upgrade(*, across_scrubbing_step: bool) -> list:
+    """The `.bak` files a successful `run_migrations` leaves beside a database.
+
+    Read by running the migration on a throwaway database, not by reading its
+    source, so a sentence about the copy fails here as soon as the code stops
+    making it true. ``across_scrubbing_step``: the upgrade applies a step the
+    Store lists as scrubbing data a copy would still hold (version 33).
+    """
+    import sqlite3
+    import tempfile
+
+    from openai4s.storage.migrations import run_migrations
+    from openai4s.store import Store
+
+    scrubbing = sorted(Store._SCRUBBING_MIGRATIONS)
+    step = scrubbing[0] if across_scrubbing_step else 1
+    with tempfile.TemporaryDirectory() as directory:
+        db = Path(directory) / "openai4s.db"
+        connection = sqlite3.connect(db)
+        try:
+            connection.execute("CREATE TABLE t(a TEXT)")
+            connection.commit()
+            run_migrations(
+                connection,
+                db,
+                {step: ("step", lambda _connection: None)},
+                target=step,
+                scrubs=scrubbing,
+            )
+        finally:
+            connection.close()
+        return sorted(path.name for path in Path(directory).glob("*.bak"))
+
+
 def _migration_deletes_its_backup_on_success() -> bool:
-    source = MIGRATIONS.read_text(encoding="utf-8")
-    tail = source.split("Only now that the upgrade is committed", 1)
-    return len(tail) == 2 and "backup.unlink()" in tail[1]
+    """An upgrade from 0.3.0 or 0.2.x to this release crosses schema 33, so it
+    still deletes its copy once it succeeds."""
+    return _copies_left_by_a_successful_upgrade(across_scrubbing_step=True) == []
+
+
+def _migration_keeps_its_backup_on_success() -> bool:
+    """Any other upgrade keeps it as `openai4s.db.pre-upgrade.bak`."""
+    return _copies_left_by_a_successful_upgrade(across_scrubbing_step=False) == [
+        "openai4s.db.pre-upgrade.bak"
+    ]
 
 
 def test_the_future_schema_refusal_is_not_read_as_protecting_a_downgrade():
@@ -480,7 +521,8 @@ def test_the_upgrade_guide_states_the_schema_change_the_backup_and_no_downgrade(
     assert "不支持退回 0.2.x" in chinese
     # The claim about the backup is read from the code, not assumed: if a
     # migration starts keeping its pre-upgrade copy, this fails until both
-    # halves stop telling users it is deleted.
+    # halves stop telling users it is deleted. A 0.2.x database crosses
+    # schema 33 on its way to any later release, and that upgrade keeps none.
     deletes = _migration_deletes_its_backup_on_success()
     assert deletes == ("deletes it once the migration succeeds" in english)
     assert deletes == ("迁移成功后会删除它" in chinese)
@@ -554,6 +596,7 @@ def test_the_031_upgrade_section_names_the_migration_the_backup_and_no_downgrade
     chinese = " ".join(_section(UPGRADING_ZH, TO_031_ZH).split())
     for text in (english, chinese):
         assert f"schema **{V031_SCHEMA}**" in text
+    # Schema 32 crosses 33 on its way to any later release.
     deletes = _migration_deletes_its_backup_on_success()
     backup_en = "A successful migration deletes `openai4s.db.v32.bak`."
     backup_zh = "迁移成功后会删除 `openai4s.db.v32.bak`。"
@@ -631,10 +674,11 @@ def test_the_newest_upgrade_section_names_the_schema_this_tree_opens():
 
 def test_the_101_section_matches_the_migrations_it_describes():
     """Each claim is read from the code that makes it true: the step names in
-    the table are the ones the Store registers for 37 through 43, the migration
-    still deletes its copy on success, and an older release refuses the
-    upgraded database with `future_schema`. Changing one of them fails here
-    until both halves are corrected."""
+    the table are the ones the Store registers for 37 through 43, and an older
+    release refuses the upgraded database with `future_schema`. Changing one of
+    them fails here until both halves are corrected. That 1.0.1's migration
+    deleted its copy on success is a released fact, like `V031_SCHEMA`; what
+    an upgrade does with it now is the newest section's to say."""
     from openai4s.storage.migrations import FutureSchemaError
 
     registered = {
@@ -647,15 +691,14 @@ def test_the_101_section_matches_the_migrations_it_describes():
     }
     english = " ".join(_section(UPGRADING, TO_101_EN).split())
     chinese = " ".join(_section(UPGRADING_ZH, TO_101_ZH).split())
-    deletes = _migration_deletes_its_backup_on_success()
     for text in (english, chinese):
         for number in range(37, 44):
             assert f"| {number} | `{registered[number]}`" in text, number
         assert "`openai4s.db.v36.bak`" in text
         assert f"`{FutureSchemaError.code}`" in text
         assert 'python -m pip install "openai4s[science]==1.0.0"' in text
-    assert deletes == ("A successful migration deletes that copy" in english)
-    assert deletes == ("迁移成功后会删除这份副本" in chinese)
+    assert "A successful migration deletes that copy" in english
+    assert "迁移成功后会删除这份副本" in chinese
     assert "exit with status 2" in english
     assert "退出码是 2" in chinese
 
@@ -669,11 +712,11 @@ TO_102_ZH = "## 升级到 1.0.2（schema 43 → 45）"
 
 def test_the_102_section_matches_the_migrations_it_describes():
     """Each claim is read from the code that makes it true: the step names in
-    the table are the ones the Store registers for 44 and 45, the migration
-    still deletes its copy on success, 1.0.1 refuses the upgraded database
-    with `future_schema`, and a standing install rule is refused with the code
-    the permission store raises. The install pins name the release the section
-    is for and the one it rolls back to."""
+    the table are the ones the Store registers for 44 and 45, 1.0.1 refuses
+    the upgraded database with `future_schema`, and a standing install rule is
+    refused with the code the permission store raises. The install pins name
+    the release the section is for and the one it rolls back to. That 1.0.2's
+    migration deleted its copy on success is a released fact."""
     from openai4s.storage.migrations import FutureSchemaError
     from openai4s.storage.permissions import InstallRuleRefused
 
@@ -687,7 +730,6 @@ def test_the_102_section_matches_the_migrations_it_describes():
     }
     english = " ".join(_section(UPGRADING, TO_102_EN).split())
     chinese = " ".join(_section(UPGRADING_ZH, TO_102_ZH).split())
-    deletes = _migration_deletes_its_backup_on_success()
     for text in (english, chinese):
         for number in (44, 45):
             assert f"| {number} | `{registered[number]}`" in text, number
@@ -697,8 +739,8 @@ def test_the_102_section_matches_the_migrations_it_describes():
         assert "cp -a ~/.openai4s ~/.openai4s-before-1.0.2" in text
         assert 'python -m pip install --upgrade "openai4s[science]==1.0.2"' in text
         assert 'python -m pip install "openai4s[science]==1.0.1"' in text
-    assert deletes == ("deletes that copy once it succeeds" in english)
-    assert deletes == ("迁移成功后会删除这份副本" in chinese)
+    assert "deletes that copy once it succeeds" in english
+    assert "迁移成功后会删除这份副本" in chinese
     assert "Downgrade is unsupported" in english
     assert "不支持降级" in chinese
 
@@ -712,9 +754,10 @@ TO_NEXT_ZH = "## 升级到 1.0.2 之后的版本（schema 45 → 51）"
 
 def test_the_next_section_matches_the_migrations_it_describes():
     """Each claim is read from the code that makes it true: the step names in
-    the table are the ones the Store registers, the migration still deletes
-    its copy on success, and 1.0.2 refuses the upgraded database with
-    `future_schema`. The receipt route the section names is a declared route.
+    the table are the ones the Store registers, a successful upgrade keeps its
+    copy as `openai4s.db.pre-upgrade.bak` (and one across schema 33 keeps
+    none), and 1.0.2 refuses the upgraded database with `future_schema`. The
+    receipt route the section names is a declared route.
 
     Until that release is numbered this section owns every migration after
     45, so the rows run to the newest one the Store registers; freeze the
@@ -732,7 +775,8 @@ def test_the_next_section_matches_the_migrations_it_describes():
     }
     english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
     chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
-    deletes = _migration_deletes_its_backup_on_success()
+    keeps = _migration_keeps_its_backup_on_success()
+    deletes_across_33 = _migration_deletes_its_backup_on_success()
     routes = {spec.pattern for spec in kernel_routes.ROUTES}
     assert r"/frames/([^/]+)/kernel/admissions/([^/]+)" in routes
     current = max(registered)
@@ -740,12 +784,17 @@ def test_the_next_section_matches_the_migrations_it_describes():
         for number in range(46, current + 1):
             assert f"| {number} | `{registered[number]}`" in text, number
         assert "`openai4s.db.v45.bak`" in text
+        assert keeps == ("`openai4s.db.pre-upgrade.bak`" in text)
         assert f"`{FutureSchemaError.code}`" in text
         assert "cp -a ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.2" in text
         assert 'python -m pip install "openai4s[science]==1.0.2"' in text
         assert "`GET /frames/{fid}/kernel/admissions/{client_request_id}`" in text
-    assert deletes == ("deletes that copy once it succeeds" in english)
-    assert deletes == ("迁移成功后会删除这份副本" in chinese)
+    assert keeps == ("from this release on it is kept" in english)
+    assert keeps == ("从这个版本起会保留它" in chinese)
+    assert keeps == ("deletes that copy once it succeeds" not in english)
+    assert keeps == ("迁移成功后会删除这份副本" not in chinese)
+    assert deletes_across_33 == ("keeps no copy and deletes the kept one" in english)
+    assert deletes_across_33 == ("不保留副本，并会删除已保留的那份" in chinese)
     assert "Downgrade is unsupported" in english
     assert "不支持降级" in chinese
     assert f"refuses a schema {current} database" in english
