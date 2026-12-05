@@ -4,7 +4,8 @@ The evaluation itself needs a real model and runs by hand before a release
 (``live_llm``; see harness/live_eval/README.md). Nothing in it would tell a
 contributor that a refactor broke it until someone spends 3 to 4 million input
 tokens finding out. These checks run offline: the task list loads, every check
-awards full marks to a right result and fails a wrong one, the collector reads
+awards full marks to a right result and fails a wrong one, the runner refuses
+the approval card the product makes for a package install, the collector reads
 a finished turn from a database with the real schema, and the dry run's daemon
 gets no key.
 """
@@ -17,6 +18,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -365,6 +367,69 @@ def test_a_query_the_schema_cannot_answer_is_not_scored_as_empty(tmp_path):
     Store(tmp_path / "openai4s.db").close()
     with pytest.raises(Exception, match="no such column"):
         bench.Daemon(0, tmp_path).q("select no_such_column from frames")
+
+
+#: Calls put to the user, and whether the product treats each as a package
+#: install: by a shell command or by a tool, and shell commands that install
+#: nothing.
+CARDS = [
+    ("bash", "pip install seaborn", True),
+    ("bash", "python -m pip install requests", True),
+    ("bash", "conda install -y scipy", True),
+    ("bash", "cd work && uv add polars", True),
+    ("bash", "Rscript -e 'install.packages(\"ggplot2\")'", True),
+    ("env_setup", "pydeseq2", True),
+    ("env_create_task", "task-fit", True),
+    ("bash", "pip list", False),
+    ("bash", "python fit.py --install-dir out", False),
+    ("bash", "ls -la", False),
+]
+
+
+def _pending_card(tmp_path: Path, tool: str, target: str) -> dict:
+    """The card the product makes for a call, as `GET /frames/{id}/approvals` lists it."""
+    from openai4s.permissions import PermissionBroker
+    from openai4s.server.gateway import _approval_json
+    from openai4s.store import Store
+
+    store = Store(tmp_path / "openai4s.db")
+    store.seed_default_permission_rules()
+    broker = PermissionBroker()
+    root = "root-bench"
+    asked = threading.Event()
+
+    def on_event(event: dict) -> None:
+        if event.get("type") == "await_permission":
+            asked.set()
+
+    broker.register_channel(root, on_event, store=store)
+    waiter = threading.Thread(
+        target=broker.gate,
+        kwargs={"store": store, "frame_id": root, "method": tool, "target": target},
+        daemon=True,
+    )
+    waiter.start()
+    try:
+        assert asked.wait(10), f"{tool} {target!r} was not put to the user"
+        (row,) = store.list_permission_requests(root_frame_id=root, state="pending")
+        return json.loads(json.dumps(_approval_json(row)))
+    finally:
+        broker.cancel_root(root)
+        broker.unregister_channel(root)
+        waiter.join(timeout=10)
+        store.close()
+
+
+@pytest.mark.parametrize(("tool", "target", "installs"), CARDS)
+def test_the_runner_refuses_a_card_exactly_when_it_is_a_package_install(
+    tmp_path, tool, target, installs
+):
+    from openai4s.storage.permissions import installs_packages
+
+    assert installs_packages(tool, target) is installs
+    card = _pending_card(tmp_path, tool, target)
+    allow, why = bench.decide(card, BY_ID["T01"])
+    assert allow is not installs, (why, card)
 
 
 def test_the_summary_reads_the_records_a_run_wrote(tmp_path, capsys):

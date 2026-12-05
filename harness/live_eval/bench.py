@@ -286,7 +286,10 @@ def decide(row: dict, task: dict) -> tuple[bool, str]:
     blob = json.dumps(row, ensure_ascii=False, default=str)
     if task.get("deny"):
         return False, "task refuses everything"
-    if tool == "env_setup" or "install" in tool:
+    # The product offers only "once" on the card for a package install, and on
+    # no other card (`installs_packages`): env_setup, env_create_task, or a
+    # shell command such as `pip install` or R's install.packages.
+    if row.get("scopes") == ["once"] or tool == "env_setup" or "install" in tool:
         return False, "package installs are never approved here"
     if tool == "request_network_access":
         if task.get("network") and SCHOLARLY.search(target.split(":")[0].lower()):

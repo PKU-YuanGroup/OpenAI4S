@@ -95,8 +95,10 @@ Compare a run with the one before the last release. After changing a check in
 
 [`tests/test_live_eval_harness.py`](../../tests/test_live_eval_harness.py) runs
 offline: the task list loads, every check gives full marks to a right result
-and fails a wrong one, the collector reads a finished turn from a database with
-this tree's schema, the scripted provider answers, requests to the daemon skip
-any configured proxy, a launched daemon keeps to its own port and data directory
-and is stopped afterwards, the dry run's daemon gets no key, and the live entry
-point is collected only under `-m live_llm`.
+and fails a wrong one, the runner refuses the approval card the product makes
+for a package install (by a shell command or by a tool) and allows the card for
+a shell command that installs nothing, the collector reads a finished turn from
+a database with this tree's schema, the scripted provider answers, requests to
+the daemon skip any configured proxy, a launched daemon keeps to its own port
+and data directory and is stopped afterwards, the dry run's daemon gets no key,
+and the live entry point is collected only under `-m live_llm`.

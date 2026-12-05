@@ -59,4 +59,4 @@ uv run python -m harness.live_eval.rescore <dir>/data <dir> [T01,T05]
 
 ## 默认测试套件检查什么
 
-[`tests/test_live_eval_harness.py`](../../tests/test_live_eval_harness.py) 离线运行：任务列表能加载；每个检查对正确结果给满分、对错误结果判失败；收集器能从带有本代码树 schema 的数据库里读出一个已完成的回合；脚本化 provider 能应答；发给 daemon 的请求绕开任何已配置的代理；启动的 daemon 只用它自己的端口和数据目录，结束后会被停止；演练用的 daemon 拿不到任何 key；实时入口只有在 `-m live_llm` 下才会被收集。
+[`tests/test_live_eval_harness.py`](../../tests/test_live_eval_harness.py) 离线运行：任务列表能加载；每个检查对正确结果给满分、对错误结果判失败；运行器拒绝产品为安装软件包生成的审批卡片（无论经由 shell 命令还是工具），允许不安装任何东西的 shell 命令的卡片；收集器能从带有本代码树 schema 的数据库里读出一个已完成的回合；脚本化 provider 能应答；发给 daemon 的请求绕开任何已配置的代理；启动的 daemon 只用它自己的端口和数据目录，结束后会被停止；演练用的 daemon 拿不到任何 key；实时入口只有在 `-m live_llm` 下才会被收集。
