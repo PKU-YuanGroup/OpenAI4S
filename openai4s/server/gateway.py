@@ -203,6 +203,7 @@ from openai4s.server.artifacts import (
 from openai4s.server.auto_budget import (
     AutoBudgetAdmission,
     AutoBudgetDenied,
+    abandoned_sends,
     canonical_action_fingerprint,
     execution_action_group,
     token_upper_bound,
@@ -7322,14 +7323,20 @@ class SessionRunner:
         except Exception as error:
             started = not getattr(error, "llm_not_started", False)
             known = verifiable_token_usage(getattr(error, "usage", None))
+            # Item 11: a send abandoned unanswered is a call of unknown spend
+            # (``abandoned_sends``).
+            abandoned = abandoned_sends(getattr(error, "usage", None))
             try:
                 self._settle_auto_budget(
-                    admission, started=started, unknown=started and known is None
+                    admission,
+                    started=started,
+                    unknown=started and known is None,
+                    committed_amount=1 + abandoned,
                 )
                 self._settle_auto_budget(
                     token_admission,
                     started=started,
-                    unknown=started and known is None,
+                    unknown=started and (known is None or abandoned > 0),
                     committed_amount=known,
                 )
             except AutoBudgetDenied as denied:
@@ -7339,10 +7346,13 @@ class SessionRunner:
                 raise
             raise
         usage_total = None
+        abandoned = 0
         if admission is not None:
-            usage_total = verifiable_token_usage(
-                result.get("usage") if isinstance(result, Mapping) else None
-            )
+            usage = result.get("usage") if isinstance(result, Mapping) else None
+            usage_total = verifiable_token_usage(usage)
+            # Item 11: a send abandoned unanswered before the one that answered
+            # may have been billed too, for an amount nobody will learn.
+            abandoned = abandoned_sends(usage)
             if usage_total is None:
                 self._settle_auto_budget(admission, started=True, unknown=True)
                 self._settle_auto_budget(token_admission, started=True, unknown=True)
@@ -7362,11 +7372,14 @@ class SessionRunner:
                 self._note_auto_budget_trip(st, denied, run_id=run_id, cancel=False)
                 raise denied
         try:
-            self._settle_auto_budget(admission, started=True)
+            self._settle_auto_budget(
+                admission, started=True, committed_amount=1 + abandoned
+            )
             if token_admission is not None and usage_total is not None:
                 self._settle_auto_budget(
                     token_admission,
                     started=True,
+                    unknown=abandoned > 0,
                     committed_amount=usage_total,
                 )
         except AutoBudgetDenied as denied:

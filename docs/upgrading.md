@@ -803,14 +803,18 @@ What changes with no route to show it:
   whose usage is unknown: `GET /usage` counts it under `unknown_calls`,
   and in team mode it writes the same `llm_*_unknown` rows as a call
   whose usage the provider did not report, which a token quota refuses
-  the rest of its window on. While the second request is out the turn
-  says so: the status row reads "Retrying (attempt 2 of 3)" beside "the
-  model service sent no response for too long", from a `model_wait`
-  event whose `reason` is the new `header_timeout`, and a line in the
-  turn's text says the request is being sent once more. The call's
-  `model_call` record names it in `retried_after` (`header_timeout`),
-  and a turn that the second request ends says that the one automatic
-  retry got no response either.
+  the rest of its window on. Auto Mode still charges such a call its
+  whole token reservation, as when the timeout ended the call, although
+  the answer reported its usage: that reservation covers every send the
+  retry policy allows, and what the first request cost is unknown. The
+  call's model reservation counts both requests. While the second
+  request is out the turn says so: the status row reads "Retrying
+  (attempt 2 of 3)" beside "the model service sent no response for too
+  long", from a `model_wait` event whose `reason` is the new
+  `header_timeout`, and a line in the turn's text says the request is
+  being sent once more. The call's `model_call` record names it in
+  `retried_after` (`header_timeout`), and a turn that the second request
+  ends says that the one automatic retry got no response either.
 - A sub-agent given `output_schema` is told the fields it must return:
   its brief lists them, with the type and description `properties`
   gives each, and says how to return them. `finalize_response` takes an
