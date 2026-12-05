@@ -72,7 +72,7 @@ export type NotebookParse =
   | { ok: false; reason: NotebookProblem; version: string };
 
 export type PngInspection =
-  | { ok: true; width: number; height: number; bytes: Uint8Array }
+  | { ok: true; width: number; height: number; bytes: Uint8Array<ArrayBuffer> }
   | { ok: false; reason: "invalid-base64" | "too-large" | "not-png" | "bad-header" | "bad-dimensions" };
 
 function record(value: unknown): Record<string, unknown> | null {

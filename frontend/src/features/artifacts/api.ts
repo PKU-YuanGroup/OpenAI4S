@@ -494,7 +494,7 @@ async function cancelReader(
  * complete-or-reject rule for image and PDF previews, which cannot be decoded
  * from a cut-off prefix and must not be loaded through an unbounded element URL.
  */
-function concatBytes(parts: Uint8Array[], total: number): Uint8Array {
+function concatBytes(parts: Uint8Array[], total: number): Uint8Array<ArrayBuffer> {
   const out = new Uint8Array(total);
   let offset = 0;
   for (const part of parts) {
@@ -509,7 +509,7 @@ async function readArtifactText(
   options: ArtifactReadOptions,
   prefix: boolean,
   binary = false,
-): Promise<{ text: string; bytes: number; truncated: boolean; raw?: Uint8Array; encoding?: string }> {
+): Promise<{ text: string; bytes: number; truncated: boolean; raw?: Uint8Array<ArrayBuffer>; encoding?: string }> {
   const requestedMax = options.maxBytes;
   const maxBytes =
     requestedMax != null && Number.isFinite(requestedMax) && requestedMax > 0
@@ -711,7 +711,7 @@ export function fetchArtifactText(url: string, options: ArtifactReadOptions = {}
 export function readArtifactBytes(
   url: string,
   options: ArtifactReadOptions = {},
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   return readArtifactText(url, options, false, true).then((read) => read.raw ?? new Uint8Array());
 }
 
@@ -773,7 +773,7 @@ function revokeDetachedPreviewUrls(): void {
  * that displays them; revoking is scoped to that element, not to every preview
  * on the page.
  */
-export function previewObjectUrl(bytes: Uint8Array, type: string, owner: Element): string {
+export function previewObjectUrl(bytes: Uint8Array<ArrayBuffer>, type: string, owner: Element): string {
   const blob = new Blob([bytes], { type });
   const url = URL.createObjectURL(blob);
   const urls = previewObjectUrls.get(owner) ?? new Set<string>();

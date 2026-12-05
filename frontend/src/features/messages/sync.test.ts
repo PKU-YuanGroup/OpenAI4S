@@ -483,7 +483,7 @@ describe("the user's message reaches every tab", () => {
     vi.stubGlobal("openViewer", openViewer);
     const cohort = { artifact_id: "a-1", filename: "cohort.csv" };
     artifacts.value = [cohort];
-    (stored.querySelector(".msg-ref-chip.sent") as HTMLElement).onclick!(new Event("click") as MouseEvent);
+    (stored.querySelector(".msg-ref-chip.sent") as HTMLElement).onclick!(new Event("click") as PointerEvent);
     expect(openViewer).toHaveBeenCalledWith(cohort);
     // A question sent without files has none.
     const plain = renderStored({ role: "user", content: "no files", message_id: "m-9" }) as HTMLElement;
@@ -511,7 +511,7 @@ describe("the user's message reaches every tab", () => {
     const toggle = marks[0]!.querySelector(".msg-memories-toggle") as HTMLButtonElement;
     const list = marks[0]!.querySelector(".msg-memories-list") as HTMLElement;
     expect(list.classList.contains("hidden")).toBe(true);
-    toggle.onclick!(new Event("click") as MouseEvent);
+    toggle.onclick!(new Event("click") as PointerEvent);
     expect(list.classList.contains("hidden")).toBe(false);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(Array.from(list.querySelectorAll("li")).map((item) => item.textContent)).toEqual([

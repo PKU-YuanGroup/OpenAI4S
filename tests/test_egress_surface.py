@@ -558,7 +558,10 @@ def _webui_host_accounted(path: str, host: str, near: str) -> bool:
     if host not in _WEBUI_NAMED_HOSTS:
         return False
     if host in _WEBUI_SCOPED_HOSTS:
-        return path.startswith("server/webui/dist/assets/") and 'hostname==="' in near
+        # Vite 8's minifier writes the compared name as a template literal.
+        return path.startswith("server/webui/dist/assets/") and (
+            'hostname==="' in near or "hostname===`" in near
+        )
     return True
 
 
@@ -695,6 +698,12 @@ def test_the_loopback_hosts_count_only_inside_the_built_origin_resolver():
     assert _webui_host_accounted(
         "server/webui/dist/assets/index-BzJ6k69J.js", "127.0.0.1", resolver
     )
+    # The same comparison as Vite 8 minifies it.
+    assert _webui_host_accounted(
+        "server/webui/dist/assets/index-B4mWycVN.js",
+        "127.0.0.1",
+        "e.hostname===`127.0.0.1`?`http://localhost`:",
+    )
     # Same host, same file, but not the resolver: an ordinary absolute URL.
     assert not _webui_host_accounted(
         "server/webui/dist/assets/index-BzJ6k69J.js",
@@ -730,10 +739,17 @@ def test_the_bundled_igv_chunk_is_igv_and_stays_on_this_origin():
     chunk = chunks[0].read_text("utf-8", errors="replace")
 
     # The chunk is the library and its licence notice, and nothing of ours: it
-    # exports those two names, imports no other chunk, and calls no route.
+    # exports those two names, imports no other chunk but the bundler's own
+    # runtime helpers (Vite 8 puts Rolldown's CommonJS interop in a chunk of
+    # its own, which imports nothing), and calls no route.
     assert "igv.js 3.8.10, MIT License" in chunk
     assert re.search(r"export\{\w+ as IGV_NOTICE,\w+ as default\};?\s*$", chunk)
-    assert not re.search(r"""\b(?:from|import)\s*["']\.{1,2}/""", chunk)
+    imported = re.findall(r"""\b(?:from|import)\s*["']\.{1,2}/([^"']+)["']""", chunk)
+    assert all(name.startswith("rolldown-runtime-") for name in imported), imported
+    for name in imported:
+        runtime = (assets / name).read_text("utf-8")
+        assert not re.search(r"""\b(?:from|import)\s*["']\.{1,2}/""", runtime)
+        assert "/api/v1" not in runtime
     assert "/api/v1" not in chunk
 
     # Our side of it is one import and the re-export.

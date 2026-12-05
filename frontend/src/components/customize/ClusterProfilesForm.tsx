@@ -122,7 +122,7 @@ function Field({
 }: {
   label: string;
   value: string | number;
-  type?: string;
+  type?: "text" | "number";
   onInput: (value: string) => void;
 }) {
   return (
@@ -130,9 +130,8 @@ function Field({
       <span>{label}</span>
       <input
         class="cust-input"
-        type={type}
+        {...(type === "number" ? { type, min: 0 } : { type })}
         value={String(value)}
-        min={type === "number" ? 0 : undefined}
         onInput={(e) => onInput((e.target as HTMLInputElement).value)}
       />
     </label>

@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "description": "OpenAI4S workbench frontend (Preact 10 + signals + TypeScript + Vite).",
+  "description": "OpenAI4S workbench frontend (Preact 11 + signals + TypeScript + Vite).",
   "engines": {
     "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
   },

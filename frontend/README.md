@@ -2,7 +2,7 @@
 
 [中文说明](README_zh.md)
 
-The workbench UI. Preact 10 + `@preact/signals` + TypeScript (strict) + Vite + Vitest. The committed build lands in [`../openai4s/server/webui/dist/`](../openai4s/server/webui/dist/) and is the default SPA shell. The hand-written `app.js` client is the `OPENAI4S_WEBUI=legacy` escape hatch; do not add features there. Dependencies live in this `package.json`; the repository-root npm package is `openai4s-skills` and must not grow frontend deps.
+The workbench UI. Preact 11 + `@preact/signals` + TypeScript (strict) + Vite + Vitest. The committed build lands in [`../openai4s/server/webui/dist/`](../openai4s/server/webui/dist/) and is the default SPA shell. The hand-written `app.js` client is the `OPENAI4S_WEBUI=legacy` escape hatch; do not add features there. Dependencies live in this `package.json`; the repository-root npm package is `openai4s-skills` and must not grow frontend deps.
 
 ## Where this fits
 
@@ -13,7 +13,7 @@ The workbench UI. Preact 10 + `@preact/signals` + TypeScript (strict) + Vite + V
 | File | Responsibility |
 | --- | --- |
 | [`index.html`](index.html) | SPA shell. Head loads `/static/style.css` (same global sheet as the legacy UI; F-21), `/static/theme-bootstrap.js` as a classic (non-module) script so the first paint has `data-theme`, `/static/favicon.js` (10 fps clamp), and `/static/scientific_renderers.js`. The app entry is an external `type="module"` `src=` tag so CSP `script-src 'self'` never has to authorize inline script. |
-| [`package.json`](package.json) | Frontend package: Preact 10, `@preact/signals`, KaTeX (Markdown Artifact math, loaded as a lazy chunk only when a document has math), igv.js (pinned exactly; the genome browser, loaded as its own chunk only when a VCF/BED/GFF opens, H-97), Vite, Vitest, TypeScript. `private: true`. |
+| [`package.json`](package.json) | Frontend package: Preact 11, `@preact/signals`, KaTeX (Markdown Artifact math, loaded as a lazy chunk only when a document has math), igv.js (pinned exactly; the genome browser, loaded as its own chunk only when a VCF/BED/GFF opens, H-97), Vite, Vitest, TypeScript. `private: true`. |
 | [`package-lock.json`](package-lock.json) | Lockfile for a deterministic `npm ci` rebuild. CI rebuilds `webui/dist` and `git diff --exit-code`s it. |
 | [`.npmrc`](.npmrc) | `engine-strict=true`, so an install on a Node outside `package.json`'s `engines` range is refused instead of warned about. npm's default is a warning that scrolls past and resurfaces later as an unexplained Vitest or Vite error. |
 | [`PORTING_NOTES.md`](PORTING_NOTES.md) | Per-item map of old `app.js` line ranges onto new modules. F-03 has no domain kernel; F-04 maps `_serve_index` / package-data / `_WHEEL_REQUIRED`. |
