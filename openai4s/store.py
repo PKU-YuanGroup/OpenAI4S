@@ -1950,19 +1950,13 @@ class Store:
         printed once the migration has committed.
         """
         from openai4s.storage.permissions import (
-            NETWORK_RULES_REPORT_SETTING,
+            keep_network_rules_report,
             normalise_network_rules,
         )
 
         report = normalise_network_rules(conn)
         self._network_rules_report = report
-        if report:
-            conn.execute(
-                "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) "
-                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
-                "updated_at=excluded.updated_at",
-                (NETWORK_RULES_REPORT_SETTING, json.dumps(report), _now_ms()),
-            )
+        keep_network_rules_report(conn, report, now_ms=_now_ms())
 
     def _say_what_network_rules_became(self) -> None:
         """One line on stderr for what migration 52 did, when it did anything."""

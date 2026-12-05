@@ -212,10 +212,12 @@ SETTING_KEYS = {
     ("server/session_pin_routes.py", "pins_key(identity)"): "per person; the "
     "deleted session leaves every pin list",
     ("store.py", "key"): "none: secret-backed fixed settings",
-    # Item 9: migration 52's report, one fixed key that names no session.
-    ("store.py", "SQL"): "none: network_rules_v52, which keeps no session id",
     ("storage/checkpoint_state.py", "SQL"): "delete: restored review switches "
     "and memory:restore-trail:<root>",
+    # Item 9: migration 52's report, one fixed key. A project's or a
+    # conversation's rule is named there by its id, scope and decision alone.
+    ("storage/permissions.py", "SQL"): "none: network_rules_v52, which keeps "
+    "no project's or session's id and no text of their rules",
     ("storage/session_imports.py", "SQL"): "delete: import quarantine",
     ("storage/settings.py", "SQL"): "the generic writer, and fb:<frame>:<key> "
     "feedback (delete)",

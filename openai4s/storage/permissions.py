@@ -324,6 +324,28 @@ def _target_matches(tool: str, decision: str, text: str, pattern: str) -> bool:
     )
 
 
+_SCOPE_RANK = {"global": 0, "project": 1, "conversation": 2}
+
+
+def _rank(tool: str, pattern: str, scope: str, updated_at: Any) -> tuple[int, ...]:
+    """Where a rule that matches a call stands among those that do.
+
+    :meth:`PermissionRuleRepository.resolve` lets the highest answer: a rule
+    written for a tool by name before one for every tool, any pattern
+    before ``*`` (or none), a longer pattern before a shorter one, a
+    narrower scope before a wider one, and a newer rule before an older one.
+    """
+
+    pattern = pattern or "*"
+    return (
+        0 if tool in ("*", "") else 1,
+        0 if pattern in ("*", "") else 1,
+        len(pattern),
+        _SCOPE_RANK.get(scope, 0),
+        updated_at or 0,
+    )
+
+
 #: Shell control characters that join, redirect or group commands when they
 #: appear outside quotes.
 _SHELL_CONTROL = frozenset(";&|<>()\n\r")
@@ -528,30 +550,45 @@ _NETWORK_TOOL = "request_network_access"
 
 
 def _ask_keeps_its_rank(
-    kept: str, stored: str, scope: tuple[str, str], allows: list[tuple]
+    ask: dict[str, Any],
+    updated_at: Any,
+    stored: str,
+    allows: list[dict[str, Any]],
 ) -> bool:
-    """Whether an ask stored as ``stored`` ranks above every allow it does now.
+    """Whether ``ask``, stored as ``stored``, answers before each allow it does now.
 
-    Of two rules that match one host, the one with the longer pattern wins
-    (:meth:`PermissionRuleRepository.resolve`), and the stored form of a
-    host is mostly shorter than the URL or the name with a port it was
-    typed as. An allow of a length between the two (ends included: a tie is
-    broken by scope and time) that may match a host the ask matches could
-    come to answer first. ``allows`` holds ``(scope, scope_id, text as kept,
-    text once rewritten)`` of every allow the card's gate reads by name; one
-    of the same scope whose rewritten text is ``stored`` becomes one rule
-    with this ask, and is no rival.
+    Of the rules that match one host, the one :func:`_rank` puts highest
+    answers (:meth:`PermissionRuleRepository.resolve`), and the text an ask
+    is stored as can rank lower than the text it was kept as: the stored
+    form of a host is mostly shorter than the URL or the name with a port it
+    was typed as, and a full-width star (``＊``) is stored as ``*``, which
+    ranks below every other pattern. An allow that ranks between the two
+    (ends included) and may match a host the ask matches could then come to
+    answer first. ``allows`` holds every allow for a tool the network card's
+    name matches, with its text as kept and as rewritten; one for that tool
+    by name, in the same scope, whose rewritten text is ``stored`` becomes
+    one rule with this ask, and is no rival.
     """
 
-    if len(stored) >= len(kept):
-        return True
-    from openai4s.egress import may_both_match
+    from openai4s.egress import deny_readings, may_both_match
 
-    for allow_scope, allow_scope_id, was, becomes in allows:
-        if (allow_scope, allow_scope_id) == scope and becomes == stored:
+    before = _rank(_NETWORK_TOOL, ask["pattern"], ask["scope"], updated_at)
+    after = _rank(_NETWORK_TOOL, stored, ask["scope"], updated_at)
+    if after >= before:
+        return True
+    read = {stored or "*", *deny_readings(stored or "*")}
+    for allow in allows:
+        if (
+            allow["tool"] == _NETWORK_TOOL
+            and (allow["scope"], allow["scope_id"]) == (ask["scope"], ask["scope_id"])
+            and allow["becomes"] == stored
+        ):
             continue
-        for text in {was, becomes}:
-            if len(stored) <= len(text) <= len(kept) and may_both_match(stored, text):
+        for text in {allow["was"], allow["becomes"]}:
+            rank = _rank(allow["tool"], text, allow["scope"], allow["updated_at"])
+            if after <= rank <= before and any(
+                may_both_match(reading, text or "*") for reading in read
+            ):
                 return False
     return True
 
@@ -559,16 +596,20 @@ def _ask_keeps_its_rank(
 def _entry(row: dict[str, Any], **what: str) -> dict[str, Any]:
     """One line of migration 52's report for ``row``.
 
-    Without the id of a conversation: the report is one setting that
-    outlives every session, and a deleted session's id is not kept in it
-    (``tests/test_r1_mem_deletion_inventory.py``). The rule's id, its scope,
-    its text and its decision say which rule it was.
+    The report is one setting that outlives every project and session, and
+    deleting one deletes its rules (``storage/deletion.py``). So a rule of a
+    project or a conversation is named by its id, its scope and its
+    decision alone: no text it was typed or stored as, and no project's or
+    session's id (``tests/test_r1_mem_deletion_inventory.py``). A global
+    rule keeps its texts: it goes with no project or session, and the
+    report is where the text of one merged into another is still read.
     """
 
-    entry = dict(row)
-    if entry["scope"] == "conversation":
-        entry.pop("scope_id", None)
-    return {**entry, **what}
+    if row["scope"] == "global":
+        return {**row, **what}
+    entry = {key: row[key] for key in ("rule_id", "scope", "decision")}
+    entry.update((key, value) for key, value in what.items() if key != "stored")
+    return entry
 
 
 def _rewritten_as(text: str, decision: str) -> tuple[str, str | None]:
@@ -604,10 +645,12 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     * it is a deny or an ask, and one of the readings it has kept as typed
       may match a host that the rewritten one does not
       (``reading``, ``egress.deny_reads_no_less``), or an ask whose rewritten
-      text could rank below an allow it ranks above now
-      (``rank``, :func:`_ask_keeps_its_rank`);
-    * another row holds the text it would get, and they cannot become one
-      rule (``held``: a row of a decision that is none of the three).
+      text could rank below an allow it ranks above now, as the resolver
+      ranks them (``rank``, :func:`_ask_keeps_its_rank`);
+    * a row of a decision that is none of the three holds the text it would
+      get, so that they cannot become one rule (``held``). It stays at its
+      own text, and is grouped again there: a row that would get that text
+      becomes one rule with it.
 
     Those are kept unchanged and reported, never dropped. Rows of one scope
     that would hold the same text become one rule with the strictest of
@@ -615,7 +658,8 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     the text, or else the first saved, keeps its id, and each other row is
     reported as merged into it. So no rule answers more loosely than the
     rows it was made of, except an allow that matched nothing as typed and
-    now matches the host it names.
+    now matches the host it names; and every row ends at a text no other
+    row of its scope holds (``ux_perm``).
 
     Runs inside the transaction ``run_migrations`` owns; it must not commit.
     Returns one entry per row it rewrote, merged or kept for a reason.
@@ -624,7 +668,7 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rules = [
         tuple(row)
         for row in conn.execute(
-            "SELECT rule_id, scope, scope_id, tool, pattern, decision "
+            "SELECT rule_id, scope, scope_id, tool, pattern, decision, updated_at "
             "FROM permission_rules ORDER BY scope, scope_id, created_at, rowid"
         ).fetchall()
     ]
@@ -632,8 +676,9 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     report: list[dict[str, Any]] = []
     final: dict[str, str] = {}
     why: dict[str, str] = {}
-    allows: list[tuple] = []
-    for rule_id, scope, scope_id, tool, pattern, decision in rules:
+    updated: dict[str, Any] = {}
+    allows: list[dict[str, Any]] = []
+    for rule_id, scope, scope_id, tool, pattern, decision, updated_at in rules:
         tool, text = str(tool or ""), str("" if pattern is None else pattern)
         row = {
             "rule_id": str(rule_id),
@@ -653,13 +698,18 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         if tool == _NETWORK_TOOL:
             rows.append(row)
             final[row["rule_id"]] = becomes
-        if (
-            decision == "allow"
-            and tool not in ("*", "")
-            and perm_match(_NETWORK_TOOL, tool)
-            and text not in ("*", "")
-        ):
-            allows.append((row["scope"], row["scope_id"], text, becomes))
+            updated[row["rule_id"]] = updated_at
+        if decision == "allow" and perm_match(_NETWORK_TOOL, tool):
+            allows.append(
+                {
+                    "tool": tool,
+                    "scope": row["scope"],
+                    "scope_id": row["scope_id"],
+                    "updated_at": updated_at,
+                    "was": text,
+                    "becomes": becomes,
+                }
+            )
     for row in rows:
         if row["decision"] != "ask":
             continue
@@ -667,7 +717,7 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         try:
             stored, reason = _rewritten_as(text, "ask")
             if reason is None and not _ask_keeps_its_rank(
-                text, stored, (row["scope"], row["scope_id"]), allows
+                row, updated[row["rule_id"]], stored, allows
             ):
                 stored, reason = text, "rank"
         except Exception as error:  # noqa: BLE001 - kept, never dropped
@@ -679,19 +729,33 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         if row["rule_id"] in why:
             report.append(_entry(row, outcome="kept", reason=why[row["rule_id"]]))
 
-    groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
-    for row in rows:
-        key = (row["scope"], row["scope_id"], final[row["rule_id"]])
-        groups.setdefault(key, []).append(row)
+    def by_text() -> dict[tuple[str, str, str], list[dict[str, Any]]]:
+        groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        for row in rows:
+            key = (row["scope"], row["scope_id"], final[row["rule_id"]])
+            groups.setdefault(key, []).append(row)
+        return groups
+
+    # A row held where it is is grouped again under its own text, until no
+    # row is held. Left counted under the text it was to get, it was no
+    # holder of its own, and a row given its text collided with it.
+    holding = True
+    while holding:
+        holding = False
+        for (_scope, _scope_id, text), members in by_text().items():
+            if all(row["decision"] in _STRICTER for row in members):
+                continue
+            for row in members:
+                if row["pattern"] != text:
+                    final[row["rule_id"]] = row["pattern"]
+                    report.append(_entry(row, outcome="kept", reason="held"))
+                    holding = True
+
     deleted: list[str] = []
     changed: dict[str, tuple[str, str]] = {}
-    for (_scope, _scope_id, text), members in groups.items():
+    for (_scope, _scope_id, text), members in by_text().items():
         moved = [row for row in members if row["pattern"] != text]
         if not moved:
-            continue
-        if any(row["decision"] not in _STRICTER for row in members):
-            for row in moved:
-                report.append(_entry(row, outcome="kept", reason="held"))
             continue
         holder = next((row for row in members if row["pattern"] == text), members[0])
         decision = max(
@@ -722,6 +786,24 @@ def normalise_network_rules(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             (text, decision, rule_id),
         )
     return report
+
+
+def keep_network_rules_report(
+    conn: sqlite3.Connection, report: list[dict[str, Any]], *, now_ms: int
+) -> None:
+    """Keep migration 52's report in its setting, in the migration's transaction.
+
+    Item 9. The one writer of :data:`NETWORK_RULES_REPORT_SETTING`; what an
+    entry keeps is :func:`_entry`'s to say.
+    """
+
+    if report:
+        conn.execute(
+            "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+            "updated_at=excluded.updated_at",
+            (NETWORK_RULES_REPORT_SETTING, json.dumps(report), now_ms),
+        )
 
 
 def installs_packages(tool: str, target: str = "") -> bool:
@@ -1107,7 +1189,6 @@ class PermissionRuleRepository:
                 scope_id=root_frame_id,
             )
 
-        scope_rank = {"global": 0, "project": 1, "conversation": 2}
         best = None
         best_key = None
         for rule in candidates:
@@ -1131,13 +1212,7 @@ class PermissionRuleRepository:
                 tool, pattern_input or "", rule_pattern
             ):
                 continue
-            key = (
-                0 if rule_tool in ("*", "") else 1,
-                0 if rule_pattern in ("*", "") else 1,
-                len(rule_pattern),
-                scope_rank.get(rule["scope"], 0),
-                rule.get("updated_at") or 0,
-            )
+            key = _rank(rule_tool, rule_pattern, rule["scope"], rule.get("updated_at"))
             if best_key is None or key > best_key:
                 best_key = key
                 best = rule
@@ -1778,6 +1853,7 @@ __all__ = [
     "canonical_permission_action_digest",
     "DEFAULT_PERMISSION_RULES",
     "permission_action_digest",
+    "keep_network_rules_report",
     "literal_permission_pattern",
     "NETWORK_RULES_REPORT_SETTING",
     "NetworkRuleRefused",

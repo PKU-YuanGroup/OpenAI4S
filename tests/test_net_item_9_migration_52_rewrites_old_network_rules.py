@@ -17,6 +17,14 @@ the strictest of their decisions, never the looser. What was done with each
 row is kept in the setting ``network_rules_v52`` and summed up on stderr
 once the migration commits, and it runs with the usual pre-migration copy.
 
+Owner decision 9, after review: a row held at its own text (the text it
+would get is held by a row of a decision that is none of the three) is the
+rule a row given its own text becomes, where it used to be counted as moved
+and the migration stopped on ``ux_perm``; an ask is kept where the
+resolver's own ranking (``*`` below every other pattern, then length, scope
+and time) could put an allow before it once rewritten; and the report names
+a project's or a conversation's rule by its id, scope and decision alone.
+
 Offline: nothing here is looked up or dialled.
 """
 
@@ -24,6 +32,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import random
 import sqlite3
 
 import pytest
@@ -135,18 +144,53 @@ def test_an_old_spelling_is_stored_as_a_rule_is_stored_today(tmp_path, capsys):
     assert "network_rules_v52" in said
 
 
-def test_the_report_keeps_no_session_id(tmp_path):
-    """It outlives every session, and a deleted one is not named in it."""
+def test_the_report_keeps_no_text_and_no_id_of_a_project_or_a_session(tmp_path):
+    """It outlives every project and session, and deleting one deletes its
+    rules: a rule of either is named in it by its id, scope and decision."""
 
-    db = _at_51_with(tmp_path, OLD_SPELLINGS)
+    intranet = (
+        "perm_p",
+        "project",
+        "lab-7",
+        TOOL,
+        "https://Wiki.Corp.Example/x",
+        "deny",
+    )
+    db = _at_51_with(tmp_path, [*OLD_SPELLINGS, intranet])
     store = get_store(db)
     try:
         raw = store.get_setting(rules.NETWORK_RULES_REPORT_SETTING, None)
-        assert "root-9" not in raw
-        (entry,) = [e for e in _report(store) if e["rule_id"] == "perm_e"]
-        assert entry["scope"] == "conversation" and "scope_id" not in entry
-        (project,) = [e for e in _report(store) if e["rule_id"] == "perm_c"]
-        assert project["scope_id"] == "default"
+        for named in ("root-9", "lab-7", "default", "Corp", "corp", "Asked", "asked"):
+            assert named not in raw, named
+        for typed in ("2001:DB8::1", "2001:db8::1"):
+            assert typed not in raw, typed
+        by_id = {entry["rule_id"]: entry for entry in _report(store)}
+        assert by_id["perm_c"] == {
+            "rule_id": "perm_c",
+            "scope": "project",
+            "decision": "ask",
+            "outcome": "rewritten",
+            "now": "ask",
+        }
+        assert by_id["perm_e"] == {
+            "rule_id": "perm_e",
+            "scope": "conversation",
+            "decision": "allow",
+            "outcome": "rewritten",
+            "now": "allow",
+        }
+        assert set(by_id["perm_p"]) == {
+            "rule_id",
+            "scope",
+            "decision",
+            "outcome",
+            "now",
+        }
+        # A global rule goes with no project or session, and keeps its texts.
+        assert (by_id["perm_a"]["pattern"], by_id["perm_a"]["stored"]) == (
+            "Example.ORG:443",
+            "example.org",
+        )
     finally:
         store.close()
 
@@ -347,7 +391,12 @@ def test_rows_that_would_hold_one_text_become_the_strictest_rule(tmp_path, case)
 #: Hosts as a request names them, near every text swept below.
 ASKED = sorted(set(look.HOSTS) | set(r7.ASKED) | {"10.0.0.5", "1evil.example"})
 SWEPT = sorted(
-    set(look.TYPED) | {text for text, _denied, _allow in look.CLASSES} | set(r7.SWEPT)
+    set(look.TYPED)
+    | {text for text, _denied, _allow in look.CLASSES}
+    | set(r7.SWEPT)
+    # A star typed by an input method in full-width mode, with and without
+    # a soft hyphen: stored as ``*``, which ranks below the project's ``*``.
+    | {"\uff0a", "\uff0a\u00ad"}
 )
 
 
@@ -380,8 +429,8 @@ def test_no_old_row_answers_more_loosely_once_rewritten(tmp_path):
                 stored = rules.network_rule_text(typed, decision)
                 assert entry["stored"] == stored, case
             store.delete_permission_rule("perm_swept")
-        # Rewritten, kept and left as they were all happen: of 1380 rows,
-        # 253, 589 and 538.
+        # Rewritten, kept and left as they were all happen: of 1386 rows,
+        # 257, 591 and 538.
         assert outcomes.get("rewritten", 0) > 200, outcomes
         assert outcomes.get("kept", 0) > 500, outcomes
         assert outcomes.get("unchanged", 0) > 500, outcomes
@@ -399,6 +448,293 @@ def test_a_second_run_rewrites_nothing(tmp_path):
             store._conn.commit()
         assert _network_rows(store) == before
         assert {entry["outcome"] for entry in again} == {"kept"}
+    finally:
+        store.close()
+
+
+# -- a row held at its own text ------------------------------------------------
+
+#: The allow would be ``[a-c]x.example``, which the row of no known decision
+#: holds, and the deny is stored without its port as ``[A-C]x.example``,
+#: the allow's own text.
+HELD = [
+    ("perm_m", "global", "", TOOL, "[a-c]x.example", "maybe"),
+    ("perm_a", "global", "", TOOL, "[A-C]x.example", "allow"),
+    ("perm_d", "global", "", TOOL, "[A-C]x.example:443", "deny"),
+]
+HELD_HOSTS = ["ax.example", "bx.example", "cx.example", "dx.example", "x.example"]
+
+
+def test_a_row_held_at_its_text_is_the_rule_a_row_given_that_text_becomes(tmp_path):
+    """Counted as moved, the held allow was no holder of its own text: the
+    deny was given it as well, the migration stopped on ``ux_perm`` and the
+    database stayed at 51, so the daemon could not start."""
+
+    before_store = get_store(Config(data_dir=tmp_path / "before").db_path)
+    try:
+        _insert(before_store, HELD)
+        before = {host: _decides(before_store, host) for host in HELD_HOSTS}
+    finally:
+        before_store.close()
+    db = _at_51_with(tmp_path, HELD)
+
+    store = get_store(db)
+    try:
+        assert store.schema_state()["version"] == 52
+        assert _network_rows(store) == {
+            "perm_m": ("global", "", "[a-c]x.example", "maybe", 10, 20),
+            "perm_a": ("global", "", "[A-C]x.example", "deny", 11, 20),
+        }
+        assert {host: _decides(store, host) for host in HELD_HOSTS} == before
+        assert before["ax.example"] == "deny"
+        assert [(entry["rule_id"], entry["outcome"]) for entry in _report(store)] == [
+            ("perm_m", "kept"),
+            ("perm_a", "kept"),
+            ("perm_d", "merged"),
+            ("perm_a", "rewritten"),
+        ]
+    finally:
+        store.close()
+
+
+#: Texts that become one another once rewritten, family by family: a class
+#: in either case with and without a port (an allow is stored with the class
+#: in lower case, a deny or an ask as typed without the port, so one row may
+#: be given the text another row stays at), one host in several spellings,
+#: a glob, a star in two widths, and texts that are kept as typed.
+FAMILIES = [
+    ["[a-c]x.example", "[A-C]x.example", "[A-C]x.example:443", "[a-c]x.example:443"],
+    ["[!a-z]*.example.org", "[!A-Z]*.Example.ORG", "[!A-Z]*.Example.ORG:443"],
+    [
+        "example.org",
+        "Example.ORG",
+        "example.org.",
+        "Example.ORG:443",
+        "https://example.org/x",
+    ],
+    ["*.example.org", "*.Example.ORG", "*.example.org:443"],
+    ["*", "＊"],
+    ["10.0.0.0/8", "[::1]", "::1"],
+]
+#: 1.0.2 saved any decision it was sent: two that are none of the three.
+ANY_DECISION = ["allow", "ask", "deny", "maybe", "Allow"]
+SCOPES = [("global", ""), ("project", "default"), ("conversation", "root-r")]
+COLLIDING_HOSTS = [
+    "example.org",
+    "a.example.org",
+    "1.example.org",
+    "ax.example",
+    "bx.example",
+    "::1",
+]
+
+
+def _colliding_rows(rng: random.Random) -> list[tuple]:
+    """Both class families and up to two others, each mostly in one scope,
+    with any decision."""
+
+    rows: list[tuple] = []
+    taken: set[tuple[str, str]] = set()
+    for family in FAMILIES[:2] + rng.sample(FAMILIES[2:], rng.randint(0, 2)):
+        together = rng.choice(SCOPES)
+        for text in family:
+            scope, scope_id = together if rng.random() < 0.85 else rng.choice(SCOPES)
+            if (scope, text) not in taken:
+                taken.add((scope, text))
+                rows.append(
+                    (
+                        f"perm_r{len(rows)}",
+                        scope,
+                        scope_id,
+                        TOOL,
+                        text,
+                        rng.choice(ANY_DECISION),
+                    )
+                )
+    return rows
+
+
+def test_any_set_of_colliding_rules_is_migrated(tmp_path):
+    """Seeded sets of rows: the rewrite completes on each, every row is kept
+    or merged into one that is, a row of no known decision is left as it
+    was, and no host denied before is denied no longer."""
+
+    store = get_store(Config(data_dir=tmp_path).db_path)
+    try:
+        for seed in range(300):
+            rows = _colliding_rows(random.Random(seed))
+            _insert(store, rows)
+            before = {host: _decides(store, host, "root-r") for host in COLLIDING_HOSTS}
+            with store._lock:
+                report = rules.normalise_network_rules(store._conn)
+                store._conn.commit()
+            now = _network_rows(store)
+            into = {e["rule_id"]: e["into"] for e in report if e["outcome"] == "merged"}
+            for rule_id, _scope, _id, _tool, text, decision in rows:
+                case = (seed, rule_id)
+                assert (rule_id in now) is (rule_id not in into), case
+                assert rule_id in now or into[rule_id] in now, case
+                if decision not in STRICT:
+                    assert now[rule_id][2:4] == (text, decision), case
+            for host, was in before.items():
+                if was == "deny":
+                    assert _decides(store, host, "root-r") == "deny", (seed, host)
+            with store._lock:
+                store._conn.execute(
+                    "DELETE FROM permission_rules WHERE tool=?", (TOOL,)
+                )
+                store._conn.commit()
+    finally:
+        store.close()
+
+
+def test_a_set_of_colliding_rules_is_migrated_on_open(tmp_path):
+    """The first of the same sets through the migration itself, from 51."""
+
+    for seed in range(24):
+        rows = _colliding_rows(random.Random(seed))
+        db = _at_51_with(tmp_path / str(seed), rows)
+        store = get_store(db)
+        try:
+            assert store.schema_state()["version"] == 52, seed
+        finally:
+            store.close()
+
+
+# -- an ask ranked as the resolver ranks it ------------------------------------
+
+
+def _insert_at(store, rows) -> None:
+    """``_insert`` with each row's own time: the resolver ranks by it last."""
+
+    with store._lock:
+        for rule_id, scope, scope_id, tool, pattern, decision, at in rows:
+            store._conn.execute(
+                "INSERT INTO permission_rules(rule_id,scope,scope_id,tool,pattern,"
+                "decision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                (rule_id, scope, scope_id, tool, pattern, decision, at, at),
+            )
+        store._conn.commit()
+
+
+def test_an_ask_typed_as_a_full_width_star_still_answers_before_an_allow_of_all(
+    tmp_path,
+):
+    """``＊`` is stored as ``*``, which the resolver ranks below every other
+    pattern. Rewritten, the global ask lost to the project's allow ``*`` it
+    ranked above, and every request it asked about was allowed."""
+
+    rows = [
+        ("perm_star", "global", "", TOOL, "＊", "ask", 10),
+        ("perm_all", "project", "default", TOOL, "*", "allow", 11),
+    ]
+    hosts = ["example.org", "a.b"]
+    before_store = get_store(Config(data_dir=tmp_path / "before").db_path)
+    try:
+        _insert_at(before_store, rows)
+        assert [_decides(before_store, host) for host in hosts] == ["ask", "ask"]
+    finally:
+        before_store.close()
+    db = Config(data_dir=tmp_path).db_path
+    store = get_store(db)
+    _insert_at(store, rows)
+    store.close()
+    with sqlite3.connect(str(db)) as connection:
+        connection.execute("DELETE FROM schema_migrations WHERE version=52")
+        connection.execute("PRAGMA user_version = 51")
+
+    store = get_store(db)
+    try:
+        assert [_decides(store, host) for host in hosts] == ["ask", "ask"]
+        assert _network_rows(store)["perm_star"][2] == "＊"
+        assert [
+            (entry["rule_id"], entry["outcome"], entry.get("reason"))
+            for entry in _report(store)
+        ] == [("perm_star", "kept", "rank")]
+    finally:
+        store.close()
+
+
+#: Asks an earlier release kept as typed, each stored today in a text the
+#: resolver ranks lower: shorter, or ``*``.
+RANKED_ASKS = [
+    "＊",
+    "＊\u00ad",
+    "example.org.",
+    "Example.ORG:443",
+    "https://example.org/some/path",
+    "*.Example.ORG:443",
+    "HTTPS://A.Example.NET:8443/x",
+    "[A-C]x.example:443",
+]
+#: Allows as they are stored today, which the rewrite leaves as they are.
+RIVALS = [
+    "*",
+    "example.org",
+    "*.example.org",
+    "*.org",
+    "a.example.net",
+    "*.example.net",
+    "ax.example",
+    "[a-c]x.example",
+    "*example*",
+]
+RIVAL_TOOLS = [TOOL, "request_*", "*"]
+RANK_HOSTS = [
+    "example.org",
+    "www.example.org",
+    "a.example.net",
+    "b.example.net",
+    "ax.example",
+    "bx.example",
+    "x.org",
+    "evil.example",
+]
+WHERE = {
+    "global": ("global", ""),
+    "project": ("project", "default"),
+    "conversation": ("conversation", "root-rank"),
+}
+
+
+def test_no_rewritten_ask_changes_what_answers_a_request(tmp_path):
+    """Each ask beside each allow, in each pair of scopes, the allow older
+    and newer: the resolver answers every request of the corpus after the
+    rewrite as it did before it."""
+
+    store = get_store(Config(data_dir=tmp_path).db_path)
+    outcomes: dict[str, int] = {}
+    try:
+        for typed, rival, tool, asked_in, allowed_in, at in itertools.product(
+            RANKED_ASKS, RIVALS, RIVAL_TOOLS, WHERE, WHERE, (10, 30)
+        ):
+            case = ascii((typed, rival, tool, asked_in, allowed_in, at))
+            _insert_at(
+                store,
+                [
+                    ("perm_q", *WHERE[asked_in], TOOL, typed, "ask", 20),
+                    ("perm_v", *WHERE[allowed_in], tool, rival, "allow", at),
+                ],
+            )
+            before = [_decides(store, host, "root-rank") for host in RANK_HOSTS]
+            with store._lock:
+                report = rules.normalise_network_rules(store._conn)
+                store._conn.commit()
+            after = [_decides(store, host, "root-rank") for host in RANK_HOSTS]
+            assert after == before, case
+            (entry,) = [e for e in report if e["rule_id"] == "perm_q"] or [
+                {"outcome": "unchanged"}
+            ]
+            outcome = entry.get("reason") or entry["outcome"]
+            outcomes[outcome] = outcomes.get(outcome, 0) + 1
+            with store._lock:
+                store._conn.execute(
+                    "DELETE FROM permission_rules WHERE rule_id IN ('perm_q','perm_v')"
+                )
+                store._conn.commit()
+        # The corpus asks the guard both ways.
+        assert outcomes.get("rank", 0) > 100, outcomes
+        assert outcomes.get("rewritten", 0) > 1000, outcomes
     finally:
         store.close()
 
