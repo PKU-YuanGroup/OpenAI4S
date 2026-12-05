@@ -255,6 +255,13 @@ def chat(
         ),
         model,
     )
+    if getattr(state, "unanswered_sends", 0):
+        # Spent: a reply is always metered. The G-53 fallback goes on under
+        # this same state with a chat of its own, and its outcome reports
+        # only the sends after this reply. A failure keeps them, since the
+        # fallback replaces a failure without metering it: they go on to the
+        # fallback's outcome instead.
+        state.unanswered_sends = 0
     return reply
 
 

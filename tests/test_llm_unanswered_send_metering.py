@@ -319,3 +319,127 @@ def test_a_review_that_sums_several_calls_keeps_their_abandoned_sends():
     assert measured_usage(unattested) == {}
     assert unanswered_sends(unattested) == 1
     assert unanswered_sends(_sum_usage([_usage(1, 1), _usage(2, 2)])) == 0
+
+
+# --------------------------------------------------------------------------
+# the G-53 fallback goes on under the same call state
+# --------------------------------------------------------------------------
+
+_DECLINED_BODY = json.dumps(
+    {
+        **_COMPLETION,
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": ""},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 7, "completion_tokens": 0, "total_tokens": 7},
+    }
+).encode()
+#: An empty stop: the G-53 fallback takes the turn over after it.
+_DECLINED = (
+    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+    b"Content-Length: "
+    + str(len(_DECLINED_BODY)).encode()
+    + b"\r\n\r\n"
+    + _DECLINED_BODY
+)
+
+
+def _call_with_fallback(monkeypatch, store, root, *script):
+    """One Web model call as the gateway composes it (``_auto_budget_chat``).
+
+    ``ChatModel`` makes the call's state and hands it to every ``llm.chat``
+    under the G-53 fallback; each reply the turn's Action Ledger would record,
+    the declined one included, goes through the session meter as it does
+    there. Returns the requests written, the reply, and what each chat's
+    outcome said about sends abandoned unanswered.
+    """
+    from openai4s import llm
+    from openai4s.agent.runtime import ChatModel
+    from openai4s.server.model_fallback import TurnFallback
+
+    def meter(reply):
+        record_session_llm_usage(
+            store,
+            root,
+            RuntimeActionLedger._canonical_usage(reply.get("usage")),
+            purpose="agent",
+            model="stand-in-model",
+            turn_id="turn-1",
+        )
+
+    target = dataclasses.replace(_cfg(), model="fallback-model")
+    fallback = TurnFallback(
+        resolve=lambda: ({"id": "fallback", "name": "Fallback"}, target),
+        announce=lambda line, detail: None,
+        meter_discarded=meter,
+        cancelled=lambda: False,
+    )
+    outcomes: list[tuple[str, int]] = []
+
+    def chat_fn(messages, cfg, **kwargs):
+        def invoke(call_cfg):
+            try:
+                reply = llm.chat(messages, call_cfg, **kwargs)
+            except Exception as error:
+                outcomes.append(("failed", unanswered_sends(error.usage)))
+                raise
+            outcomes.append((call_cfg.model, unanswered_sends(reply["usage"])))
+            return reply
+
+        return fallback.call(cfg, invoke)
+
+    with peers(monkeypatch, *script) as scripted:
+        reply = ChatModel(_cfg(), chat_fn).complete(
+            [{"role": "user", "content": "hi"}], lambda _text: None
+        )
+    meter(reply)
+    return scripted.used, reply, outcomes
+
+
+def test_a_send_abandoned_before_a_declined_reply_is_metered_once(
+    monkeypatch, tmp_path
+):
+    """The replay answers empty and the fallback model takes the turn over.
+
+    The declined reply is metered with the send it abandoned. The fallback's
+    reply comes from a second chat under the same call state, and used to
+    report that send again: one abandoned send became two unknown calls.
+    """
+    store = get_store(tmp_path / "openai4s.db")
+    root, user = _owned_session(store)
+    sends, reply, outcomes = _call_with_fallback(
+        monkeypatch, store, root, b"", _DECLINED, _ANSWER
+    )
+    assert sends == 3
+    assert reply["content"] == "All done."
+    assert _call_rows(store, root) == [("agent", None)]
+    kinds = [kind for kind, _amount in _ledger(store, user["id"])]
+    assert kinds.count("llm_input_tokens_unknown") == 1
+    assert kinds.count("llm_output_tokens_unknown") == 1
+    assert outcomes == [("stand-in-model", 1), ("fallback-model", 0)]
+
+
+def test_a_send_abandoned_before_a_failure_the_fallback_replaces_is_metered_once(
+    monkeypatch, tmp_path
+):
+    """The replay gets no byte either and the fallback model takes over.
+
+    Nothing meters a failure the fallback replaces, so the send that failure
+    abandoned goes on to the fallback's reply: recorded once, not never.
+    """
+    store = get_store(tmp_path / "openai4s.db")
+    root, user = _owned_session(store)
+    sends, reply, outcomes = _call_with_fallback(
+        monkeypatch, store, root, b"", b"", _ANSWER
+    )
+    assert sends == 3
+    assert reply["content"] == "All done."
+    assert _call_rows(store, root) == [("agent", None)]
+    kinds = [kind for kind, _amount in _ledger(store, user["id"])]
+    assert kinds.count("llm_input_tokens_unknown") == 1
+    assert kinds.count("llm_output_tokens_unknown") == 1
+    assert outcomes == [("failed", 1), ("fallback-model", 1)]

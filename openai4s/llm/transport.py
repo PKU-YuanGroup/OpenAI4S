@@ -210,11 +210,13 @@ class CallState:
     #: written and which got no byte of a response before the read timeout
     #: (``_no_response``). Once, for the same reasons as the silent stream.
     header_timeout_replayed: bool = False
-    #: Such sends that were then made again. Each reached the provider, which
-    #: may have generated -- and billed -- a reply nobody read, so each is a
-    #: call of unknown usage beside the one the outcome stands for. Counted
-    #: when the next request is written (``mark_sent``): a retry that never
-    #: went out leaves the outcome standing for the abandoned send itself.
+    #: Such sends that were then made again, and that no reply has handed on
+    #: yet (``llm.chat`` spends the count with a reply). Each reached the
+    #: provider, which may have generated -- and billed -- a reply nobody
+    #: read, so each is a call of unknown usage beside the one the outcome
+    #: stands for. Counted when the next request is written (``mark_sent``):
+    #: a retry that never went out leaves the outcome standing for the
+    #: abandoned send itself.
     unanswered_sends: int = 0
     #: An unanswered send whose retry has not written its request yet.
     unanswered_pending: bool = False

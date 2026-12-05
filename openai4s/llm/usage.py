@@ -51,7 +51,8 @@ class UsageEvidence:
     #: construction keeps meaning exactly what it meant.
     attested: bool = True
     #: Sends the same logical call made before the one these counters
-    #: describe, which reached the provider and got no byte of an answer
+    #: describe, which reached the provider and got no byte of an answer,
+    #: and which no earlier reply of the call reported
     #: (``CallState.unanswered_sends``). Each may have been billed for an
     #: amount nobody will learn, so the session meter records each as a call
     #: of its own with unknown usage. Set by ``llm.chat`` alone.
