@@ -830,6 +830,14 @@ What changes with no route to show it:
   card used to read `*`, and "always allow" saved a rule that answered
   every later request without a card. A person can still write a wildcard
   rule in Settings -> Permissions.
+- A `web_fetch` or `web_download` URL whose host has a `*` in it
+  (`http://*.example/x`, `https://*/x`, or `%2A` in the host) is refused
+  for the way it is written, before any card, as one with a user name
+  before the host is: the first URL and a redirect alike, and whatever
+  route the fetch would have gone by. No one host was ever requested for
+  such a URL, but under `ask` the domain card, and a download's own card,
+  named `*.example` or `*`, and "always allow" saved a rule for every host
+  it matches. A `*` in a path or a query is sent as before.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 

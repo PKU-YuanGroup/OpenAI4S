@@ -233,7 +233,12 @@ approval card for the call (R9-CARD-2): the domain card of `ask` mode named
 the host the rules read in a URL that was never requested. Each hop of a
 redirect is refused for its writing the same way, before the rules are
 asked about it (R9-CARD-3): no card is raised for a `Location` written so,
-and under `allowlist` the answer is that refusal and not the list's. What
+and under `allowlist` the answer is that refusal and not the list's. A host
+with a `*` in it, as the client reads it (`http://*.example/x`,
+`https://*/x`, `%2A`), is refused the same way (item 22): no one host is
+requested for it, and the domain card and a download's own card named
+`*.example` or `*`, which "always allow" saved as a rule for every host it
+matches. What
 is judged for a host that is not ASCII is what the client would put in
 `Host`: the host, a user name before it and the port after it, with the
 escapes decoded.
