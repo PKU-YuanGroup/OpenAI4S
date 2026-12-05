@@ -272,9 +272,9 @@ daemon's own where its URL is on loopback at the port recorded for it, and a
 registration may name that port: to whoever registers one, the probe still
 answers whether a loopback port serves the live route it was given.
 
-A host longer than a name can be is not read, kept or requested
-(R10-REV-1): 253 characters for the host, and 63 for a label under `xn--`.
-The IDNA and Punycode codecs that spell a host take time that grows with the
+A host longer than a name can be, 253 characters, is refused, and a label
+under `xn--` longer than 63 characters is not decoded (R10-REV-1). The IDNA
+and Punycode codecs that spell a host take time that grows with the
 square of a label's length, and a call reads its host several times over:
 for its rule, for each text a deny is asked about, for the card and for the
 request. A cell's own URL, or any server's `Location`, could hold a call for
