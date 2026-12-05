@@ -38,7 +38,10 @@ Owner decision 9, after a third review: that allow is never one for every
 host. Kept as a full-width star, as ``* `` or as ``*.*:*``, an allow matched
 no host, and the rewrite stored it as ``*`` or ``*.*``, which answered
 every request, or every request for a dotted name, without a card. Such an
-allow is kept as typed (``any_name``).
+allow is kept as typed (``any_name``). The line on stderr counts each rule
+once, and the report keeps of a global rule's texts the host and port they
+name: a rule pasted as a URL kept its user name and password, its path and
+its query there, where no page shows or deletes them.
 
 Offline: nothing here is looked up or dialled.
 """
@@ -219,6 +222,108 @@ def test_the_report_keeps_no_text_and_no_id_of_a_project_or_a_session(tmp_path):
             "Example.ORG:443",
             "example.org",
         )
+    finally:
+        store.close()
+
+
+#: Owner decision 9, after a third review: global rules pasted with what a
+#: URL carries besides its host and port. Each: the text, the decision, what
+#: the report keeps of the text.
+PASTED = {
+    "perm_u1": (
+        "https://alice:s3cr3t-Pa55@Example.ORG:8443/data?token=t0k3n#frag",
+        "allow",
+        "Example.ORG:8443",
+    ),
+    "perm_u2": ("bob:hunter2@Blocked.Example:443", "deny", "Blocked.Example:443"),
+    # Becomes one rule with the allow below, which holds its text.
+    "perm_u3": (
+        "HTTPS://carol:Pa55w0rd@Example.NET/?sig=s1gn4tur3",
+        "deny",
+        "Example.NET",
+    ),
+    "perm_u4": ("example.net", "allow", "example.net"),
+    # Names no host: kept.
+    "perm_u5": ("https://dave:d4v3-pw@/x?key=k3y", "allow", ""),
+    # A query and no scheme: stored as the glob it is.
+    "perm_u6": ("Example.COM?api_key=k3y-v4lu3", "allow", "Example.COM"),
+    # A glob's wildcard is no query.
+    "perm_u7": ("?xample.ORG", "deny", "?xample.ORG"),
+}
+SECRETS = [
+    "alice",
+    "s3cr3t",
+    "Pa55",
+    "data",
+    "t0k3n",
+    "frag",
+    "bob",
+    "hunter2",
+    "carol",
+    "s1gn4tur3",
+    "dave",
+    "d4v3",
+    "k3y",
+    "api_key",
+    "https",
+    "HTTPS",
+]
+
+
+def test_the_report_keeps_a_rules_host_and_port_alone(tmp_path):
+    """Rewritten, merged or kept, a global rule's texts are kept in the report
+    as the host and port they name: no page shows or deletes the report, and
+    the rule itself no longer holds the user name, the password or the
+    token it was pasted with."""
+
+    rows = [
+        (rule_id, "global", "", TOOL, typed, decision)
+        for rule_id, (typed, decision, _kept) in PASTED.items()
+    ]
+    db = _at_51_with(tmp_path, rows)
+    store = get_store(db)
+    try:
+        raw = store.get_setting(rules.NETWORK_RULES_REPORT_SETTING, None)
+        for secret in SECRETS:
+            assert secret not in raw, secret
+        by_id: dict[str, list[dict]] = {}
+        for entry in _report(store):
+            by_id.setdefault(entry["rule_id"], []).append(entry)
+        assert {
+            rule_id: [entry["outcome"] for entry in entries]
+            for rule_id, entries in by_id.items()
+        } == {
+            "perm_u1": ["rewritten"],
+            "perm_u2": ["rewritten"],
+            "perm_u3": ["merged"],
+            "perm_u4": ["rewritten"],
+            "perm_u5": ["kept"],
+            "perm_u6": ["rewritten"],
+            "perm_u7": ["rewritten"],
+        }
+        for rule_id, (_typed, _decision, kept) in PASTED.items():
+            (entry,) = by_id[rule_id]
+            assert entry["pattern"] == kept, rule_id
+        assert {
+            rule_id: entries[0]["stored"]
+            for rule_id, entries in by_id.items()
+            if "stored" in entries[0]
+        } == {
+            "perm_u1": "example.org",
+            "perm_u2": "blocked.example",
+            "perm_u4": "example.net",
+            "perm_u6": "example.com",
+            "perm_u7": "?xample.org",
+        }
+        # The rules themselves are rewritten as before; the page shows each.
+        assert {rule_id: row[2:4] for rule_id, row in _network_rows(store).items()} == {
+            "perm_u1": ("example.org", "allow"),
+            "perm_u2": ("blocked.example", "deny"),
+            "perm_u4": ("example.net", "deny"),
+            "perm_u5": (PASTED["perm_u5"][0], "allow"),
+            "perm_u6": ("example.com?api_key=k3y-v4lu3", "allow"),
+            "perm_u7": ("?xample.org", "deny"),
+        }
     finally:
         store.close()
 

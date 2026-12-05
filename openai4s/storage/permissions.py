@@ -608,6 +608,32 @@ def _ask_keeps_its_rank(
     return True
 
 
+#: Where a URL's host and port end: at its path, its query or its fragment.
+_AFTER_A_URL_S_HOST = re.compile(r"[/?#]")
+#: And those of a text with no scheme. A ``?`` there is a glob's wildcard
+#: for one character of a name, unless a query's ``=`` follows it.
+_AFTER_A_HOST = re.compile(r"[/#]|\?(?=[^/#]*=)")
+
+
+def _host_and_port(text: str) -> str:
+    """The host and port a rule's text names, as typed: what the report keeps of it.
+
+    Owner decision 9: the report kept a global rule's text whole, so a rule
+    pasted as a URL with a user name and password, or with a query, kept
+    them in ``network_rules_v52`` once the rule itself was rewritten, where
+    no page shows or deletes them. What a URL's authority holds after its
+    last ``@`` is kept: no scheme, user name, password, path, query or
+    fragment. A text with no scheme is read the same way.
+    """
+
+    scheme, separator, rest = text.partition("://")
+    if separator and not re.search(r"[/?#@]", scheme):
+        authority = _AFTER_A_URL_S_HOST.split(rest, maxsplit=1)[0]
+    else:
+        authority = _AFTER_A_HOST.split(text, maxsplit=1)[0]
+    return authority.rpartition("@")[2]
+
+
 def _entry(row: dict[str, Any], **what: str) -> dict[str, Any]:
     """One line of migration 52's report for ``row``.
 
@@ -617,11 +643,18 @@ def _entry(row: dict[str, Any], **what: str) -> dict[str, Any]:
     decision alone: no text it was typed or stored as, and no project's or
     session's id (``tests/test_r1_mem_deletion_inventory.py``). A global
     rule keeps its texts: it goes with no project or session, and the
-    report is where the text of one merged into another is still read.
+    report is where the text of one merged into another is still read. Of
+    each it keeps the host and port alone (:func:`_host_and_port`): no page
+    shows or deletes the report, and a text pasted as a URL may hold a
+    password or a token (owner decision 9).
     """
 
     if row["scope"] == "global":
-        return {**row, **what}
+        entry = {**row, **what}
+        for key in ("pattern", "stored"):
+            if key in entry:
+                entry[key] = _host_and_port(entry[key])
+        return entry
     entry = {key: row[key] for key in ("rule_id", "scope", "decision")}
     entry.update((key, value) for key, value in what.items() if key != "stored")
     return entry

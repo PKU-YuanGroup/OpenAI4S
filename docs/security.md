@@ -738,7 +738,9 @@ request, or every request for a dotted name), where a deny or an ask would
 match less or an ask would rank below an allow it ranks above, or where its
 decision is none of the three; rows of one scope that would hold one text
 become one rule with the strictest of their decisions, and what was done with
-each row is listed in the setting `network_rules_v52`. For the card, the
+each row is listed in the setting `network_rules_v52`, a global rule's texts
+by their host and port alone (no user name, password, path, query or
+fragment it was pasted with). For the card, the
 gate reads such a pattern both ways, as it is stored and as a network rule
 would be stored (R7-REV-3). A deny or an ask applies where either reading
 matches the host: typed `Example.ORG`, as a URL or with a port it denied no
