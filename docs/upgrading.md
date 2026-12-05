@@ -794,27 +794,38 @@ What changes with no route to show it:
   `https://` is never ready, the daemon's own included.
 - A model request that got no byte of a response, not even a status
   line, within `OPENAI4S_LLM_TIMEOUT` (120 seconds by default) is sent
-  once more, where it used to end the turn. Only that case: a response
-  that stalls after its first byte, a reset and every other failure
-  still end the call, the request is sent again at most once per call,
-  and `OPENAI4S_LLM_MAX_RETRIES=0` turns it off as it turns off every
-  retry. The provider may have worked on the first request as well, so
-  it can bill both, and the first is recorded as a model call of its own
-  whose usage is unknown: `GET /usage` counts it under `unknown_calls`,
-  and in team mode it writes the same `llm_*_unknown` rows as a call
-  whose usage the provider did not report, which a token quota refuses
-  the rest of its window on. Auto Mode still charges such a call its
-  whole token reservation, as when the timeout ended the call, although
-  the answer reported its usage: that reservation covers every send the
-  retry policy allows, and what the first request cost is unknown. The
-  call's model reservation counts both requests. While the second
-  request is out the turn says so: the status row reads "Retrying
-  (attempt 2 of 3)" beside "the model service sent no response for too
-  long", from a `model_wait` event whose `reason` is the new
-  `header_timeout`, and a line in the turn's text says the request is
-  being sent once more. The call's `model_call` record names it in
-  `retried_after` (`header_timeout`), and a turn that the second request
-  ends says that the one automatic retry got no response either.
+  once more, where it used to end the turn. Only that case is new: the
+  request is sent again at most once per call for it, and
+  `OPENAI4S_LLM_MAX_RETRIES=0` turns it off as it turns off every retry.
+  The failures that were retried still are, as far as the retry policy
+  allows: HTTP 408, 425, 429, 500, 502, 503 and 504; a rate-limit,
+  overload or server error the provider sends inside a stream before any
+  output; before the call wrote a byte of any request, a connect that
+  was refused, dropped or timed out, a host name that did not resolve,
+  or a TLS handshake that failed for a reason other than its
+  certificate; and, once per call, a stream that opened and then sent
+  nothing for the whole read timeout before its first event. Every other
+  failure still ends the call, among them a response that stalls after
+  its first byte in any other way, a connection reset after a request
+  was written, any other HTTP status, and a second request that gets no
+  byte of a response either. The provider may have worked on the first
+  request as well, so it can bill both, and the first is recorded as a
+  model call of its own whose usage is unknown: `GET /usage` counts it
+  under `unknown_calls`, and in team mode it writes the same
+  `llm_*_unknown` rows as a call whose usage the provider did not
+  report, which a token quota refuses the rest of its window on. Auto
+  Mode still charges such a call its whole token reservation, as when
+  the timeout ended the call, although the answer reported its usage:
+  that reservation covers every send the retry policy allows, and what
+  the first request cost is unknown. The call's model reservation counts
+  both requests. While the second request is out the turn says so: the
+  status row reads "Retrying (attempt 2 of 3)" beside "the model service
+  sent no response for too long", from a `model_wait` event whose
+  `reason` is the new `header_timeout`, and a line in the turn's text
+  says the request is being sent once more. The call's `model_call`
+  record names it in `retried_after` (`header_timeout`), and a turn that
+  the second request ends says that the one automatic retry got no
+  response either.
 - A sub-agent given `output_schema` is told the fields it must return:
   its brief lists them, with the type and description `properties`
   gives each, and says how to return them. `finalize_response` takes an
