@@ -356,10 +356,32 @@ def test_a_redirect_to_a_port_that_is_no_number_is_one_too(stand_in, answers, di
     relay.routes["/bundle"] = (302, "https://relay.example:x/", b"")
     answers({"relay.example": [PUBLIC]})
 
-    with pytest.raises(BundleFetchError, match="download failed"):
+    with pytest.raises(BundleFetchError, match="not valid"):
         fetch_bundle(relay.url(), allow_insecure=True, timeout=3)
 
     assert dialled == [("127.0.0.1", relay.port)]
+
+
+@pytest.mark.parametrize("how", ["the link", "a redirect"])
+def test_a_port_above_65535_is_neither_looked_up_nor_dialled(
+    stand_in, answers, dialled, how
+):
+    """`http.client` takes such a port, and glibc dials it modulo 65536: this
+    one on 443. The download asked no question of the port, so the name was
+    looked up and the connection made."""
+    asked = answers({"relay.example": [PUBLIC]})
+    link, relayed = f"https://relay.example:{65536 + 443}/bundle", []
+    if how == "a redirect":
+        relay = stand_in()
+        relay.routes["/bundle"] = (302, link, b"")
+        link, relayed = relay.url(), [("127.0.0.1", relay.port)]
+
+    with pytest.raises(BundleFetchError) as refused:
+        fetch_bundle(link, allow_insecure=True, timeout=3)
+
+    assert dialled == relayed
+    assert asked == []
+    assert "65535" in str(refused.value)
 
 
 # --------------------------------------------------------------------------
