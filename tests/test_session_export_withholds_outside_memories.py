@@ -320,6 +320,59 @@ def test_an_imported_memory_step_offers_no_undo(tmp_path):
     store.close()
 
 
+# --- a checkpoint's memory snapshot ----------------------------------------------
+
+MOVED = "MOVEDAWAY-4P: the cohort list lives in the other study's folder."
+DELETED = "DELETEDMEM-2X: the old pipeline used STAR 2.7."
+
+
+def test_a_checkpoint_keeps_no_text_of_a_memory_since_moved_or_deleted(tmp_path):
+    """A checkpoint's state holds the text of every memory the project had
+    then. In `snapshots.json` a default package carried the text of one moved
+    to another project since and of one deleted since. Their entries keep
+    their ids with the text withheld, the state's digest is the digest of
+    what the package carries, and the package still imports."""
+
+    store = get_store(Config(data_dir=tmp_path).db_path)
+    store.create_project(name="Heart study", project_id="heart")
+    store.create_project(name="Other study", project_id="other")
+    moved = store.add_memory(content=MOVED, block="fact", project_id="heart")
+    gone = store.add_memory(content=DELETED, block="fact", project_id="heart")
+    own = store.add_memory(content=PROJECT_OLD, block="project", project_id="heart")
+    root = store.new_frame(project_id="heart", kind="turn", status="ready")
+    store.add_message(root_frame_id=root, role="user", content="hello")
+    domain = SessionDomainService(
+        store, data_dir=tmp_path, workspace=_workspace_factory(tmp_path)
+    )
+    domain.create_checkpoint(root, reason="test")
+    store.memories.move(moved["memory_id"], "heart", to_project_id="other")
+    assert store.delete_memory(gone["memory_id"], project_id="heart")
+
+    package = domain.session_export(root)
+    files = _files(package["data"])
+
+    assert _found(files, ("MOVEDAWAY-4P", "DELETEDMEM-2X")) == {}
+    (state,) = json.loads(files["snapshots.json"])["checkpoint_states"]
+    entries = {item["memory_id"]: item for item in state["state"]["memory"]["entries"]}
+    assert entries[moved["memory_id"]]["content"] == WITHHELD_MEMORY
+    assert entries[gone["memory_id"]]["content"] == WITHHELD_MEMORY
+    assert entries[own["memory_id"]]["content"] == PROJECT_OLD
+    # The import reads the state against its digest.
+    imported = domain.session_import(package["data"])
+    (snapshot,) = store.list_checkpoint_state_snapshots(imported["root_frame_id"])
+    kept = store.get_checkpoint_state_snapshot(
+        snapshot["checkpoint_id"], include_state=True
+    )["state"]["memory"]["entries"]
+    assert sorted(item["content"] for item in kept) == sorted(
+        [WITHHELD_MEMORY, WITHHELD_MEMORY, PROJECT_OLD]
+    )
+    every = _files(domain.session_export(root, include_all_memories=True)["data"])
+    assert _found(every, ("MOVEDAWAY-4P", "DELETEDMEM-2X")) == {
+        "snapshots.json": ["MOVEDAWAY-4P", "DELETEDMEM-2X"]
+    }
+    store.close()
+
+
 # --- what names no memory ------------------------------------------------------
 
 #: A reference list: it starts with a bracket and names Snakemake's `mem_mb`.

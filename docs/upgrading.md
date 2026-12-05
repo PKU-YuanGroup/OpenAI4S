@@ -233,18 +233,21 @@ What an API client sees change:
 - `GET /frames/{fid}/session/export` leaves out the text of memories from
   outside the session's project (the global tier, another project, one
   since deleted), as a share does. The memory tool calls in `ledger.json`,
-  the memories applied to a user message in `session.json`, and the memory
-  steps and host-call previews under `runtime/` keep their records and
-  memory ids, with
+  the memories applied to a user message in `session.json`, the
+  checkpoints' memory snapshots in `snapshots.json`, and the memory steps
+  and host-call previews under `runtime/` keep their records and memory
+  ids, with
   `[withheld: a memory from outside this session's project]` in place of
   the text; the memory step of such a memory has `undo: null` in
-  `output.memory`. Text that begins with `{` or `[` but cannot be read as
-  JSON, such as a tool result or a host-call preview cut at its length
-  limit, is replaced by that line when it names the id of such a memory (a
-  tool result keeps its `[Tool: …]` line). A word that only begins with
-  `mem_`, such as `mem_mb`, is not a memory id. `?memories=all` keeps every
-  memory's text, as 1.0.2 did, and a value other than `all` or `project`
-  answers 400 `invalid_memories`.
+  `output.memory`, and a checkpoint state with text withheld has its
+  `state_sha256` taken again over what the package carries. Text that
+  begins with `{` or `[` but cannot be read as JSON, such as a tool result
+  or a host-call preview cut at its length limit, is replaced by that line
+  when it names the id of such a memory (a tool result keeps its
+  `[Tool: …]` line). A word that only begins with `mem_`, such as
+  `mem_mb`, is not a memory id.
+  `?memories=all` keeps every memory's text, as 1.0.2 did, and a value
+  other than `all` or `project` answers 400 `invalid_memories`.
   `memory.json` still lists only the project's own memories. In the
   workbench, the session menu's "Export session package with all memories"
   asks for `?memories=all`.

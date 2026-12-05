@@ -1051,9 +1051,10 @@ class SessionPackageService:
         Item 2: the text of a memory from outside the session's project (the
         global tier, another project, one since deleted) is left out, as a
         share leaves it out (``withhold_outside_memories``): the ledger's
-        memory tool calls, the applied memories of a user message, and the
-        ``memory`` steps and host-call previews of the runtime evidence keep
-        their records and ids without it. ``include_all_memories`` keeps it.
+        memory tool calls, the applied memories of a user message, the
+        checkpoints' memory snapshots, and the ``memory`` steps and host-call
+        previews of the runtime evidence keep their records and ids without
+        it. ``include_all_memories`` keeps it.
         ``memory.json`` lists the project's own memories either way.
         """
         frame = self.store.get_frame(root_frame_id)
@@ -1144,6 +1145,16 @@ class SessionPackageService:
                 is not None
             ],
         )
+        # A checkpoint's memory snapshot holds the project's memories as they
+        # were then, one since moved to another project or deleted included.
+        # A state the projection changes gets its digest again: the import
+        # checks the state it reads against ``state_sha256``.
+        for record in checkpoint_states:
+            state = record.get("state")
+            projected = withhold(state)
+            if projected != state:
+                record["state"] = projected
+                record["state_sha256"] = _sha256(_canonical_json(projected))
         operations = self._bounded_records(
             "operations",
             self.store.list_snapshot_operations(
