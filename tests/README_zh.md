@@ -737,7 +737,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_orchestration_skills.py`](test_orchestration_skills.py) | 运行时编排类 Skill，跑在真实 worker 与真实 dispatcher 上而不是 fake 上：内核里的 `host` 门面、Skill 自定义、自省查询、托管 endpoint、算力与环境搭建，以及它们留下的审计痕迹。 |
 | [`test_permission_prefix_rule_bare_command.py`](test_permission_prefix_rule_bare_command.py) | G-90：记住的 `<command> *` 规则也匹配不带参数的 `<command>`，已按这种形状存下的规则同样生效；外形相似的命令、其他项目、组合命令、`* *` 和自带通配符的前缀仍被拒绝；deny 规则同样覆盖裸命令，装包仍每次询问。 |
 | [`test_permission_repository.py`](test_permission_repository.py) | 落库的权限规则与权限请求。有两点要知道：一个请求会原子地绑到它的 Action Ledger group 上，group 不存在时整笔回滚；重启作用域的一次性授权是原子消费的，因此没法被重放。 |
-| [`test_permissions.py`](test_permissions.py) | 权限闸门本身。scope 优先级和模式具体度都在这儿，但同样在这儿的还有那块没有例外的：读 secret 文件或 secret 环境变量会被拒绝，哪怕会话级规则写着允许；无人值守的 broker 在运维没有显式放行时失败即拒绝。 |
+| [`test_permissions.py`](test_permissions.py) | 权限闸门本身。scope 优先级和模式具体度都在这儿，但同样在这儿的还有那块没有例外的：读 secret 文件或 secret 环境变量会被拒绝，哪怕会话级规则写着允许；无人值守的 broker 在运维没有显式放行时失败即拒绝。bash 命令是否安装包按词逐个读取：在生成的语料上，这种读法给出的答案与它替换掉的模式（作为数据保存在 `fixtures/package_install_pattern.json`）完全一致；20 万个 `;` 或 `(` 只需几毫秒，而原模式耗时是平方级的。 |
 | [`test_plan.py`](test_plan.py) | plan 的提取与生命周期。模型回了散文而不是 JSON 时，仍然能靠散文回退路径得到一个 plan；批准一个 plan 会把它当成普通的一轮跑起来。 |
 | [`test_plan_repository.py`](test_plan_repository.py) | 三个测试，证明 `PlanRepository` 透过 `Store` 门面的表现完全一致，畸形 JSON 也一样：它会回退，而不是抛出来。 |
 | [`test_plan_resume_claim.py`](test_plan_resume_claim.py) | 恢复一个暂停的 plan：两个真实并发 POST 打向真跑起来的 `ThreadingHTTPServer` 抢同一次状态迁移。原来路由里只是读一下状态，真正的写在它派生的后台任务里且无条件覆盖，于是两个请求都被接受、同一批步骤跑了两遍——这里数的是真正跑了几次，而不是从状态码倒推。 |
@@ -894,7 +894,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 
 | 目录 | 职责 |
 | --- | --- |
-| `fixtures/` | 字节敏感的捕获 HTML、假解释器 helper 与 renderer 样本。这棵子树刻意不参与目录 README 生成，也不参与自动格式化。 |
+| `fixtures/` | 字节敏感的捕获 HTML、假解释器 helper、renderer 样本，以及权限闸门替换掉的安装包模式（`test_permissions.py` 对照的基准）。这棵子树刻意不参与目录 README 生成，也不参与自动格式化。 |
 
 ## 如何选择位置
 

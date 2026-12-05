@@ -433,13 +433,53 @@ ONCE_ONLY_TOOLS = frozenset({"env_setup", "env_create_task"})
 #: install``, ``python -m pip install``, ``uv add``, ``conda env create``,
 #: ``npm i`` ...), or R's installers. Over-matching only makes a card ask once
 #: more; it never lets anything through.
-_PACKAGE_INSTALL = re.compile(
-    r"(?:^|[\s;&|()`])(?:\S*/)?(?:python[\d.]*\s+-m\s+)?"
-    r"(?:pip[\d.]*|pipx|uv(?:\s+pip)?|poetry|conda|mamba|micromamba|npm|pnpm|yarn"
-    r"|gem|cargo|apt|apt-get|brew)"
-    r"(?:\s+-\S+)*\s+(?:(?:env|tool)\s+)?(?:install|add|sync|create|ci|i)(?=\s|$)"
-    r"|install\.packages\s*\(|BiocManager::install\s*\(|(?:remotes|devtools)::install_"
+#:
+#: The command is read a word at a time (``_asks_to_install``). One pattern
+#: did this before, and it backtracked: a long run of ``;`` or ``(``, or of
+#: options that also name a manager, took time quadratic in its length, and
+#: the command or rule comes from a request. The answers are the same.
+_PACKAGE_MANAGER = re.compile(
+    r"pip[\d.]*|pipx|uv|poetry|conda|mamba|micromamba|npm|pnpm|yarn"
+    r"|gem|cargo|apt|apt-get|brew"
 )
+#: A command word starts a shell word or follows one of these inside it:
+#: ``a;pip``, ``a&&pip``, ``(pip``, `` `pip``, ``/usr/bin/pip``.
+_COMMAND_WORD_AFTER = ";&|()`/"
+_INSTALL_VERBS = frozenset({"install", "add", "sync", "create", "ci", "i"})
+_R_INSTALL = re.compile(
+    r"install\.packages\s*\(|BiocManager::install\s*\(|(?:remotes|devtools)::install_"
+)
+
+
+def _names_package_manager(word: str) -> bool:
+    """``word`` ends in a package manager's name that is a command word."""
+
+    start = max(word.rfind(mark) for mark in _COMMAND_WORD_AFTER) + 1
+    return _PACKAGE_MANAGER.fullmatch(word, start) is not None
+
+
+def _asks_to_install(command: str) -> bool:
+    """A package manager's word, any options, then an install verb.
+
+    The verb may follow ``env`` or ``tool`` (``conda env create``, ``uv tool
+    install``). ``python -m pip install`` and ``uv pip install`` need nothing
+    of their own: their ``pip`` is a command word as well.
+    """
+
+    # "manager": after a manager's word and any options; "subcommand": after
+    # those and then `env` or `tool`; "": neither.
+    state = ""
+    for word in command.split():
+        if state and word in _INSTALL_VERBS:
+            return True
+        if state == "manager" and word in ("env", "tool"):
+            state = "subcommand"
+        elif state == "manager" and len(word) > 1 and word.startswith("-"):
+            continue  # an option between the manager and its verb
+        else:
+            state = "manager" if _names_package_manager(word) else ""
+    return False
+
 
 INSTALL_RULE_REFUSAL = (
     "Package installs ask every time, so an 'allow' rule for them is not saved. "
@@ -498,7 +538,10 @@ def installs_packages(tool: str, target: str = "") -> bool:
 
     if tool in ONCE_ONLY_TOOLS:
         return True
-    return tool == "bash" and bool(_PACKAGE_INSTALL.search(target or ""))
+    command = target or ""
+    return tool == "bash" and (
+        _asks_to_install(command) or _R_INSTALL.search(command) is not None
+    )
 
 
 # Gentle defaults for the local research daemon.  The kernel can already run
