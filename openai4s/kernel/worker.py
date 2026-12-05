@@ -311,23 +311,30 @@ def _watch_manager(parent: int, interval: float = 1.0) -> None:
     On exit it kills, with SIGKILL:
     - the ``host.bash`` groups still running (sdk/bash.py gives each command
       a session of its own);
-    - this worker's own group, when the manager made it its leader. That
-      group holds whatever a Cell started without a session of its own, as
-      the manager's ``kill()`` would.
+    - the group the manager made for this kernel. That group holds whatever
+      a Cell started without a session of its own, as the manager's
+      ``kill()`` would. The manager starts its child in a new session, so the
+      group is that session, and its leader is the process Popen started:
+      this worker (macOS, or no sandbox), or single-user bubblewrap, which
+      runs this worker as its one child and makes no session of its own. In
+      the second case ``parent`` is bubblewrap, which ``--die-with-parent``
+      takes down with the manager, and this worker is only a member of the
+      group (PR #317: on Linux CI the Cell's child outlived its worker).
     """
     if os.name != "posix" or parent <= 1:
         return  # no parent to compare against: already orphaned, or pid 1
     # Bound now, so a Cell that rebinds these names cannot blind the watch.
     getppid, getpid, getpgrp, killpg = os.getppid, os.getpid, os.getpgrp, os.killpg
-    exit_now, sleep, sigkill = os._exit, time.sleep, signal.SIGKILL
+    getsid, exit_now, sleep, sigkill = os.getsid, os._exit, time.sleep, signal.SIGKILL
 
     def watch() -> None:
         while getppid() == parent:
             sleep(interval)
         bash = sys.modules.get("openai4s.sdk.bash")
         groups = list(getattr(bash, "LIVE_GROUPS", ()))
-        if getpgrp() == getpid():
-            groups.append(getpid())
+        group = getpgrp()
+        if group == getpid() or (group == parent and getsid(0) == parent):
+            groups.append(group)
         for pgid in groups:
             try:
                 killpg(pgid, sigkill)

@@ -14,6 +14,15 @@ can be in, and the worker must be gone within a bound:
 - a Cell in user code, with a child process it started;
 - a Cell whose ``host_call`` lost its manager and that carries on;
 - a Cell inside ``host.bash``, whose command runs in a session of its own.
+
+Each state runs in two process shapes. ``platform`` is the default sandbox:
+on macOS the worker is the manager's child and leads its own group. On the
+Ubuntu CI runners the default is single-user bubblewrap, and there the
+``user_code`` case failed (PR #317): the worker is the child of ``bwrap``,
+which leads the group the manager created, so the worker's watch did not kill
+that group and the Cell's child outlived everything. ``bwrap`` runs the same
+states through ``tests/_bwrap_launcher.py``, which reproduces that shape
+without bubblewrap, so it is checked on every platform.
 """
 
 from __future__ import annotations
@@ -43,7 +52,7 @@ _MANAGER = textwrap.dedent("""
     from openai4s.host_dispatch import build_dispatcher
     from openai4s.kernel import Kernel
 
-    state, workspace = sys.argv[1], Path(sys.argv[2])
+    state, workspace, repository = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
 
     def blocking(method, args):
         if method == "block":
@@ -64,7 +73,17 @@ _MANAGER = textwrap.dedent("""
             scope="conversation", scope_id=frame_id, tool="bash",
             pattern="*", decision="allow",
         )
-    kernel = Kernel(dispatcher=dispatcher, cwd=str(workspace))
+    sandbox = None
+    if repository:
+        # Single-user bubblewrap's process shape, without bubblewrap.
+        sys.path.insert(0, repository)
+        from tests._bwrap_launcher import bwrap_shaped_sandbox, write_launcher
+
+        temp = workspace.parent / "kernel-temp"
+        temp.mkdir()
+        launcher = write_launcher(workspace.parent)
+        sandbox = bwrap_shaped_sandbox(launcher, workspace, temp)
+    kernel = Kernel(dispatcher=dispatcher, cwd=str(workspace), sandbox=sandbox)
     assert kernel.execute("pass")["error"] is None
     print(json.dumps({"worker": kernel.pid}), flush=True)
     if state == "idle":
@@ -76,9 +95,10 @@ _MANAGER = textwrap.dedent("""
 _CELLS = {
     "idle": "",
     "user_code": (
-        "import subprocess, time\n"
+        "import json, os, subprocess, time\n"
         "child = subprocess.Popen(['sleep', '600'])\n"
-        "open('pids.json', 'w').write(__import__('json').dumps([child.pid]))\n"
+        # The worker too: behind a launcher `kernel.pid` is the launcher's.
+        "open('pids.json', 'w').write(json.dumps([child.pid, os.getpid()]))\n"
         "open('ready', 'w').write('user_code')\n"
         "time.sleep(600)\n"
     ),
@@ -126,14 +146,19 @@ def _survivors(pids: list[int], bound: float) -> list[int]:
     return [pid for pid in pids if _alive(pid)]
 
 
+_REPOSITORY = str(Path(__file__).resolve().parent.parent)
+
+
+@pytest.mark.parametrize("shape", ["platform", "bwrap"])
 @pytest.mark.parametrize("state", ["idle", "user_code", "host_call", "bash"])
-def test_a_worker_whose_manager_was_killed_exits_with_its_work(tmp_path, state):
+def test_a_worker_whose_manager_was_killed_exits_with_its_work(tmp_path, state, shape):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     script = tmp_path / "manager.py"
     script.write_text(_MANAGER)
+    repository = _REPOSITORY if shape == "bwrap" else ""
     manager = subprocess.Popen(
-        [sys.executable, str(script), state, str(workspace)],
+        [sys.executable, str(script), state, str(workspace), repository],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
@@ -155,7 +180,7 @@ def test_a_worker_whose_manager_was_killed_exits_with_its_work(tmp_path, state):
 
         assert (
             _survivors(watched, _EXIT_BOUND_S) == []
-        ), f"{state}: still running after the manager died"
+        ), f"{state} ({shape}): still running after the manager died"
     finally:
         if manager.poll() is None:
             manager.kill()
@@ -164,5 +189,13 @@ def test_a_worker_whose_manager_was_killed_exits_with_its_work(tmp_path, state):
             try:
                 if os.getpgid(pid) == pid:
                     os.killpg(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        if watched:
+            # The kernel's group is named by the pid the manager started in a
+            # new session, even once that process is gone: a survivor in it
+            # (PR #317's `sleep 600`) must not outlive a failed assertion.
+            try:
+                os.killpg(watched[0], signal.SIGKILL)
             except OSError:
                 pass
