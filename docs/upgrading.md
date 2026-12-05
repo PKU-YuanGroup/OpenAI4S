@@ -367,11 +367,13 @@ What changes with no route to show it:
   spelling no request carries still approves nothing, so save it again.
 - A network rule that begins with a bracket group holding a colon is
   read as a bracketed IPv6 address. When it is not one, or other text
-  follows the bracket, an allow rule now matches no host: `[::1]*` is stored as
-  `[[]::1]*`, with its bracket as a literal one. It used to be a character
-  class, and `[::1]*` approved every host that begins with `1` or `:`,
-  `10.0.0.5` among them. Write `::1`, `[::1]` or `[::1]:*` for the
-  address. An allow saved that way before the upgrade, or written for a
+  follows the bracket, an allow rule reads `[::1]*` as `[[]::1]*`, with its
+  bracket as a literal one, which matches no host, so such an allow is not
+  saved (see the note on network rules that match no request, below). It
+  used to be a character class, and `[::1]*` approved every host that
+  begins with `1` or `:`, `10.0.0.5` among them. Write `::1`, `[::1]` or
+  `[::1]:*` for the address. An allow saved that way before the upgrade,
+  or written for a
   tool name that covers the network card (`request_*`, `*`), keeps its
   pattern as typed and approves no host either: an allow answers only a
   host that the pattern matches both as stored and as it would be stored
@@ -633,8 +635,9 @@ What changes with no route to show it:
   `POST /permissions` answers these with 409 `rule_change_refused`, and
   with 400 a field that is not a string or a `decision` other than
   `allow`, `ask` or `deny`. An approval card whose answer is remembered
-  is not refused: where the text typed on it would be one of these two
-  changes, the answer is stored as a rule typed anew is, in the rule
+  is not refused for either of these reasons: where the text typed on it
+  would be one of these two changes, the answer is stored as a rule
+  typed anew is, in the rule
   that holds the stored text or in a new one, and the rule that was not
   changed stays as it was.
 - A URL whose host is an international name is requested under the
@@ -807,7 +810,7 @@ What changes with no route to show it:
 - A network rule that would match no request is not saved. `10.0.0.0/8`,
   a text of only spaces, a name with a path (`example.org/data`), and an
   allow that begins with a bracket that opens no address (`[::1]*`, which
-  is stored with a literal bracket no host begins with) were saved and
+  was stored with a literal bracket no host begins with) were saved and
   matched nothing; Settings -> Network left them out of what is in effect,
   and nothing told whoever wrote them. Settings -> Permissions and
   `POST /permissions` now refuse such a rule with `400

@@ -772,14 +772,15 @@ zero-width space or joiner, a direction mark, a byte-order mark, a variation
 selector) is dropped. With one of those in it, a glob such as
 `*.blocked.example` or a name with a port was kept as typed and, as a deny,
 denied nothing. What follows a host's colon is a port and what stands before
-`://` is a scheme, or the text names no host and is kept as typed (R6-REV-3):
-`2001:db8::1` pasted with an invisible character, or set between the brackets
-of a URL with a zone id no interface has, was stored as the host `2001`, which
-an allow then opened and a deny closed in place of the address. A pattern that
-begins with a bracket group holding a colon is read as a bracketed address;
-when it is not one, or other text follows it (`[::1]*`, a slip for `[::1]:*`),
-its bracket is stored as a literal one (`[[]::1]*`) and the rule matches no
-host (R6-REV-4). Kept as typed, the group was a character class, and that rule
+`://` is a scheme, or the text names no host (R6-REV-3), and such a rule is
+not saved (item 14, below). `2001:db8::1` pasted with an invisible character,
+or set between the brackets of a URL with a zone id no interface has, was
+stored as the host `2001`, which an allow then opened and a deny closed in
+place of the address. A pattern that begins with a bracket group holding a
+colon is read as a bracketed address; when it is not one, or other text
+follows it (`[::1]*`, a slip for `[::1]:*`), an allow reads its bracket as a
+literal one (`[[]::1]*`) and matches no host (R6-REV-4), so such an allow is
+not saved (item 14). Kept as typed, the group was a character class, and that rule
 answered every host that begins with `1` or `:`. That reading is an allow's,
 which is never wider than what was typed. A deny or an ask typed with a
 character class keeps its ASCII spelling as typed (R7-REV-6): stored the
