@@ -186,9 +186,12 @@ request the check is opted out of, and of those only a URL whose authority
 every client reads one way: a name or a bracketed address in ASCII with a port
 in digits (R7-LEAD-5). `requests` ends an authority at a backslash, keeps most
 escapes in a host name and encodes an international name by IDNA 2008. In
-0.2.0 to 1.0.2 it carried every hop when it was installed, and
-`http://127.0.0.1:8760\@public.example/` passed this check as `public.example`
-and was fetched from 127.0.0.1.
+0.2.0 to 1.0.2, where it was installed, it carried every hop of a `web_fetch`
+GET and of `web_download`, and `http://127.0.0.1:8760\@public.example/`
+passed this check as `public.example` and was fetched from 127.0.0.1. In
+those releases `web_probe`, and so a `web_fetch` HEAD, took the standard
+library, and so did the keyed `web_search` POST, which is put to the egress
+check and to this one from 1.0.0 on.
 
 A host that is not ASCII is written in ASCII before any of this (R9-IDN-1),
 as the name the rules read: in lower case, then spelled by the standard
@@ -432,8 +435,10 @@ scope stores. It was the URL as typed, cut at the first slash after
 `http://` or `https://`: a deny answered for one spelling of a host, and a
 URL written after `HTTPS://` was asked about, and remembered, as `HTTPS:`.
 A deny or an ask is matched against the host in whatever spelling the rule
-holds, short of percent-escapes, for every port where it names none and for
-its own where it names one. It is asked about two more texts as well
+holds, short of percent-escapes in a rule written without a scheme
+(`pl%61in.example`) and of a host written as numbers that is not an address
+in dotted form (`16843009`), for every port where it names none and for its
+own where it names one. It is asked about two more texts as well
 (R9-RULE-3), so that it never
 answers for less than it did: the host with the `www.` the request names,
 which a pattern such as `*.plain.example` needs, and the text every release

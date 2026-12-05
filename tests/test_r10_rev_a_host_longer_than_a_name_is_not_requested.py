@@ -6,11 +6,11 @@ length. Nothing bounded what they were handed, and since R9-RULE-1 a fetch
 reads its host several times over: for the target of its rule, for the texts
 a deny is asked about, for the card, and for the request. Measured on the
 tree before this file, on one machine: a URL whose host was one label of four
-thousand CJK characters (12 KB) held a ``web_fetch`` for ten seconds (1.0.2:
-under two), and a redirect whose ``Location`` named a host of sixty thousand
-letters under ``xn--`` held it for thirty seconds wherever a deny rule for
-the tool existed (1.0.2: a tenth of one). The first is a cell's own URL. The
-second is any server's answer.
+thousand CJK characters (12 KB) held a ``web_fetch`` for twelve seconds
+(1.0.2: under two), and a redirect whose ``Location`` named a host of nearly
+sixty thousand characters under ``xn--`` held it for thirty-four seconds
+wherever a deny rule for the tool existed (1.0.2: under a tenth of one). The
+first is a cell's own URL. The second is any server's answer.
 
 And every host a deny was asked about was kept in a cache of a thousand
 entries, at whatever length it came.

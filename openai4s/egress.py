@@ -325,12 +325,12 @@ _NO_HOST_HAS = "/]@#?["
 #: R10-REV-1: the longest name a host has, and the longest label in one (RFC
 #: 1035: 253 characters as a name is written, 63 between two dots). The IDNA
 #: and Punycode codecs take time that grows with the square of a label's
-#: length, and nothing here bounded what they were handed: a host of twelve
-#: thousand letters with an accent cost a fetch twelve seconds, and a
-#: redirect to one of sixty thousand under ``xn--`` cost half a minute for
-#: each deny rule's reading of it. No resolver answers for a longer name, so
-#: one is read as it is written and is not requested
-#: (``webtools._require_one_reading``).
+#: length, and nothing here bounded what they were handed: a host of one
+#: label of four thousand CJK characters (12 KB) cost a fetch twelve
+#: seconds, and a redirect to one of nearly sixty thousand characters under
+#: ``xn--`` cost thirty-four seconds where a deny rule for the tool existed.
+#: No resolver answers for a longer name, so one is read as it is written
+#: and is not requested (``webtools._require_one_reading``).
 LONGEST_HOST_NAME = 253
 _LONGEST_LABEL = 63
 

@@ -83,10 +83,12 @@ def _require_http(url: str) -> None:
 
     R7-LEAD-2: a redirect's ``Location`` is whatever the server wrote, and a
     hop followed by hand is opened like a first URL. ``file:///...`` was
-    read from this machine's disk and handed back as the page, ``data:``
-    came back as one, and ``ftp://`` was dialled by a client the guard does
-    not pin -- under every egress mode, since a URL with no host gives the
-    egress check and the guard nothing to ask about.
+    read from this machine's disk and handed back as the page under every
+    egress mode, since a URL with no host gives the egress check and the
+    guard nothing to ask about. With the egress allowlist off, ``data:``
+    came back as a page too, and ``ftp://`` was dialled by a client the
+    guard does not pin; the allowlist read ``data`` as a host and refused
+    it, and asked about an ``ftp://`` hop's own host.
 
     Read as text, from its first character: ``urllib.request.Request`` strips
     a ``<...>`` or ``URL:`` wrapper before it reads the scheme, and
