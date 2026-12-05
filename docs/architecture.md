@@ -803,12 +803,16 @@ that still need it. So it converges once, gets stamped, and is never re-derived
 again. To add a migration: write the step, register it in `Store._migrate`'s map
 under the next number, and bump `SCHEMA_VERSION`. Steps must not commit.
 
-Two PRAGMAs are deliberately left alone, documented in `Store._apply_pragmas` so
-the reasoning is not lost: `journal_mode` stays on the rollback journal (WAL is
-the usual answer to the real multi-process access here — `openai4s run` and
+The PRAGMA policy is documented in `Store._apply_pragmas` so the reasoning is not
+lost. `journal_mode` is `TRUNCATE` (a database another tool switched to WAL stays
+in WAL), still the rollback journal: a commit cuts `openai4s.db-journal` to zero
+bytes instead of deleting it, so the file stays beside the database for the Linux
+kernel sandbox to mask (bubblewrap can mask only a file that exists when a
+kernel's command is built). It is not WAL: WAL is the
+usual answer to the real multi-process access here — `openai4s run` and
 `openai4s init` open the database from their own process — but measurement showed
 no reader blocking to fix, and changing a live database's on-disk format on
-folklore is a bad trade), and `synchronous` stays FULL because this database holds
+folklore is a bad trade. `synchronous` stays FULL because this database holds
 an audit ledger. `foreign_keys` is ON. DataPro index entries are the first rows
 to use it: each references its batch with `ON DELETE CASCADE`; lifecycle
 repositories still delete both explicitly so upgraded or externally opened
