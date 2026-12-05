@@ -6,7 +6,8 @@ serve`` always reads: the OPENAI4S_* variables, or the repository's
 git-ignored ``.env``. Nothing here reads, prints or passes a key.
 
 `mock_environment` is the one exception: a dry run removes every model
-variable and points the daemon at the scripted provider in ``mock_dump``.
+variable and every variable named like a credential, and points the daemon at
+the scripted provider in ``mock_dump``.
 """
 
 from __future__ import annotations
@@ -32,18 +33,17 @@ OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _MODEL_VARIABLE = re.compile(
     r"^OPENAI4S_(?:LLM_[A-Z0-9_]+|[A-Z0-9_]*(?:BASE_URL|MODEL|API_KEY))$"
 )
-#: Provider SDK names an exported key could also travel under.
-_PROVIDER_KEYS = frozenset(
-    {
-        "ANTHROPIC_API_KEY",
-        "ARK_API_KEY",
-        "DEEPSEEK_API_KEY",
-        "DOUBAO_API_KEY",
-        "GEMINI_API_KEY",
-        "GOOGLE_API_KEY",
-        "OPENAI_API_KEY",
-    }
-)
+#: Every name a credential travels under, whoever reads it: a provider's key
+#: (CLAUDE_API_KEY, STEP_API_KEY, ...), a search or compute key (YDC_API_KEY,
+#: NVIDIA_API_KEY), the access, share and relay tokens, and the secret store's
+#: environment backend (OPENAI4S_SECRET_*).
+_CREDENTIAL_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET")
+_CREDENTIAL_PREFIX = "OPENAI4S_SECRET_"
+
+
+def _credential(name: str) -> bool:
+    upper = name.upper()
+    return upper.endswith(_CREDENTIAL_SUFFIXES) or upper.startswith(_CREDENTIAL_PREFIX)
 
 
 def free_port() -> int:
@@ -57,9 +57,7 @@ def mock_environment(environ: Mapping[str, str], mock_port: int) -> dict[str, st
     env = {
         key: value
         for key, value in environ.items()
-        if not _MODEL_VARIABLE.match(key)
-        and key not in _PROVIDER_KEYS
-        and key != "OPENAI4S_TOKEN"
+        if not _MODEL_VARIABLE.match(key) and not _credential(key)
     }
     env.update(
         # The repository's .env would put a real key back.

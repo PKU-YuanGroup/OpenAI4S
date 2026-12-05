@@ -90,11 +90,13 @@ uv run python -m harness.live_eval.bench --mock --out <dir> --only T03,T13 \
 
 The scripted provider answers instead of a model, so the scores mean nothing:
 this checks the runner, the daemon start and the collection. The daemon's model
-variables are replaced by the scripted provider's, no key is passed and `.env`
-is not read. It reaches the provider at `localtest.me`, a public name for
-127.0.0.1, so a name lookup is needed: given a loopback address, the daemon
-assumes a local model server and sends it no tools. `--port` and `--data-dir`
-drive a daemon you started yourself instead.
+variables are replaced by the scripted provider's, every variable named like a
+credential (`*_API_KEY`, `*_TOKEN`, `*_SECRET`, `OPENAI4S_SECRET_*`) is
+removed, so no key is passed, and `.env` is not read. It reaches the provider
+at `localtest.me`, a public name for 127.0.0.1, so a name lookup is needed:
+given a loopback address, the daemon assumes a local model server and sends it
+no tools. `--port` and `--data-dir` drive a daemon you started yourself
+instead.
 
 ## Reading and rescoring a run
 
@@ -118,5 +120,6 @@ that installs nothing, for `exec_background`, for `mcp_resource_read` and for
 `mcp_prompt_get`, the collector reads a finished turn from a database with this
 tree's schema, the scripted provider answers, requests to the daemon skip any
 configured proxy, a launched daemon keeps to its own port and data directory
-and is stopped afterwards, the dry run's daemon gets no key, and the live entry
-point is collected only under `-m live_llm`.
+and is stopped afterwards, the dry run's daemon gets no variable the product
+reads a credential from, and the live entry point is collected only under
+`-m live_llm`.

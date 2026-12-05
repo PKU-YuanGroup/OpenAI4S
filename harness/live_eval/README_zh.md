@@ -55,7 +55,7 @@ uv run python -m harness.live_eval.bench --mock --out <dir> --only T03,T13 \
   --suffix-map T03=SCN-REVIEW,T13=SCN-NETASK --tail 0
 ```
 
-回答的是脚本化 provider 而不是模型，所以分数没有意义：它检查的是运行器、daemon 的启动和结果收集。daemon 的模型变量被换成脚本化 provider 的，不传任何 key，也不读 `.env`。它经由 `localtest.me`（一个解析到 127.0.0.1 的公共域名）访问 provider，所以需要一次域名解析：如果给的是回环地址，daemon 会把它当作本地模型服务器，不给它发送任何工具。改用 `--port` 和 `--data-dir`，则驱动你自己启动的 daemon。
+回答的是脚本化 provider 而不是模型，所以分数没有意义：它检查的是运行器、daemon 的启动和结果收集。daemon 的模型变量被换成脚本化 provider 的，所有名字像凭据的变量（`*_API_KEY`、`*_TOKEN`、`*_SECRET`、`OPENAI4S_SECRET_*`）都被去掉，因此不传任何 key，也不读 `.env`。它经由 `localtest.me`（一个解析到 127.0.0.1 的公共域名）访问 provider，所以需要一次域名解析：如果给的是回环地址，daemon 会把它当作本地模型服务器，不给它发送任何工具。改用 `--port` 和 `--data-dir`，则驱动你自己启动的 daemon。
 
 ## 查看与重新打分
 
@@ -68,4 +68,4 @@ uv run python -m harness.live_eval.rescore <dir>/data <dir> [T01,T05]
 
 ## 默认测试套件检查什么
 
-[`tests/test_live_eval_harness.py`](../../tests/test_live_eval_harness.py) 离线运行：任务列表能加载；每个检查对正确结果给满分、对错误结果判失败；运行器拒绝产品为安装软件包（无论经由 shell 命令还是工具）、为 `credentials_set`、为对 `local:*` 环境的 `env_use`、为 `skills_edit`、`skills_delete` 和 `skills_publish` 以及为 `mcp_call` 生成的审批卡片，允许不安装任何东西的 shell 命令、`exec_background`、`mcp_resource_read` 和 `mcp_prompt_get` 的卡片；收集器能从带有本代码树 schema 的数据库里读出一个已完成的回合；脚本化 provider 能应答；发给 daemon 的请求绕开任何已配置的代理；启动的 daemon 只用它自己的端口和数据目录，结束后会被停止；演练用的 daemon 拿不到任何 key；实时入口只有在 `-m live_llm` 下才会被收集。
+[`tests/test_live_eval_harness.py`](../../tests/test_live_eval_harness.py) 离线运行：任务列表能加载；每个检查对正确结果给满分、对错误结果判失败；运行器拒绝产品为安装软件包（无论经由 shell 命令还是工具）、为 `credentials_set`、为对 `local:*` 环境的 `env_use`、为 `skills_edit`、`skills_delete` 和 `skills_publish` 以及为 `mcp_call` 生成的审批卡片，允许不安装任何东西的 shell 命令、`exec_background`、`mcp_resource_read` 和 `mcp_prompt_get` 的卡片；收集器能从带有本代码树 schema 的数据库里读出一个已完成的回合；脚本化 provider 能应答；发给 daemon 的请求绕开任何已配置的代理；启动的 daemon 只用它自己的端口和数据目录，结束后会被停止；演练用的 daemon 拿不到产品会从中读取凭据的任何变量；实时入口只有在 `-m live_llm` 下才会被收集。

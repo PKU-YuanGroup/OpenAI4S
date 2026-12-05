@@ -491,16 +491,49 @@ def test_the_summary_reads_the_records_a_run_wrote(tmp_path, capsys):
     assert "in      -200  pass 3/5 -> 5/5" in printed
 
 
-def test_the_dry_run_daemon_gets_no_key():
-    environ = {
-        "PATH": "/usr/bin",
-        "OPENAI4S_LLM_API_KEY": "real-one",
-        "OPENAI4S_ARK_API_KEY": "real-two",
-        "OPENAI4S_ARK_MODEL": "a-real-model",
-        "OPENAI_API_KEY": "real-three",
-        "OPENAI4S_TOKEN": "real-four",
-        "OPENAI4S_EGRESS": "ask",
+def _credential_variables() -> set[str]:
+    """Every variable the product reads a credential from, from its own tables."""
+    from openai4s import search_settings
+    from openai4s.compute.credentials import CONNECTIVITY_TESTS
+    from openai4s.config import _NATIVE_KEY_ENV
+    from openai4s.judgment.settings import ENV_API_KEY
+    from openai4s.llm.registry import provider_specs
+    from openai4s.security.secret_broker import EnvInjectionBackend
+
+    names = {name for names in _NATIVE_KEY_ENV.values() for name in names}
+    names |= {
+        f"OPENAI4S_{provider.upper().replace('-', '_')}_API_KEY"
+        for provider in provider_specs()
     }
+    names |= {variable for _, variable in search_settings.ENGINE_KEYS.values()}
+    names |= {variable for _, variable in CONNECTIVITY_TESTS.values()}
+    names |= {
+        ENV_API_KEY,
+        "OPENAI4S_LLM_API_KEY",
+        # The daemon's access token, and the share and relay tokens.
+        "OPENAI4S_TOKEN",
+        "OPENAI4S_SHARE_AUTH_TOKEN",
+        "OPENAI4S_RELAY_AUTH_TOKEN",
+        # The secret store's environment backend, in both of its spellings.
+        EnvInjectionBackend.var_name("llm", "llm_api_key"),
+        EnvInjectionBackend.namespaced_var_name("0" * 32, "search", "tavily"),
+    }
+    return names
+
+
+def test_the_dry_run_daemon_gets_no_key():
+    environ = {name: f"real-{name}" for name in _credential_variables()}
+    environ.update(
+        {
+            "PATH": "/usr/bin",
+            "OPENAI4S_LLM_API_KEY": "real-one",
+            "OPENAI4S_ARK_API_KEY": "real-two",
+            "OPENAI4S_ARK_MODEL": "a-real-model",
+            "OPENAI_API_KEY": "real-three",
+            "OPENAI4S_TOKEN": "real-four",
+            "OPENAI4S_EGRESS": "ask",
+        }
+    )
     env = daemon.mock_environment(environ, 4321)
     assert not [key for key, value in env.items() if value.startswith("real-")]
     assert env["OPENAI4S_LLM_BASE_URL"] == "http://localtest.me:4321/v1"
