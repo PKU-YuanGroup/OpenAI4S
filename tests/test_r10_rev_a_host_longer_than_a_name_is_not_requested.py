@@ -295,6 +295,27 @@ def test_a_deny_is_asked_about_such_a_host_as_written_and_keeps_none(decision):
 
 
 @pytest.mark.parametrize("decision", ["deny", "ask"])
+def test_so_does_a_deny_for_the_network_card(decision):
+    """A rule for ``request_network_access`` is asked about the host a cell
+    names to ``host.request_network_access`` and the egress checks name.
+    Such a host is read as written there too, and kept out of the cache; a
+    name of the longest length is still read in both spellings."""
+    egress.asked_readings.cache_clear()
+    card = "request_network_access"
+    host = "xn--" + "a" * 400 + ".example"
+
+    for pattern in ("*", "*.example", "xn--*", host):
+        assert permissions._target_matches(card, decision, host, pattern)
+    assert not permissions._target_matches(card, decision, host, "*.org")
+    assert egress.asked_readings.cache_info().currsize == 0
+
+    rest = ".".join(["a" * 63, "b" * 63, "c" * 63, "d" * 47])
+    longest = "xn--strae-oqa." + rest
+    assert len(longest) == egress.LONGEST_HOST_NAME
+    assert permissions._target_matches(card, decision, longest, "strasse." + rest)
+
+
+@pytest.mark.parametrize("decision", ["deny", "ask"])
 def test_a_deny_typed_for_a_name_still_answers_for_its_xn_spelling(decision):
     """The reading that bound is for (R9-REV-3), on a name short enough."""
     assert permissions._target_matches(

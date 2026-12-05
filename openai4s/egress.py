@@ -1271,7 +1271,7 @@ def asked_readings(host: str) -> tuple[str, ...]:
     R10-REV-1: and one longer than a label can be, which is not decoded.
     What is kept in the cache is the host that was asked about: whoever
     asks keeps to :data:`LONGEST_HOST_NAME`
-    (``storage.permissions._names_the_host_of``).
+    (``storage.permissions._names_the_host_of`` and ``_target_matches``).
     """
 
     if "xn--" not in host:

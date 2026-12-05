@@ -318,7 +318,12 @@ def _target_matches(tool: str, decision: str, text: str, pattern: str) -> bool:
         return typed and (read == pattern or perm_match(text, read))
     if tool != "request_network_access":
         return typed
-    from openai4s.egress import asked_readings, deny_readings, rule_pattern
+    from openai4s.egress import (
+        LONGEST_HOST_NAME,
+        asked_readings,
+        deny_readings,
+        rule_pattern,
+    )
 
     if decision == "allow":
         read = rule_pattern(pattern)
@@ -326,9 +331,10 @@ def _target_matches(tool: str, decision: str, text: str, pattern: str) -> bool:
     if typed:
         return True
     readings = (pattern, *deny_readings(pattern))
-    return any(
-        perm_match(asked, other) for asked in asked_readings(text) for other in readings
-    )
+    # R10-REV-1: as in `_names_the_host_of`, a text longer than a host's name
+    # is asked about as it is written and is not kept in the cache.
+    spellings = asked_readings(text) if len(text) <= LONGEST_HOST_NAME else (text,)
+    return any(perm_match(asked, other) for asked in spellings for other in readings)
 
 
 #: Shell control characters that join, redirect or group commands when they
