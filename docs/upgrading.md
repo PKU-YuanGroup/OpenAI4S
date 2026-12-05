@@ -244,8 +244,11 @@ What an API client sees change:
   begins with `{` or `[` but cannot be read as JSON, such as a tool result
   or a host-call preview cut at its length limit, is replaced by that line
   when it names the id of such a memory (a tool result keeps its
-  `[Tool: …]` line). A word that only begins with `mem_`, such as
-  `mem_mb`, is not a memory id.
+  `[Tool: …]` line). A cut `memory_update` or `memory_forget` host-call
+  preview is replaced by that line unless the memory the call names is one
+  of the project's; when the cut took the id, the row's `memory:` resource
+  key names it. A word that only begins with `mem_`, such as `mem_mb`, is
+  not a memory id.
   `?memories=all` keeps every memory's text, as 1.0.2 did, and a value
   other than `all` or `project` answers 400 `invalid_memories`.
   `memory.json` still lists only the project's own memories. In the

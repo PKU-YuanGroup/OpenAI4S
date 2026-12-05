@@ -373,6 +373,72 @@ def test_a_checkpoint_keeps_no_text_of_a_memory_since_moved_or_deleted(tmp_path)
     store.close()
 
 
+# --- a host call's arguments preview cut before the memory id -------------------
+
+LONG_ABOUT = "LONGNEW-6R: " + (
+    "Dr. Okafor wants every figure checked for colour-blind safety. " * 9
+)
+LONG_OWN = "OWNLONG-2P: " + (
+    "this project's heatmaps use cividis with a grey missing-value colour. " * 8
+)
+
+
+def test_a_memory_change_cut_before_its_id_keeps_no_outside_wording(tmp_path):
+    """A host call's arguments preview is its arguments cut at 500
+    characters, in the order the model wrote them. A `memory_update` that
+    gave long new wording before `memory_id` lost the id to the cut, and a
+    default package kept the global memory's new wording in
+    `runtime/host_calls.json`. Such a preview is withheld unless the memory
+    the call is about, by the row's `memory:` key, is the project's own."""
+
+    cfg = Config(data_dir=tmp_path)
+    store = get_store(cfg.db_path)
+    store.create_project(name="Heart study", project_id="heart")
+    about = store.add_memory(content=ABOUT_YOU, block="user", project_id="global")
+    own = store.add_memory(content=PROJECT_OLD, block="project", project_id="heart")
+    root = store.new_frame(project_id="heart", kind="turn", status="ready")
+    dispatcher = build_dispatcher(cfg, frame_id=root, workspace=tmp_path / "ws")
+    ledger = RuntimeActionLedger(store, root, "turn-1", provider="ark", model="m")
+    ledger.append_user({"role": "user", "content": "Check every figure."})
+    for call_id, memory, content in (
+        ("call_g", about, LONG_ABOUT),
+        ("call_p", own, LONG_OWN),
+    ):
+        _call(
+            ledger,
+            dispatcher,
+            call_id,
+            "memory_update",
+            {"content": content, "memory_id": memory["memory_id"], "reason": "fuller"},
+            wire="openai",
+        )
+    domain = SessionDomainService(
+        store, data_dir=tmp_path, workspace=_workspace_factory(tmp_path)
+    )
+
+    files = _files(domain.session_export(root)["data"])
+
+    previews = {
+        tuple(call["resource_keys"]): call["args_preview"]
+        for call in json.loads(files["runtime/host_calls.json"])["calls"]
+        if call["method"] == "memory_update"
+    }
+    assert previews[(f"memory:{about['memory_id']}",)] == WITHHELD_MEMORY
+    own_preview = previews[(f"memory:{own['memory_id']}",)]
+    assert own_preview.startswith('[{"content": "OWNLONG-2P')
+    assert own["memory_id"] not in own_preview
+    assert _found(files, ("LONGNEW-6R",)) == {}
+    # With no id left and no `memory:` key, no memory of the project is named.
+    row = {"method": "memory_update", "args_preview": own_preview}
+    assert withhold_outside_memories(row, frozenset({own["memory_id"]})) == {
+        "method": "memory_update",
+        "args_preview": WITHHELD_MEMORY,
+    }
+    every = _files(domain.session_export(root, include_all_memories=True)["data"])
+    assert "LONGNEW-6R" in every["runtime/host_calls.json"].decode()
+    store.close()
+
+
 # --- what names no memory ------------------------------------------------------
 
 #: A reference list: it starts with a bracket and names Snakemake's `mem_mb`.

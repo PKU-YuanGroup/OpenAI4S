@@ -78,6 +78,8 @@ _TOOL_HEADER = re.compile(r"\[Tool: [^\]\n]*\]\n")
 #: ``content``, an applied memory's ``preview`` (a user message's metadata),
 #: and the ``content`` a change keeps before and after it.
 _MEMORY_TEXT_KEYS = frozenset({"content", "preview"})
+#: Host calls whose arguments name a memory by ``memory_id`` (``tools/memory.py``).
+_MEMORY_CALLS = frozenset({"memory_update", "memory_forget"})
 
 
 def _without_memory_text(value: Any) -> Any:
@@ -100,6 +102,34 @@ def _names_outside(value: Any, own: frozenset[str]) -> bool:
     return isinstance(memory_id, str) and memory_id not in own
 
 
+def _cut_call_of_unseen_memory(row: Mapping[str, Any], own: frozenset[str]) -> bool:
+    """A memory call's cut arguments preview, about no memory of the project.
+
+    A host call's ``args_preview`` is its arguments cut at 500 characters, in
+    the order the model wrote them: new wording given before ``memory_id``
+    can keep the words and lose the id. The memory such a preview is about is
+    read from what is left of it and from the row's ``memory:`` resource key;
+    one the project does not hold, or none found, withholds it.
+    """
+
+    method, preview = row.get("method"), row.get("args_preview")
+    if not (isinstance(method, str) and method in _MEMORY_CALLS):
+        return False
+    if not isinstance(preview, str):
+        return False
+    try:
+        json.loads(preview)
+    except ValueError:
+        named = set(_MEMORY_ID.findall(preview))
+        named.update(
+            key.partition(":")[2]
+            for key in row.get("resource_keys") or ()
+            if isinstance(key, str) and key.startswith("memory:")
+        )
+        return not named or not named <= own
+    return False
+
+
 def withhold_outside_memories(value: Any, own: frozenset[str]) -> Any:
     """``value`` without the text of any memory outside the session's project.
 
@@ -119,6 +149,9 @@ def withhold_outside_memories(value: Any, own: frozenset[str]) -> Any:
     preview) or a tool observation (a ``[Tool: …]`` line, then JSON) is read
     and written back; such text that names one of those memories and cannot
     be read (a cut-off observation) is withheld whole. Prose is left alone.
+    A ``memory_update`` or ``memory_forget`` call's cut arguments preview is
+    withheld whole unless the memory it is about is one the project holds
+    (``_cut_call_of_unseen_memory``).
     """
 
     if isinstance(value, Mapping):
@@ -133,6 +166,8 @@ def withhold_outside_memories(value: Any, own: frozenset[str]) -> Any:
             and _names_outside(out.get("input"), own)
         ):
             out["summary"] = WITHHELD_MEMORY
+        if _cut_call_of_unseen_memory(out, own):
+            out["args_preview"] = WITHHELD_MEMORY
         return out
     if isinstance(value, list):
         return [withhold_outside_memories(item, own) for item in value]
