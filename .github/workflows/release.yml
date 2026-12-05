@@ -198,7 +198,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install uv
-        uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.12"
           enable-cache: false
@@ -237,7 +237,7 @@ jobs:
             --output quality-receipt.json \
             --check-runs check-runs.json
       - name: Upload the receipt for staging to verify
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: quality-receipt
           path: quality-receipt.json
@@ -275,7 +275,7 @@ jobs:
           ref: ${{ needs.freeze.outputs.source_sha }}
           persist-credentials: false
       - name: Install uv
-        uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.12"
           enable-cache: false
@@ -302,7 +302,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install uv
-        uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.12"
           enable-cache: false
@@ -335,7 +335,7 @@ jobs:
             --workflow-run-id "$GITHUB_RUN_ID" \
             dist/*.whl dist/*.tar.gz
       - name: Upload the exact distributions for publication
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-package-distributions
           path: dist/
@@ -401,7 +401,7 @@ jobs:
           python3 scripts/describe_macos_image.py --check-notary-credentials
       - name: Install uv
         if: ${{ inputs.macos_asset == 'notarized' }}
-        uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: false
       - name: Import the Developer ID certificate into a temporary keychain
@@ -486,7 +486,7 @@ jobs:
             dist/*.dmg
       - name: Upload the verified app image
         if: ${{ inputs.macos_asset == 'notarized' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos-app-image
           path: |
@@ -525,7 +525,7 @@ jobs:
           ref: ${{ needs.freeze.outputs.source_sha }}
           persist-credentials: false
       - name: Install uv
-        uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: false
       - name: Build the .tar.gz
@@ -541,7 +541,7 @@ jobs:
         # rather than this product tree: this job's checkout is the ref
         # `workflow_dispatch` selected, and executing that tree's package
         # scripts would run in the default branch's Actions cache scope.
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-app-tarball
           path: |
@@ -581,19 +581,19 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Download the built Linux bundle
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-app-tarball
           path: dist/
       - name: Install uv
-        uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: false
       # The scenario's last step opens the packaged workbench in a real browser
       # against the artifacts the previous steps captured, so the browser driver
       # is installed here. Same setup-node pin and same install commands as the
       # PR browser job (ci.yml); no new action is introduced.
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
       - name: Install the browser driver
@@ -667,7 +667,7 @@ jobs:
         # build job produced. It is not a release asset: `release_pipeline.py`
         # collects only distribution suffixes and publishes one SHA256SUMS
         # covering them.
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-app-bundle
           path: |
@@ -700,7 +700,7 @@ jobs:
           ref: ${{ needs.freeze.outputs.source_sha }}
           persist-credentials: false
       - name: Download the verified Linux bundle
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-app-bundle
           path: dist/
@@ -710,7 +710,7 @@ jobs:
       # 32831018097) died here with `uv: command not found` after every build
       # had succeeded.
       - name: Install uv
-        uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: false
       - name: Build the .zip
@@ -730,7 +730,7 @@ jobs:
             --workflow-run-id "$GITHUB_RUN_ID" \
             dist/OpenAI4S-*-windows-x86_64.zip
       - name: Upload the verified package
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-package
           path: |
@@ -752,7 +752,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Download the built package
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-package
           path: pkg/
@@ -816,30 +816,30 @@ jobs:
       contents: write
     steps:
       - name: Download the verified distributions
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: python-package-distributions
           path: assets/
       - name: Download the verified app image
         if: ${{ inputs.macos_asset == 'notarized' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: macos-app-image
           path: assets/
       - name: Download the verified Linux bundle
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-app-bundle
           path: assets/
       - name: Download the verified Windows package
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-package
           path: assets/
       # The proof that the gates ran at this SHA. `step_test` refuses to stage
       # without it, and refuses one written for a different commit.
       - name: Download the quality receipt
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: quality-receipt
           path: assets/
@@ -912,7 +912,7 @@ jobs:
       # same motion and the check passed.
       - name: Upload the staging attestation for finalize to verify against
         if: inputs.publish
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: stage-attestation
           path: assets/stage-attestation.json
@@ -921,14 +921,14 @@ jobs:
       # The evidence bundle is a mandatory product of the run, so it is kept
       # where a reader can find it even if the release never goes public.
       - name: Upload the sealed evidence bundle
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-evidence
           path: assets/openai4s-*-evidence*.zip
           if-no-files-found: error
           retention-days: 90
       - name: Upload the public download manifest
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-download-manifest
           path: assets/SHA256SUMS
@@ -965,7 +965,7 @@ jobs:
           persist-credentials: false
           path: source
       - name: Download verified distributions
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: python-package-distributions
           path: dist/
@@ -986,7 +986,7 @@ jobs:
         working-directory: source
         run: bash scripts/revalidate_release_tag.sh "$TAG" "$SHA"
       - name: Publish package distributions
-        uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   finalize:
     name: Make the GitHub release public
@@ -1025,12 +1025,12 @@ jobs:
       # the whole point is that this job's view of "what was staged" does not
       # come from the mutable thing it is about to publish.
       - name: Download the original Python distributions for cross-channel verification
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: python-package-distributions
           path: python-dist/
       - name: Download the staging attestation
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: stage-attestation
           path: attestation/

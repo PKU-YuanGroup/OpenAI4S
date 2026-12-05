@@ -955,7 +955,7 @@ def test_publish_workflow_uses_verified_artifact_and_job_scoped_oidc():
         "environment:",
         "name: pypi",
         "id-token: write",
-        "pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33",
+        "pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086",
     ):
         assert contract in workflow
 
