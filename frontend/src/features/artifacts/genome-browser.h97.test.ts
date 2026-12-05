@@ -1,8 +1,10 @@
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { abortPreviewReads, beginPreviewRead, setArtifactsFetch } from "./api";
 import {
   declaredContigs,
+  escapeHtml,
   genomeBrowserPlan,
   igvTrack,
   popupHtml,
@@ -91,7 +93,7 @@ describe("what the genome browser is given (H-97)", () => {
     expect(popupHtml(null, [])).toBe(false);
   });
 
-  it("reads igv's markup as text once, so no tag the file spells becomes one", () => {
+  it("decodes igv's entities once, so no tag the file spells becomes one", () => {
     const html = popupHtml(null, [
       { name: "A", value: "&lt;script&gt;x()&lt;/script&gt; &amp;lt;b&amp;gt;" },
       { name: "B", value: "<scr<script>ipt>y()" },
@@ -105,7 +107,21 @@ describe("what the genome browser is given (H-97)", () => {
     expect(html).toContain("<strong>D</strong> one two three &quot;q&quot;</div>");
   });
 
-  it("reads a long run of unclosed tags in one pass", () => {
+  it("reads igv's markup as the chain of replacements before it did", () => {
+    // [igv markup, its text], captured once from textOf() when it was that
+    // chain; a stray `<` before igv's `<br>` and an entity a tag splits are
+    // among them.
+    const { cases } = JSON.parse(
+      readFileSync(new URL("./genome-browser.textof.json", import.meta.url), "utf8"),
+    ) as { cases: Array<[string, string]> };
+    expect(cases.length).toBeGreaterThan(500);
+    const differing = cases
+      .map(([html, text]) => ({ html, text, popup: popupHtml(null, [{ name: "K", value: html }]) }))
+      .filter(({ text, popup }) => popup !== `<div><strong>K</strong> ${escapeHtml(text)}</div>`);
+    expect(differing).toEqual([]);
+  });
+
+  it("reads a long run of unclosed tags in linear time", () => {
     // The chain of replacements this replaced took quadratic time here (2.5 s
     // for 80 000), on a value igv quotes from the file.
     const started = performance.now();

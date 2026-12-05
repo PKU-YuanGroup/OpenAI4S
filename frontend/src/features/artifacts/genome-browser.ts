@@ -154,7 +154,8 @@ export function escapeHtml(value: unknown): string {
   return String(value ?? "").replace(/[&<>"']/g, (ch) => ESCAPES[ch] as string);
 }
 
-const LINE_BREAK = /^<br\s*\/?>$/i;
+// Sticky: tried only at the `<` it is given, never searched for.
+const LINE_BREAK = /<br\s*\/?>/iy;
 const ENTITY = /^&(?:(?:amp|lt|gt|quot|#39|nbsp);|nbsp)/i;
 const DECODED: Record<string, string> = {
   "&amp;": "&",
@@ -167,35 +168,54 @@ const DECODED: Record<string, string> = {
 };
 
 /**
- * igv's own HTML fragments, as plain text (they quote file content). Read once
- * from the start: a tag (`<` to the next `>`) is left out, a line break reads
- * as a space, and the entities igv writes are decoded, each once. The result
- * is text, not markup, and may hold `<` or `&`: every caller escapes it.
+ * igv's own HTML fragments, as plain text (they quote file content). Three
+ * passes, each linear, give the text the chain of replacements before them
+ * gave (genome-browser.textof.json holds it): every line break becomes a
+ * space; then every tag, a `<` to the first `>` after it, is left out, and a
+ * `<` with no `>` after it stays; then the entities igv writes are decoded,
+ * each once. The result is text, not markup, and may hold `<` or `&`: every
+ * caller escapes it.
  */
 function textOf(html: unknown): string {
-  const source = String(html ?? "");
+  return decodedEntities(withoutTags(spacedLineBreaks(String(html ?? ""))));
+}
+
+function spacedLineBreaks(source: string): string {
   let text = "";
-  // The next `>` at or after `at`, or -1 once there is none: found again
-  // only after it is passed, so a long run of `<` is still read in one pass.
-  let close = source.indexOf(">");
-  for (let at = 0; at < source.length; ) {
-    if (close !== -1 && close < at) close = source.indexOf(">", at);
-    const ch = source.charAt(at);
-    if (ch === "<" && close !== -1) {
-      if (LINE_BREAK.test(source.slice(at, close + 1))) text += " ";
-      at = close + 1;
-      continue;
-    }
-    const entity = ch === "&" ? ENTITY.exec(source.slice(at, at + 6)) : null;
-    if (entity) {
-      text += DECODED[entity[0].toLowerCase()] as string;
-      at += entity[0].length;
-      continue;
-    }
-    text += ch;
-    at += 1;
+  let from = 0;
+  // A line break holds only its first `<`, so the next `<` is past its end.
+  for (let at = source.indexOf("<"); at !== -1; at = source.indexOf("<", at + 1)) {
+    LINE_BREAK.lastIndex = at;
+    if (!LINE_BREAK.test(source)) continue;
+    text += `${source.slice(from, at)} `;
+    from = LINE_BREAK.lastIndex;
   }
-  return text;
+  return text + source.slice(from);
+}
+
+function withoutTags(source: string): string {
+  let text = "";
+  let from = 0;
+  for (let open = source.indexOf("<"); open !== -1; open = source.indexOf("<", from)) {
+    const close = source.indexOf(">", open);
+    // No `>` after this `<` means none after any later `<`: the rest is text.
+    if (close === -1) break;
+    text += source.slice(from, open);
+    from = close + 1;
+  }
+  return text + source.slice(from);
+}
+
+function decodedEntities(source: string): string {
+  let text = "";
+  let from = 0;
+  for (let at = source.indexOf("&"); at !== -1; at = source.indexOf("&", at + 1)) {
+    const entity = ENTITY.exec(source.slice(at, at + 6));
+    if (!entity) continue;
+    text += source.slice(from, at) + (DECODED[entity[0].toLowerCase()] as string);
+    from = at + entity[0].length;
+  }
+  return text + source.slice(from);
 }
 
 /**
