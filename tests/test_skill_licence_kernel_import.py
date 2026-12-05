@@ -44,6 +44,8 @@ RESTRICTED = (
     "Load the weights and predict.\n"
 )
 SIDECAR = "VALUE = 'MARKER-WEIGHTS-1f3a'\n"
+#: What a confirmation of this Skill names beside its name.
+DIGEST = licensing.document_digest(RESTRICTED)
 
 
 def _skill(root, document: str, sidecar: str, helper: str | None = None) -> None:
@@ -172,7 +174,7 @@ def test_a_confirmation_reaches_a_kernel_at_its_next_start(world):
     licensing.set_use_intent(store, "commercial")
     running = _started(config, workspace)
     try:
-        licensing.set_confirmed(store, "weights-nc", True)
+        licensing.set_confirmed(store, "weights-nc", DIGEST, True)
         # The gate was taken when this kernel started.
         assert "not available" in _refusal(running, "import weights_nc.kernel")
     finally:
@@ -186,7 +188,7 @@ def test_a_confirmation_reaches_a_kernel_at_its_next_start(world):
         # Only the Skill confirmed: the other two are still refused.
         assert "not available" in _refusal(restarted, "import bundled_nc")
 
-        licensing.set_confirmed(store, "weights-nc", False)
+        licensing.set_confirmed(store, "weights-nc", DIGEST, False)
     finally:
         restarted.shutdown()
     withdrawn = _started(config, workspace)
@@ -240,7 +242,7 @@ def test_a_session_kernel_restart_takes_the_confirmation(tmp_path):
         kernel = _session_kernel(runner, frame_id)
         assert "not available" in _refusal(kernel, "import weights_nc")
 
-        licensing.set_confirmed(runner.store, "weights-nc", True)
+        licensing.set_confirmed(runner.store, "weights-nc", DIGEST, True)
         assert "not available" in _refusal(kernel, "import weights_nc")
         runner.restart_kernel(frame_id, "project-domain")
 
@@ -281,7 +283,7 @@ def test_a_recovery_takes_a_confirmation_given_after_its_checkpoint(tmp_path):
         licensing.set_use_intent(runner.store, "commercial")
         _checkpoint_then_stop(runner, handler, frame_id)
 
-        licensing.set_confirmed(runner.store, "weights-nc", True)
+        licensing.set_confirmed(runner.store, "weights-nc", DIGEST, True)
         _restore(handler, frame_id)
 
         answer = _session_import(runner, frame_id)
@@ -296,10 +298,10 @@ def test_a_recovery_takes_a_confirmation_withdrawn_after_its_checkpoint(tmp_path
     try:
         _user_skill(runner)
         licensing.set_use_intent(runner.store, "commercial")
-        licensing.set_confirmed(runner.store, "weights-nc", True)
+        licensing.set_confirmed(runner.store, "weights-nc", DIGEST, True)
         _checkpoint_then_stop(runner, handler, frame_id)
 
-        licensing.set_confirmed(runner.store, "weights-nc", False)
+        licensing.set_confirmed(runner.store, "weights-nc", DIGEST, False)
         _restore(handler, frame_id)
 
         refused = _refusal(_session_kernel(runner, frame_id), "import weights_nc")

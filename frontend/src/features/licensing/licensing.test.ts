@@ -37,9 +37,14 @@ function textOf(node: unknown): string {
   return textOf((node as VNode).props?.children);
 }
 
+const DIGEST = "a".repeat(64);
+const OTHER = "b".repeat(64);
+
 const DATA = sanitizeLicensing({
   use_intent: "commercial",
-  restricted_skills: [{ name: "weights-nc", note: "Weights are for non-commercial research.", license: "MIT", confirmed: false }],
+  restricted_skills: [
+    { name: "weights-nc", digest: DIGEST, note: "Weights are for non-commercial research.", license: "MIT", confirmed: false },
+  ],
   third_party: [
     { name: "3Dmol.js", kind: "web", license: "BSD-3-Clause", version: "", used_for: "molecule viewer" },
     { name: "bioskills", kind: "skill", license: "MIT License", source: "github.com/x/y@abc", used_for: "bundled skill" },
@@ -55,6 +60,44 @@ describe("Settings -> Licensing (G-97)", () => {
 
   it("drops an intent it does not know", () => {
     expect(sanitizeLicensing({ use_intent: "sometimes" }).use_intent).toBe("");
+  });
+
+  it("drops a restricted row that names no document: it cannot be confirmed", () => {
+    const rows = sanitizeLicensing({
+      restricted_skills: [
+        { name: "weights-nc", note: "n", license: "", confirmed: false },
+        { name: "weights-nc", digest: DIGEST, note: "n", license: "", confirmed: false },
+      ],
+    }).restricted_skills;
+    expect(rows.map((row) => row.digest)).toEqual([DIGEST]);
+  });
+
+  it("shows two skills of one name as two rows, each confirming its own document", async () => {
+    const calls: Array<() => Promise<unknown>> = [];
+    const data = sanitizeLicensing({
+      use_intent: "commercial",
+      restricted_skills: [
+        { name: "lab-fold", digest: DIGEST, note: "Weights are CC-BY-NC.", license: "", confirmed: true },
+        { name: "lab-fold", digest: OTHER, note: "Data is for academic use only.", license: "", confirmed: false },
+      ],
+      third_party: [],
+    });
+    const tree = LicensingBody({ data, readOnly: false, onChange: (action) => calls.push(action) });
+    const rows = all(tree, (n) => n.type === "li" && n.props?.["data-restricted-skill"] === "lab-fold");
+    expect(rows.map((n) => n.props?.["data-restricted-digest"])).toEqual([DIGEST, OTHER]);
+    expect(new Set(rows.map((n) => (n as { key?: unknown }).key)).size).toBe(2);
+    expect(textOf(rows[0])).toContain("Weights are CC-BY-NC.");
+    expect(textOf(rows[1])).toContain("Data is for academic use only.");
+    expect(textOf(rows[1])).toContain(OTHER.slice(0, 12));
+    const boxes = all(tree, (n) => n.type === "input" && n.props?.type === "checkbox");
+    expect(boxes.map((n) => n.props?.checked)).toEqual([true, false]);
+    (boxes[1]!.props!.onChange as (e: unknown) => void)({ currentTarget: { checked: true } });
+    expect(calls).toHaveLength(1);
+    const before = sent.length;
+    await calls[0]!();
+    expect(sent.splice(before)).toEqual([
+      { path: "/licensing", body: { confirm: { name: "lab-fold", digest: OTHER, confirmed: true } } },
+    ]);
   });
 
   it("offers the three intents and asks for a confirmation per restricted skill", () => {
@@ -83,10 +126,10 @@ describe("Settings -> Licensing (G-97)", () => {
 
   it("sends the intent and a confirmation as PUT /licensing", async () => {
     await setUseIntent("non_commercial");
-    await confirmSkill("weights-nc", true);
+    await confirmSkill("weights-nc", DIGEST, true);
     expect(sent).toEqual([
       { path: "/licensing", body: { use_intent: "non_commercial" } },
-      { path: "/licensing", body: { confirm: { name: "weights-nc", confirmed: true } } },
+      { path: "/licensing", body: { confirm: { name: "weights-nc", digest: DIGEST, confirmed: true } } },
     ]);
   });
 });

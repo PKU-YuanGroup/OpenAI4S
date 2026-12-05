@@ -1,14 +1,16 @@
 """G-97: Settings -> Licensing.
 
-``GET /licensing`` -> ``{use_intent, restricted_skills:[{name, note, license,
-confirmed}], third_party:[{name, kind, license, version, source?, used_for}]}``.
-``PUT /licensing`` takes ``{"use_intent": "non_commercial"|"commercial"|""}``
-or ``{"confirm": {"name": <skill>, "confirmed": bool}}`` (an instance
-setting: ``403 admin_only`` for a team member) and answers like the GET.
+``GET /licensing`` -> ``{use_intent, restricted_skills:[{name, digest, note,
+license, confirmed}], third_party:[{name, kind, license, version, source?,
+used_for}]}``. ``PUT /licensing`` takes ``{"use_intent":
+"non_commercial"|"commercial"|""}`` or ``{"confirm": {"name": <skill>,
+"digest": <row's digest>, "confirmed": bool}}`` (an instance setting: ``403
+admin_only`` for a team member) and answers like the GET.
 
-``restricted_skills`` has one row for a name: a confirmation is recorded
-for a name. It covers the bundled Skills, the members of a collection, the
-personal ones, and those of each project the reader may read (R6-LEAD-8).
+``restricted_skills`` has one row for a document: a confirmation is recorded
+for a name and the digest of its SKILL.md. It covers the bundled Skills, the
+members of a collection, the personal ones, and those of each project the
+reader may read (R6-LEAD-8).
 """
 
 from __future__ import annotations
@@ -96,7 +98,7 @@ def payload(
     ``project-skills``: a deleted project's Skills load in no session, and a
     row for one would confirm nothing.
     """
-    confirmed = set(licensing.confirmed_skills(store))
+    confirmed = licensing.confirmed_documents(store)
     projects = [
         str(row["project_id"])
         for row in store.list_projects(visible_to_user_id=visible_to_user_id)
@@ -104,7 +106,7 @@ def payload(
     return {
         "use_intent": licensing.use_intent(store),
         "restricted_skills": [
-            {**row, "confirmed": row["name"] in confirmed}
+            {**row, "confirmed": (row["name"], row["digest"]) in confirmed}
             for row in licensing.restricted_skills(_skill_roots(cfg, projects))
         ],
         "third_party": licensing.third_party(getattr(cfg, "skills_dir", None)),
@@ -126,7 +128,10 @@ def handle(self: Any, method: str, sub: str, *, store: Any, cfg: Any) -> bool:
                 if not isinstance(confirm, dict):
                     raise ValueError("confirm must be an object")
                 licensing.set_confirmed(
-                    store, confirm.get("name"), confirm.get("confirmed")
+                    store,
+                    confirm.get("name"),
+                    confirm.get("digest"),
+                    confirm.get("confirmed"),
                 )
         except ValueError as error:
             raise GatewayError(400, str(error), "bad_request") from error

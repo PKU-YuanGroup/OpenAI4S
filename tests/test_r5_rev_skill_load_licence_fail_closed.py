@@ -143,7 +143,9 @@ def test_a_readable_restricted_skill_is_gated_as_before(loaded_once):
     refused = skills.load("weights-nc")
     assert "content" not in refused and "Settings -> Licensing" in refused["error"]
 
-    licensing.set_confirmed(store, "weights-nc", True)
+    licensing.set_confirmed(
+        store, "weights-nc", licensing.document_digest(RESTRICTED), True
+    )
     again = skills.load("weights-nc")
     assert again["content"] == RESTRICTED and "license_notice" in again
 

@@ -27,8 +27,9 @@ byte-order mark. The loader takes no metadata from it at all, and the gate
 took none either. The gate now skips the mark: a document saved by an editor
 that writes one still declares what it declares.
 
-What this does not do: ``restricted`` is still the one value that restricts.
-``commercial_use: no`` declares nothing, as before.
+``restricted`` was the one value that restricted: ``commercial_use: no`` and
+``commercial_use: non-commercial`` declared nothing. They restrict now, in
+any case and quoted or not; any other value still declares nothing.
 
 Offline: nothing here is loaded into a kernel or dials out.
 """
@@ -80,6 +81,12 @@ RESTRICTED = {
         "commercial_use: restricted\n", opener="---\u2028"
     ),
     "byte-order mark": "\ufeff" + _document("commercial_use: restricted\n"),
+    "a no": _document("commercial_use: no\n"),
+    "a No, quoted": _document('commercial_use: "No"\n'),
+    "non-commercial": _document("commercial_use: non-commercial\n"),
+    "Non-Commercial, then a comment": _document(
+        "commercial_use: Non-Commercial  # CC BY-NC\n"
+    ),
     "CRLF line ends": _document("commercial_use: restricted\n").replace("\n", "\r\n"),
     # What the loader reads leniently as a fence is read here as one too.
     "four dashes to open": _document("commercial_use: restricted\n", opener="----\n"),
@@ -93,7 +100,7 @@ UNRESTRICTED = {
     "no such key": _document(""),
     "another value": _document("commercial_use: unrestricted\n"),
     "no value": _document("commercial_use:\n"),
-    "a no": _document("commercial_use: no\n"),
+    "a yes": _document("commercial_use: yes\n"),
     "nested under another key": _document("metadata:\n  commercial_use: restricted\n"),
     "inside another key's block": _document("notes: |\n  commercial_use: restricted\n"),
     "a comment line": _document("# commercial_use: restricted\n"),
@@ -144,7 +151,7 @@ BEFORE = [
     "name: x\n",
     "notes: |\n  commercial_use: restricted\n",
     "metadata:\n  commercial_use: restricted\n",
-    "commercial_use: no\n",
+    "commercial_use: yes\n",
 ]
 KEYS = [
     ("commercial_use", True),
@@ -176,7 +183,12 @@ VALUES = [
     ("restricted#x", False),  # "#" with no space before it is no comment
     ("unrestricted", False),
     ("", False),
-    ("no", False),
+    ("no", True),
+    ("NO", True),
+    ("'no'", True),
+    ("non-commercial", True),
+    ('"Non-Commercial"', True),
+    ("yes", False),
 ]
 AFTER = [
     ("\n", True),
@@ -302,7 +314,12 @@ def test_each_way_of_writing_it_carries_the_notice_otherwise(service):
 def test_a_confirmed_licence_loads_it_with_the_notice(service):
     skills, store, document = service
     licensing.set_use_intent(store, "commercial")
-    licensing.set_confirmed(store, "weights-nc", True)
+    licensing.set_confirmed(
+        store,
+        "weights-nc",
+        licensing.document_digest(RESTRICTED["inline comment"]),
+        True,
+    )
     document.write_text(RESTRICTED["inline comment"], encoding="utf-8")
 
     answer = skills.load("weights-nc")

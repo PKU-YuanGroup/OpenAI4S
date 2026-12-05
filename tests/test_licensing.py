@@ -74,7 +74,9 @@ def test_a_restricted_skill_is_refused_under_commercial_intent_until_confirmed(
     assert "content" not in refused
     assert "Settings -> Licensing" in refused["error"]
 
-    licensing.set_confirmed(store, "weights-nc", True)
+    licensing.set_confirmed(
+        store, "weights-nc", licensing.document_digest(RESTRICTED), True
+    )
     again = skills.load("weights-nc")
     assert again["content"].startswith("---")
     assert "license_notice" in again
@@ -121,9 +123,11 @@ def test_the_licensing_route_records_intent_and_confirmations(tmp_path):
         first = call("GET", "/licensing")
         assert first["code"] == 200
         assert first["body"]["use_intent"] == ""
+        digest = licensing.document_digest(RESTRICTED)
         assert first["body"]["restricted_skills"] == [
             {
                 "name": "weights-nc",
+                "digest": digest,
                 "note": "The model weights are released for non-commercial research only.",
                 "license": "MIT",
                 "confirmed": False,
@@ -131,17 +135,17 @@ def test_the_licensing_route_records_intent_and_confirmations(tmp_path):
         ]
         set_intent = call("PUT", "/licensing", {"use_intent": "commercial"})
         assert set_intent["body"]["use_intent"] == "commercial"
-        confirmed = call(
-            "PUT", "/licensing", {"confirm": {"name": "weights-nc", "confirmed": True}}
-        )
+        confirm = {"name": "weights-nc", "digest": digest, "confirmed": True}
+        confirmed = call("PUT", "/licensing", {"confirm": confirm})
         assert confirmed["body"]["restricted_skills"][0]["confirmed"] is True
         assert call("PUT", "/licensing", {"use_intent": "sometimes"})["code"] == 400
-        assert (
-            call("PUT", "/licensing", {"confirm": {"name": "x", "confirmed": "yes"}})[
-                "code"
-            ]
-            == 400
-        )
+        for bad in (
+            {"name": "x", "digest": digest, "confirmed": "yes"},
+            {"name": "weights-nc", "confirmed": True},
+            {"name": "weights-nc", "digest": digest[:12], "confirmed": True},
+            {"name": "weights-nc", "digest": digest.upper(), "confirmed": True},
+        ):
+            assert call("PUT", "/licensing", {"confirm": bad})["code"] == 400, bad
     finally:
         runner.close()
 

@@ -263,6 +263,11 @@ What an API client sees change:
   which stayed beside it in a hidden `.<name>.backup-<id>` directory. One
   left there by an earlier save may hold files a Skill lost: nothing lists
   it and nothing removes it.
+- `GET /licensing` rows carry `digest`, the SHA-256 of the Skill's
+  `SKILL.md` as read, and there is a row for each document: Skills that
+  share a name but whose `SKILL.md` differ are a row each. `PUT /licensing`
+  takes `{confirm: {name, digest, confirmed}}`, and answers 400 when
+  `digest` is missing or is not 64 lowercase hexadecimal characters.
 
 What changes with no route to show it:
 
@@ -403,8 +408,8 @@ What changes with no route to show it:
   Under a commercial use intent such a Skill was refused and sent the user
   to that page, which had no row for it; it could be confirmed only by a
   `PUT /licensing` naming it. In team mode a member reads the rows of their
-  own projects, an administrator every project's. A name now has one row
-  however many Skills go by it.
+  own projects, an administrator every project's. The same Skill installed
+  in several places is one row.
 - Under a commercial use intent a Python kernel does not import a Skill
   that is refused for its licence: not its `kernel.py`, and no other module
   in its directory, by any spelling. Such a Skill was already neither
@@ -415,6 +420,18 @@ What changes with no route to show it:
   checkpoint judges the licence as it stands when the recovery runs; one
   that would install a refused Skill's frozen `kernel.py` fails and names
   the Skill.
+- A licence confirmation on Settings → Licensing names the Skill's
+  `SKILL.md` as well as its name. Two different restricted Skills of one
+  name, say one in each of two projects, used to be confirmed by one tick,
+  and the page showed the note of one of them; a Skill whose `SKILL.md`
+  changed after its confirmation stayed confirmed. Now each document is
+  confirmed apart, and under a commercial use intent a changed one is
+  refused until it is confirmed again. Confirmations recorded before the
+  upgrade are not read: under a commercial use intent every restricted
+  Skill is refused until someone confirms it again, once. A Skill whose
+  frontmatter says `commercial_use: no` or `commercial_use: non-commercial`
+  is restricted as one that says `restricted` is; such a Skill used to load
+  with no notice under any intent.
 - A `kernel.py` larger than 2,000,000 bytes is reported as broken for its
   Skill, as the kernel refuses to import one. Publishing a Skill, and
   importing one from GitHub, accept a `kernel.py` that starts with a UTF-8

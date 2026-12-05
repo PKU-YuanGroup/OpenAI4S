@@ -140,7 +140,8 @@ commercial_use: restricted
 commercial_use_note: The model weights are released for non-commercial research only.
 ```
 
-Loading it then always carries a `license_notice`. When Settings → Licensing
+`commercial_use: no` and `commercial_use: non-commercial` say the same.
+Loading such a Skill always carries a `license_notice`. When Settings → Licensing
 records the intended use as commercial, the Skill is not loaded, and none of
 its files is read out through `host.skills.read` or the `read_skill_file`
 tool, until someone confirms there that they hold a licence allowing that
@@ -151,13 +152,16 @@ Settings → Licensing lists the restricted Skills by the name each goes by:
 the bundled ones, the members of a collection, the personal ones, and those
 installed for a project. In team mode a member reads the rows of their own
 projects; an administrator reads every project's, and is the one who
-confirms. A confirmation is recorded for a name, so a name has one row, and
-confirming it holds for every Skill that goes by that name.
+confirms. A confirmation is recorded for the name and the SHA-256 of the
+Skill's `SKILL.md` (`digest`), so a row is one document: the same Skill
+installed in several places is one row, two Skills that share a name but
+whose `SKILL.md` differ are a row each and are confirmed apart, and a Skill
+whose `SKILL.md` changes is refused again until its new row is confirmed.
 
 The declaration is read the way the rest of the frontmatter is read: the key
 in any case, the value quoted or not, with a comment after it, or written as
-a block scalar. `restricted` is the one value that restricts; any other value
-(`no` and `non-commercial` included) declares nothing. The gate covers the
+a block scalar. `restricted`, `no` and `non-commercial` restrict, in any case;
+any other value declares nothing. The gate covers the
 recipe and the files beside it, and the kernel's imports: a Python kernel that
 starts while the Skill is refused cannot import its `kernel.py` or any other
 module in its directory, by any spelling (`<dir>.kernel`, `skills.<dir>.kernel`,
