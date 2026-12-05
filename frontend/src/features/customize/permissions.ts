@@ -262,6 +262,16 @@ export function ruleRefusalText(e: unknown, pattern: string): string | null {
   return code === "network_rule_refused" ? permT("permrules.networkRuleRefused", pattern) : null;
 }
 
+/**
+ * The pattern a rule added on the page is sent with: the text trimmed, or
+ * `*` for an empty box. Owner decision 14: a network rule typed as only
+ * spaces is sent as typed, so the server refuses it with the forms a rule
+ * takes. Sent as `*`, an allow typed that way answered every request.
+ */
+export function addedPattern(tool: string, typed: string): string {
+  return typed.trim() || (tool === "request_network_access" && typed ? typed : "*");
+}
+
 /** One line saying what a tool does, or null for a name the table does not know. */
 export function toolDescription(tool: string): string | null {
   const key = "permrules.tool." + tool;

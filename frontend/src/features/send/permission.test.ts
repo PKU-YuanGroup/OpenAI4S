@@ -1081,3 +1081,57 @@ describe("G-21: the task-environment card says what is built and where", () => {
     expect(permContext(create).lines[3]).toBe("建在 OpenAI4S 数据目录里；不改动任何已有环境。");
   });
 });
+
+// Owner decision 14: the server refuses a remembered answer whose text names
+// no host (`network_rule_refused`). The card said so in the server's English,
+// on a Chinese page too; it says it as Settings -> Permissions does.
+describe("a remembered answer refused for a text that names no host", () => {
+  const networkCard = {
+    decision_id: "d-o14",
+    frame_id: "f-1",
+    tool: "request_network_access",
+    target: "other.example",
+    input: { domain: "other.example" },
+    suggested_patterns: ["other.example"],
+  };
+  const serverWords = "Not saved: a network rule is matched against the host a request goes to";
+
+  async function answeredAlways(lang: "en" | "zh", decisionId: string): Promise<{ allow: El; deny: El }> {
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve({
+        ok: false,
+        status: 400,
+        text: () =>
+          Promise.resolve(JSON.stringify({ ok: false, error: serverWords, code: "network_rule_refused" })),
+      }),
+    );
+    await setLang(lang);
+    renderPermissionCard({ ...networkCard, decision_id: decisionId });
+    const node = messages.querySelectorAll(".perm-card").find((c) => c.dataset.decisionId === decisionId)!;
+    node
+      .querySelectorAll(".perm-seg")
+      .find((b) => b.dataset.scope === "global")!
+      .onclick!();
+    node.querySelector(".perm-in")!.value = "10.0.0.0/8";
+    const allow = node.querySelector(".perm-allow")!;
+    allow.onclick!();
+    await settle();
+    return { allow, deny: node.querySelector(".perm-deny")! };
+  }
+
+  it("says it in Chinese on a Chinese page, and the card can be answered again", async () => {
+    const { allow, deny } = await answeredAlways("zh", "d-o14-zh");
+    expect(hintBox.textContent).toContain("未保存：没有哪个主机写作“10.0.0.0/8”");
+    expect(hintBox.textContent).toContain("*.example.org");
+    expect(hintBox.textContent).not.toContain(serverWords);
+    expect(allow.disabled).toBe(false);
+    expect(deny.disabled).toBe(false);
+  });
+
+  it("says it in the page's own words in English", async () => {
+    await answeredAlways("en", "d-o14-en");
+    expect(hintBox.textContent).toContain("Not saved: no host is written “10.0.0.0/8”");
+    expect(hintBox.textContent).toContain("2001:db8::1");
+    expect(hintBox.textContent).not.toContain(serverWords);
+  });
+});

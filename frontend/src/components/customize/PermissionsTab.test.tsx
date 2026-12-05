@@ -458,6 +458,57 @@ describe("PermissionsTab and a network rule that names no host", () => {
     expect(said).not.toContain("toast.addFailed");
   });
 
+  /** Type into the add row: tool, pattern and (optionally) decision. */
+  const typeRule = (tool: string, pattern: string, decision?: string) => {
+    let row = addRow(render());
+    (findAll(row, (node) => node.type === "input")[0]!.props!.onInput as (e: unknown) => void)({
+      target: { value: tool },
+    });
+    row = addRow(render());
+    (findAll(row, (node) => node.type === "input")[1]!.props!.onInput as (e: unknown) => void)({
+      target: { value: pattern },
+    });
+    if (decision) {
+      row = addRow(render());
+      (find(row, (node) => node.type === "select")!.props!.onChange as (e: unknown) => void)({
+        target: { value: decision },
+      });
+    }
+    return find(addRow(render()), (node) => node.type === "button")!.props!.onClick as () => Promise<void>;
+  };
+
+  // Owner decision 14: sent as `*`, an allow typed as only spaces answered
+  // every network request, and the refusal never showed here.
+  it("sends a network rule of only spaces as typed, and says why it is refused", async () => {
+    render();
+    await settle();
+    await typeRule("request_network_access", "   ", "allow")();
+    await settle();
+
+    expect(posted).toEqual([
+      { scope: "global", scope_id: "", tool: "request_network_access", pattern: "   ", decision: "allow" },
+    ]);
+    const [said, isError] = lastHint();
+    expect(isError).toBe(true);
+    expect(said).toContain("“   ”");
+    expect(said).toContain("*.example.org");
+    expect(said).not.toContain("toast.addFailed");
+  });
+
+  it("still sends an empty box, and another tool's spaces, as *", async () => {
+    render();
+    await settle();
+    await typeRule("request_network_access", "", "allow")();
+    await settle();
+    await typeRule("bash", "   ")();
+    await settle();
+
+    expect(posted.map((body) => [body.tool, body.pattern])).toEqual([
+      ["request_network_access", "*"],
+      ["bash", "*"],
+    ]);
+  });
+
   it("says so when a kept rule is changed to a decision it names nothing under", async () => {
     render();
     await settle();

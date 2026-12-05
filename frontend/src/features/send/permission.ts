@@ -10,6 +10,7 @@ import { LANG, t } from "../../i18n/runtime";
 import { permCards, running, stepEls } from "../../stores/stream";
 import { bytes } from "../artifacts/api";
 import { autoModeStatus } from "../automode/status";
+import { ruleRefusalText } from "../customize/permissions";
 import { custTabLabel } from "../customize/tabs";
 import { syncPendingApproval } from "../messages/approval";
 import { el } from "../messages/dom";
@@ -1139,7 +1140,10 @@ function buildPermissionCard(m: PermEvent): PermHandle {
       }
       const committed = !!(err && err.body && err.body.output_committed);
       if (!committed) allow.disabled = deny.disabled = false;
-      hint(t("toast.submitFailed", apiErrorText(e)), true);
+      // Owner decision 14: a remembered answer whose text names no host is
+      // refused, and said in the page's language as Settings says it.
+      const refusal = ruleRefusalText(e, String(body.pattern ?? m.target ?? ""));
+      hint(refusal ?? t("toast.submitFailed", apiErrorText(e)), true);
       return;
     }
     // The reason box hides with the buttons; the card keeps what was typed.

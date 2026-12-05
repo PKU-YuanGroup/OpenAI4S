@@ -4,6 +4,7 @@ import { api, apiErrorText } from "../../features/customize/api";
 import { refreshCustTab } from "../../features/customize/actions";
 import { confirmAction, hint } from "../../features/customize/host";
 import {
+  addedPattern,
   categoryLabel,
   decisionLabel,
   globalRulesSummary,
@@ -225,6 +226,7 @@ function AddRow({ g }: { g: ScopeMeta }) {
             hint(permT("permrules.installOnce"), true);
             return;
           }
+          const pattern = addedPattern(tool.trim(), pat);
           try {
             await api("/permissions", {
               method: "POST",
@@ -232,7 +234,7 @@ function AddRow({ g }: { g: ScopeMeta }) {
                 scope: g.scope,
                 scope_id: g.scope_id,
                 tool: tool.trim(),
-                pattern: pat.trim() || "*",
+                pattern,
                 decision: dec,
               }),
             });
@@ -241,7 +243,7 @@ function AddRow({ g }: { g: ScopeMeta }) {
             setDec("ask");
             refreshCustTab("permissions");
           } catch (e) {
-            hint(ruleRefusalText(e, pat.trim() || "*") ?? t("toast.addFailed", apiErrorText(e)), true);
+            hint(ruleRefusalText(e, pattern) ?? t("toast.addFailed", apiErrorText(e)), true);
           }
         }}
       >

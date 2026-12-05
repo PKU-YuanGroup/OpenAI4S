@@ -110,6 +110,28 @@ def test_a_text_that_names_no_host_is_refused_with_the_forms_that_do(
     assert _rows(store) == before
 
 
+def test_what_settings_sends_for_a_rule_of_only_spaces_is_refused(daemon):
+    """Owner decision 14: Settings -> Permissions sends a network rule typed
+    as only spaces as it was typed (``PermissionsTab.test.tsx`` pins the
+    body). It sent ``*``, which is saved as an allow that answers every
+    request with nobody asked."""
+
+    _config, store, handler = daemon
+    sent = {"scope": "global", "scope_id": "", "tool": TOOL, "decision": "allow"}
+
+    refused = look._refused(handler, **sent, pattern="   ")
+
+    assert (refused.code, refused.error_code) == (400, "network_rule_refused")
+    for form in FORMS:
+        assert form in refused.message, form
+    assert _rows(store) == []
+    assert store.resolve_permission(tool=TOOL, pattern_input="evil.example") == "ask"
+
+    # What it used to send.
+    _post_rule(handler, **sent, pattern="*")
+    assert store.resolve_permission(tool=TOOL, pattern_input="evil.example") == "allow"
+
+
 @pytest.mark.parametrize("typed", NO_HOST_AS_AN_ALLOW, ids=ascii)
 def test_an_allow_that_names_no_host_is_refused_and_a_deny_of_it_is_saved(
     daemon, typed
