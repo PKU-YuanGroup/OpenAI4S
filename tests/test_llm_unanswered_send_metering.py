@@ -259,3 +259,43 @@ def test_an_agent_turn_records_its_abandoned_send_beside_its_ledger_row(
     assert ("llm_input_tokens", 10.0) in ledger
     assert ("llm_input_tokens_unknown", 1.0) in ledger
     assert ("llm_output_tokens_unknown", 1.0) in ledger
+
+
+def test_a_send_abandoned_before_a_reply_without_counters_is_still_a_call(
+    monkeypatch,
+):
+    """The answering provider reported no usage: both calls are unknown.
+
+    The Action Ledger stores no counters for such a reply, and used to hand
+    its meter nothing at all, which would have dropped the abandoned send
+    with it.
+    """
+    from openai4s.agent.loop import Agent
+
+    body = json.dumps(
+        {key: value for key, value in _COMPLETION.items() if key != "usage"}
+    )
+    answer = (
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+        b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body.encode()
+    )
+    base = get_config()
+    cfg = dataclasses.replace(base, llm=_cfg())
+    store = get_store(base.db_path)
+    root, user = _owned_session(store)
+    started = int(time.time() * 1000)
+    with peers(monkeypatch, b"", answer) as scripted:
+        Agent(
+            cfg=cfg, use_skills=False, allow_delegate=False, max_turns=1, frame_id=root
+        ).run("say hello")
+    assert scripted.used == 2
+
+    report = store.governance.personal_usage(
+        since_ms=started - 1000, until_ms=int(time.time() * 1000) + 1000
+    )
+    assert report["total"]["calls"] == 2
+    assert report["total"]["unknown_calls"] == 2
+    assert _call_rows(store, root) == [("agent", None)]
+    kinds = [kind for kind, _amount in _ledger(store, user["id"])]
+    assert kinds.count("llm_input_tokens_unknown") == 2
+    assert kinds.count("llm_output_tokens_unknown") == 2
