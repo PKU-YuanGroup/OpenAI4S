@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import io
 import json
+import uuid
 import zipfile
 
 from openai4s.agent.ledger import RuntimeActionLedger
@@ -27,7 +28,10 @@ from openai4s.host_dispatch import build_dispatcher
 from openai4s.server import gateway as gateway_mod
 from openai4s.server import local_auth
 from openai4s.server.session_domain import SessionDomainService
-from openai4s.server.share_projection import WITHHELD_MEMORY
+from openai4s.server.share_projection import (
+    WITHHELD_MEMORY,
+    withhold_outside_memories,
+)
 from openai4s.store import get_store
 from tests.test_r1_mem_share_withholds_outside_memories import (
     ABOUT_YOU,
@@ -35,6 +39,7 @@ from tests.test_r1_mem_share_withholds_outside_memories import (
     PROJECT_NEW,
     PROJECT_OLD,
     _call,
+    _tool_result,
     _workspace_factory,
 )
 
@@ -281,6 +286,108 @@ def test_a_default_package_still_imports(tmp_path):
     )
     assert WITHHELD_MEMORY in texts and "PROJECTNEW-8T" in texts
     assert not [word for word in OUTSIDE if word in texts]
+    store.close()
+
+
+# --- what names no memory ------------------------------------------------------
+
+#: A reference list: it starts with a bracket and names Snakemake's `mem_mb`.
+SNAKEMAKE_REFS = (
+    "[1] Koster J, Rahmann S. Snakemake. Bioinformatics 2012. "
+    "SNAKEREF-9K: each rule sets mem_mb=8000 and runtime=60."
+)
+
+
+def test_text_naming_no_memory_id_is_kept_whole_by_default(tmp_path):
+    """`mem_mb` is a word, not a memory id. A message that starts with a
+    bracket and a tool result cut at its limit (so not JSON) both named it,
+    and a default package replaced each whole with the withheld marker,
+    in a session that has no memories at all."""
+
+    store = get_store(Config(data_dir=tmp_path).db_path)
+    store.create_project(name="Heart study", project_id="heart")
+    root = store.new_frame(project_id="heart", kind="turn", status="ready")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    # Each job of a Snakemake log starts with a bracketed time.
+    (workspace / "snakemake.log").write_text(
+        "".join(
+            f"[Mon Dec  1 10:{n % 60:02d}:00 2026]\nrule align:\n    jobid: {n}\n"
+            f"    resources: tmpdir=/tmp, mem_mb=8000, mem_mib=7630\nLOGLINE-{n}\n"
+            for n in range(400)
+        )
+    )
+    dispatcher = build_dispatcher(
+        Config(data_dir=tmp_path), frame_id=root, workspace=workspace
+    )
+    ledger = RuntimeActionLedger(store, root, "turn-1", provider="ark", model="m")
+    ledger.append_user({"role": "user", "content": "Why did the run stop?"})
+    observation = _call(
+        ledger,
+        dispatcher,
+        "call_r",
+        "read_text_file",
+        {"path": "snakemake.log"},
+        wire="openai",
+    )
+    assert observation.endswith("[truncated]")
+    store.add_message(root_frame_id=root, role="assistant", content=SNAKEMAKE_REFS)
+    domain = SessionDomainService(
+        store, data_dir=tmp_path, workspace=_workspace_factory(tmp_path)
+    )
+
+    package = domain.session_export(root)
+    files = _files(package["data"])
+
+    messages = json.loads(files["session.json"])["messages"]
+    assert SNAKEMAKE_REFS in [message["content"] for message in messages]
+    kept = _tool_result(json.loads(files["ledger.json"]), "call_r")
+    assert kept.startswith("[Tool: read_text_file]\n[Mon Dec  1 10:00:00 2026]")
+    assert "LOGLINE-1\n" in kept and "mem_mb=8000" in kept
+    assert WITHHELD_MEMORY not in b"".join(files.values()).decode("utf-8", "replace")
+    imported = domain.session_import(package["data"])
+    texts = [m["content"] for m in store.list_messages(imported["root_frame_id"])]
+    assert SNAKEMAKE_REFS in texts
+    store.close()
+
+
+def test_a_cut_text_naming_any_memory_id_the_store_writes_is_still_withheld(
+    tmp_path,
+):
+    """The ids the match knows are every shape the store writes: `mem_` and
+    12 hex digits (before sources were recorded), one for each source, and
+    one an imported checkpoint brought. Text that cannot be read and names
+    such an id from outside the project is withheld whole, as before."""
+
+    store = get_store(Config(data_dir=tmp_path).db_path)
+    store.create_project(name="Heart study", project_id="heart")
+    ids = [f"mem_{uuid.uuid4().hex[:12]}"]
+    ids += [
+        store.add_memory(
+            content=f"note by {source}", project_id="heart", source=source
+        )["memory_id"]
+        for source in ("user", "agent", "auto")
+    ]
+    root = store.new_frame(project_id="heart", kind="turn", status="ready")
+    store.add_message(root_frame_id=root, role="user", content="hello")
+    domain = SessionDomainService(
+        store, data_dir=tmp_path, workspace=_workspace_factory(tmp_path)
+    )
+    domain.create_checkpoint(root, reason="test")
+    imported = domain.session_import(domain.session_export(root)["data"])
+    (snapshot,) = store.list_checkpoint_state_snapshots(imported["root_frame_id"])
+    entries = store.get_checkpoint_state_snapshot(
+        snapshot["checkpoint_id"], include_state=True
+    )["state"]["memory"]["entries"]
+    brought = [entry["memory_id"] for entry in entries]
+    assert len(brought) == 3 and all(i.startswith("mem_i_") for i in brought)
+
+    for memory_id in [*ids, *brought]:
+        # A host call's arguments preview is cut at 500 characters.
+        cut = json.dumps([{"memory_id": memory_id, "content": "OUTSIDE-1F " * 60}])
+        cut = cut[:500]
+        assert withhold_outside_memories(cut, frozenset()) == WITHHELD_MEMORY
+        assert withhold_outside_memories(cut, frozenset({memory_id})) == cut
     store.close()
 
 

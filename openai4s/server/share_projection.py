@@ -66,7 +66,13 @@ _VIEW_STREAM_CAP = 256 * 1024
 
 #: What a share says in place of a memory's text from outside its project.
 WITHHELD_MEMORY = "[withheld: a memory from outside this session's project]"
-_MEMORY_ID = re.compile(r"\bmem_[A-Za-z0-9_]+")
+#: A memory id in a shape the store writes: ``mem_`` and 12 hex digits (a row
+#: from before sources were recorded), ``mem_u_``, ``mem_g_`` or ``mem_a_``
+#: and 12 (``storage/memories.py``), or ``mem_i_`` and 20 (a memory an
+#: imported checkpoint brought, ``storage/checkpoint_state.py``). A word that
+#: only starts with ``mem_`` -- Snakemake's ``mem_mb``, SGE's ``mem_free`` --
+#: names no memory.
+_MEMORY_ID = re.compile(r"\bmem_(?:(?:[uga]_)?[0-9a-f]{12}|i_[0-9a-f]{20})\b")
 _TOOL_HEADER = re.compile(r"\[Tool: [^\]\n]*\]\n")
 #: Where a record naming a memory keeps its words: a search row's or a call's
 #: ``content``, an applied memory's ``preview`` (a user message's metadata),
