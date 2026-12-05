@@ -964,8 +964,10 @@ approval.
 An allowed host is resolved
 once; every answer must be globally routable -- loopback, RFC 1918, link-local
 (including 169.254.169.254), CGNAT (100.64/10, another cloud's metadata),
-multicast, reserved and documentation ranges, and IPv4 inside IPv6 (mapped,
-NAT64, 6to4) are refused, Teredo outright -- and the connection goes to an
+multicast, reserved and documentation ranges, the retired site-local range
+(`fec0::/10`, which `ipaddress` counts as global; R10-REV-3), and IPv4
+inside IPv6 (mapped, NAT64, 6to4) are refused, Teredo outright -- and the
+connection goes to an
 address from that same answer, so a rebinding resolver gets no second look.
 `OPENAI4S_ALLOW_PRIVATE_FETCH` does not apply here; the Fake-IP DNS bridge
 does, on the Host tools' terms. Redirects are not followed: a 3xx goes back to
