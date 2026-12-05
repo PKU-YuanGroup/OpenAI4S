@@ -1647,6 +1647,7 @@
         },
         "output_schema": {
           "additionalProperties": true,
+          "description": "Fields the result must carry, e.g. {\"type\": \"object\", \"required\": [\"n_rows\", \"path\"]} (properties may give each a type and a description). The child is told them, a result missing one is sent back to it once, and the result's output then holds them; a child that still omits one is failed.",
           "type": "object"
         },
         "permissions": {
