@@ -107,7 +107,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_live_ark_calls.py`](test_live_ark_calls.py) | 显式 live_llm Ark 流式停止与下一调用恢复；凭据通过继承描述符传递、输出脱敏凭证，不进入离线 CI。 |
 | [`test_llm_usage_evidence.py`](test_llm_usage_evidence.py) | 原始用量证据、未知计量、安全错误投影与旧调用结算回归。 |
 | [`test_llm_resource_bounds.py`](test_llm_resource_bounds.py) | 本地 HTTP 总期限、空闲、DNS、字节上限、原生终态和文本背压回归。 |
-| [`test_llm_unanswered_send_metering.py`](test_llm_unanswered_send_metering.py) | 这种重发之前被放弃的那次发送是一次独立的调用：`llm.chat` 在回复和错误上都标明，每次复制都保留，会话计量把它记为用量未知的调用；智能体的一轮端到端也一样。 |
+| [`test_llm_unanswered_send_metering.py`](test_llm_unanswered_send_metering.py) | 这种重发之前被放弃的那次发送是一次独立的调用：`llm.chat` 在回复和错误上都标明，每次复制都保留，会话计量把它记为用量未知的调用；智能体的一轮端到端也一样；G-53 备用模型在同一次调用里接着做时，也只记一次，不会记两次。 |
 | [`test_llm_no_response_retry.py`](test_llm_no_response_retry.py) | 读超时前一个字节的响应都没收到的请求，在重试策略允许时重发一次，明文 HTTP 和 TLS 都是如此；状态行停住、响应体停住和其他失败不重发；被放弃的那次发送只在重发的请求写出后才计数；实时回合的 `model_wait` 事件和文字通知、这次调用的遥测都写明这次重发，被它结束的回合会说明重发是否发生过。 |
 | [`test_windows_launcher.ps1`](test_windows_launcher.ps1) | 原生 PowerShell 5.1 启动器契约：用户发行版选择、数据归属保留与准备步骤的显式身份。在 Windows CI 中运行，不进入 WSL。 |
 | [`test_wsl_parity.py`](test_wsl_parity.py) | WSL 适配层、DPAPI 传输、科学命令重定位、默认 UI 资源与失败安装保留的离线回归。 |
