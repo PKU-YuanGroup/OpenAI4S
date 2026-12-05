@@ -30,9 +30,10 @@ from scripts import capture_response_schemas as capture
 ROOT = Path(__file__).resolve().parents[1]
 
 #: The known exceptions, pinned. Adding one is a decision made in review, in
-#: the same change as the entry in `UNMARKED_STUB_EXCEPTIONS`: a test that
-#: starts recording through a stand-in is named by the next capture and fails
-#: here if it is added to the list alone.
+#: the same change as the entry in `UNMARKED_STUB_EXCEPTIONS`; an entry added
+#: to that list alone fails `test_the_known_exceptions_are_pinned`. A new test
+#: that records through a stand-in without the marker fails nothing: the next
+#: capture names it in its warning.
 PINNED_EXCEPTIONS = {
     "tests/test_attention_view.py::test_get_does_not_spawn_retry_approve_or_harvest",
     "tests/test_compute_task_centre.py::"
