@@ -304,3 +304,18 @@ def test_a_send_abandoned_before_a_reply_without_counters_is_still_a_call(
     kinds = [kind for kind, _amount in _ledger(store, user["id"])]
     assert kinds.count("llm_input_tokens_unknown") == 2
     assert kinds.count("llm_output_tokens_unknown") == 2
+
+
+def test_a_review_that_sums_several_calls_keeps_their_abandoned_sends():
+    """The Reviewer meters one usage for all of its calls; an abandoned send
+    of any of them is still a call the meter records."""
+    from openai4s.review import _sum_usage
+
+    total = _sum_usage([_usage(10, 2, unanswered=1), _usage(5, 1)])
+    assert measured_usage(total) == {"input_tokens": 15, "output_tokens": 3}
+    assert unanswered_sends(total) == 1
+    # A call without evidence makes the sum unattested; the count stays.
+    unattested = _sum_usage([_usage(10, 2, unanswered=1), {"input_tokens": 1}])
+    assert measured_usage(unattested) == {}
+    assert unanswered_sends(unattested) == 1
+    assert unanswered_sends(_sum_usage([_usage(1, 1), _usage(2, 2)])) == 0

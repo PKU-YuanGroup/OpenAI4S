@@ -919,18 +919,25 @@ MAX_TOOL_OUTPUT_TOTAL = 80_000
 
 
 def _sum_usage(usages: list[Any]) -> Any:
-    """One usage for several calls; unattested if any call was."""
+    """One usage for several calls; unattested if any call was.
+
+    The sends a call abandoned unanswered and asked again are summed too:
+    each is a provider call the meter records beside the counters.
+    """
 
     from openai4s.llm.usage import (
         UNATTESTED,
         UsageMetrics,
         copy_usage,
         measured_usage,
+        unanswered_sends,
         usage_evidence,
+        with_unanswered_sends,
     )
 
     if len(usages) == 1:
         return copy_usage(usages[0])
+    unanswered = sum(unanswered_sends(usage) for usage in usages)
     totals: dict[str, int] = {}
     attested = True
     for usage in usages:
@@ -947,8 +954,10 @@ def _sum_usage(usages: list[Any]) -> Any:
         for key, value in counters.items():
             totals[key] = totals.get(key, 0) + value
     if not attested:
-        return UsageMetrics(totals, UNATTESTED)
-    return UsageMetrics(totals, usage_evidence(totals, totals))
+        return with_unanswered_sends(UsageMetrics(totals, UNATTESTED), unanswered)
+    return with_unanswered_sends(
+        UsageMetrics(totals, usage_evidence(totals, totals)), unanswered
+    )
 
 
 def _tool_result(reader: Any, call: dict[str, Any], position: int, spent: int) -> str:
