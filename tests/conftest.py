@@ -636,6 +636,13 @@ def pytest_configure(config):
 
     recorder = response_capture.Recorder()
     response_capture.install(gateway_mod, recorder)
+    # Notes each test that has a response recorded while it replaced a process
+    # start or a network call without `stubbed_backend`; the capture script
+    # names them afterwards. Here, before any test runs, so "replaced" is
+    # measured against what those names were when the run started.
+    from scripts import capture_response_schemas
+
+    capture_response_schemas.install_stub_probe(recorder, Path(destination))
     config._openai4s_recorder = (recorder, Path(destination))
 
 

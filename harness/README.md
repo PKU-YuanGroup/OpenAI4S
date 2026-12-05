@@ -111,6 +111,7 @@ Rule of thumb:
 | [`golden_traces/`](golden_traces/) | Reviewed reference trajectories, kept for exact comparison and for reviewing drift that turns out to be intentional. They are data to read, not replay to run. |
 | [`evals/`](evals/) | Offline eval fixtures and the code that scores them: the deterministic action-routing quality and contract evaluation, and the retrosynthesis backend replay, which scores recorded external-model responses through the production normalizer without loading a model weight. |
 | [`smoke/`](smoke/) | Runtime smoke programs that check a platform or an external resource. Nothing here runs unless you opt in. |
+| [`live_eval/`](live_eval/) | The real-model evaluation run by hand before a release: sixteen scored tasks driven through an isolated daemon, a scripted provider for dry runs, and the tools to rescore and compare runs. Opt-in (`live_llm`): it needs a real API key and spends about 3 to 4 million input tokens. |
 
 ## Ground rules
 

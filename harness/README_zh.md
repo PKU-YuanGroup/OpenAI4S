@@ -52,6 +52,7 @@ Harness 用来回放场景。一个场景会脚本化模型本该说出的话，
 | [`golden_traces/`](golden_traces/) | 经审阅的参考 trajectory，留着做精确比较，也留着在漂移确属有意时逐行审阅。它们是拿来读的数据，不是拿来跑的 replay。 |
 | [`evals/`](evals/) | 离线 eval fixture 和给它们计分的代码：确定性的 action-routing 质量与契约评测，以及 retrosynthesis 后端回放——它把录制下来的外部模型响应过一遍生产的规范化函数来计分，不加载任何模型权重。 |
 | [`smoke/`](smoke/) | 用来检查平台或外部资源的 runtime smoke 程序。不显式启用，这里什么都不会跑。 |
+| [`live_eval/`](live_eval/) | 发布前手动运行的真实模型评测：经过一个隔离 daemon 完成并打分的十六个任务、演练用的脚本化 provider，以及重新打分和比较两次运行的工具。需显式启用（`live_llm`）：它需要真实的 API key，大约花 300 万到 400 万输入 token。 |
 
 ## 基本规则
 
