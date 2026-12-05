@@ -390,7 +390,7 @@ def _validated_fontlist(name: Any, content: Any) -> bytes | None:
     version = parsed.get("_version")
     # matplotlib 3.11 versions its list with a string ("3.11.0"); up to 3.10
     # it was an int (`FontManager.__version__ = 390`), and those interpreters
-    # (the py3.10 floor among them) otherwise never got a list. The exact type
+    # (Python 3.10 among them) otherwise never got a list. The exact type
     # matters: `True` is an int too, and a float would name a list no release
     # writes. The bytes are kept as the builder wrote them, because 3.10 loads a
     # list only when `_version == 390` -- a string "390" would be ignored.

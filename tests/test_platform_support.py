@@ -384,7 +384,7 @@ def _dataclass_container_defaults() -> list[str]:
 
 def test_no_dataclass_default_is_a_container_only_some_interpreters_accept():
     """`artifact_checksums: Mapping[...] = MappingProxyType({})` imported on
-    3.10, 3.12, 3.13 and 3.14 -- every leg the matrix runs -- and raised
+    3.10, 3.12, 3.13 and 3.14 -- every leg the matrix then ran -- and raised
     ``ValueError: mutable default <class 'mappingproxy'> ... use
     default_factory`` at import time on 3.11, taking the whole agent package
     with it on an interpreter pyproject claims. A support claim the matrix

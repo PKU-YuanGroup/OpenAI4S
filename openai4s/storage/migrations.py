@@ -36,7 +36,7 @@ one explicit BEGIN/COMMIT issued here.
 The explicit BEGIN is the load-bearing part, and it is worth being precise about
 why, because the folklore says otherwise. Old pysqlite implicitly committed
 before DDL, which would have silently defeated this — but that behaviour was
-removed in Python 3.6, long before this project's 3.10 floor. What *does* still
+removed in Python 3.6, long before this project's 3.11 floor. What *does* still
 bite is DDL outside any transaction: with the default ``isolation_level``,
 pysqlite opens a transaction before DML but not before DDL, so a bare ALTER runs
 in autocommit and survives a subsequent ROLLBACK. Hence: open the transaction

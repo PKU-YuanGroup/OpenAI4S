@@ -218,7 +218,7 @@ def test_a_check_with_no_run_id_is_refused(tmp_path):
 def test_python_browser_and_linux_private_pid_checks_are_required():
     """Item 4's binding, asserted on the manifest rather than on prose."""
     names = {gate.check_name for gate in release_gates.CHECK_SUITE_GATES}
-    for version in ("3.10", "3.12", "3.13", "3.14"):
+    for version in ("3.11", "3.12", "3.13", "3.14"):
         assert f"Offline tests (py{version})" in names
     for engine in ("chromium", "firefox", "webkit"):
         assert f"Browser workbench E2E ({engine})" in names
@@ -1298,7 +1298,7 @@ def _addopts_quiet() -> int:
     import re
     import shlex
 
-    # Read as text: `tomllib` is 3.11+, and this suite also runs on 3.10.
+    # Read as text: `tomllib` is 3.11+, and this suite also ran on 3.10 then.
     text = (ROOT / "pyproject.toml").read_text("utf-8")
     section = text[text.index("[tool.pytest.ini_options]") :]
     found = re.search(r"^addopts\s*=\s*(['\"])(.*?)\1\s*$", section, re.M)

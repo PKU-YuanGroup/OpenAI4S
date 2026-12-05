@@ -179,7 +179,7 @@ def _metadata(*, dependency: str | None = None, summary: str = "OpenAI4S") -> by
         "Project-URL: Documentation, https://github.com/PKU-YuanGroup/OpenAI4S/tree/main/docs\n"
         "Project-URL: Issues, https://github.com/PKU-YuanGroup/OpenAI4S/issues\n"
         "Project-URL: Source, https://github.com/PKU-YuanGroup/OpenAI4S\n"
-        "Requires-Python: >=3.10\n"
+        "Requires-Python: >=3.11\n"
         "Description-Content-Type: text/markdown\n"
         f"{requires}\n"
     ).encode()

@@ -46,7 +46,7 @@ def _section(path: Path, heading: str) -> str:
 
 
 def _project_version() -> str:
-    # Not tomllib: the suite also runs on Python 3.10.
+    # Not tomllib: written while the suite also ran on Python 3.10.
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     match = re.search(r'^version = "([^"]+)"$', pyproject, re.MULTILINE)
     assert match, "pyproject.toml no longer declares a project version"

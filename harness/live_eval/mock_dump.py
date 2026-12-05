@@ -613,8 +613,13 @@ class Handler(BaseHTTPRequestHandler):
         if dump:
             with LOCK:
                 count = len(os.listdir(dump))
-                if count < 400:
-                    name = os.path.join(dump, f"req-{count:03d}-{kind}.json")
+                # `kind` is built from the request, so the file is written only
+                # where it stays inside the dump directory.
+                root = os.path.realpath(dump)
+                name = os.path.realpath(
+                    os.path.join(root, f"req-{count:03d}-{kind}.json")
+                )
+                if count < 400 and name.startswith(root + os.sep):
                     with open(name, "w", encoding="utf-8") as fh:
                         fh.write(json.dumps(body, ensure_ascii=False))
         # MOCK_AUX_DELAY=<seconds>: a slow title / summary model, so what the

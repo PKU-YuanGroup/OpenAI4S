@@ -17534,7 +17534,7 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                         # through the sanitiser its five siblings use. It is
                         # safe today because CPython's `urlsplit` strips
                         # \t\r\n (`_UNSAFE_URL_BYTES_TO_REMOVE`, guaranteed by
-                        # `requires-python >= 3.10`) before the path reaches
+                        # `requires-python >= 3.11`) before the path reaches
                         # here — but that is a property of the stdlib two
                         # layers away, and `_strip_token_from_url` returns the
                         # path completely raw when `token` is the only query

@@ -22,7 +22,7 @@ Now the gate compiles the bytes: what imports passes, and a source that does
 not compile is reported as ``{"ok": False, "error": ...}``. The helper list
 is read the same way.
 
-R3-CMP-8: the cases hold on every interpreter CI runs (3.10, 3.12, 3.13 and
+R3-CMP-8: the cases hold on every interpreter CI runs (3.11, 3.12, 3.13 and
 3.14), which they did not. Bytes that are not UTF-8 inside a comment import
 up to Python 3.13 and are a syntax error from 3.14, so those cases compare
 the gate with what this interpreter's ``compile`` says rather than with one

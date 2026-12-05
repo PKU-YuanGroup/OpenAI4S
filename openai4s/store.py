@@ -1296,7 +1296,7 @@ class _QueryAuthorizer:
 
 
 #: `Connection.set_authorizer(None)` removes the authorizer from Python 3.11
-#: onwards. On 3.10 -- this project's declared floor -- it does not. The C
+#: onwards. On 3.10 -- the declared floor through 1.0.2 -- it does not. The C
 #: trampoline stays installed with no Python callable behind it, and SQLite
 #: reads a failed callback as `SQLITE_DENY`, so "take the guard off" silently
 #: became "deny everything".

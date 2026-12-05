@@ -5,7 +5,7 @@ description = "A pure-stdlib hybrid Code-as-Action scientific research agent."
 readme = { file = "README.md", content-type = "text/markdown" }
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = []   # pure stdlib by design; LLM client uses urllib
 keywords = ["agent", "scientific-computing", "code-as-action", "llm"]
 classifiers = [
@@ -15,7 +15,6 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -37,6 +36,10 @@ Source = "https://github.com/PKU-YuanGroup/OpenAI4S"
 # matplotlib is Python >=3.11 only. It depends on Pillow, Pillow 13 is the
 # first release that closes the current Pillow advisories, and Pillow 13 does
 # not support 3.10. Leaving matplotlib on 3.10 would lock Pillow 12.3.0.
+# The python_version >= '3.11' markers in this file (science, singlecell,
+# chemistry and the pre-commit dev dependency) are redundant with the 3.11
+# floor. They are kept as written; tests/test_container_deployment.py pins
+# the seaborn one.
 science = [
     "numpy>=1.24",
     "pandas>=2.0",
@@ -54,7 +57,7 @@ science = [
 # raised its floor. Pertpy 1.0.3 is the newest release compatible with both
 # that floor and Scanpy 1.11.5; Pertpy 1.1.1 requires Python 3.12 and imports a
 # Scanpy symbol that 1.11.5 removed. Keep the group separate from `science`:
-# the OpenAI4S core still supports Python 3.10 and remains dependency-free.
+# the OpenAI4S core remains dependency-free.
 # Pertpy's core hard-requires the Flax/NumPyro/ott-jax stack, so pertpy and
 # its mudata pin live ONLY here — never in envs/python.yml or the desktop
 # bundle. Install with: uv sync --extra singlecell
@@ -112,7 +115,8 @@ dev = [
     # still-vulnerable filelock next to the patched one.
     "pre-commit>=3.2; python_version >= '3.11'",
     # Workflow tests parse Actions YAML on every interpreter. Pre-commit used
-    # to bring PyYAML along; on 3.10 that CLI is absent, so the tests name it.
+    # to bring PyYAML along; on 3.10, which 1.0.2 supported, that CLI was
+    # absent, so the tests name it.
     "pyyaml>=6.0.3",
 ]
 
@@ -241,8 +245,9 @@ markers = [
 # not confused: this block changes no output. `--check` is clean under 23.3.0
 # with it, and the 26.5.1 reformat is byte-identical across autodetect@3.12,
 # autodetect@3.14, and target-version py310. line-length is black's own default
-# and is restated here for the same reason as the target.
-target-version = ["py310"]
+# and is restated here for the same reason as the target. Moving the target to
+# py311 with the floor changed no output either.
+target-version = ["py311"]
 line-length = 88
 
 [tool.isort]
@@ -271,9 +276,8 @@ line-length = 88
 # files named on the command line, which is the only way pre-commit invokes it.
 #
 # `py_version` states the union-across-versions default explicitly, which is the
-# correct one for a `requires-python = ">=3.10"` package that CI runs on 3.10
-# through 3.14; narrowing it to the floor would misfile `tomllib`, which this
-# repository imports and which only became stdlib in 3.11.
+# correct one for a `requires-python = ">=3.11"` package that CI runs on 3.11
+# through 3.14.
 #
 # Like the black block, this changes no output: the tree is byte-identical with
 # and without it.
@@ -306,7 +310,7 @@ select = ["E", "F"]
 # Start with the orchestration boundary where type mistakes are most costly.
 # Imports remain opaque for now so adopting mypy does not pretend that the
 # entire legacy graph is strict; add modules here as their boundaries mature.
-python_version = "3.10"
+python_version = "3.11"
 files = [
     "openai4s/agent/actions.py",
     "openai4s/agent/engine.py",

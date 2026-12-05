@@ -335,7 +335,7 @@ def test_the_workflows_are_shipped_as_package_data():
     try:
         import tomllib
     except ModuleNotFoundError:
-        # `tomllib` is stdlib from 3.11, and this project supports 3.10 — where
+        # `tomllib` is stdlib from 3.11, and this project supported 3.10 — where
         # an unconditional import made the whole test error out rather than
         # check anything. The core is zero-dependency, so there is no parser to
         # fall back to; the same claim is asserted as text, which is what the

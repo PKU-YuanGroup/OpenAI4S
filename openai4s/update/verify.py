@@ -897,7 +897,7 @@ def probe_installation(
     extracted and run *without being installed*. The isolation those flags would
     have given is achieved by the environment instead, which `probe_environment`
     builds from an allowlist. A fixed bootstrap removes the implicit working
-    directory on every supported Python (including 3.10, which has no ``-P``),
+    directory on every supported Python (it also runs on 3.10, which has no ``-P``),
     and ``-s`` excludes the user site. The child runs in the scratch directory.
     """
     run = runner or _default_runner
