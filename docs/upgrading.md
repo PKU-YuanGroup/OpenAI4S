@@ -101,7 +101,10 @@ Check these in the daemon's environment before you upgrade:
   `http://` URL where that proxy is also named for `https://` URLs and
   `NO_PROXY` does not name the proxy's own host. 1.0.2 beside `requests`
   2.34.2 (`urllib3` 2.8.0) spoke TLS to such a proxy from the first byte for
-  a `web_fetch` `GET` and for `web_download`; other versions of the two were
+  a `web_fetch` `GET` and for `web_download`, and, read from the code, for
+  the `GET`s `web_search` makes itself (search engines, Crossref, arXiv) and
+  the update check (science-database queries and dataset imports go through
+  the first two); other versions of the two packages were
   not tried. Where `HTTP_PROXY` and `HTTPS_PROXY` name the proxy, 1.0.2 sent
   the same `CONNECT` in the clear without `requests`, and for `web_probe`
   and a keyed `web_search` `POST` with it. Where only `ALL_PROXY` names it,
