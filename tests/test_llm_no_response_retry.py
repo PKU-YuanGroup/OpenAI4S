@@ -61,6 +61,16 @@ _SSE_REPLY = (
 )
 
 
+def _drain(server: socket.socket) -> None:
+    """Read and drop what the client writes, so no request waits on a full
+    socket buffer (an Agent's request is far larger than one)."""
+    try:
+        while server.recv(65536):
+            pass
+    except OSError:
+        pass
+
+
 class _Peers:
     """Pre-made connections, one per request, whose server side is scripted.
 
@@ -71,9 +81,13 @@ class _Peers:
 
     def __init__(self, *script: bytes) -> None:
         self.pairs = [socket.socketpair() for _ in script]
+        self.drains = []
         for (_client, server), written in zip(self.pairs, script):
             if written:
                 server.sendall(written)
+            drain = threading.Thread(target=_drain, args=(server,), daemon=True)
+            drain.start()
+            self.drains.append(drain)
         self.used = 0
 
     def urlopen(self, request, *, timeout, exchange):
@@ -94,8 +108,12 @@ class _Peers:
         return exchange.open(opener, request)
 
     def close(self) -> None:
-        for client, server in self.pairs:
+        # The client's close is the end of input each drain is reading for.
+        for client, _server in self.pairs:
             client.close()
+        for drain in self.drains:
+            drain.join(timeout=2)
+        for _client, server in self.pairs:
             server.close()
 
 

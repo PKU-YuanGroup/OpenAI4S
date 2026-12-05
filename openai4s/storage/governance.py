@@ -134,7 +134,9 @@ PURPOSE_UNATTRIBUTED = "unattributed"
 #:   llm_usage_calls   one row per metered model call that is NOT an agent
 #:                     call (title, review, memory capture, side question,
 #:                     summarizer, screeners, in-kernel ``host.llm``...), which
-#:                     until now reached no per-call record at all;
+#:                     until now reached no per-call record at all, and one
+#:                     for each send of any call that got no answer and was
+#:                     asked again, which no Action Ledger row stands for;
 #:   llm_turn_purposes the purpose of each agent turn's calls, keyed like the
 #:                     Action Ledger rows they describe. A turn recorded
 #:                     before this table existed has no row: "unattributed".
@@ -1376,9 +1378,15 @@ def _record_call_purpose(
     model: str | None,
     turn_id: str | None,
 ) -> None:
-    """H-57: the per-call purpose record. Its own try: never fails the call."""
+    """H-57: the per-call purpose record. Its own try: never fails the call.
+
+    A send the call abandoned unanswered and asked again (``usage``'s
+    ``unanswered_sends``) gets a row of its own with unknown usage. For an
+    agent call too: the Action Ledger has a row for the send that answered,
+    and none for the one before it.
+    """
     try:
-        from openai4s.llm.usage import measured_usage
+        from openai4s.llm.usage import measured_usage, unanswered_sends
 
         governance = getattr(store, "governance", None)
         if governance is None or not frame_id:
@@ -1388,21 +1396,30 @@ def _record_call_purpose(
             root = str(store.resolve_frame_scope(frame)["root_frame_id"] or frame)
         except Exception:  # noqa: BLE001 - an unresolved frame is its own root
             root = frame
+        name = str(model or getattr(usage, "model", "") or "")
         if turn_id:
-            governance.record_turn_purpose(
-                frame,
-                str(turn_id),
-                PURPOSE_DELEGATION if root != frame else (purpose or PURPOSE_AGENT),
+            call_purpose = (
+                PURPOSE_DELEGATION if root != frame else (purpose or PURPOSE_AGENT)
             )
-            return
-        counters = dict(measured_usage(usage))
-        governance.record_llm_call(
-            root_frame_id=root,
-            frame_id=frame,
-            purpose=str(purpose or PURPOSE_OTHER),
-            model=str(model or getattr(usage, "model", "") or ""),
-            usage=counters or None,
-        )
+            governance.record_turn_purpose(frame, str(turn_id), call_purpose)
+        else:
+            call_purpose = str(purpose or PURPOSE_OTHER)
+            counters = dict(measured_usage(usage))
+            governance.record_llm_call(
+                root_frame_id=root,
+                frame_id=frame,
+                purpose=call_purpose,
+                model=name,
+                usage=counters or None,
+            )
+        for _ in range(unanswered_sends(usage)):
+            governance.record_llm_call(
+                root_frame_id=root,
+                frame_id=frame,
+                purpose=call_purpose,
+                model=name,
+                usage=None,
+            )
     except Exception:  # noqa: BLE001 - metering must not break the call
         pass
 
@@ -1445,15 +1462,22 @@ def record_session_llm_usage(
 
     With no ownership row it reads and never writes (INV-1). Metering must
     never break the call it meters, so every failure here is swallowed.
+
+    One call to this can stand for more than one provider call: a send that
+    got no byte of an answer is asked again once, and the provider may have
+    billed the abandoned one (``unanswered_sends`` on ``usage``). Each such
+    send is charged as a call whose usage is unknown, exactly as a call that
+    reached the provider and brought nothing back is charged.
     """
     _record_call_purpose(store, root_frame_id, usage, purpose, model, turn_id)
     try:
         # Inside the try, not above it: reading the evidence off a
         # caller-supplied usage object is metering work like the rest, and the
         # contract above is that none of it may fail the call it meters.
-        from openai4s.llm.usage import measured_usage
+        from openai4s.llm.usage import measured_usage, unanswered_sends
 
         counters = measured_usage(usage)
+        unanswered = unanswered_sends(usage)
         governance = getattr(store, "governance", None)
         team = getattr(store, "team", None)
         if governance is None or team is None:
@@ -1486,6 +1510,14 @@ def record_session_llm_usage(
                     user_id=owner["user_id"],
                     kind=kind,
                     amount=float(amount),
+                    project_id=project,
+                    ref=root,
+                )
+            for _ in range(unanswered):
+                governance.record_usage(
+                    user_id=owner["user_id"],
+                    kind=unmeasured_kind or f"{kind}_unknown",
+                    amount=1,
                     project_id=project,
                     ref=root,
                 )

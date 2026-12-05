@@ -19,6 +19,7 @@ from .providers import _WIRE_DISPATCH
 from .registry import PROVIDERS, provider_spec
 from .tooling import _canonical_tool_specs
 from .transport import CallState, bind_call_context
+from .usage import with_unanswered_sends
 
 
 def supports_vision(provider: str) -> bool:
@@ -238,11 +239,21 @@ def chat(
             not state.sent and not observed
         )
         error.usage = _with_model(
-            normalize_usage(observed, capabilities.usage_mapping), model
+            with_unanswered_sends(
+                normalize_usage(observed, capabilities.usage_mapping),
+                getattr(state, "unanswered_sends", 0),
+            ),
+            model,
         )
         raise
+    # A send that got no byte of an answer and was asked again was a provider
+    # call too: the usage says so, and the session meter records it.
     reply["usage"] = _with_model(
-        normalize_usage(reply.get("usage"), capabilities.usage_mapping), model
+        with_unanswered_sends(
+            normalize_usage(reply.get("usage"), capabilities.usage_mapping),
+            getattr(state, "unanswered_sends", 0),
+        ),
+        model,
     )
     return reply
 

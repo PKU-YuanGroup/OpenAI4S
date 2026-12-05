@@ -799,7 +799,11 @@ What changes with no route to show it:
   still end the call, the request is sent again at most once per call,
   and `OPENAI4S_LLM_MAX_RETRIES=0` turns it off as it turns off every
   retry. The provider may have worked on the first request as well, so
-  it can bill both.
+  it can bill both, and the first is recorded as a model call of its own
+  whose usage is unknown: `GET /usage` counts it under `unknown_calls`,
+  and in team mode it writes the same `llm_*_unknown` rows as a call
+  whose usage the provider did not report, which a token quota refuses
+  the rest of its window on.
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 
