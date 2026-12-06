@@ -9,7 +9,8 @@ input, stated for all of them.
 | a completion accepted beside a cell that never ran | ``test_a_finalize_beside_a_complete_cell_is_refused`` | a5e5efb7d |
 | the no-progress circuit rebuilt from the ledger differs from the live one | ``test_the_rebuilt_circuit_is_the_live_circuit`` | b64e123ad, e4be8d2e8, c334c04df, 0677aec55 |
 | a loop the circuit never stops runs the turn to max_turns | ``test_a_repeated_reply_ends_the_turn_as_no_progress`` | c334c04df, cebc0b71e, e7d7b9c07 |
-| (open, xfail) the same for two replies alternating | ``test_two_alternating_calls_end_the_turn_as_no_progress`` | c334c04df, cebc0b71e |
+| the same for two calls sent alternately | ``test_two_alternating_calls_end_the_turn_as_no_progress`` | c334c04df, cebc0b71e, and the fix that counts a cycle of two |
+| two calls sent alternately stopped while one of their answers moves | ``test_alternating_calls_whose_answer_moves_never_trip`` | the same fix |
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ from openai4s.agent.progress_circuit import (
     attach_progress_circuit,
     circuit_from_state,
 )
+from openai4s.agent.recovery import progress_stop_detail
 from openai4s.store import Store
 
 # --- cells in a reply ------------------------------------------------------
@@ -418,6 +420,11 @@ def _ran(
     results=["[Tool error] not found: notes.txt"] * 3,
     grace=True,
 ).via("0677aec55")
+@example(
+    steps=[("call", "list", "", 0), ("call", "query", "", 0)] * 6,
+    results=["same"] * 12,
+    grace=False,
+)
 def test_the_rebuilt_circuit_is_the_live_circuit(steps, results, grace):
     """After any run, the circuit rebuilt from the ledger is the live one.
 
@@ -503,14 +510,6 @@ def test_a_repeated_reply_ends_the_turn_as_no_progress(cycle, errors):
     assert model.calls <= 12
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "open: two calls sent alternately, each answered as before, never "
-        "trip the circuit -- same_action needs consecutive repeats and "
-        "same_target skips an identical call -- so the turn runs to max_turns."
-    ),
-)
 @pytest.mark.stubbed_backend
 @given(
     first=st.sampled_from(list(_CALLS)),
@@ -520,6 +519,14 @@ def test_a_repeated_reply_ends_the_turn_as_no_progress(cycle, errors):
 def test_two_alternating_calls_end_the_turn_as_no_progress(first, second):
     """The same rule for two calls sent alternately.
 
+    For any two different calls sent one after the other again and again,
+    each answered as it was the last time, the turn stops as ``no_progress``
+    (``same_action``) once each call has come back alike five times -- the
+    count one call repeated in a row is stopped at -- so within twelve model
+    calls of a 64-turn budget; the circuit rebuilt from the ledger is the
+    live one, and the stop notice names both calls. Before the fix neither repeat rule saw the loop (no call
+    repeated the one right before it) and the turn ran to ``max_turns``.
+
     Generalises: c334c04df, cebc0b71e.
     """
 
@@ -527,6 +534,53 @@ def test_two_alternating_calls_end_the_turn_as_no_progress(first, second):
         second = "glob" if first != "glob" else "list"
     cycle = [("call", first, "", 0), ("call", second, "", 0)]
     with _ran(cycle, ["same"] * 64, cycle=True, max_turns=64) as ran:
-        _store, _root, _state, model, result = ran
+        store, root, state, model, result = ran
+        rebuilt = restore_progress_circuit(store, root)
     assert result.stop_reason == NO_PROGRESS_STOP_REASON
+    assert result.progress_reason == "same_action"
     assert model.calls <= 12
+    assert rebuilt == circuit_from_state(state)
+    # The stop notice names both calls, not only the last reply's one.
+    detail = progress_stop_detail("same_action", rebuilt, [_CALLS[second][0]])
+    assert detail is not None
+    assert detail["tools"] == [_CALLS[first][0], _CALLS[second][0]]
+    assert detail["count"] == 5
+
+
+def _observe_call(circuit: ProgressCircuit, key: str, answer: str) -> None:
+    name, arguments = _CALLS[key]
+    call = NativeToolCall(
+        id="call_x",
+        wire_id="call_x",
+        name=name,
+        ordinal=0,
+        raw_arguments=json.dumps(arguments),
+        arguments=arguments,
+    )
+    result = {"role": "tool", "name": name, "content": answer, "is_error": False}
+    circuit.observe_native_batch((call,), [result])
+
+
+@given(
+    first=st.sampled_from(list(_CALLS)),
+    second=st.sampled_from(list(_CALLS)),
+    moving=st.sampled_from(["first", "second", "both"]),
+    rounds=st.integers(1, 40),
+)
+@example(first="list", second="query", moving="second", rounds=40)
+@example(first="list", second="list", moving="first", rounds=40)
+def test_alternating_calls_whose_answer_moves_never_trip(first, second, moving, rounds):
+    """Two calls sent alternately while one of their answers moves are progress.
+
+    For any two calls (the same call twice included) sent alternately for up
+    to forty rounds, where the first, the second or both answers change every
+    round (a poll's "10%" then "55%"), the circuit never trips: the cycle rule
+    counts a call only when it came back as it did the last time.
+    """
+
+    circuit = ProgressCircuit()
+    for round_ in range(rounds):
+        for which, key in (("first", first), ("second", second)):
+            answer = f"{round_}% done" if moving in {which, "both"} else "same"
+            _observe_call(circuit, key, answer)
+    assert not circuit.tripped
