@@ -8,7 +8,7 @@ calls are the Host's own (``host.rl_segment_start``, ``_observe`` and
 | bug class | property | fixes |
 |-----------|----------|-------|
 | a sequence of segment calls leaves a trajectory that names what is not there, a second segment of an episode refused, a refused call that wrote, or the shared connection left in a transaction | `test_segment_calls_keep_one_well_formed_trajectory` | 5be00e00b, 43d32bca5 |
-| a start refused for its parent leaves its episode behind | `test_a_refused_segment_start_writes_no_episode` (strict xfail, open) | 43d32bca5 |
+| a start refused for its parent leaves its episode behind | `test_a_refused_segment_start_writes_no_episode` (strict xfail, open) | rule of 43d32bca5 |
 """
 
 from __future__ import annotations
@@ -191,7 +191,7 @@ def test_a_refused_segment_start_writes_no_episode(cfg, parent, fresh):
     """A segment start refused for its parent stores nothing: no segment, and
     no episode for one that was not there.
 
-    Generalises: 43d32bca5.
+    Open on today's code; 43d32bca5 judged the parent before the episode.
     """
     store = get_store(cfg.db_path)
     frame = store.new_frame(kind="turn", project_id="science")
