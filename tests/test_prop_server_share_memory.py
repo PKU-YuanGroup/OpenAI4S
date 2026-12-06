@@ -109,7 +109,13 @@ def _session(draw: st.DrawFn) -> dict[str, Any]:
         cut_names_nothing = False
         if shape == "call":
             preview = record["args_preview"]
-            if draw(st.booleans()):  # cut at the preview's length limit
+            # Cut at the preview's length limit: anywhere, or just after the
+            # memory's words (before its id when the model wrote them first).
+            cut = draw(st.sampled_from(["whole", "after_words", "anywhere"]))
+            if cut == "after_words":
+                end = preview.index(memory["text"]) + len(memory["text"]) + 1
+                preview = preview[: min(end, len(preview) - 1)]
+            elif cut == "anywhere":
                 preview = preview[: draw(st.integers(1, len(preview) - 1))]
             keyed = draw(st.booleans())
             record["resource_keys"] = [f"memory:{memory['id']}"] if keyed else []
