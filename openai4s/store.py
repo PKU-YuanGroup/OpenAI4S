@@ -6568,11 +6568,20 @@ class Store:
                 SELECT * FROM main.execution_log
                  WHERE root_frame_id = {root_sql}""",
         )
+        # The cache must never name views the connection does not hold. Views
+        # built inside an open transaction go away with its rollback, and a
+        # rebuild that fails part way leaves some dropped and some for this
+        # scope: either way the previous caller's scope stayed cached over
+        # them, and the next query of that scope -- in team mode, another
+        # member -- read through the wrong `my_*` view. So clear it first and
+        # set it only once the definitions are committed.
+        self._view_scope = None
         for name in _SCOPED_VIEWS:
             conn.execute(f"DROP VIEW IF EXISTS temp.{name}")
         for statement in statements:
             conn.execute(statement)
-        self._view_scope = (root, project)
+        if not conn.in_transaction:
+            self._view_scope = (root, project)
 
     def _query_view_only(self) -> frozenset[str]:
         """Which base tables `host.query` may reach only through a view.
