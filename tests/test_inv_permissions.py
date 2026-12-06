@@ -346,10 +346,23 @@ _EDITS = tuple(
 )
 
 
-def test_perm_set_rule_changes_one_row_or_nothing():
+#: Rows an earlier build kept as typed (``set_rule`` stores neither text so).
+_KEPT_AS_TYPED = (
+    ("kept-1", "Example.ORG", "deny"),
+    ("kept-2", "[::1]*", "allow"),
+)
+
+
+def _stored(tool, text, decision):
+    return network_rule_text(text, decision) if tool == NET else text
+
+
+@pytest.mark.parametrize("start", ["empty", "kept_as_typed"])
+def test_perm_set_rule_changes_one_row_or_nothing(start):
     """PERM-EDIT-ONE-ROW and PERM-RULE-UNIQUE-KEY, P: every sequence of
     ``3 + DEPTH`` ``set_rule`` calls over ``_EDITS`` (27 triples of tool,
-    text and decision; 20 439 calls in all), from an empty table.
+    text and decision; 20 439 calls in all), from an empty table and from
+    one holding the two network rows of ``_KEPT_AS_TYPED``.
 
     After each call: either it raised one of the three refusals and the
     table is unchanged, byte for byte; or it returned a rule id, exactly
@@ -361,11 +374,20 @@ def test_perm_set_rule_changes_one_row_or_nothing():
     * sending the stored text with the stored decision finds the same row
       and changes nothing but its time;
     * where the call changed the decision of a row that was there, sending
-      the row's new text back with its old decision is not refused and
-      gives the row it was (text and decision).
+      the row's new text back with its old decision gives the row it was,
+      its text as that decision stores it today; it may be refused (with
+      nothing written) only for a row that held a text this build does
+      not store.
     """
 
     connection, repository = _repository()
+    if start == "kept_as_typed":
+        for rule_id, text, decision in _KEPT_AS_TYPED:
+            connection.execute(
+                "INSERT INTO permission_rules VALUES(?,'global','',?,?,?,1,1)",
+                (rule_id, NET, text, decision),
+            )
+        connection.commit()
     calls = 0
 
     def explore(depth):
@@ -391,10 +413,9 @@ def test_perm_set_rule_changes_one_row_or_nothing():
             }
             assert changed == {rule_id}, (start, tool, text, decision)
             row = after[rule_id]
-            stored = network_rule_text(text, decision) if tool == NET else text
             assert (row["tool"], row["pattern"], row["decision"]) == (
                 tool,
-                stored,
+                _stored(tool, text, decision),
                 decision,
             )
             if rule_id in start:
@@ -418,18 +439,28 @@ def test_perm_set_rule_changes_one_row_or_nothing():
             }
             if rule_id in start and start[rule_id]["decision"] != decision:
                 was = start[rule_id]
-                back = repository.set_rule(
-                    scope="global",
-                    tool=tool,
-                    pattern=row["pattern"],
-                    decision=was["decision"],
+                stored_so = was["pattern"] == _stored(
+                    tool, was["pattern"], was["decision"]
                 )
-                restored = _rows(connection)[back]
-                assert back == rule_id
-                assert (restored["pattern"], restored["decision"]) == (
-                    was["pattern"],
-                    was["decision"],
-                )
+                before = _rows(connection)
+                try:
+                    back = repository.set_rule(
+                        scope="global",
+                        tool=tool,
+                        pattern=row["pattern"],
+                        decision=was["decision"],
+                    )
+                except REFUSALS:
+                    # Only a row kept as typed may refuse to come back.
+                    assert not stored_so, (was, row)
+                    assert _rows(connection) == before
+                else:
+                    restored = _rows(connection)[back]
+                    assert back == rule_id
+                    assert (restored["pattern"], restored["decision"]) == (
+                        _stored(tool, was["pattern"], was["decision"]),
+                        was["decision"],
+                    )
                 _restore(connection, after)
             explore(depth - 1)
 
