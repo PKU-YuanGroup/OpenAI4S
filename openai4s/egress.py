@@ -1352,13 +1352,23 @@ def deny_readings(pattern: str) -> tuple[str, ...]:
       stored before a class was judged (R9-REV-5) and what a host, asked
       about in lower case, is matched by for a class typed in capitals;
     * and with its classes as typed and the text around them in lower
-      case: ``[!A-Z]*.Example.ORG`` denies ``x.example.org``.
+      case: ``[!A-Z]*.Example.ORG`` denies ``x.example.org``;
+    * and each of those without the dots at its end, as a name loses them,
+      where a letter or a digit is left: a glob keeps a dot after a
+      wildcard so that an allow is never wider (:func:`_glob_pattern`), and
+      ``*.example.*.`` denied no host. ``*.`` names none (item 14), and is
+      not read as ``*``, a deny of every host.
     """
 
     kept = deny_rule_pattern(pattern)
     read = [rule_pattern(pattern), kept]
     if not rule_names_host(kept):
         read += [_glob_pattern(kept, str.lower), _glob_pattern(kept, str)]
+    read += [
+        one.rstrip(".")
+        for one in read
+        if one.endswith(".") and any(ch.isalnum() for ch in one)
+    ]
     return tuple(read)
 
 
@@ -1663,6 +1673,11 @@ def _named_host(text: str) -> str:
         return ""
     try:
         parts = urllib.parse.urlsplit(text if separator else "//" + text)
+        if parts.netloc.endswith(":*") and not parts.netloc.endswith("::*"):
+            # A star for any port, as after a name (:func:`_is_port`). Its
+            # ``port`` raises on one: ``https://blocked.example:*`` named no
+            # host, and as a deny denied nothing.
+            parts = parts._replace(netloc=parts.netloc[:-2])
         named, _port = parts.hostname or "", parts.port
     except ValueError:
         return ""
