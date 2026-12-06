@@ -28,7 +28,6 @@ PROJECT = "science"
 
 _CATALOG = ("sqlite_master", "sqlite_schema", "sqlite_temp_master", "sqlite_sequence")
 _PRAGMA = ("pragma_table_list", "pragma_table_info('settings')")
-_DENIED = tuple(sorted(store_mod.QUERY_DENYLIST)) + _CATALOG + _PRAGMA
 _VIEW_ONLY = tuple(sorted(store_mod._VIEW_ONLY_TABLES))
 _TEAM_ONLY = ("frames", "messages", "execution_log", "projects", "annotations")
 
@@ -107,9 +106,19 @@ def _snapshot(store: Store) -> dict[str, Counter]:
 _REFUSED = (PermissionError, ValueError, sqlite3.Error, sqlite3.Warning)
 
 
+_POOLS = {
+    "catalog": _CATALOG + _PRAGMA,
+    "denied": tuple(sorted(store_mod.QUERY_DENYLIST)),
+    "view_only": _VIEW_ONLY,
+    "team_only": _TEAM_ONLY,
+    "write": _WRITES,
+    "allowed": ("schema_migrations",),
+}
+
+
 @given(
-    kind=st.sampled_from(["denied", "view_only", "team_only", "write", "allowed"]),
-    pick=st.integers(0, 10_000),
+    kind=st.sampled_from(sorted(_POOLS)),
+    data=st.data(),
     shape=st.sampled_from(_SHAPES),
     how=st.integers(0, 7),
     team=st.booleans(),
@@ -117,7 +126,7 @@ _REFUSED = (PermissionError, ValueError, sqlite3.Error, sqlite3.Warning)
     open_txn=st.booleans(),
 )
 def test_agent_sql_reads_only_what_it_may_and_changes_nothing(
-    kind, pick, shape, how, team, scoped, open_txn
+    kind, data, shape, how, team, scoped, open_txn
 ):
     """A statement agent SQL may not run (a write, the catalogue, a denied
     table, a view-only table outside its view, the conversation family in
@@ -139,20 +148,12 @@ def test_agent_sql_reads_only_what_it_may_and_changes_nothing(
             for root in (mine, theirs, mine):
                 store.add_message(root_frame_id=root, role="user", content=root)
 
+            target = data.draw(st.sampled_from(_POOLS[kind]), label="target")
             if kind == "write":
-                sql = _WRITES[pick % len(_WRITES)]
-                must_refuse = True
-            elif kind == "allowed":
-                sql = shape.format(t=_spell("schema_migrations", how))
-                must_refuse = False
+                sql = target
             else:
-                pool = {
-                    "denied": _DENIED,
-                    "view_only": _VIEW_ONLY,
-                    "team_only": _TEAM_ONLY,
-                }[kind]
-                sql = shape.format(t=_spell(pool[pick % len(pool)], how))
-                must_refuse = kind != "team_only" or team
+                sql = shape.format(t=_spell(target, how))
+            must_refuse = kind != "allowed" and (kind != "team_only" or team)
             scope = {"root_frame_id": mine, "project_id": PROJECT} if scoped else None
 
             before = _snapshot(store)
