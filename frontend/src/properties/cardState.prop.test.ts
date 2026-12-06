@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { stream } from "../stores/stream";
 import { settleLiveCellCard, settleRunningCards } from "../features/messages/cardState";
+import { renderStoredCell } from "../features/messages/cellCard";
 import { messages, setupTranscript, streamCell, teardownTranscript } from "../features/messages/fakeDom.testkit";
 import type { LiveStream } from "../features/messages/stream";
 import { finishStoppedStream } from "../features/messages/stopped";
@@ -116,6 +117,89 @@ describe("a live Cell card's state", () => {
           }
         }
       }),
+    );
+  });
+});
+
+/** What a settled Cell card says at a glance. */
+function glance(el: HTMLElement): { state?: string; icon?: string | null; egress: string; time: string } {
+  return {
+    state: el.dataset.state,
+    icon: (el.querySelector(".ic") as HTMLElement | null)?.getAttribute("data-icon"),
+    egress: el.querySelector(".a-egress")?.textContent || "",
+    time: el.querySelector(".a-time")?.textContent || "",
+  };
+}
+
+describe("a Cell card, live and reopened", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-06T10:00:00Z"));
+  });
+
+  afterEach(() => {
+    teardownTranscript();
+    vi.useRealTimers();
+  });
+
+  // Rule: a Cell card reopened from the execution log reads as the live card
+  // did -- the same state, glyph and count of refused network requests --
+  // and a running session's replay into the reopened card keeps the time the
+  // execution log recorded, not the replay's own.
+  // Generalises: 71f80404b, 089e845ef
+  it("reads the same reopened as it did live, and keeps its recorded time through a replay", async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.constantFrom("ok", "error", "interrupted"),
+        fc.option(fc.integer({ min: 1, max: 40 }), { nil: undefined }),
+        fc.integer({ min: 2_000, max: 600_000 }),
+        async (status, blocked, took) => {
+          const error = status === "error" ? ERRORS.failed : undefined;
+          const finished = {
+            type: "notebook_cell_finished",
+            producing_cell_id: "c-1",
+            cell_index: 1,
+            status,
+            ...(error ? { error } : {}),
+            ...(blocked ? { egress_blocked: blocked } : {}),
+          };
+          const fresh = async () => {
+            teardownTranscript();
+            await setupTranscript();
+            vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
+          };
+          await fresh();
+          streamCell("c-1", 1, "Running analysis · cell 1", "x = 1", "line 1\n");
+          settleLiveCellCard(finished);
+          const live = glance(card("c-1"));
+          await fresh();
+          const started = Date.now() - took - 60_000;
+          renderStoredCell(
+            {
+              producing_cell_id: "c-1",
+              cell_index: 1,
+              origin: "agent",
+              source: "x = 1",
+              stdout: "line 1\n",
+              status,
+              ...(error ? { error } : {}),
+              started_at: started,
+              finished_at: started + took,
+              ...(blocked ? { egress_blocked: blocked } : {}),
+            },
+            messages(),
+          );
+          const reopened = glance(card("c-1"));
+          expect({ ...reopened, time: "" }).toEqual({ ...live, time: "" });
+          expect(reopened.time).not.toBe("");
+          // The running session replays the turn into the card the reload drew.
+          streamCell("c-1", 1, "Running analysis · cell 1", "x = 1", "line 1\n");
+          settleLiveCellCard(finished);
+          expect(messages().querySelectorAll(".activity").length).toBe(1);
+          const replayed = glance(card("c-1"));
+          expect(replayed).toEqual(reopened);
+        },
+      ),
     );
   });
 });
