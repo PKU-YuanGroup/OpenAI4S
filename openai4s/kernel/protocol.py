@@ -52,7 +52,9 @@ def unreadable_host_call(line: str) -> str | None:
         call_id = json.loads(match.group(1))
     except ValueError:
         return None
-    return call_id if isinstance(call_id, str) and call_id else None
+    # The empty id too: a readable call with that id is answered with it
+    # (`Kernel._service_host_call`), so an unreadable one is as well (K18).
+    return call_id if isinstance(call_id, str) else None
 
 
 __all__ = [

@@ -24,7 +24,7 @@ raises the bound of the depth-bounded proofs for a longer run.
 | K15 | P | one or two SIGINTs at each of the 11 arrival points across two Cells (the five handler states), the real handler code |
 | K16 | P | every sequence of up to 4 Cells over 7 labels (2,800; the env var raises the depth), plus a run past the 128-tag eviction |
 | K17 | P | every sequence of {none, recycle, close} fd events before each of 3 reads |
-| K18 | P+S+C | ids over an 8-character alphabet up to length 3, both `ensure_ascii` (P); any text whose frame head fits 4,096 characters (S); the empty id, and 400 astral characters under `ensure_ascii=True` (C) |
+| K18 | P+S+C | ids over an 8-character alphabet up to length 3, the empty id included, both `ensure_ascii` (P); any text whose frame head fits 4,096 characters (S); 400 astral characters under `ensure_ascii=True`, which no worker writes (C, left open) |
 | K19 | P | every byte stream over {a, newline, 0xc3, 0xa9, 0xff} up to length 5, caps 1..4 |
 
 Not settled: K20 (no host call restarts its own kernel) -- see the note at
@@ -1123,13 +1123,16 @@ def test_k10_every_host_call_gets_exactly_one_response():
     assert cases == 4 * 3 * 3 * 7
 
 
-def test_k10_a_frame_too_deep_to_read_gets_exactly_one_response():
+@pytest.mark.parametrize("call_id", ["hc-9-9", ""])
+def test_k10_a_frame_too_deep_to_read_gets_exactly_one_response(call_id):
     """The R4-DEEP-1 path: ``_readline`` answers a host_call it cannot
-    decode, once, with the call's id."""
+    decode, once, with the call's id -- the empty one too (K18)."""
 
     depth = 200_000
     line = (
-        '{"type": "host_call", "id": "hc-9-9", "method": "m", "args": '
+        '{"type": "host_call", "id": '
+        + json.dumps(call_id)
+        + ', "method": "m", "args": '
         + "[" * depth
         + "]" * depth
         + "}\n"
@@ -1137,7 +1140,7 @@ def test_k10_a_frame_too_deep_to_read_gets_exactly_one_response():
     kernel = _bare_kernel([line])
     assert kernel._readline() == {}
     written = [json.loads(sent) for sent in kernel._transport.written]
-    assert [(f["type"], f["id"]) for f in written] == [("host_response", "hc-9-9")]
+    assert [(f["type"], f["id"]) for f in written] == [("host_response", call_id)]
     assert written[0]["error"] == protocol_mod.UNREADABLE_HOST_CALL
 
 
@@ -1772,26 +1775,27 @@ def _k18_line(call_id: str, ensure_ascii: bool) -> str:
 
 
 def test_k18_the_id_of_every_short_frame_is_recovered():
-    """P over every non-empty id up to length 3 over the alphabet {a, quote,
-    backslash, newline, NUL, e-acute, an emoji, slash} (584 ids) with
-    ``ensure_ascii`` both ways: ``unreadable_host_call`` returns the id."""
+    """P over every id up to length 3, the empty one included, over the
+    alphabet {a, quote, backslash, newline, NUL, e-acute, an emoji, slash}
+    (585 ids) with ``ensure_ascii`` both ways: ``unreadable_host_call``
+    returns the id -- the one ``_service_host_call`` would answer with."""
 
     alphabet = ["a", '"', "\\", "\n", "\x00", "é", "\U0001f600", "/"]
     ids = 0
-    for length in range(1, 4):
+    for length in range(0, 4):
         for chars in itertools.product(alphabet, repeat=length):
             call_id = "".join(chars)
             for ensure_ascii in (False, True):
                 line = _k18_line(call_id, ensure_ascii)
                 assert protocol_mod.unreadable_host_call(line) == call_id
             ids += 1
-    assert ids == 8 + 64 + 512
+    assert ids == 1 + 8 + 64 + 512
 
 
-@given(call_id=st.text(min_size=1, max_size=600), ensure_ascii=st.booleans())
+@given(call_id=st.text(max_size=600), ensure_ascii=st.booleans())
 def test_k18_any_id_whose_head_fits_the_window_is_recovered(call_id, ensure_ascii):
-    """S (a search, not a proof): any non-empty id whose encoded frame head
-    fits the 4,096-character window."""
+    """S (a search, not a proof): any id whose encoded frame head fits the
+    4,096-character window."""
 
     encoded = json.dumps(call_id, ensure_ascii=ensure_ascii)
     if _K18_HEAD + len(encoded) > 4096:
@@ -1803,16 +1807,13 @@ def test_k18_any_id_whose_head_fits_the_window_is_recovered(call_id, ensure_asci
 @pytest.mark.parametrize(
     ("call_id", "ensure_ascii"),
     [
-        pytest.param(
-            "",
-            False,
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason="K18: the empty id is matched but returned as None "
-                "(protocol.py:55)",
-            ),
-        ),
+        # Answered with its id like any readable call with that id.
+        pytest.param("", False),
+        pytest.param("", True),
+        # Left open: no worker writes host-call frames with `ensure_ascii`
+        # (the Python worker writes UTF-8, the R worker writes none), and the
+        # window is a bound on the scan, so how long an escaped id it should
+        # cover is not something the code says.
         pytest.param(
             "\U0001f600" * 400,
             True,
