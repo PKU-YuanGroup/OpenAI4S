@@ -39,6 +39,14 @@ const proseDollar = fc.oneof(
     ([v, dir]) => `PATH=$${v}/${dir}:$PATH`,
   ),
   fc.tuple(fc.stringMatching(/^[a-z]$/), fc.stringMatching(/^[a-z]$/)).map(([a, b]) => `echo $${a}$${b}`),
+  // The braced form, alone, in a path, and after an unbraced one.
+  fc.stringMatching(/^[A-Za-z_][A-Za-z0-9_]{0,7}$/).map((name) => "${" + name + "}"),
+  fc.tuple(fc.stringMatching(/^[A-Z]{2,5}$/), fc.stringMatching(/^[a-z]{1,4}$/)).map(
+    ([v, dir]) => "export PATH=${" + v + "}/" + dir + ":${PATH}",
+  ),
+  fc.tuple(fc.stringMatching(/^[A-Z]{2,5}$/), fc.stringMatching(/^[a-z]{1,4}$/)).map(
+    ([v, dir]) => "PATH=$PATH:${" + v + "}/" + dir,
+  ),
   fc.tuple(
     fc.constantFrom("df", "res", "fit1", "summary(m)", "x[[1]]", "obj_2"),
     fc.stringMatching(/^[a-z][A-Za-z0-9.]{0,9}$/),
@@ -103,10 +111,9 @@ describe("inline TeX in conversation prose", () => {
     expect(count(html, "$")).toBe(1);
   });
 
-  // The braced form of a shell variable is still read as TeX: `{` is one of
-  // the marks `closesMath` takes for a formula, so "${HOME}/bin:" renders as
-  // maths and both its dollars vanish.
-  it.fails("keeps a braced shell variable as text (open: ${HOME}/bin:${PATH} renders as a formula)", () => {
+  // A shell variable in braces is text: its `$` neither opens a formula nor
+  // closes one, though `{` is one of the marks `closesMath` takes for TeX.
+  it("keeps a braced shell variable as text (${HOME}/bin:${PATH})", () => {
     const text = "export PATH=${HOME}/bin:${PATH}";
     const html = renderMd(text);
     expect(html).not.toContain("md-math");

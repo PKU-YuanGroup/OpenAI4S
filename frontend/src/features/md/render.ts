@@ -142,6 +142,16 @@ function isAccessor(before: string, after: string): boolean {
   return /[A-Za-z0-9_)\]]/.test(before) && /[A-Za-z]/.test(after);
 }
 
+/** A shell variable in braces (`${HOME}`), matched at its `$`. */
+const SHELL_BRACED = /\$\{[A-Za-z_][A-Za-z0-9_]*\}/y;
+
+/** Whether the `$` at `at` writes a shell variable in braces: such a `$` neither opens nor closes TeX. */
+function isShellBraced(t: string, at: number): boolean {
+  if (t.charAt(at + 1) !== "{") return false;
+  SHELL_BRACED.lastIndex = at;
+  return SHELL_BRACED.test(t);
+}
+
 /**
  * Whether the `$` that ends `tex` closes it, by what comes `after`. Never
  * before a digit (Pandoc), and never before `_`, `^` or `\`: that `$` opens a
@@ -166,7 +176,8 @@ function closesMath(tex: string, after: string): boolean {
  * a closer an ASCII letter follows needs TeX in front of it (`closesMath`:
  * `$\mu$M` and `H$_2$O` render, `$HOME/$USER` does not), and the first `$`
  * the scan meets that cannot close ends it, so a price never pairs with a
- * dollar further on. `\$` is a literal dollar. A delimiter with no partner is
+ * dollar further on. A shell variable in braces (`${HOME}/bin:${PATH}`) is
+ * text: its `$` neither opens nor closes. `\$` is a literal dollar. A delimiter with no partner is
  * left exactly as written.
  */
 function tokenizeMath(t: string, out: MdMath[]): string {
@@ -213,7 +224,7 @@ function tokenizeMath(t: string, out: MdMath[]): string {
       i += 2;
       continue;
     }
-    if (ch === "$" && !isSpace(next) && !isAccessor(t.charAt(i - 1), next)) {
+    if (ch === "$" && !isSpace(next) && !isAccessor(t.charAt(i - 1), next) && !isShellBraced(t, i)) {
       const limit = Math.min(t.length, i + 1 + INLINE_MATH_WINDOW);
       let close = -1;
       for (let j = i + 1; j < limit; j++) {
@@ -223,7 +234,9 @@ function tokenizeMath(t: string, out: MdMath[]): string {
           continue;
         }
         if (c === "$") {
-          if (!isSpace(t.charAt(j - 1)) && closesMath(t.slice(i + 1, j), t.slice(j + 1, j + 4))) close = j;
+          if (!isSpace(t.charAt(j - 1)) && !isShellBraced(t, j) && closesMath(t.slice(i + 1, j), t.slice(j + 1, j + 4))) {
+            close = j;
+          }
           break;
         }
       }
