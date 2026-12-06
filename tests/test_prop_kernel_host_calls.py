@@ -1,0 +1,225 @@
+"""Property tests for what a Cell's host calls cost and answer, one per fixed
+bug class.
+
+Each property states a rule a past fix established and searches it over
+generated inputs; the fixes it generalises are named in its docstring. The
+quota gate and the host channel are recorders here; nothing reaches a model.
+
+| bug class | property | fixes |
+|-----------|----------|-------|
+| a Cell shapes its `host.llm` request so the quota reserves nothing | `test_a_host_llm_request_reserves_at_least_what_the_wire_will_send` | e8bfbdfc1, 286e8b64b |
+| an SDK answer a Cell reads the ordinary way raises | `test_what_load_skill_answered_reads_as_that_dict_and_slices_as_its_text` | f587a2a4e |
+| a bash refusal's reason is worded so the narration cannot read it back | `test_a_bash_refusal_reads_back_as_the_reason_the_host_gave` | 9c52d6740 |
+"""
+
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+from hypothesis import assume, example, given
+from hypothesis import strategies as st
+
+from openai4s.host.llm import LLMService
+from openai4s.sdk import bash as sdk_bash
+from openai4s.sdk.host import _Host
+from openai4s.server import completions
+
+# ---------------------------------------------------------------------------
+# a host.llm request reserves at least what the wire will send
+# ---------------------------------------------------------------------------
+
+#: What a `host_call` frame can carry once decoded: JSON, with json's default
+#: NaN and Infinity tokens (the worker writes frames with `allow_nan=True`).
+_frame_values = st.recursive(
+    st.none()
+    | st.booleans()
+    | st.integers(-(10**6), 10**6)
+    | st.floats(allow_nan=True, allow_infinity=True)
+    | st.text(max_size=8),
+    lambda inner: st.lists(inner, max_size=3)
+    | st.dictionaries(st.text(max_size=4), inner, max_size=3),
+    max_leaves=8,
+)
+
+
+def _nested(depth: int, leaf):
+    value = leaf
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+_messages = st.lists(
+    st.fixed_dictionaries(
+        {"role": st.sampled_from(["user", "system"]), "content": st.text(max_size=20)},
+        optional={"extra": _frame_values},
+    ),
+    max_size=3,
+)
+_requested_caps = st.one_of(
+    st.none(),
+    st.booleans(),
+    st.integers(-3, 10**6),
+    st.floats(allow_nan=True),
+    st.text(max_size=4),
+    st.just([]),
+)
+
+
+_HI = [{"role": "user", "content": "hi"}]
+
+
+@given(
+    messages=_messages,
+    depth=st.sampled_from([0, 1, 600, 2000]),
+    requested=_requested_caps,
+    cap=st.integers(1, 64_000),
+    attempts=st.integers(1, 5),
+)
+@example(messages=_HI, depth=0, requested=0, cap=100, attempts=2)
+@example(messages=_HI, depth=0, requested=True, cap=100, attempts=2)
+@example(
+    messages=[{"role": "user", "content": "hi", "extra": float("nan")}],
+    depth=0,
+    requested=None,
+    cap=100,
+    attempts=2,
+)
+@example(messages=_HI, depth=2000, requested=None, cap=100, attempts=2)
+def test_a_host_llm_request_reserves_at_least_what_the_wire_will_send(
+    messages, depth, requested, cap, attempts
+):
+    """Whatever a Cell puts in a `host.llm` request -- a `max_tokens` of 0,
+    `true`, a string, a non-finite number or a value nested thousands deep
+    under a key the adapters drop -- the quota is asked to reserve, per
+    attempt, at least the request's own JSON in input and at least the
+    completion cap the wire will send in output: an unpriceable request is
+    never a free one.
+
+    Generalises: e8bfbdfc1, 286e8b64b.
+    """
+    if depth:
+        # Built here rather than drawn: Hypothesis's own printer recurses on it.
+        deep = {"role": "user", "content": "", "deep": _nested(depth, 1)}
+        messages = [*messages, deep]
+    asked: list[dict] = []
+    llm = SimpleNamespace(
+        provider=None,
+        max_tokens=cap,
+        provider_attempt_upper_bound=attempts,
+        input_token_upper_bound=None,
+        max_retries=None,
+        total_timeout_s=600,
+    )
+    config = SimpleNamespace(llm=llm)
+    service = LLMService(config, quota_gate=lambda **kw: asked.append(kw))
+    spec = {"messages": messages, "max_tokens": requested}
+
+    service._admit(spec, config)
+
+    sent_cap = int(requested) if isinstance(requested, int) and requested > 0 else cap
+    request = json.dumps(
+        {"messages": messages, "tools": []},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    [reservation] = asked
+    assert reservation["projected_output"] >= sent_cap * attempts, reservation
+    assert reservation["projected_input"] >= len(request) * attempts, reservation
+
+
+# ---------------------------------------------------------------------------
+# what host.load_skill answered reads as that dict, and slices as its text
+# ---------------------------------------------------------------------------
+
+_answers = st.fixed_dictionaries(
+    {"name": st.text(max_size=10)},
+    optional={
+        "content": st.one_of(st.text(max_size=40), st.none(), st.integers()),
+        "description": st.text(max_size=10),
+        "import": st.text(max_size=10),
+        "helpers": st.lists(st.text(max_size=5), max_size=2),
+    },
+)
+_bounds = st.one_of(st.none(), st.integers(-50, 50))
+
+
+@given(
+    answer=_answers,
+    start=_bounds,
+    stop=_bounds,
+    step=st.one_of(st.none(), st.integers(-3, 3).filter(bool)),
+)
+@example(
+    answer={"name": "s", "content": "0123456789"}, start=None, stop=3000, step=None
+)
+def test_what_load_skill_answered_reads_as_that_dict_and_slices_as_its_text(
+    answer, start, stop, step
+):
+    """What `host.load_skill` returns is the dict the host answered -- equal
+    to it, the same JSON, every key reading its value, an absent key a
+    `KeyError` -- and a slice of it, the way a model reads guidance
+    (`loaded[:3000]`), is that slice of its `content` text.
+
+    Generalises: f587a2a4e.
+    """
+    host = _Host(lambda method, args: dict(answer))
+    loaded = host.load_skill("figure-style")
+
+    assert loaded == answer
+    assert json.dumps(loaded) == json.dumps(answer)
+    for key, value in answer.items():
+        assert loaded[key] == value
+    try:
+        loaded["no such key"]
+    except KeyError:
+        pass
+    else:  # pragma: no cover - the assertion below names the failure
+        raise AssertionError("an absent key read as present")
+    text = answer.get("content")
+    text = text if isinstance(text, str) else ""
+    assert loaded[start:stop:step] == text[start:stop:step]
+
+
+# ---------------------------------------------------------------------------
+# a bash refusal reads back as the reason the host gave
+# ---------------------------------------------------------------------------
+
+_reasons = st.one_of(
+    st.text(max_size=40),
+    st.sampled_from(
+        [
+            "denied by user",
+            "denied by user.",
+            "approval timed out.",
+            "a loaded Skill limits network access to api.example.org.",
+            "the egress allowlist does not include evil.example. ",
+            "...",
+            "turn cancelled",
+        ]
+    ),
+)
+
+
+@given(reason=_reasons, tail=st.sampled_from(["", ".", ". ", "..", "\n"]))
+@example(reason="denied by user", tail=".")
+def test_a_bash_refusal_reads_back_as_the_reason_the_host_gave(reason, tail):
+    """A `host.bash` refused by the host tells the Cell one line -- the
+    host's reason, then "; command was not executed" -- and the narration
+    reads that line back as exactly the reason, its closing period and
+    spacing aside, so the user and the model are told the same thing.
+
+    Generalises: 9c52d6740.
+    """
+    assume("command was not executed" not in reason)
+    error = RuntimeError(
+        sdk_bash._AUTHORIZE_ERROR_PREFIX + "Permission denied: " + reason + tail
+    )
+    told = sdk_bash._authorization_failure(error)
+    said = " ".join(reason.split()).rstrip(". ")
+    suffix = "; command was not executed"
+    assert told.endswith(suffix) and "\n" not in told
+    assert not told[: -len(suffix)].endswith((".", " ")), told
+    assert completions._host_refusal(told) == said
