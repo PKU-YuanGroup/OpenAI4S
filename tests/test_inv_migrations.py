@@ -16,6 +16,7 @@ deleted: the database shape every reopening of an existing install meets.
 | MIG-NUMBER-UNIQUE-ACROSS-BRANCHES | P within one build / C across builds | P: the 52 (number, name) pairs and their recorded rows. C: a version recorded under another build's name |
 | MIG-SCRUB-NO-COPY | P / C | P: every k in 0..N-1 x an earlier kept copy {absent, present} (104 upgrades). C: an unlink of the copy that fails |
 | MIG-FUTURE-REFUSED | P | ``user_version`` in {N+1, N+2, N+100, 2**31-1} x journal mode {delete, truncate, wal} (12 databases) |
+| CFG-DATA-DIR-ISOLATION | P | 7 listed entry points (CLI ``status``, ``url``, ``logs``, ``user list``, ``service status``, ``env list``; ``Store(get_config().db_path)``) in one child interpreter, every open and SQLite connect observed by an audit hook |
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -710,3 +713,140 @@ def test_mig_future_schema_is_refused_before_any_write(tmp_path, journal_mode):
         assert statements == ["PRAGMA user_version"]
         if journal_mode == "wal":
             conn.close()
+
+
+# --------------------------------------------------------------------------
+# CFG-DATA-DIR-ISOLATION
+# --------------------------------------------------------------------------
+
+# Runs in a child interpreter: an audit hook refuses, and records, any open or
+# SQLite connect under ``$HOME/.openai4s`` or the account's real
+# ``~/.openai4s``, and records each connect under the configured data dir.
+_ISOLATION_CHILD = r"""
+import json, os, sys
+
+def _home_of_account():
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except (ImportError, KeyError):
+        return os.environ["HOME"]
+
+defaults = {
+    os.path.realpath(os.path.join(home, ".openai4s"))
+    for home in (os.environ["HOME"], _home_of_account())
+}
+data = os.path.realpath(os.environ["OPENAI4S_DATA_DIR"])
+seen = {"default": [], "data": [], "errors": []}
+
+def _under(path, root):
+    return path == root or path.startswith(root + os.sep)
+
+def _target(event, args):
+    if event not in ("open", "sqlite3.connect") or not args:
+        return None
+    path = args[0]
+    if path is None or isinstance(path, int):
+        return None
+    path = os.fsdecode(path) if isinstance(path, bytes) else str(path)
+    if path.startswith("file:"):
+        path = "/" + path[5:].split("?", 1)[0].lstrip("/")
+    return os.path.realpath(path)
+
+def _hook(event, args):
+    path = _target(event, args)
+    if path is None:
+        return
+    if any(_under(path, root) for root in defaults):
+        seen["default"].append([event, path])
+        raise PermissionError(f"isolation probe refused {path}")
+    if event == "sqlite3.connect" and _under(path, data):
+        seen["data"].append(path)
+
+sys.addaudithook(_hook)
+
+from openai4s.cli.main import main
+from openai4s.config import get_config
+from openai4s.store import Store
+
+def _open_store():
+    Store(get_config().db_path).close()
+
+entries = [(argv, lambda argv=argv: main(argv)) for argv in json.loads(sys.argv[1])]
+for name, call in [*entries, (["Store"], _open_store)]:
+    try:
+        call()
+    except SystemExit:
+        pass
+    except Exception as exc:
+        seen["errors"].append([name, repr(exc)])
+with open(os.environ["INV_ISOLATION_OUT"], "w") as fh:
+    json.dump(seen, fh)
+"""
+
+_ISOLATION_COMMANDS = [
+    ["status"],
+    ["url"],
+    ["logs"],
+    ["user", "list"],
+    ["service", "status"],
+    ["env", "list"],
+]
+
+
+def test_cfg_data_dir_set_means_no_database_under_the_default_dir(tmp_path):
+    """P: with ``OPENAI4S_DATA_DIR`` set, no listed entry point opens a file or
+    connects a database under ``~/.openai4s``.
+
+    Domain: 7 entry points run in one child interpreter -- the CLI commands
+    ``status``, ``url``, ``logs``, ``user list``, ``service status`` and
+    ``env list``, then ``Store(get_config().db_path)`` -- with HOME a scratch
+    folder whose ``.openai4s`` holds an older database and an access token.
+    An audit hook in the child refuses any open or SQLite connect under that
+    folder and under the account's real ``~/.openai4s``; it must record none,
+    and must record a connect under the configured data dir (so the hook is
+    seen to fire on the path the entry points do use).
+    """
+
+    home = tmp_path / "home"
+    default = home / ".openai4s"
+    default.mkdir(parents=True)
+    old = sqlite3.connect(default / "openai4s.db")
+    old.execute("CREATE TABLE precious(a TEXT)")
+    old.execute("PRAGMA user_version=1")
+    old.commit()
+    old.close()
+    (default / "access-token").write_text("default-instance-token")
+    image = _directory_image(default)
+    data = tmp_path / "data"
+    out = tmp_path / "seen.json"
+    repo = Path(__file__).resolve().parents[1]
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("OPENAI4S_")
+    }
+    env.update(
+        HOME=str(home),
+        OPENAI4S_DATA_DIR=str(data),
+        OPENAI4S_SKIP_DOTENV="1",
+        INV_ISOLATION_OUT=str(out),
+        PYTHONPATH=os.pathsep.join(
+            [str(repo), *filter(None, [os.environ.get("PYTHONPATH")])]
+        ),
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", _ISOLATION_CHILD, json.dumps(_ISOLATION_COMMANDS)],
+        cwd=tmp_path,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    seen = json.loads(out.read_text())
+    assert seen["default"] == [], seen["default"]
+    assert seen["errors"] == [], seen["errors"]
+    assert str((data / "openai4s.db").resolve()) in seen["data"], seen["data"]
+    assert _directory_image(default) == image
