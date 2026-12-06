@@ -11,7 +11,8 @@ input, stated for all of them.
 | a trainer RPC line that kills the server or goes unanswered | ``test_every_rpc_line_gets_one_encodable_answer`` | 62f6448ab |
 | a malformed trainer request that reaches the environment | ``test_the_environment_sees_only_well_formed_requests`` | 73e762204 |
 | a sampler handed its tools or config in the wrong slot, or its reply misread | ``test_a_sampler_gets_tools_and_config_in_their_own_slots`` | 85da30add, 0054da2fe, 74ec0d696 |
-| (open, xfail) the same for a legacy positional config slot | ``test_a_legacy_config_slot_gets_the_config`` | 85da30add |
+| the same for a legacy positional config slot | ``test_a_legacy_config_slot_gets_the_config`` | 85da30add, and the fix that binds each value by name |
+| a provider the adapter cannot call accepted, failing mid-rollout | ``test_a_provider_it_cannot_call_is_refused_at_construction`` | the same fix |
 """
 
 from __future__ import annotations
@@ -665,23 +666,42 @@ _LEGACY_SHAPES = {
         ],
         "config",
     ),
+    # def generate(self, observation, tools, settings, verbose=False): an
+    # unnamed config slot beside an option it must leave alone.
+    "settings-beside-an-option": (
+        [
+            ("tools", inspect.Parameter.POSITIONAL_OR_KEYWORD),
+            ("settings", inspect.Parameter.POSITIONAL_OR_KEYWORD),
+            ("verbose", inspect.Parameter.POSITIONAL_OR_KEYWORD),
+        ],
+        "settings",
+    ),
+    # def generate(self, observation, seed=0, tools=(), /, *, config): a
+    # positional-only option before the tools, which keeps its default.
+    "option-before-positional-tools": (
+        [
+            ("seed", inspect.Parameter.POSITIONAL_ONLY),
+            ("tools", inspect.Parameter.POSITIONAL_ONLY),
+            ("config", inspect.Parameter.KEYWORD_ONLY),
+        ],
+        "config",
+    ),
 }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "open: `_generate` passes the config by position whenever a provider "
-        "has more positional parameters than it filled, so "
-        "generate(observation, tools=()) and generate(observation, tools, "
-        "settings) raise 'multiple values for tools', and positional-only "
-        "(observation, config, tools, /) gets the tools as its config."
-    ),
-)
 @given(shape=st.sampled_from(sorted(_LEGACY_SHAPES)))
 @example(shape="tools-only")
 def test_a_legacy_config_slot_gets_the_config(shape: str) -> None:
     """A provider with a tools slot gets the tools there, and its config slot the config.
+
+    For every legacy provider shape -- a tools slot and no config slot, an
+    unnamed positional config slot (alone or beside an option), a
+    positional-only config before the tools, a positional-only option before
+    the tools -- the tools land in ``tools``, the config in the slot that
+    takes it and nowhere else, and every other parameter keeps its default.
+    Before the fix the config was passed by position whenever a provider had
+    a positional slot left over, so the first two shapes raised "multiple
+    values for 'tools'" and the third got the tools as its config.
 
     Generalises: 85da30add.
     """
@@ -702,3 +722,56 @@ def test_a_legacy_config_slot_gets_the_config(shape: str) -> None:
     assert sampler.bound["tools"] == tools
     if config_name is not None:
         assert sampler.bound[config_name] == settings
+    for name, _kind in slots:
+        if name not in {"tools", config_name}:
+            assert sampler.bound.get(name, _UNSET) is _UNSET
+
+
+def _required(name: str, kind: Any) -> inspect.Parameter:
+    return inspect.Parameter(name, kind)
+
+
+@pytest.mark.parametrize(
+    "parameters",
+    [
+        # A required option the adapter has no value for.
+        [
+            _required("observation", _KINDS[1]),
+            _required("tools", _KINDS[1]),
+            _required("config", _KINDS[1]),
+            _required("seed", _KINDS[1]),
+        ],
+        [_required("observation", _KINDS[1]), _required("seed", _KINDS[2])],
+        # No positional slot for the observation.
+        [_required("observation", _KINDS[2])],
+        [],
+        None,
+    ],
+    ids=[
+        "required-option",
+        "required-keyword",
+        "keyword-observation",
+        "none",
+        "no-generate",
+    ],
+)
+def test_a_provider_it_cannot_call_is_refused_at_construction(
+    parameters: list[inspect.Parameter] | None,
+) -> None:
+    """A provider whose ``generate`` the adapter cannot fill is refused up front.
+
+    A required parameter that is neither the observation, ``tools`` nor the
+    config, an observation that cannot be passed by position, or no
+    ``generate`` at all: ``PolicyAdapter`` raises ``TypeError`` when it is
+    built, not on the first sample of a rollout, and never calls it.
+    """
+    provider: Any
+    if parameters is None:
+        provider = object()
+    else:
+        sampler = _Sampler(inspect.Signature(parameters), {"content": "done"})
+        provider = _Provider(sampler)
+    with pytest.raises(TypeError):
+        PolicyAdapter(provider, "policy", "v7", {"temperature": 0.25})
+    if parameters is not None:
+        assert sampler.bound is None
