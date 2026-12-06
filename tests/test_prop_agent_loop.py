@@ -8,7 +8,7 @@ input, stated for all of them.
 | a fence line quoted inside a cell cuts the cell or runs the quote | ``test_a_complete_cell_is_extracted_whole`` | 91c47be85, a3e637073 |
 | a completion accepted beside a cell that never ran | ``test_a_finalize_beside_a_complete_cell_is_refused`` | a5e5efb7d |
 | the no-progress circuit rebuilt from the ledger differs from the live one | ``test_the_rebuilt_circuit_is_the_live_circuit`` | b64e123ad, e4be8d2e8, c334c04df, 0677aec55, 3ef973ef2 |
-| a loop the circuit never stops runs the turn to max_turns | ``test_a_repeated_reply_ends_the_turn_as_no_progress`` | c334c04df, cebc0b71e, e7d7b9c07 |
+| a loop the circuit never stops runs the turn to max_turns | ``test_a_repeated_reply_ends_the_turn_as_no_progress`` | c334c04df, cebc0b71e, e7d7b9c07, b4fd52d7d |
 | the same for two calls sent alternately | ``test_two_alternating_calls_end_the_turn_as_no_progress`` | c334c04df, cebc0b71e, and the fix that counts a cycle of two |
 | two calls sent alternately stopped while one of their answers moves | ``test_alternating_calls_whose_answer_moves_never_trip`` | the same fix |
 """
@@ -505,6 +505,7 @@ _LOOPS = st.one_of(
     ],
     errors=False,
 ).via("e7d7b9c07")
+@example(cycle=[("prose", "")], errors=False).via("b4fd52d7d")
 def test_a_repeated_reply_ends_the_turn_as_no_progress(cycle, errors):
     """A loop the circuit is built for ends the turn long before max_turns.
 
@@ -514,7 +515,7 @@ def test_a_repeated_reply_ends_the_turn_as_no_progress(cycle, errors):
     filler tools, prose in between), answered alike every time, the turn
     stops as ``no_progress`` within twelve model calls of a 64-turn budget.
 
-    Generalises: c334c04df, cebc0b71e, e7d7b9c07.
+    Generalises: c334c04df, cebc0b71e, e7d7b9c07, b4fd52d7d.
     """
 
     results = ["[Tool error] permission denied"] * 64 if errors else ["same"] * 64
