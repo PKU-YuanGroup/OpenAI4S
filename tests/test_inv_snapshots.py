@@ -482,7 +482,8 @@ def test_cas_gc_never_deletes_a_referenced_blob(tmp_path):
     of stored trees x every candidate set C within S plus an id never stored
     x every retained set R within S x no or one unreadable manifest in the
     store, R passed as the argument (500 configurations); with
-    ``OPENAI4S_INV_DEPTH>=1`` R is also passed by the provider (1,000). Afterwards: every blob of a manifest still on disk, and
+    ``OPENAI4S_INV_DEPTH>=1`` R is also passed by the provider (1,000).
+    Afterwards: every blob of a manifest still on disk, and
     every tree and blob of R, exists; with an unreadable manifest present no
     blob is deleted; and every candidate outside R is gone (the collector
     does work).
@@ -605,7 +606,8 @@ def test_cas_restore_and_materialize_write_nothing_outside_the_base(tmp_path):
     own baseline, 972). The outside folder's
     names, bytes and links must be unchanged after every run (a refusal is
     allowed), and every link planted in the destination must still be the
-    same link afterwards.
+    same link, or have been replaced (not followed) by the tree's file of
+    that name.
     """
 
     cas = WorkspaceCAS(tmp_path / "cas")
@@ -652,7 +654,12 @@ def test_cas_restore_and_materialize_write_nothing_outside_the_base(tmp_path):
                 assert _image(outside) == outside_before, label
                 after = _image(dest)
                 for key, link in links_before.items():
-                    assert after.get(key) == link, label
+                    # Renaming a new file over the link replaces it without
+                    # following it; anything else must leave the link alone.
+                    replaced = ("file", b"tree " + key.encode())
+                    assert after.get(key) == link or (
+                        key in chosen and after.get(key) == replaced
+                    ), label
                 runs += 1
     assert runs == 9 * 36 * len(_OPERATIONS)
 
