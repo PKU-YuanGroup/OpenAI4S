@@ -1211,6 +1211,16 @@ What changes with no route to show it:
 - The data directory now keeps an empty `openai4s.db-journal` next to
   `openai4s.db`; 1.0.2 deleted it after each write. Copy it together with
   the database.
+- On Linux, a team-mode kernel now starts under bubblewrap. Its sandbox
+  hides the data directory behind an empty mount that it then makes
+  read-only, and the masks for the database and the access token in that
+  directory were added after that, where bubblewrap cannot place them. The
+  database is always there, so the sandbox self-test failed and each team
+  kernel was refused with `bwrap: Can't create file at
+  <data directory>/openai4s.db: Read-only file system`. No Cell ran outside
+  the sandbox: a team kernel does not start without it. 0.2.0 to 1.0.2
+  build the command in the same order (read from the code, not run on
+  those releases).
 
 ## Upgrading to 1.0.2 (schema 43 → 45)
 
