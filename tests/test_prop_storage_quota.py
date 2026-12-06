@@ -43,7 +43,7 @@ _STEP = st.one_of(
         st.just("reserve"),
         st.integers(0, 1),  # owner
         st.integers(0, 2),  # frame: the root, or one of two delegated children
-        st.integers(1, 60),  # projected input tokens
+        st.integers(1, 130),  # projected input tokens
         st.sampled_from(_TTLS),
     ),
     st.tuples(st.just("release"), st.integers(0, 7)),
@@ -71,16 +71,16 @@ def store(tmp_path_factory):
 @example(
     # Two delegated children of one session, each its own dispatcher.
     limit=100,
-    steps=[("reserve", 0, 1, 60, 600), ("reserve", 0, 2, 60, 600)],
+    steps=[("reserve", 0, 1, 100, 600), ("reserve", 0, 2, 10, 600)],
 )
 @example(
-    # A promise for a call allowed an hour, checked after fifteen minutes.
-    limit=100,
-    steps=[("reserve", 0, 0, 60, 3600), ("advance", 1500), ("reserve", 0, 1, 60, 3600)],
+    # A promise for a call allowed an hour, checked after twenty-five minutes.
+    limit=50,
+    steps=[("reserve", 0, 0, 60, 3600), ("advance", 1500), ("reserve", 0, 1, 10, 3600)],
 )
 @example(
     limit=100,
-    steps=[("reserve", 0, 0, 60, 600), ("reserve", 0, 0, 60, 600)],
+    steps=[("reserve", 0, 0, 100, 600), ("reserve", 0, 0, 10, 600)],
 )
 def test_the_gate_sees_every_live_promise_of_the_owner_and_no_other(
     store, limit, steps
