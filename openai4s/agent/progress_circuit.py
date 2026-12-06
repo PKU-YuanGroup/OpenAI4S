@@ -212,6 +212,10 @@ _HEX_RE = re.compile(r"\b[0-9a-f]{16,}\b", re.IGNORECASE)
 _NUMBER_RE = re.compile(r"\b\d+\b")
 _WS_RE = re.compile(r"\s+")
 _TOOL_ERROR_PREFIX_RE = re.compile(r"^\[tool error\]\s*", re.IGNORECASE)
+#: Every leading prefix at once, read after whitespace is collapsed: one
+#: prefix per pass let a message that itself starts with the prefix (or one
+#: split by a newline) lose another prefix each time it was normalised.
+_TOOL_ERROR_PREFIXES_RE = re.compile(r"^(?:\[tool error\]\s*)+", re.IGNORECASE)
 
 # Provider-transport failures are not business no-progress. Tool-level
 # application errors still count; these patterns match LLM/API transients.
@@ -310,10 +314,13 @@ def fingerprint_native_results(results: Sequence[Mapping[str, Any]]) -> str:
 
 
 def normalize_tool_error(value: Any) -> str:
-    """Collapse ids/numbers so the same error class compares equal."""
+    """Collapse ids/numbers so the same error class compares equal.
 
-    text = _result_text(value).strip().lower()
-    text = _TOOL_ERROR_PREFIX_RE.sub("", text)
+    Idempotent: normalising a normalised error changes nothing.
+    """
+
+    text = _WS_RE.sub(" ", _result_text(value)).strip().lower()
+    text = _TOOL_ERROR_PREFIXES_RE.sub("", text)
     text = _UUID_RE.sub("<id>", text)
     text = _HEX_RE.sub("<id>", text)
     text = _NUMBER_RE.sub("<n>", text)

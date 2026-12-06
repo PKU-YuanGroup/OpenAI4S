@@ -15,7 +15,7 @@ search (a search, never a proof), **C** a counterexample, pinned and marked
 | A06 | P | every text over {a, b} of length <= 6 x limits -2..8 x every marker over {a, m} of length <= 3 (20,955) |
 | A07 | P | limits -3..9 x texts over {a, b, space, LF} of length <= 6 (below 3, as much of the marker as fits) |
 | A08 | P | limits -3..12 x 44 values (704); below 1, ``""`` |
-| A09 | C | ``normalize_tool_error("[tool error] [tool error] boom")`` strips one prefix per pass |
+| A09 | P + S | P: every concatenation of <= 3 of 14 error pieces (2,955) is a fixed point after one pass; S: the same over <= 8 pieces |
 | A10 | P | every ``BaseException`` subclass loaded in the process, plus a cancel that is also a timeout; 9 non-mapping worker results and 11 x 11 mappings of ``interrupted`` x ``error`` |
 | A11 | P + C | P: stdout <= the budget, any stderr/error, including adversarial copies of the section; C: a budgeted stdout whose tail repeats the marker's own ending leaves 6 characters behind |
 | A12 | P | 39 batches of 1-3 uniquely named calls, and 252 batches of 2-3 calls whose ids repeat (every assignment from {a, b}), live transcript == restored (two calls sharing one id used to restore as the second result twice) |
@@ -700,21 +700,34 @@ _ERROR_PIECES = (
 )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A09: progress_circuit.normalize_tool_error strips one '[tool error]' prefix per pass",
-)
 @given(st.lists(st.sampled_from(_ERROR_PIECES), max_size=8).map("".join))
 @example("[tool error] [tool error] boom")
+@example("[tool\nerror] x")
+@example("[tool error]\n[TOOL  ERROR] 12 x")
 def test_a09_normalize_tool_error_is_idempotent(text):
-    """C (found here; the inventory's random search missed it). Normalising
-    a normalised error changes nothing. A message that itself starts with a
-    tool-error prefix, or one whose prefix is split by a newline
-    (``"[tool\\nerror] x"``), loses a prefix on each pass."""
+    """S. Normalising a normalised error changes nothing. A message that
+    itself starts with a tool-error prefix, or one whose prefix is split by
+    a newline (``"[tool\\nerror] x"``), used to lose a prefix on each pass;
+    whitespace is now collapsed first and every leading prefix stripped at
+    once."""
     from openai4s.agent.progress_circuit import normalize_tool_error
 
     once = normalize_tool_error(text)
     assert normalize_tool_error(once) == once
+
+
+def test_a09_normalize_tool_error_is_idempotent_on_short_concatenations():
+    """P. The same, exhaustively: every concatenation of at most 3 of the 14
+    pieces above (2,955 texts)."""
+    from openai4s.agent.progress_circuit import normalize_tool_error
+
+    count = 0
+    for length in range(4 + _EXTRA):
+        for pieces in itertools.product(_ERROR_PIECES, repeat=length):
+            count += 1
+            once = normalize_tool_error("".join(pieces))
+            assert normalize_tool_error(once) == once, pieces
+    assert count >= 2955
 
 
 # ---------------------------------------------------------------------------
