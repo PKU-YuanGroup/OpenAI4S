@@ -16,8 +16,10 @@ Pure helpers of ``server/gateway.py``, ``server/base_path.py`` and
 
 from __future__ import annotations
 
+import atexit
 import io
 import os
+import shutil
 import tempfile
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -59,6 +61,7 @@ def _static_tree() -> tuple[str, str, set[str]]:
     os.symlink(os.path.join(outside, "secret.txt"), os.path.join(root, "link_out"))
     os.symlink(outside, os.path.join(root, "linkdir"))
     os.symlink(os.path.join(root, "app.js"), os.path.join(root, "inlink"))
+    atexit.register(shutil.rmtree, top, ignore_errors=True)
     return top, root, inside_files
 
 
@@ -82,8 +85,29 @@ _SEGMENTS = (
 )
 
 
+_TARGETS = (
+    ["webui_sibling", "secret.txt"],
+    ["outside", "secret.txt"],
+    ["webui", "sub", "x.css"],
+    ["link_out"],
+    ["linkdir", "secret.txt"],
+    ["inlink"],
+    ["sub", "..", "app.js"],
+)
+
+
 @given(
-    segments=st.lists(st.sampled_from(_SEGMENTS), min_size=1, max_size=6),
+    # A climb out of the root followed by a name that matters, so the escapes
+    # are generated often; then anything at all from the same alphabet.
+    segments=st.one_of(
+        st.builds(
+            lambda ups, middle, target: [".."] * ups + middle + target,
+            st.integers(min_value=0, max_value=3),
+            st.lists(st.sampled_from(("", ".", "sub")), max_size=2),
+            st.sampled_from(_TARGETS),
+        ),
+        st.lists(st.sampled_from(_SEGMENTS), min_size=1, max_size=6),
+    ),
     absolute=st.booleans(),
 )
 def test_a_static_path_resolves_only_to_a_regular_file_inside_the_ui_root(
@@ -116,6 +140,7 @@ def test_a_static_path_resolves_only_to_a_regular_file_inside_the_ui_root(
 # --------------------------------------------------------------------------- #
 
 _HANDLER_DATA = tempfile.mkdtemp(prefix="prop-http-handler-")
+atexit.register(shutil.rmtree, _HANDLER_DATA, ignore_errors=True)
 _HANDLER_CLASS = None
 
 
@@ -135,6 +160,7 @@ def _handler_class():
                 return None
 
         runner = gateway_mod.SessionRunner(cfg, _Hub(), start_idle_sweeper=False)
+        atexit.register(runner.close)
         _HANDLER_CLASS = (gateway_mod.make_handler(cfg, _Hub(), runner), runner)
     return _HANDLER_CLASS[0]
 
@@ -230,7 +256,13 @@ def test_the_artifact_disposition_is_one_safe_header_that_keeps_the_name(
 # byte ranges
 # --------------------------------------------------------------------------- #
 
-_digits = st.one_of(st.just(""), st.integers(min_value=0, max_value=10**21).map(str))
+# Mostly near the body's size (so bounds land on both sides of the end), and
+# sometimes far past what any size can be.
+_digits = st.one_of(
+    st.just(""),
+    st.integers(min_value=0, max_value=6000).map(str),
+    st.integers(min_value=0, max_value=10**21).map(str),
+)
 
 
 @given(
