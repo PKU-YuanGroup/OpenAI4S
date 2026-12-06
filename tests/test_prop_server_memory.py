@@ -144,18 +144,25 @@ def test_pass_as_a_verb_and_a_data_file_name_are_not_credentials(
         assert mc.acceptable(fact) == fact, (fact, mc.refusal(fact))
 
 
-@given(words=st.lists(_word, min_size=1, max_size=60))
+@given(
+    # Spread over the whole range, the 200-300 band included: a plain
+    # `st.lists` rarely grows past a few dozen characters.
+    words=st.integers(min_value=1, max_value=60).flatmap(
+        lambda n: st.lists(_word, min_size=n, max_size=n)
+    )
+)
 def test_a_plain_single_line_up_to_the_cap_is_kept_whole(words):
-    """A single plain line no longer than ``MAX_LINE_CHARS`` is kept exactly as
-    written, never cut and never dropped; a longer one is refused.
+    """A single plain line up to half again the length the extractor is asked
+    for (``MAX_ITEM_CHARS``) is kept exactly as written, never cut and never
+    dropped; one over ``MAX_LINE_CHARS`` is refused.
 
     Generalises: ec3d3f1d1
     """
 
     line = " ".join(words)
-    if len(line) <= mc.MAX_LINE_CHARS:
+    if len(line) <= mc.MAX_ITEM_CHARS * 3 // 2:
         assert mc.acceptable(line) == line
-    else:
+    if len(line) > mc.MAX_LINE_CHARS:
         assert mc.acceptable(line) is None
 
 
