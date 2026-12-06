@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from openai4s.compute import manager as compute_manager
@@ -217,13 +217,18 @@ _FORBIDDEN = (
     "GITHUB_TOKEN",
 )
 _ENV_NAMES = st.sampled_from(
-    sorted(compute_manager._HELPER_ENV_ALLOWLIST) + list(_FORBIDDEN)
+    sorted(
+        {*compute_manager._HELPER_ENV_ALLOWLIST, *_REQUIRED, *_FORBIDDEN}
+    )
 ) | st.from_regex(r"[A-Za-z_][A-Za-z0-9_]{0,12}", fullmatch=True)
 
 
 @given(
     environ=st.dictionaries(_ENV_NAMES, st.text(max_size=4), max_size=24),
     declared=st.lists(st.sampled_from(_REQUIRED), max_size=2),
+)
+@example(
+    environ={name: "v" for name in (*_REQUIRED, *_FORBIDDEN)}, declared=[]
 )
 def test_the_provider_helper_sees_only_allowlisted_names(environ, declared):
     """The helper's environment is a sub-mapping of the daemon's, by exact
