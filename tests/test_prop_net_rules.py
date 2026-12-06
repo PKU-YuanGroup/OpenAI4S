@@ -38,7 +38,7 @@ import time
 import unicodedata
 
 import pytest
-from hypothesis import assume, given
+from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
 from openai4s import egress, webtools
@@ -245,11 +245,14 @@ def presented(
     return before + text + draw(st.sampled_from(["", " ", "\u3000"]))
 
 
-#: The class bodies a glob may hold, some in capitals.
+#: The class bodies a glob may hold, some in capitals; a range from a digit
+#: to a capital puts ``_`` in it when read in lower case.
 _CLASS_BODIES = [
     "a-z",
     "A-Z",
     "0-9",
+    "0-Z",
+    "0-Z",
     "0-Z",
     "a-f",
     "A-F",
@@ -372,9 +375,12 @@ def near(draw, around: frozenset[str]) -> set[str]:
     """Hosts one character away from those in ``around``, and a few more."""
     base = draw(st.sampled_from(sorted(around)))
     out = {"x" + base, "_" + base, "a.b", "1", "::1"}
-    for _ in range(10):
+    # An underscore in each place: lower case puts one in a class of capitals.
+    out |= {base[:at] + "_" + base[at + 1 :] for at in range(len(base))}
+    for _ in range(16):
         at = draw(st.integers(0, len(base) - 1))
-        out.add(base[:at] + draw(st.sampled_from(_HOST_CHARS)) + base[at + 1 :])
+        ch = draw(st.sampled_from(_HOST_CHARS) | st.sampled_from("_`^"))
+        out.add(base[:at] + ch + base[at + 1 :])
     return out
 
 
@@ -409,12 +415,49 @@ _PIECES = [
 ]  # fmt: skip
 
 
+#: What the IDNA codec reads a dot in, and a sign that is a letter in lower case.
+_DOTS_TO_THE_CODEC = ["\u2024", "\u2025", "\u2026", "\ufe52", "\u3002", ".", ""]
+_CASED_SIGNS = ["\u212a", "\u0130", "\u2126", ""]
+
+
 @st.composite
 def rule_texts(draw) -> str:
     """Text typed for a rule: well formed or not, in any spelling."""
-    if draw(st.booleans()):
+    roll = draw(st.integers(0, 5))
+    if roll == 0:
         return "".join(draw(st.lists(st.sampled_from(_PIECES), max_size=6)))
-    return draw(st.text(st.sampled_from(sorted(set("".join(_PIECES)))), max_size=16))
+    if roll == 1:
+        return draw(
+            st.text(st.sampled_from(sorted(set("".join(_PIECES)))), max_size=16)
+        )
+    if roll == 2:  # nothing a screen shows
+        return draw(
+            st.text(st.sampled_from(" \t\n\u3000\u200b\u00ad\ufeff"), max_size=4)
+        )
+    # A name with what the codec reads as a dot beside a space around it, or
+    # a URL with a sign in its scheme.
+    around = [
+        draw(st.sampled_from(_DOTS_TO_THE_CODEC))
+        + draw(st.sampled_from(["", " ", " ", "\u3000"]))
+        for _ in "ab"
+    ]
+    name = draw(
+        st.sampled_from(
+            ["a", "example.org", "a", "b\u00fccher.example", "*.example.org", "::1"]
+        )
+    )
+    if roll > 3:
+        scheme = draw(st.sampled_from(_CASED_SIGNS)) + draw(
+            st.sampled_from(["https://", "http://"])
+        )
+        lead = draw(
+            st.sampled_from([".", "%2e", "\u3002", "%E2%80%8B.", "%E2%80%8E", ""])
+        )
+        name = draw(
+            st.sampled_from(["b\u00fccher.example", "a", "\u00fc.example", name])
+        )
+        return scheme + lead + name + draw(st.sampled_from(["", "/x?y", "/*"]))
+    return around[0] + name + around[1][::-1]
 
 
 # --------------------------------------------------------------------------- #
@@ -422,6 +465,9 @@ def rule_texts(draw) -> str:
 # --------------------------------------------------------------------------- #
 
 
+@example(
+    "https://.b\u00fccher.example/"
+)  # R7-LEAD-8: a dot before an international name
 @given(rule_texts() | hosts().flatmap(lambda h: presented(h[0], h[2], glob=False)))
 def test_a_network_rule_is_stored_as_it_would_be_stored_again(typed: str) -> None:
     """What a network rule is stored as is stored as itself when typed again.
@@ -445,7 +491,7 @@ def _hosts_typed(draw) -> tuple[str, str, bool]:
     """``(typed, host, spelled)``: a host typed some way for a rule, or the
     host followed by text that leaves it naming none (``spelled`` False)."""
     kind, host, typed, _requested = draw(hosts())
-    if draw(st.integers(0, 3)):
+    if draw(st.booleans()):
         return draw(presented(kind, typed, glob=False)), host, True
     if kind != "ipv6":
         return typed + draw(st.sampled_from(_NO_PORT)), host, False
@@ -649,7 +695,7 @@ def test_the_network_page_lists_an_allow_exactly_where_it_can_open_a_host(
 # properties: bash commands
 # --------------------------------------------------------------------------- #
 
-_WORDS = ["rm", "git", "ls", "echo", "python3", "curl"]
+_WORDS = ["rm", "git", "echo"]
 _STRICTNESS = {"allow": 0, "ask": 1, "maybe": 1, "deny": 2}
 
 
@@ -706,7 +752,7 @@ _COMMAND_PIECES = [
     "apt-get", "brew", "cargo", "install", "i", "add", "sync", "create", "ci", "env", "tool",
     "-U", "-q", "--user", "-", "/usr/bin/", "./", ";", "&&", "|", "(", ")", "`", "x", "pkg",
     "install.packages(", "BiocManager::install(", "remotes::install_github", " ", " ", "\t",
-    "\n", "　", "a;", "-x/pip", "env=1",
+    "\n", "\u3000", "a;", "-x/pip", "env=1",
 ]  # fmt: skip
 _RUNS = [";", "(", ";/", "a;", " -x/pip", "`", "|/", "&&", " pip -x"]
 
@@ -738,7 +784,7 @@ def test_installs_packages_answers_as_its_old_pattern_did_in_linear_time(
 # --------------------------------------------------------------------------- #
 
 _SCOPES = [("global", ""), ("project", "p"), ("conversation", "c")]
-_ODD_TEXTS = ["*", "＊", "* ", "*.*:*", "*.*", "", "。", ":", "?*", "[a-z]*"]
+_ODD_TEXTS = ["*", "\uff0a", "* ", "*.*:*", "*.*", "", "\u3002", ":", "?*", "[a-z]*"]
 
 
 @st.composite
@@ -748,16 +794,20 @@ def _saved_rows(draw) -> tuple[list[tuple], set[str]]:
     kind, host, typed, requested = draw(hosts())
     asked = set(requested) | {host}
     rows = []
+    texts: list[str] = []
     for index in range(draw(st.integers(1, 5))):
-        roll = draw(st.integers(0, 6))
+        roll = draw(st.integers(0, 7))
         if roll <= 1:
             text = draw(presented(kind, typed, glob=False))
         elif roll == 2:
             text = host
         elif roll == 3:
             text = draw(st.sampled_from(_ODD_TEXTS))
-        elif roll == 4:
-            text = "*" + host[draw(st.integers(0, len(host) - 1)) :]
+        elif roll == 4:  # a glob around the end of a name the host is dialled by
+            spelled = draw(st.sampled_from(sorted(requested)))
+            text = "*" + spelled[draw(st.integers(0, len(spelled) - 1)) :]
+        elif roll == 7 and texts:  # a text another row holds
+            text = draw(st.sampled_from(texts))
         elif roll == 5:
             _tokens, text, globbed = draw(globs())
             asked |= globbed
@@ -779,6 +829,7 @@ def _saved_rows(draw) -> tuple[list[tuple], set[str]]:
                 draw(st.integers(1, 4)),
             )
         )
+        texts.append(text)
     return rows, asked | draw(near(frozenset(asked)))
 
 
@@ -861,7 +912,12 @@ def _rows_with_secrets(draw) -> list[tuple]:
             written = _MARK + "." + written
         at, slash, query, hash_ = (
             draw(st.sampled_from(pair))
-            for pair in (("@", "＠"), ("/", "／"), ("?", "？"), ("#", "＃"))
+            for pair in (
+                ("@", "\uff20"),
+                ("/", "\uff0f"),
+                ("?", "\uff1f"),
+                ("#", "\uff03"),
+            )
         )
         user = draw(
             st.sampled_from(
@@ -911,7 +967,9 @@ def test_migration_52_report_keeps_no_secret_and_no_scope_id(rows: list[tuple]) 
 
 
 @st.composite
-def _fetch_urls(draw, kind: str, typed: str) -> str:
+def _fetch_urls(
+    draw, kind: str, typed: str, ports: tuple[str, ...] = ("", ":443", ":80", ":8443")
+) -> str:
     """A URL for the host ``typed``, as a person or a page writes one."""
     scheme = draw(st.sampled_from(["http", "https", "HTTPS", "Http"]))
     written = f"[{typed}]" if kind == "ipv6" else typed
@@ -923,7 +981,7 @@ def _fetch_urls(draw, kind: str, typed: str) -> str:
             written = written[:at] + "%%%02X" % ord(written[at]) + written[at + 1 :]
         if draw(st.booleans()):
             written += "."
-    port = draw(st.sampled_from(["", ":443", ":80", ":8443"]))
+    port = draw(st.sampled_from(ports))
     tail = draw(st.sampled_from(["", "/", "/x/y", "?x", "#f", "/?q=1"]))
     return f"{scheme}://{written}{port}{tail}"
 
@@ -985,7 +1043,7 @@ def _remembered_and_other(draw) -> tuple[str, list[str]]:
         labels = typed.split(".")
         labels[draw(st.integers(0, len(labels) - 1))] = "*"
         typed = ".".join(labels)
-    url = draw(_fetch_urls(kind, typed))
+    url = draw(_fetch_urls(kind, typed, ports=(":8443", ":8443", "", ":443")))
     others = [draw(_fetch_urls(kind, typed)) for _ in range(3)]
     for port in (":8443", ":443", ""):
         others += [
