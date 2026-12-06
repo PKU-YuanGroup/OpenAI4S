@@ -574,6 +574,10 @@ def test_egr_no_address_that_is_not_public_is_dialled():
     refused_ends = []
     for first, last in _elementary_intervals_v4():
         ends = (ipaddress.IPv4Address(first), ipaddress.IPv4Address(last))
+        assert public(str(ends[0])) == public(str(ends[1])), (
+            str(ends[0]),
+            str(ends[1]),
+        )
         inside = any(ends[0] in block for block in _NOT_PUBLIC_V4)
         assert inside == any(ends[1] in block for block in _NOT_PUBLIC_V4)
         if inside:
