@@ -192,12 +192,13 @@ describe("deeply nested quotes and lists", () => {
   });
 
   // An item indented less than the sibling list before it but more than its
-  // parent ends both list loops without being consumed, and `mdList` has
-  // already advanced past it: that item and every later one vanish.
-  it.fails("keeps a list item indented between two levels (open: it and every later item are dropped)", () => {
+  // parent joins that deeper list, as CommonMark reads it: it and every item
+  // after it stay in the tree (they used to vanish).
+  it("keeps a list item indented between two levels", () => {
     const html = renderMd("1. step one\n      - detail\n   - other detail\n2. step two");
-    expect(html).toContain("other detail");
-    expect(html).toContain("step two");
+    expect(html).toBe(
+      "<ol><li>step one<ul><li>detail</li><li>other detail</li></ul></li><li>step two</li></ol>",
+    );
   });
 });
 
@@ -206,8 +207,8 @@ describe("deeply nested quotes and lists", () => {
 
 const taskItem = fc.record({
   marker: fc.constantFrom("[ ] ", "[x] ", "[X] ", "", "[y] "),
-  /** Levels to go in (one at most) or back out from the item before. */
-  step: fc.integer({ min: -3, max: 1 }),
+  /** Spaces before the bullet: any, also between two levels already open. */
+  indent: fc.nat({ max: 9 }),
   bullet: fc.constantFrom("-", "*", "+", "1.", "2)"),
   text: word,
 });
@@ -215,22 +216,18 @@ const taskItem = fc.record({
 describe("GFM task lists", () => {
   /**
    * Rule: each `[ ]` / `[x]` item becomes exactly one checkbox, ticked as
-   * written, and every checkbox the renderer draws is disabled.
+   * written, every checkbox the renderer draws is disabled, and however the
+   * items are indented each one is one list entry (none is dropped).
    * Generalises: 1482b166e
    */
   it("draws one disabled checkbox per task item", () => {
     fc.assert(
       fc.property(fc.array(taskItem, { minLength: 1, maxLength: 12 }), fc.boolean(), (items, quoted) => {
-        // Well-formed nesting: one level deeper at most, or back out to a level
-        // already open (an in-between indent is the open bug further up).
-        let level = 0;
-        const lines = items.map((item, i) => {
-          level = i === 0 ? 0 : Math.max(0, level + item.step);
-          return "  ".repeat(level) + item.bullet + " " + item.marker + item.text;
-        });
+        const lines = items.map((item) => " ".repeat(item.indent) + item.bullet + " " + item.marker + item.text);
         const src = lines.map((line) => (quoted ? "> " + line : line)).join("\n");
         const html = renderMd(src);
         const tasks = items.filter((item) => /^\[[ xX]\] $/.test(item.marker));
+        expect(count(html, "<li")).toBe(items.length);
         const boxes = html.match(/<input\b[^>]*>/g) || [];
         expect(boxes.length).toBe(tasks.length);
         for (const box of boxes) {

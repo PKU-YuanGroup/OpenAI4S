@@ -422,28 +422,33 @@ function mdListItem(text: string, nested: string, options: MdRenderOptions): str
   );
 }
 
+/**
+ * One list: every item indented past its `parent` item (-1 at the top), each
+ * holding the items indented past itself. An item indented between two levels
+ * joins the deeper list, as CommonMark reads it: it is still inside the
+ * parent item, so no item is ever left out of the tree (they were dropped,
+ * with every item after them).
+ */
 function mdBuildList(
   items: MdListItem[],
   cur: MdListCursor,
   depth: number,
   options: MdRenderOptions,
+  parent = -1,
 ): string {
   const start = items[cur.v];
   if (!start) return "<ul></ul>";
   const ordered = start.ordered;
-  const indent = start.indent;
   const nests = depth < MAX_NESTING;
   let html = "<" + (ordered ? "ol" : "ul") + ">";
   while (cur.v < items.length) {
     const item = items[cur.v];
-    if (!item || item.indent < indent) break;
-    if (item.indent > indent && nests) break;
-    const text = item.text;
+    if (!item || item.indent <= parent) break;
     cur.v++;
     let nested = "";
     const next = items[cur.v];
-    if (next && next.indent > indent && nests) nested = mdBuildList(items, cur, depth + 1, options);
-    html += mdListItem(text, nested, options);
+    if (next && next.indent > item.indent && nests) nested = mdBuildList(items, cur, depth + 1, options, item.indent);
+    html += mdListItem(item.text, nested, options);
   }
   return html + "</" + (ordered ? "ol" : "ul") + ">";
 }
