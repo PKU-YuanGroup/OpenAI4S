@@ -18,7 +18,7 @@ search (a search, never a proof), **C** a counterexample, pinned and marked
 | A09 | C | ``normalize_tool_error("[tool error] [tool error] boom")`` strips one prefix per pass |
 | A10 | P | every ``BaseException`` subclass loaded in the process, plus a cancel that is also a timeout; 9 non-mapping worker results and 11 x 11 mappings of ``interrupted`` x ``error`` |
 | A11 | P + C | P: stdout <= the budget, any stderr/error, including adversarial copies of the section; C: a budgeted stdout whose tail repeats the marker's own ending leaves 6 characters behind |
-| A12 | P + C | P: 39 batches of 1-3 uniquely named calls, live transcript == restored; C: two calls sharing one id restore as the second result twice |
+| A12 | P | 39 batches of 1-3 uniquely named calls, and 252 batches of 2-3 calls whose ids repeat (every assignment from {a, b}), live transcript == restored (two calls sharing one id used to restore as the second result twice) |
 | B01 | P + C | P: every batch of <= 3 calls over 4 behaviours x 3 schedulings x 2 limits (3,769 runs); C: a ``KeyboardInterrupt`` from one call of a parallel wave leaves the batch without results |
 | B02 | P + C | P: symmetry/reflexivity/wildcards over 17 keys, overlap over canonical paths of depth <= 3; C: ``workspace:a`` vs ``workspace:a/`` do not conflict |
 | B03 | P | every completion order of a parallel wave of 2, 3 and 4 calls (32 orders) |
@@ -831,13 +831,17 @@ def test_a12_restored_ledger_maps_each_call_to_its_live_outcome(tmp_path):
     assert count == 39
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A12: ledger._append_outcome keys results by tool_call_id (last wins) for every call",
-)
 def test_a12_restored_ledger_agrees_when_a_reply_repeats_a_call_id(tmp_path):
-    """C. A provider that repeats a call id in one reply: live, the two calls
-    get "result 0" and "result 1"; restored, both get "result 1"."""
+    """P. A provider that repeats a call id in one reply: live, the two calls
+    get "result 0" and "result 1", and so do they restored. (They used to
+    restore as "result 1" twice: the writer kept the last result per id and
+    the reducer the first event per id.)
+
+    Domain: batches of 2 and 3 calls whose ids range over every assignment
+    from {a, b} (4 + 8), each call answering ok, with an error result, or by
+    raising: 4 x 9 + 8 x 27 = 252 batches through the real writer and
+    reducer.
+    """
     from openai4s.agent.ledger import restore_action_history
     from openai4s.store import Store
 
@@ -849,6 +853,21 @@ def test_a12_restored_ledger_agrees_when_a_reply_repeats_a_call_id(tmp_path):
     live = _record_batch(store, "root-dup", calls, ("ok", "ok"))
     restored = restore_action_history(store, "root-dup")
     assert _same_outcomes(live, restored[1:])
+    assert [m["content"] for m in restored[2:]] == ["result 0", "result 1"]
+    count = 0
+    for size in (2, 3):
+        for ids in itertools.product("ab", repeat=size):
+            for behaviours in itertools.product(("ok", "error", "raises"), repeat=size):
+                count += 1
+                root = f"root-{count}"
+                calls = [
+                    _native(call_id, "web_search", f"q{i}", i)
+                    for i, call_id in enumerate(ids)
+                ]
+                live = _record_batch(store, root, calls, behaviours)
+                restored = restore_action_history(store, root)
+                assert _same_outcomes(live, restored[1:]), (ids, behaviours)
+    assert count == 252
 
 
 # ---------------------------------------------------------------------------
