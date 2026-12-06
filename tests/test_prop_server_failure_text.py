@@ -116,11 +116,45 @@ _SINKS = {
 
 
 @given(failure=_failure(), sink=st.sampled_from(sorted(_SINKS)))
-@example(failure=(RuntimeError(" ".join([_MARKER, _SECRETS[0], _HOMES[0], _OTHER[0], _IDENTITY])), [_MARKER, _SECRETS[0], _HOMES[0], _OTHER[0], _IDENTITY]), sink="attempt_row")
-@example(failure=(OSError(" ".join([_MARKER, _SECRETS[1], _HOMES[1], _OTHER[1], _IDENTITY])), [_MARKER, _SECRETS[1], _HOMES[1], _OTHER[1], _IDENTITY]), sink="worker_result")
-@example(failure=(ConnectionError(" ".join([_MARKER, _SECRETS[2], _HOMES[0], _OTHER[2], _IDENTITY])), [_MARKER, _SECRETS[2], _HOMES[0], _OTHER[2], _IDENTITY]), sink="probe_detail")
-@example(failure=(ValueError(" ".join([_MARKER, _SECRETS[0], _HOMES[1], _OTHER[0], _IDENTITY])), [_MARKER, _SECRETS[0], _HOMES[1], _OTHER[0], _IDENTITY]), sink="migration_report")
-@example(failure=(PermissionError(" ".join([_MARKER, _SECRETS[1], _HOMES[0], _OTHER[1], _IDENTITY])), [_MARKER, _SECRETS[1], _HOMES[0], _OTHER[1], _IDENTITY]), sink="env_switch_notice")
+@example(
+    failure=(
+        RuntimeError(" ".join([_MARKER, _SECRETS[0], _HOMES[0], _OTHER[0], _IDENTITY])),
+        [_MARKER, _SECRETS[0], _HOMES[0], _OTHER[0], _IDENTITY],
+    ),
+    sink="attempt_row",
+)
+@example(
+    failure=(
+        OSError(" ".join([_MARKER, _SECRETS[1], _HOMES[1], _OTHER[1], _IDENTITY])),
+        [_MARKER, _SECRETS[1], _HOMES[1], _OTHER[1], _IDENTITY],
+    ),
+    sink="worker_result",
+)
+@example(
+    failure=(
+        ConnectionError(
+            " ".join([_MARKER, _SECRETS[2], _HOMES[0], _OTHER[2], _IDENTITY])
+        ),
+        [_MARKER, _SECRETS[2], _HOMES[0], _OTHER[2], _IDENTITY],
+    ),
+    sink="probe_detail",
+)
+@example(
+    failure=(
+        ValueError(" ".join([_MARKER, _SECRETS[0], _HOMES[1], _OTHER[0], _IDENTITY])),
+        [_MARKER, _SECRETS[0], _HOMES[1], _OTHER[0], _IDENTITY],
+    ),
+    sink="migration_report",
+)
+@example(
+    failure=(
+        PermissionError(
+            " ".join([_MARKER, _SECRETS[1], _HOMES[0], _OTHER[1], _IDENTITY])
+        ),
+        [_MARKER, _SECRETS[1], _HOMES[0], _OTHER[1], _IDENTITY],
+    ),
+    sink="env_switch_notice",
+)
 def test_a_stored_or_shown_failure_never_quotes_the_exception(failure, sink):
     """A failure that is stored in an exportable row, shown in Settings, put in
     a report or told to the model is described from the exception's type and a
@@ -132,4 +166,3 @@ def test_a_stored_or_shown_failure_never_quotes_the_exception(failure, sink):
     exc, canaries = failure
     text = _SINKS[sink](exc)
     assert [canary for canary in canaries if canary in text] == [], (sink, text)
-

@@ -167,7 +167,9 @@ def test_a_worksheet_stops_at_a_row_wider_than_excel_or_a_token_too_big_to_hold(
         with (
             unittest.mock.patch.object(table_preview, "MAX_ROW_CELLS", _ROW_CELLS),
             unittest.mock.patch.object(table_preview, "MAX_PREVIEW_COLUMNS", _COLUMNS),
-            unittest.mock.patch.object(table_preview, "MAX_XLSX_TOKEN_BYTES", _TOKEN_LIMIT),
+            unittest.mock.patch.object(
+                table_preview, "MAX_XLSX_TOKEN_BYTES", _TOKEN_LIMIT
+            ),
         ):
             result = preview_table(path, filename=path.name)
     first = ["7"] * min(width, _ROW_CELLS, _COLUMNS)

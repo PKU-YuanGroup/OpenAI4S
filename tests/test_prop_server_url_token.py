@@ -110,7 +110,9 @@ def test_a_url_token_signs_in_only_on_the_root_page(path, method, extra, first):
     """
 
     token = f"token={_DAEMON['token']}"
-    query = "&".join(part for part in ((token, extra) if first else (extra, token)) if part)
+    query = "&".join(
+        part for part in ((token, extra) if first else (extra, token)) if part
+    )
     status, headers = _request(method, f"{path}?{query}")
     if method == "GET" and path in ("/", "/index.html"):
         assert status == 303, (method, path, status)

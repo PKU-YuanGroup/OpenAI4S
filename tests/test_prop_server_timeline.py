@@ -46,7 +46,9 @@ class _Ledger:
 
 def _arguments(tool: str, credential: str, where: str) -> dict[str, Any]:
     if where == "header":
-        inner = {"command": f"curl -H 'Authorization: Bearer {credential}' https://api.example.org/v1"}
+        inner = {
+            "command": f"curl -H 'Authorization: Bearer {credential}' https://api.example.org/v1"
+        }
     elif where == "assignment":
         inner = {"command": f"export API_KEY={credential} && run.sh"}
     else:
@@ -105,4 +107,4 @@ def test_the_timeline_carries_no_tool_result_and_no_credential(calls, kind):
     timeline = ActionTimelineService(_Ledger([group])).get("root")
     text = repr(timeline)
     assert "canary-result-Q4" not in text, text
-    assert [c for c, *_ in [(c,) for _t, c, _w, _f in calls] if c in text] == [], text
+    assert [c for _tool, c, _where, _failed in calls if c in text] == [], text

@@ -98,7 +98,9 @@ def test_evidence_that_names_a_secret_file_is_withheld_wherever_the_name_sits(
     Generalises: 1feb8bd79, 55528ccaf
     """
 
-    named = {"path": path, "content": _BODY} if data is None else data.draw(_naming(path))
+    named = (
+        {"path": path, "content": _BODY} if data is None else data.draw(_naming(path))
+    )
     step = {"kind": "tool", "title": "Writing", side: named}
     card, withheld = _withhold_card(step)
     assert withheld, step
@@ -221,7 +223,9 @@ def _respelled(text: str, style: int) -> str:
 
 
 @given(
-    forgotten=st.lists(st.sampled_from(_FORGOTTEN), min_size=1, max_size=3, unique=True),
+    forgotten=st.lists(
+        st.sampled_from(_FORGOTTEN), min_size=1, max_size=3, unique=True
+    ),
     styles=st.lists(st.integers(0, 3), min_size=3, max_size=3),
     fresh=st.lists(st.sampled_from(_FRESH), max_size=2, unique=True),
 )
@@ -263,7 +267,9 @@ def test_an_import_never_brings_back_a_memory_forgotten_here(forgotten, styles, 
 @given(
     undo=st.one_of(
         st.none(),
-        st.fixed_dictionaries({"memory_id": st.just("mem_u_0123456789ab"), "content": st.just("old")}),
+        st.fixed_dictionaries(
+            {"memory_id": st.just("mem_u_0123456789ab"), "content": st.just("old")}
+        ),
         st.just({"action": "restore"}),
     ),
     others=st.integers(0, 3),
