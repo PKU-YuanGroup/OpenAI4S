@@ -147,8 +147,9 @@ describe("the Files panel", () => {
     );
   });
 
-  // Bug: a session page is sliced before internal and deleted files are dropped, so a first page of only those shows no card and counts 0.
-  it.fails(
+  // A session page is cut after internal and deleted files are dropped: cut
+  // before, a first page of only those showed no card and counted 0.
+  it(
     "counts a session's files when its first page holds only files the grid drops",
     async () => {
       const visible = {
