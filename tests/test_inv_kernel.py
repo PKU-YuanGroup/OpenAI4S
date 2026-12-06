@@ -1182,8 +1182,13 @@ def test_k10_an_interrupted_host_call_leaves_the_kernel_serving(tmp_path):
     calls: list[str] = []
 
     def dispatcher(method, args):  # noqa: ARG001
+        # Only the Cell's own call is interrupted: with optional packages
+        # installed the worker also asks the host to resolve paths, and those
+        # calls are answered as usual.
         calls.append(method)
-        raise KeyboardInterrupt
+        if method == "ping":
+            raise KeyboardInterrupt
+        return "pong"
 
     with Kernel(dispatcher=dispatcher, cwd=str(tmp_path)) as kernel:
         with pytest.raises(KeyboardInterrupt):
@@ -1202,7 +1207,7 @@ def test_k10_an_interrupted_host_call_leaves_the_kernel_serving(tmp_path):
             kernel.kill_worker()
         assert not wedged, "the next cell hung: the worker never got its answer"
         assert (out["id"], out["stdout"]) == ("B", "next\n")
-    assert calls == ["ping"]
+    assert calls.count("ping") == 1
 
 
 # ---------------------------------------------------------------------------
