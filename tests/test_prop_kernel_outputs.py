@@ -7,7 +7,7 @@ generated inputs; the fixes it generalises are named in its docstring.
 | bug class | property | fixes |
 |-----------|----------|-------|
 | a bounded output channel keeps more, or other, than the head it promises | `test_a_bounded_output_channel_keeps_the_head_whatever_the_chunking` | 1881eed3f, fd94a3355 |
-| the fact that decided a step is cut from the Reviewer's bounded copy | `test_the_fact_that_decided_a_step_survives_the_reviewers_bounded_copy` | 0fdd1ca35, 1cd517c7b, 6944b1492, 51a700f7e, ef8c70c9b, 7beff1489 |
+| the fact that decided a step is cut from the Reviewer's bounded copy | `test_the_fact_that_decided_a_step_survives_the_reviewers_bounded_copy` | 0fdd1ca35, 1cd517c7b, 6944b1492, 51a700f7e, ef8c70c9b, 7beff1489, d060dbb51, a407b367a, d896b9c86 |
 | a delegation answer prints as an unreadable dump or merges unlike outputs | `test_a_delegation_answer_prints_one_row_per_child_and_one_line_per_output_shape` | fcba7639d, 3be3f4432, 139430c56 |
 | a cut text does not say where it was cut | `test_a_cut_text_says_exactly_where_it_was_cut` | 06ebb4564, 85f06f30f |
 """
@@ -17,7 +17,9 @@ from __future__ import annotations
 import codecs
 import json
 import re
+import tempfile
 import threading
+from pathlib import Path
 from unittest import mock
 
 from hypothesis import example, given
@@ -256,6 +258,116 @@ def _delegate_steps(draw):
     return ("delegate", "delegate", result, failed[:8] + why[:8])
 
 
+@st.composite
+def _question_steps(draw):
+    answers, facts = [], []
+    for i in range(1, draw(st.integers(1, 9)) + 1):
+        question = f"Question {i}: " + "Which cut-off suits this cohort? " * draw(
+            st.integers(0, 15)
+        )
+        answer = {"id": f"q{i}", "question": question, "choice": None, "text": None}
+        if draw(st.booleans()):
+            answer.update(choice=f"Option-{i}-" + draw(_names), decided_by="user")
+            answer["text"] = draw(st.one_of(st.none(), _names))
+            facts += [answer["choice"]] + ([answer["text"]] if answer["text"] else [])
+        else:
+            answer["decided_by"] = "agent"
+            # Said either way: in one line of a note, or as the whole answer.
+            facts.append(re.compile(rf"\bq{i}\b[^;{{}}]*agent"))
+        answers.append(answer)
+    return ("ask_user", "question", {"status": "answered", "answers": answers}, facts)
+
+
+@st.composite
+def _mcp_steps(draw):
+    flag = draw(st.booleans())
+    text = "API error 429: rate limit exceeded\n" if flag else "1380 activities\n"
+    text += json.dumps({"trace": ["frame " * 20] * draw(st.integers(0, 40))})
+    result = {
+        "is_error": flag,
+        "text": text,
+        "raw": {"content": [{"type": "text", "text": text}], "isError": flag},
+    }
+    return ("mcp_call", "mcp", result, [f'"is_error": {json.dumps(flag)}'])
+
+
+@st.composite
+def _shell_steps(draw):
+    status = draw(
+        st.sampled_from(["completed", "timed_out", "launch_failed", "failed"])
+    )
+    exit_code = draw(st.sampled_from([0, 0, 1, 2, 137, -1]))
+    stdout = "sample\tQC pass\n" * draw(st.integers(0, 300))
+    error = f"Error in step {draw(st.integers(0, 999))}: {draw(_names)}"
+    stderr = "Warning: built under R 4.3.2\n" * draw(st.integers(0, 30))
+    stderr += error + "\n" if draw(st.booleans()) else ""
+    claimed = draw(st.one_of(st.just(0), st.integers(10_000, 10**7)))
+    created = [f"out/{draw(_names)}.tsv" for _ in range(draw(st.integers(0, 12)))]
+    report = {
+        "status": status,
+        "exit_code": exit_code,
+        "stdout": stdout,
+        "stdout_seen_chars": claimed,
+        "stderr": stderr,
+        "workspace_diff": {"created": created},
+    }
+    facts = list(created[:8])
+    if (status != "completed" or exit_code != 0) and error in stderr:
+        facts.append(error)
+    if claimed:
+        # How much it printed, as a count in either spelling.
+        facts.append(
+            re.compile(
+                rf"(?<![\d,]){claimed:,}(?![\d,])|(?<![\da-f]){claimed}(?![\da-f])"
+            )
+        )
+    return ("bash", "shell", report, facts)
+
+
+def _shell_step_output(report):
+    """The card a ``host.bash`` command ends with, recorded the way the kernel
+    reports it: authorised, attached to a step, consumed, then its result."""
+    from openai4s.host.bash import BashAuthorizationService, command_digest
+
+    ended = []
+    with tempfile.TemporaryDirectory() as scratch:
+        workspace = str(Path(scratch).resolve())
+        service = BashAuthorizationService(
+            workspace=lambda: workspace,
+            frame_id=lambda: "frame-1",
+            step_sink=lambda: ended.append,
+            token_factory=lambda: "test-token-0123456789abcdef0123456789",
+        )
+        command = "Rscript de.R"
+        proposal = {
+            "command": command,
+            "command_sha256": command_digest(command),
+            "cwd": workspace,
+            "workspace": workspace,
+            "generation": "python:g-7",
+            "challenge": "challenge-0123456789abcdef",
+            "timeout": 30,
+        }
+        view = host_dispatch.step_view("authorize_bash", [proposal])
+        capability = service.authorize(proposal)
+        assert "token" in capability, capability
+        assert service.attach_step(capability["token"], step_id="s-bash", view=view)
+        binding = {
+            key: capability[key]
+            for key in ("token", "command_sha256", "cwd", "generation", "challenge")
+        }
+        assert service.consume(binding)["ok"] is True
+        assert service.record_result({**binding, **report})["ok"] is True
+    (end,) = ended
+    return end["output"]
+
+
+def _said(fact, head):
+    return (
+        fact.search(head) is not None if isinstance(fact, re.Pattern) else fact in head
+    )
+
+
 @given(
     step=st.one_of(
         _read_steps(),
@@ -264,23 +376,35 @@ def _delegate_steps(draw):
         _fetch_many_steps(),
         _search_steps(),
         _delegate_steps(),
+        _question_steps(),
+        _mcp_steps(),
+        _shell_steps(),
     )
 )
 def test_the_fact_that_decided_a_step_survives_the_reviewers_bounded_copy(step):
     """Whatever bulk a step returns, the fact that decides how to read it -- a
     binary or budget-cut read, the bound that stopped a file search, where a
     page was cut, which documents of a batch got no text, that a search was one
-    page of the hits, which delegated children did not complete -- sits in the
-    first 1,600 characters of the stored output the Reviewer reads; and no host
-    path of a child's environment or artifact store reaches the card at all.
+    page of the hits, which delegated children did not complete, every answer
+    to a question and which were left to the agent, that a connector call
+    errored, why a shell command failed, how much of its output was cut and
+    which files it wrote -- sits in the first 1,600 characters of the stored
+    output the Reviewer reads; and no host path of a child's environment or
+    artifact store reaches the card at all.
 
-    Generalises: 0fdd1ca35, 1cd517c7b, 6944b1492, 51a700f7e, ef8c70c9b, 7beff1489.
+    Generalises: 0fdd1ca35, 1cd517c7b, 6944b1492, 51a700f7e, ef8c70c9b, 7beff1489,
+    d060dbb51, a407b367a, d896b9c86.
     """
     method, kind, result, facts = step
-    output, _summary, _parts = host_dispatch._step_end_view(method, kind, result, True)
+    if kind == "shell":
+        output = _shell_step_output(result)
+    else:
+        output, _summary, _parts = host_dispatch._step_end_view(
+            method, kind, result, True
+        )
     stored = json.dumps(output, ensure_ascii=False, default=str)
     head = stored[:_REVIEW_HEAD]
-    missing = [fact for fact in facts if fact not in head]
+    missing = [fact for fact in facts if not _said(fact, head)]
     assert not missing, (missing, head[:400])
     assert _HOST_PATH not in stored
 
