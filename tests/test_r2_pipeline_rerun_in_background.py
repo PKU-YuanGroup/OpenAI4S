@@ -98,7 +98,7 @@ def test_a_turn_that_ran_a_background_job_is_asked_for_a_background_run(tmp_path
     assert "`exec_background` with `import runpy; runpy.run_path(" in note
     assert "then `exec_wait`" in note
     assert "leave `pipeline_script` out" in note and "not rerun" in note
-    assert "Run it once as a whole from a cell" not in note
+    assert "In one final python cell" not in note
     assert note.count("this reminder is not repeated") == 1
     assert metadata[NUDGED_KEY] is True
     assert wrapup.check(dict(_DONE), metadata) is None
@@ -111,7 +111,8 @@ def test_a_turn_without_one_is_asked_as_before(tmp_path):
     note = wrapup.check(dict(_DONE), {})
 
     assert note is not None
-    assert 'Run it once as a whole from a cell (`runpy.run_path("pipeline.py", ' in note
+    assert "In one final python cell, write it, run it once as a whole" in note
+    assert '(`runpy.run_path("pipeline.py", run_name="__main__")`)' in note
     assert "exec_background" not in note and "background job" not in note
     assert "{run}" not in note and "{problem}" not in note
 

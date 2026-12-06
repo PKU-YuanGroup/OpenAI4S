@@ -195,6 +195,60 @@ def test_the_submit_door_refuses_once_and_keeps_the_turn_open(tmp_path):
     assert second.completion == record
 
 
+_ONE_CELL = (
+    "from pathlib import Path\n"
+    "import runpy\n"
+    "Path('pipeline.py').write_text(SCRIPT)\n"
+    'runpy.run_path("pipeline.py", run_name="__main__")\n'
+    "assert abs(result['slope'] - 0.42) < 1e-9\n"
+    "host.submit_output({'summary': 'Done.', 'pipeline_script': 'pipeline.py'},"
+    " ['Plotted fig1'])\n"
+)
+
+
+def test_one_cell_that_writes_runs_and_submits_is_accepted_at_once(tmp_path):
+    """The wrap-up the prompt asks for: one model call, not one per step.
+
+    Writing the script, running it and submitting each took a model call (a
+    write, a run, a submit). The check reads the turn's recorded cells after
+    the submitting cell ran, and the cell service records a cell before
+    ``execute_cell`` returns, so the cell that runs the script may submit."""
+
+    store, wrapup = _turn(tmp_path)
+    record = {
+        "output": {"summary": "Done.", "pipeline_script": "pipeline.py"},
+        "completion_bullets": ["Plotted fig1"],
+    }
+    dispatcher = SimpleNamespace(last_output=None)
+
+    def execute_cell(action):
+        (tmp_path / "pipeline.py").write_text("print('rerun')\n", encoding="utf-8")
+        store.cells.append({"language": "python", "status": "ok", "code": action.code})
+        dispatcher.last_output = record
+        return {
+            "result": {"stdout": "", "stderr": "", "error": None, "usage": {}},
+            "executed": True,
+        }
+
+    executor = WebActionExecutor(
+        dispatcher=lambda: dispatcher,
+        apply_pending=lambda: None,
+        execute_cell=execute_cell,
+        events=WebEventSink(lambda event: None, "frame-1", [], lambda usage: None),
+        prose_nudge="submit-nudge",
+        explore_nudge="explore-nudge",
+        wrapup_check=wrapup.check,
+    )
+    outcome = executor.execute(
+        CodeCell("python", _ONE_CELL),
+        ModelReply(content="```python\nx\n```"),
+        RunState([]),
+    )
+
+    assert outcome.completion == record
+    assert "wrap-up step" not in outcome.observation
+
+
 def test_the_finalize_door_refuses_once(tmp_path):
     _store, wrapup = _turn(tmp_path)
     dispatcher = SimpleNamespace(last_output=None)
@@ -242,5 +296,7 @@ def test_the_prompt_asks_for_the_pipeline_and_no_longer_forbids_it():
     assert "pipeline_script" in spec.input_schema["properties"]
     for prompt in (SYSTEM_PROMPT, SYSTEM_PROMPT + _GATEWAY_PROMPT_EXTRA):
         assert "ONE standalone pipeline script" in prompt
+        assert "Do it in the final cell, before `host.submit_output`" in prompt
+        assert "one cell, not a model call for each step" in prompt
         assert "never for staging analysis code to run" not in prompt
     assert "not for staging a script to run" not in _GATEWAY_PROMPT_EXTRA

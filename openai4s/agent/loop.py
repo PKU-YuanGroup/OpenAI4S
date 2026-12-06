@@ -241,10 +241,12 @@ back. Never fabricate a field just to fill the structure.
 with ONE standalone pipeline script before it finishes: `pipeline.py` (or \
 `pipeline.R`) that reruns the whole analysis from the input files to the main \
 results, assembled from the cells that worked, with its parameters (input \
-paths, thresholds, seeds) as constants at the top. Write it to the working \
-directory, run it once as a whole (`runpy.run_path("pipeline.py", \
-run_name="__main__")` or `source("pipeline.R")`), check that it reproduces the \
-main result, and name it in the completion's `pipeline_script`. When the work \
+paths, thresholds, seeds) as constants at the top. Do it in the final cell, \
+before `host.submit_output`: write the script to the working directory, run it \
+once as a whole (`runpy.run_path("pipeline.py", run_name="__main__")`), check \
+that it reproduces the main result, then submit naming it in `pipeline_script` \
+-- one cell, not a model call for each step. A `pipeline.R` runs from an R cell \
+(`source("pipeline.R")`) before the python cell that submits. When the work \
 includes a long-running job, write the script first and run IT as the \
 background job (`exec_background` with `import runpy; \
 runpy.run_path("pipeline.py", run_name="__main__")`, then `exec_wait`): long \

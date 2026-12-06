@@ -86,10 +86,11 @@ _NOTE = (
     "repeated."
 )
 _RUN_IN_A_CELL = (
-    'Run it once as a whole from a cell (`runpy.run_path("pipeline.py", '
-    'run_name="__main__")`, or `source("pipeline.R")`), check that it '
-    "reproduces the main result, then finish again naming it in "
-    "`pipeline_script`."
+    "In one final python cell, write it, run it once as a whole "
+    '(`runpy.run_path("pipeline.py", run_name="__main__")`), check that it '
+    "reproduces the main result, then finish again (`host.submit_output`) "
+    "naming it in `pipeline_script`. A `pipeline.R` runs from an R cell "
+    '(`source("pipeline.R")`) before the python cell that submits.'
 )
 #: R2-12: said instead where the turn ran a background job.
 _RUN_IN_THE_BACKGROUND = (
