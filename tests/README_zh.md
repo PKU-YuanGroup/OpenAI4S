@@ -915,6 +915,9 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_inv_orchestration.py`](test_inv_orchestration.py) | 不变量 O01–O05、H01–H04、R01–R02：reconciler 重放式模型检查、判定/完成/会话/委派边界、RL 预算账本，证明或钉住反例。 |
 | [`test_inv_kernel.py`](test_inv_kernel.py) | 内核协议不变量 K01–K19：穷举证明、Hypothesis 搜索，以及以 strict xfail 固定的反例。 |
 | [`test_inv_execution.py`](test_inv_execution.py) | 看门狗、后台任务、执行协调器与 SDK 调用归属的不变量 E01–E07、C01–C03、S01：证明、搜索与 strict xfail 反例。 |
+| [`test_inv_permissions.py`](test_inv_permissions.py) | 权限规则不变量：在声明的有限域上穷举证明，一项搜索，两个固定反例。 |
+| [`test_inv_egress.py`](test_inv_egress.py) | 出网守卫与代理不变量：守卫与客户端读同一主机、deny 优先于授权、公网地址、IPv6 写法；一个固定反例。 |
+| [`test_inv_redaction.py`](test_inv_redaction.py) | 脱敏与密钥引用不变量：回显密钥、URL 凭据、引用往返、broker 往返；一个固定反例。 |
 
 ## 子目录
 

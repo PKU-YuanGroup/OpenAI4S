@@ -917,6 +917,9 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_inv_orchestration.py`](test_inv_orchestration.py) | Invariants O01–O05, H01–H04, R01–R02: a replay model check of the reconciler, judgment/completion/session/delegation bounds, and the RL budget ledger: proven or pinned. |
 | [`test_inv_kernel.py`](test_inv_kernel.py) | Kernel protocol invariants K01–K19: exhaustive proofs, Hypothesis searches, and counterexamples pinned as strict xfails. |
 | [`test_inv_execution.py`](test_inv_execution.py) | Watchdog, background-job, coordinator and SDK-attribution invariants E01–E07, C01–C03, S01: proofs, searches and strict-xfail counterexamples. |
+| [`test_inv_permissions.py`](test_inv_permissions.py) | Permission-rule invariants settled on stated domains: proofs by enumeration, one search, two pinned counterexamples. |
+| [`test_inv_egress.py`](test_inv_egress.py) | Egress guard and proxy invariants: guard and client read one host, deny beats grant, public addresses, IPv6 spellings; one pinned counterexample. |
+| [`test_inv_redaction.py`](test_inv_redaction.py) | Redaction and secret-reference invariants: reflected secrets, URL credentials, reference round trip, broker round trip; one pinned counterexample. |
 
 ## Subdirectories
 

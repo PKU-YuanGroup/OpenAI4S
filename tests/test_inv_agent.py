@@ -474,7 +474,12 @@ def test_a05_spilled_file_equals_a_section_with_a_lone_surrogate(tmp_path):
     text = "x" * 12_001 + "\ud800"
     observation = format_observation({"stdout": text, "cwd": str(tmp_path)})
     ref = observation.split("content ref=", 1)[1].split(" ", 1)[0]
-    assert (tmp_path / ref).read_text(encoding="utf-8") == text
+    spilled = (tmp_path / ref).read_text(encoding="utf-8")
+    # Compared as bytes: a failure report that carries the surrogate itself
+    # cannot be sent from a pytest-xdist worker, which ends the whole run.
+    assert spilled.encode("utf-8", "surrogatepass") == text.encode(
+        "utf-8", "surrogatepass"
+    )
 
 
 _ADVERSARIAL = ("", "plain", "stdout:\n{out}", "x stdout:\n{out} y")
