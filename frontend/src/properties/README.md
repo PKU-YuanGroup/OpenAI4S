@@ -8,3 +8,16 @@ Vitest property tests for the workbench, written with fast-check. Each one state
 | --- | --- |
 | [`fc.ts`](fc.ts) | fast-check configured once for this directory: a fixed seed and 100 runs, so the gate gives the same verdict on every run. `OPENAI4S_FC_RUNS` and `OPENAI4S_FC_SEED` (a number, or `random`) widen the search. |
 | [`fc.test.ts`](fc.test.ts) | Checks that profile: two runs draw the same examples, and the seed and run count are the gate's. |
+| [`ws.prop.test.ts`](ws.prop.test.ts) | The socket sequence gate applies each position once, in order. |
+| [`plan.prop.test.ts`](plan.prop.test.ts) | Plan completion, point clipping, and the level badge's wording. |
+| [`cellOutput.prop.test.ts`](cellOutput.prop.test.ts) | Cell output line count and terminal digest for any chunking. |
+| [`steps.prop.test.ts`](steps.prop.test.ts) | Counted step titles in Chinese; restart and refusal wording. |
+| [`cardState.prop.test.ts`](cardState.prop.test.ts) | A live Cell card settles once, by its own cell's first end. |
+| [`sessions.prop.test.ts`](sessions.prop.test.ts) | Tab title, state word, # picker, Markdown export fencing. |
+| [`tokenChip.prop.test.ts`](tokenChip.prop.test.ts) | The token chip adds up from the session's own timeline. |
+| [`attention.prop.test.ts`](attention.prop.test.ts) | Home board: decisions once, above ended turns. |
+| [`autocomplete.prop.test.ts`](autocomplete.prop.test.ts) | / and @ pickers, message pins, trigger at the caret. |
+| [`timeline.prop.test.ts`](timeline.prop.test.ts) | Remote-task paging and revert-preview carry. |
+| [`turnStatus.prop.test.ts`](turnStatus.prop.test.ts) | The running turn's status row follows its latest event; one open counterexample is pinned as an expected failure. |
+| [`messages.prop.test.ts`](messages.prop.test.ts) | Step groups fold and add up; a failure's one way out. |
+| [`permission.prop.test.ts`](permission.prop.test.ts) | Approval card default scope and suggested rule. |

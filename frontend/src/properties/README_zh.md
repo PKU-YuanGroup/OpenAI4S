@@ -8,3 +8,16 @@
 | --- | --- |
 | [`fc.ts`](fc.ts) | 为本目录统一配置的 fast-check：固定种子、100 次运行，因此门禁每次运行结论相同。`OPENAI4S_FC_RUNS` 与 `OPENAI4S_FC_SEED`（数字或 `random`）可扩大搜索范围。 |
 | [`fc.test.ts`](fc.test.ts) | 校验该配置：两次运行抽到相同的样例，种子与运行次数即门禁所用的值。 |
+| [`ws.prop.test.ts`](ws.prop.test.ts) | 套接字序号门：每个位置按序只应用一次。 |
+| [`plan.prop.test.ts`](plan.prop.test.ts) | 计划完成判定、要点截断与级别徽标措辞。 |
+| [`cellOutput.prop.test.ts`](cellOutput.prop.test.ts) | 任意分块下的 Cell 输出行数与终端摘要。 |
+| [`steps.prop.test.ts`](steps.prop.test.ts) | 计数步骤标题为中文；重启与拒绝的措辞。 |
+| [`cardState.prop.test.ts`](cardState.prop.test.ts) | 运行中的 Cell 卡片按自身首个结束信号只定格一次。 |
+| [`sessions.prop.test.ts`](sessions.prop.test.ts) | 标签标题、状态词、# 选择器、Markdown 导出围栏。 |
+| [`tokenChip.prop.test.ts`](tokenChip.prop.test.ts) | 令牌徽章由本会话时间线累加。 |
+| [`attention.prop.test.ts`](attention.prop.test.ts) | 首页看板：决策只列一次，排在已结束轮次之上。 |
+| [`autocomplete.prop.test.ts`](autocomplete.prop.test.ts) | / 与 @ 选择器、消息固定项、光标处触发。 |
+| [`timeline.prop.test.ts`](timeline.prop.test.ts) | 远程任务分页与回退预览的保留。 |
+| [`turnStatus.prop.test.ts`](turnStatus.prop.test.ts) | 运行中轮次的状态行跟随最新事件；一个未修复的反例以预期失败固定。 |
+| [`messages.prop.test.ts`](messages.prop.test.ts) | 步骤分组折叠并可累加；失败的唯一出路。 |
+| [`permission.prop.test.ts`](permission.prop.test.ts) | 审批卡默认范围与建议规则。 |
