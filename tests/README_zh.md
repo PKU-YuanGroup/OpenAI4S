@@ -1041,6 +1041,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_sec_network_deny_port.py`](test_sec_network_deny_port.py) | 通配端口或末尾带点的拒绝规则在任何工具名下都拒绝它所指的主机。 |
 | [`test_sec_network_card_rule.py`](test_sec_network_card_rule.py) | 网络审批卡片记住的正是它显示的主机。 |
 | [`test_sec_decision_not_found.py`](test_sec_decision_not_found.py) | 其他会话的审批决定与不存在的决定得到同一个回答。 |
+| [`test_sec_judgment_llm_key.py`](test_sec_judgment_llm_key.py) | 判定调用只发送会话自己的密钥，会话没有密钥时不发送任何密钥：调用配置在 4 个 provider x 3 个端点 x 3 种超时下保留空密钥，发出的请求不带 Authorization。 |
 
 ## 子目录
 

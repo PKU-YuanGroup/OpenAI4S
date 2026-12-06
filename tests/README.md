@@ -1043,6 +1043,7 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_sec_network_deny_port.py`](test_sec_network_deny_port.py) | A deny with a wildcard port or a trailing dot denies its hosts under any tool name. |
 | [`test_sec_network_card_rule.py`](test_sec_network_card_rule.py) | A network card remembers exactly the host it names. |
 | [`test_sec_decision_not_found.py`](test_sec_decision_not_found.py) | A decision of another conversation and one that never existed get the same answer. |
+| [`test_sec_judgment_llm_key.py`](test_sec_judgment_llm_key.py) | A judgment call sends the session's key, and no key where the session has none: the call config keeps the empty key across 4 providers x 3 endpoints x 3 timeouts, and the request that leaves carries no Authorization. |
 
 ## Subdirectories
 

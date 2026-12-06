@@ -151,7 +151,13 @@ def _llm_cfg_for_call(llm_cfg: LLMConfig, timeout: float) -> LLMConfig:
 
     idle = timeout
     total = min(3600.0, max(1.0, idle))
-    return dataclasses.replace(llm_cfg, timeout_s=idle, total_timeout_s=total)
+    timed = dataclasses.replace(llm_cfg, timeout_s=idle, total_timeout_s=total)
+    # `__post_init__` refills an empty key from the environment; the
+    # destination is unchanged, so the session's own key is the right one. A
+    # session on a keyless local endpoint has "", and the refill sent the
+    # daemon's cloud key there as a Bearer token.
+    timed.api_key = llm_cfg.api_key
+    return timed
 
 
 def _render_user(state: object, questions: Mapping[str, Question]) -> str:
