@@ -296,8 +296,9 @@ describe("GFM footnotes", () => {
 // ---------------------------------------------------------------------------
 // Link targets.
 
-const segment = fc.stringMatching(/^[A-Za-z0-9.%=+!@,-]{1,10}$/);
-const pathTail = fc.stringMatching(/^[A-Za-z0-9.%=+!@,/?&#:-]{0,16}$/);
+// `_`, `*` and `~` included: they are emphasis marks in prose, never in a target.
+const segment = fc.stringMatching(/^[A-Za-z0-9.%=+!@,_*~-]{1,10}$/);
+const pathTail = fc.stringMatching(/^[A-Za-z0-9.%=+!@,/?&#:_*~-]{0,16}$/);
 
 /** A link target as an answer writes it, with the scheme decided by the generator. */
 const href = fc.oneof(
@@ -325,11 +326,11 @@ const LINK_ALLOWED = /^(?:https?:|mailto:|\/|#)./;
 
 describe("link targets", () => {
   /**
-   * Rule: a link keeps the target it was written with, except that the
-   * one-segment `/api/artifacts/<id>` 0.2.0 stored moves onto the versioned
-   * reader and a root-absolute path gains the page's base path; no other
-   * scheme than http(s), mailto, a path or a fragment becomes a link, and the
-   * output holds only the renderer's own tags.
+   * Rule: a link keeps the target it was written with, emphasis marks
+   * included, except that the one-segment `/api/artifacts/<id>` 0.2.0 stored
+   * moves onto the versioned reader and a root-absolute path gains the page's
+   * base path; no other scheme than http(s), mailto, a path or a fragment
+   * becomes a link, and the output holds only the renderer's own tags.
    * Generalises: 3eeb7af93, 0b7230e6f
    */
   it("draws each link's target as written, rewritten only onto the versioned reader and the base", () => {
@@ -360,12 +361,16 @@ describe("link targets", () => {
     );
   });
 
-  // Emphasis runs after the link is built, so `_word_` (or `*word*`) in a
-  // target becomes <em> inside the href attribute and the link points
-  // elsewhere than the text that was written.
-  it.fails("keeps an underscore-delimited path segment in a link target (open: _draft_ becomes <em>)", () => {
+  // Emphasis runs after the link is built, but never on its attributes:
+  // `_word_` (or `*word*`) in a target stays as written, so the link points
+  // where the text says, and emphasis around a link leaves its
+  // `target="_blank"` alone.
+  it("keeps an underscore-delimited path segment in a link target (_draft_)", () => {
     const html = renderMd("See [plan](https://example.org/_draft_/v2) now.");
     const target = /<a href="([^"]*)"/.exec(html);
     expect(target && unescapeAttr(target[1] || "")).toBe("https://example.org/_draft_/v2");
+    expect(renderMd("_see [plan](https://example.org/v2_) now_")).toBe(
+      '<p><em>see <a href="https://example.org/v2_" target="_blank" rel="noopener">plan</a> now</em></p>',
+    );
   });
 });

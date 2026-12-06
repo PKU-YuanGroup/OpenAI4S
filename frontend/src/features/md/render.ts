@@ -81,6 +81,9 @@ const mdMathRestore = new RegExp(MDM0 + "(\\d+)" + MDM1, "g");
 const MDF0 = String.fromCharCode(0xe004);
 const MDF1 = String.fromCharCode(0xe005);
 const mdNoteRestore = new RegExp(MDF0 + "(\\d+)" + MDF1, "g");
+const MDA0 = String.fromCharCode(0xe006);
+const MDA1 = String.fromCharCode(0xe007);
+const mdAttrRestore = new RegExp(MDA0 + "(\\d+)" + MDA1, "g");
 /** H-105: a footnote reference, `[^label]`. */
 const FOOTNOTE_REF = /\[\^([^\]\s]+)\]/g;
 
@@ -287,6 +290,14 @@ export function mdInline(t: string | null | undefined, options: MdRenderOptions 
     });
   }
   t = esc(t);
+  // A link's or an image's attributes, and a link target shown as text, are
+  // set aside until emphasis has run: `_draft_` in a URL became <em> inside
+  // the href, and `_see [a](…) now_` opened emphasis inside `target="_blank"`.
+  const attrs: string[] = [];
+  const keep = (value: string): string => {
+    attrs.push(value);
+    return MDA0 + (attrs.length - 1) + MDA1;
+  };
   // esc() now also escapes quotes (F-08). Capture groups interpolated into a
   // double-quoted HTML attribute still go through escQuote so an alt/href/src
   // value cannot close the attribute even if a future edit reorders the chain.
@@ -299,18 +310,18 @@ export function mdInline(t: string | null | undefined, options: MdRenderOptions 
     t = t.replace(/!\[([^[\]]*)\]\([^)]*\)/g, (_m, alt: string) => alt);
     t = t.replace(
       /\[([^[\]]+)\]\(([^)]*)\)/g,
-      (_m, text: string, href: string) => (href ? text + " (" + href + ")" : text),
+      (_m, text: string, href: string) => (href ? text + " (" + keep(href) + ")" : text),
     );
   } else {
     t = t.replace(
       /!\[([^[\]]*)\]\((data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+)\)/g,
       (_m, alt: string, src: string) =>
-        '<img alt="' + escQuote(alt) + '" src="' + src + '">',
+        '<img' + keep(' alt="' + escQuote(alt) + '" src="' + src + '"') + ">",
     );
     t = t.replace(
       /!\[([^[\]]*)\]\((https?:\/\/[^\s)]+)\)/g,
       (_m, alt: string, src: string) =>
-        '<img alt="' + escQuote(alt) + '" src="' + escQuote(src) + '">',
+        '<img' + keep(' alt="' + escQuote(alt) + '" src="' + escQuote(src) + '"') + ">",
     );
     if (options.relativeImages) {
       // No `src`: the viewer resolves the path against sibling Artifacts and
@@ -318,14 +329,19 @@ export function mdInline(t: string | null | undefined, options: MdRenderOptions 
       // escaped, so the attribute decodes back to exactly what was written.
       t = t.replace(/!\[([^[\]]*)\]\(([^\s)]+)\)/g, (m: string, alt: string, src: string) =>
         isRelativeTarget(src)
-          ? '<img class="md-relimg" alt="' + escQuote(alt) + '" data-md-src="' + escQuote(src) + '">'
+          ? "<img" + keep(' class="md-relimg" alt="' + escQuote(alt) + '" data-md-src="' + escQuote(src) + '"') + ">"
           : m,
       );
     }
     t = t.replace(
       /\[([^[\]]+)\]\(((?:https?:|mailto:|\/|#)[^\s)]+)\)/g,
       (_m, text: string, href: string) =>
-        '<a href="' + escQuote(mdHref(href)) + '" target="_blank" rel="noopener">' + text + "</a>",
+        "<a" + keep(' href="' + escQuote(mdHref(href)) + '" target="_blank" rel="noopener"') + ">" + text + "</a>",
+    );
+    // A target the whitelist refused stays text, as written. The target
+    // stops at a bracket, so a long run of `[x](` is scanned once.
+    t = t.replace(/\[([^[\]]+)\]\(([^\s()[\]]+)\)/g, (_m, text: string, target: string) =>
+      "[" + text + "](" + keep(target) + ")",
     );
   }
   t = t.replace(/\*\*\*([^*]+?)\*\*\*/g, "<strong><em>$1</em></strong>");
@@ -337,6 +353,7 @@ export function mdInline(t: string | null | undefined, options: MdRenderOptions 
   t = t.replace(/(^|[^*])\*([^*\n]+?)\*/g, "$1<em>$2</em>");
   t = t.replace(/(^|[^\p{L}\p{N}_])_([^_\n]+?)_(?![\p{L}\p{N}_])/gu, "$1<em>$2</em>");
   t = t.replace(/~~([^~]+?)~~/g, "<del>$1</del>");
+  if (attrs.length) t = t.replace(mdAttrRestore, (m: string, k: string) => attrs[+k] ?? m);
   t = t.replace(mdCodeRestore, (_m, k: string) => {
     const idx = +k;
     return "<code>" + esc(codes[idx]) + "</code>";
