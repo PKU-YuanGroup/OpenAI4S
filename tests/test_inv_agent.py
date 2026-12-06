@@ -10,7 +10,7 @@ search (a search, never a proof), **C** a counterexample, pinned and marked
 | A01 | P + C | P: CLI and Web loops make the same number of model calls for ``max_turns`` in {1, 2, 3}; C: ``max_turns=0`` gives 0 calls in the CLI and 12 in the Web gateway (``cfg.max_turns or 12``) |
 | A02 | P | every sequence of <= 3 replies over 10 reply kinds, with ``run_cell`` offered or not, through the real ``AgentEngine`` and ``LocalActionExecutor`` (2,222 runs) |
 | A03 | P | every role sequence of length <= 6 over 6 message kinds (55,987) |
-| A04 | P + C | P: both keep-recent cuts land on segment boundaries, same 9,331 sequences of length <= 5 x every minimum x 6 budgets; C: the kept tail can open with a tool result whose call was cut off (a note mid-batch) |
+| A04 | P | both keep-recent cuts land on segment boundaries, same 9,331 sequences of length <= 5 x every minimum x 6 budgets; and no cut keeps a result whose batch it drops, 9,331 sequences over a batch, its two results, a note mid-batch, plain text and a user message |
 | A05 | P + C | P: 11 lengths around the 12,000 budget x 3 contents x 2 streams; C: a lone surrogate is spilled as ``?``, so the file differs from the section |
 | A06 | P | every text over {a, b} of length <= 6 x limits -2..8 x every marker over {a, m} of length <= 3 (20,955) |
 | A07 | P + C | P: limits 3..9 x texts over {a, b, space, LF} of length <= 6; C: ``clip_text("abcd", 2) == "..."`` |
@@ -381,14 +381,10 @@ def test_a04_keep_recent_cuts_only_at_segment_boundaries():
             assert 0 <= kept <= size and size - kept in boundaries, (messages, budget)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A04: a note recorded mid-batch splits it into two segments, so the cut can keep a result without its call",
-)
 def test_a04_kept_tail_never_opens_with_a_result_whose_call_was_cut():
-    """C (the stronger reading of "atomic"). History: user, assistant calls
-    a+b, result a, system note, result b. Keeping one message keeps only
-    result b; its call is compacted away."""
+    """P (the stronger reading of "atomic"). History: user, assistant calls
+    a+b, result a, system note, result b. Keeping one message keeps the
+    whole batch: the note recorded mid-batch no longer splits it."""
     from openai4s.agent.compaction import safe_keep_recent
 
     messages = [
@@ -408,6 +404,63 @@ def test_a04_kept_tail_never_opens_with_a_result_whose_call_was_cut():
     }
     answered = {m["tool_call_id"] for m in tail if m["role"] == "tool"}
     assert answered <= declared, tail
+
+
+_ID_MESSAGES = {
+    "batch": {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [{"id": "a"}, {"id": "b"}],
+    },
+    "plain": {"role": "assistant", "content": "plain"},
+    "ra": {"role": "tool", "tool_call_id": "a", "content": "ra"},
+    "rb": {"role": "tool", "tool_call_id": "b", "content": "rb"},
+    "note": {"role": "system", "content": "note"},
+    "user": {"role": "user", "content": "u" * 40},
+}
+
+
+def test_a04_no_cut_keeps_a_result_and_drops_its_batch():
+    """P. Every tool result in a kept tail whose call the nearest preceding
+    assistant message declares is kept with that message: notes and user
+    messages recorded between a batch's results stay inside the batch.
+
+    Domain: every sequence of length 0..5 over a batch declaring ``a`` and
+    ``b``, plain assistant text, results ``a`` and ``b``, a system note and
+    a user message (9,331), cut by ``safe_keep_recent`` at every minimum
+    0..len+1 and by ``keep_recent_by_tokens`` at budgets {0, 1, 10, 25, 60,
+    500}.
+    """
+    from openai4s.agent.compaction import (
+        keep_recent_by_tokens,
+        safe_keep_recent,
+        segment_messages,
+    )
+
+    count = 0
+    for length in range(6 + _EXTRA):
+        for kinds in itertools.product(_ID_MESSAGES, repeat=length):
+            count += 1
+            messages = [dict(_ID_MESSAGES[kind]) for kind in kinds]
+            owner: dict[int, int] = {}
+            nearest = None
+            for index, message in enumerate(messages):
+                if message["role"] == "assistant":
+                    nearest = index if message.get("tool_calls") else None
+                elif message["role"] == "tool" and nearest is not None:
+                    owner[index] = nearest
+            boundaries = {segment.start for segment in segment_messages(messages)}
+            boundaries.add(length)
+            kept_counts = [safe_keep_recent(messages, m) for m in range(length + 2)]
+            kept_counts += [
+                keep_recent_by_tokens(messages, b) for b in (0, 1, 10, 25, 60, 500)
+            ]
+            for kept in kept_counts:
+                cut = length - kept
+                assert cut in boundaries, (kinds, kept)
+                for index, call_index in owner.items():
+                    assert not call_index < cut <= index, (kinds, kept)
+    assert count == 9331
 
 
 # ---------------------------------------------------------------------------
