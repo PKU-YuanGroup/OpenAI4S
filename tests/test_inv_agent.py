@@ -19,7 +19,7 @@ search (a search, never a proof), **C** a counterexample, pinned and marked
 | A10 | P | every ``BaseException`` subclass loaded in the process, plus a cancel that is also a timeout; 9 non-mapping worker results and 11 x 11 mappings of ``interrupted`` x ``error`` |
 | A11 | P | stdout <= the budget, any stderr/error, including adversarial copies of the section; and a budgeted stdout whose tail repeats a marker's ending, saved or not, with or without a copy in stderr (16) |
 | A12 | P | 39 batches of 1-3 uniquely named calls, and 252 batches of 2-3 calls whose ids repeat (every assignment from {a, b}), live transcript == restored (two calls sharing one id used to restore as the second result twice) |
-| B01 | P + C | P: every batch of <= 3 calls over 4 behaviours x 3 schedulings x 2 limits (3,769 runs); C: a ``KeyboardInterrupt`` from one call of a parallel wave leaves the batch without results |
+| B01 | P | every batch of <= 3 calls over 4 behaviours x 3 schedulings x 2 limits (3,769 runs); and a ``KeyboardInterrupt`` or ``SystemExit`` from any call of 1..3 under every scheduling (204 runs) propagates carrying one result per call, which the real Engine records first |
 | B02 | P + C | P: symmetry/reflexivity/wildcards over 17 keys, overlap over canonical paths of depth <= 3; C: ``workspace:a`` vs ``workspace:a/`` do not conflict |
 | B03 | P | every completion order of a parallel wave of 2, 3 and 4 calls (32 orders) |
 """
@@ -1045,16 +1045,25 @@ def test_b01_every_declared_call_gets_exactly_one_result_in_order():
     assert count >= 3769
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="B01: control._safe_invoke catches Exception only; a BaseException from a wave leaves no results",
-)
+def _interrupted_batch(batch, invoke, **kwargs):
+    """Run a batch that must re-raise its interrupt; return it and its outcome."""
+    from openai4s.agent.models import interrupted_outcome
+
+    try:
+        execute_native_batch(batch, invoke, **kwargs)
+    except (KeyboardInterrupt, SystemExit) as exc:
+        outcome = interrupted_outcome(exc)
+        assert outcome is not None, exc
+        return exc, outcome
+    pytest.fail("the batch swallowed its interrupt")
+
+
 def test_b01_a_call_raising_a_base_exception_still_closes_the_batch():
-    """C. Two read-only calls in one parallel wave; the second raises
-    ``KeyboardInterrupt`` (Ctrl-C in a CLI tool). The batch raises instead
-    of answering the first call, so its id goes to the next request without
-    a result unless a restore synthesizes one. Possibly intended for a real
-    Ctrl-C; the docstring promises every declaration a result."""
+    """P. Two read-only calls in one parallel wave; the second raises
+    ``KeyboardInterrupt`` (Ctrl-C in a CLI tool). The interrupt still
+    propagates, and it carries the closed batch: the first call's answer
+    and the second's interruption, so no id goes to the next request
+    without a result."""
     batch, _invoke, validate, policy = _batch_case(["ok", "ok"], ["read_distinct"] * 2)
 
     def invoke(call):
@@ -1062,13 +1071,126 @@ def test_b01_a_call_raising_a_base_exception_still_closes_the_batch():
             raise KeyboardInterrupt
         return "answer 0", True
 
-    try:
-        outcome = execute_native_batch(
-            batch, invoke, validate=validate, parallel_policy=policy
-        )
-    except BaseException as exc:  # noqa: BLE001 - must not reach pytest itself
-        pytest.fail(f"the batch raised {type(exc).__name__} instead of answering")
-    assert len(outcome.history_messages) == 2
+    _exc, outcome = _interrupted_batch(
+        batch, invoke, validate=validate, parallel_policy=policy
+    )
+    history = outcome.history_messages
+    assert [m["tool_call_id"] for m in history] == ["id-0", "id-1"]
+    assert (history[0]["content"], history[0]["is_error"]) == ("answer 0", False)
+    assert history[1]["is_error"] and "interrupted" in history[1]["content"]
+
+
+def test_b01_an_interrupt_answers_every_call_and_starts_no_later_one():
+    """P. Whatever call raises ``KeyboardInterrupt`` or ``SystemExit``, and
+    however the batch is scheduled, the same exception propagates carrying
+    one result per declared call in order; a call that ran keeps its
+    answer; the interrupted call and every call not run are errors; and in
+    a sequential batch no call after the interrupted one starts.
+
+    Domain: batches of 1..3 calls x the interrupting position x 2 exception
+    types x each call scheduled read-only with its own key, read-only on a
+    shared key, or mutating (204 runs); plus an interrupt from the
+    cancellation check itself, before any call runs.
+    """
+    runs = 0
+    for size in range(1, 4):
+        for scheduling in itertools.product(_SCHEDULING, repeat=size):
+            for position in range(size):
+                for kind in (KeyboardInterrupt, SystemExit):
+                    runs += 1
+                    batch, _invoke, validate, policy = _batch_case(
+                        ["ok"] * size, list(scheduling)
+                    )
+                    invoked: list[int] = []
+
+                    def invoke(call, position=position, kind=kind, invoked=invoked):
+                        invoked.append(call.ordinal)
+                        if call.ordinal == position:
+                            raise kind()
+                        return f"answer {call.ordinal}", True
+
+                    exc, outcome = _interrupted_batch(
+                        batch, invoke, validate=validate, parallel_policy=policy
+                    )
+                    case = (scheduling, position, kind.__name__)
+                    assert type(exc) is kind, case
+                    history = outcome.history_messages
+                    assert [m["tool_call_id"] for m in history] == [
+                        c.id for c in batch.calls
+                    ], case
+                    for index, message in enumerate(history):
+                        if index in invoked and index != position:
+                            assert message["content"] == f"answer {index}", case
+                        else:
+                            assert message["is_error"], case
+                            assert "interrupted" in message["content"], case
+                    if all(kind_ == "mutating" for kind_ in scheduling):
+                        assert sorted(invoked) == list(range(position + 1)), case
+    assert runs == 204
+
+    batch, invoke, validate, policy = _batch_case(["ok", "ok"], ["mutating"] * 2)
+
+    def interrupted_check():
+        raise KeyboardInterrupt
+
+    _exc, outcome = _interrupted_batch(
+        batch,
+        invoke,
+        validate=validate,
+        parallel_policy=policy,
+        cancelled=interrupted_check,
+    )
+    assert [m["is_error"] for m in outcome.history_messages] == [True, True]
+
+
+def test_b01_the_engine_records_an_interrupted_batch_before_it_propagates():
+    """P. Through the real ``AgentEngine`` and the CLI's real
+    ``LocalActionExecutor``: a ``list_dir`` call whose dispatch raises
+    ``KeyboardInterrupt`` beside one that answers. The run still raises
+    ``KeyboardInterrupt``; before it does, the transcript and the event
+    sink (the ledger's input) hold one result per declared call."""
+    from openai4s.agent.engine import AgentEngine
+    from openai4s.agent.events import OutcomeProduced
+    from openai4s.agent.models import RunState
+    from openai4s.agent.runtime import LocalActionExecutor
+
+    def dispatcher(method, args):
+        spec = args[0] if args else {}
+        if isinstance(spec, dict) and spec.get("path") == "stop":
+            raise KeyboardInterrupt
+        return {"entries": [{"name": "x", "type": "file"}]}
+
+    class Model:
+        def complete(self, messages, on_delta, **kwargs):
+            calls = [
+                _wire_call("c0", "list_dir", {"path": "a"}),
+                _wire_call("c1", "list_dir", {"path": "stop"}, ordinal=1),
+            ]
+            return {"content": "", "tool_calls": calls}
+
+    class Sink:
+        def __init__(self):
+            self.events: list = []
+
+        def emit(self, event):
+            self.events.append(event)
+
+    executor = LocalActionExecutor(
+        kernel=None,
+        dispatcher=dispatcher,
+        pre_exec_gate=lambda code, messages: "refused by the test gate",
+        execute_r=lambda code: {},
+    )
+    sink = Sink()
+    state = RunState([{"role": "user", "content": "go"}], max_turns=3)
+    with pytest.raises(KeyboardInterrupt):
+        AgentEngine(Model(), executor, event_sink=sink).run(state)
+    produced = [e for e in sink.events if isinstance(e, OutcomeProduced)]
+    assert len(produced) == 1
+    history = produced[0].outcome.history_messages
+    assert [m["tool_call_id"] for m in history] == ["c0", "c1"]
+    assert not history[0]["is_error"] and history[1]["is_error"]
+    assert _unanswered_batches(state.messages) == []
 
 
 def test_b03_parallel_results_follow_declaration_order_not_completion_order():

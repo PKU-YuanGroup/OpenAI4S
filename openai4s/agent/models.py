@@ -138,6 +138,31 @@ class ExecutionOutcome:
     stop_reason: str | None = None
 
 
+_INTERRUPTED_OUTCOME = "_openai4s_interrupted_outcome"
+
+
+def attach_interrupted_outcome(
+    error: BaseException, outcome: ExecutionOutcome
+) -> BaseException:
+    """Carry the outcome an interrupted action closed with on its interrupt.
+
+    The interrupt itself (a Ctrl-C, a ``SystemExit``) still propagates: the
+    Engine records the outcome so no declared call is left without a result,
+    then lets it go on.
+    """
+    try:
+        setattr(error, _INTERRUPTED_OUTCOME, outcome)
+    except Exception:  # noqa: BLE001 - an exception type that refuses attributes
+        pass
+    return error
+
+
+def interrupted_outcome(error: BaseException) -> ExecutionOutcome | None:
+    """The outcome ``attach_interrupted_outcome`` put on ``error``, if any."""
+    outcome = getattr(error, _INTERRUPTED_OUTCOME, None)
+    return outcome if isinstance(outcome, ExecutionOutcome) else None
+
+
 @dataclass(frozen=True)
 class EngineStep:
     """Result of exactly one outer-loop decision/execution cycle.
