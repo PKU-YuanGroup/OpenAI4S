@@ -38,3 +38,12 @@
 | [`notebookCells.prop.test.ts`](notebookCells.prop.test.ts) | 单元格涉及的每个文件只显示一次。 |
 | [`team.prop.test.ts`](team.prop.test.ts) | 团队登录后回到原页面；审计时间按时刻解读。 |
 | [`i18nLabels.prop.test.ts`](i18nLabels.prop.test.ts) | 缺译标签保留可读文本；复制按钮用文字标注。 |
+| [`executionErrors.prop.test.ts`](executionErrors.prop.test.ts) | 被拒绝的分支、派生、恢复或文件夹操作按错误码以界面语言说明。 |
+| [`messagesHistory.prop.test.ts`](messagesHistory.prop.test.ts) | 重新打开的对话：每个 Cell 只出现一次、条目按时间排序、显示用户输入的原话。 |
+| [`messagesReplay.prop.test.ts`](messagesReplay.prop.test.ts) | 重新打开运行中的会话，无论重放多少，每个步骤只画一次。 |
+| [`messagesFold.prop.test.ts`](messagesFold.prop.test.ts) | 长文件列表保留开头与置顶条目，其余折叠。 |
+| [`sendDelegation.prop.test.ts`](sendDelegation.prop.test.ts) | 同类子代理在卡片与步骤上按各自任务命名。 |
+| [`sendPlanTurn.prop.test.ts`](sendPlanTurn.prop.test.ts) | 计划审批只出现在计划轮次自身末尾，且仅在其完成后。 |
+| [`sendQuestionCard.prop.test.ts`](sendQuestionCard.prop.test.ts) | 提问卡片一次只发送一个回答。 |
+| [`sessionsShare.prop.test.ts`](sessionsShare.prop.test.ts) | 分享链接的到期时间按其时刻显示；计数仅在已发送时显示。 |
+| [`timelineEvidence.prop.test.ts`](timelineEvidence.prop.test.ts) | 溯源记录只声明已记录的内容：校验和、包数量、工具耗时。 |

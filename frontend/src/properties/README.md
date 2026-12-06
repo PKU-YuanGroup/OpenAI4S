@@ -38,3 +38,12 @@ Vitest property tests for the workbench, written with fast-check. Each one state
 | [`notebookCells.prop.test.ts`](notebookCells.prop.test.ts) | A cell shows each file it touched once. |
 | [`team.prop.test.ts`](team.prop.test.ts) | Team login returns to its page; audit times read as instants. |
 | [`i18nLabels.prop.test.ts`](i18nLabels.prop.test.ts) | Untranslated labels keep readable text; Copy buttons are labelled in words. |
+| [`executionErrors.prop.test.ts`](executionErrors.prop.test.ts) | A refused branch, fork, recovery or folder action is said by its code in the UI language. |
+| [`messagesHistory.prop.test.ts`](messagesHistory.prop.test.ts) | A reopened conversation: each Cell once, items in time order, the typed words. |
+| [`messagesReplay.prop.test.ts`](messagesReplay.prop.test.ts) | A reopened running session draws each step once, however much is replayed. |
+| [`messagesFold.prop.test.ts`](messagesFold.prop.test.ts) | A long file list keeps its first and pinned entries and folds the rest. |
+| [`sendDelegation.prop.test.ts`](sendDelegation.prop.test.ts) | Sub-agents of one kind are named by their tasks on cards and steps. |
+| [`sendPlanTurn.prop.test.ts`](sendPlanTurn.prop.test.ts) | Plan approval appears at the plan turn's own end, only after it finished. |
+| [`sendQuestionCard.prop.test.ts`](sendQuestionCard.prop.test.ts) | A question card sends one answer at a time. |
+| [`sessionsShare.prop.test.ts`](sessionsShare.prop.test.ts) | A share link's expiry reads as its instant; counts show only when sent. |
+| [`timelineEvidence.prop.test.ts`](timelineEvidence.prop.test.ts) | Provenance claims only what it recorded: checksum, package count, tool time. |
