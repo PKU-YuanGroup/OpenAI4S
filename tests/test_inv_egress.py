@@ -14,7 +14,7 @@ name or opens a connection.
 | EGR-GUARD-CLIENT-HOST | P | URL grammar: 3 schemes x 4 user parts x 25 hosts x 10 ports x 4 tails (12 000 URLs) |
 | EGR-EMPTY-HOST | P | the same URLs, through the fetch guard |
 | EGR-DENY-BEATS-GRANT | P | 4 kinds of grant x 2 granted names x 6 denies x 2 scopes x 4 hosts (384 answers) |
-| EGR-PROXY-AUTHORITY | P | host grammar x 16 ports (18 272) and every text of length <= 4 over 14 printable letters (41 371) |
+| EGR-PROXY-AUTHORITY | P | host grammar x 16 ports (18 272) and every text of length <= 4 over 14 letters (41 371) |
 | EGR-PROXY-AUTHORITY | S | Hypothesis: authorities from host, bracket and port pieces |
 | EGR-PROXY-PUBLIC-ADDR | P | the whole IPv4 space by elementary intervals; IPv6 block edges +-1; 4 embeddings of every non-public IPv4 interval end |
 | EGR-SUFFIX-BOUNDARY | P | every catalog entry x every prefix of length <= 3 over `x . -` (40) |
@@ -429,7 +429,7 @@ def test_egr_a_proxy_authority_is_a_strict_host_and_a_port():
     digits, a dot, a hyphen, an international letter, a space, an
     underscore, a colon), an address, or a bracketed text, each with every
     port of ``_PORTS`` (18 272); and every text of length <= ``4 + DEPTH``
-    over 14 printable letters (41 371).
+    over 14 letters (41 371).
 
     ``parse_authority`` returns ``(host, port)`` only for a port in
     1..65535 and a host that is an IP address in its own spelling or a

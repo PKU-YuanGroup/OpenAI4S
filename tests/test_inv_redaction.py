@@ -9,8 +9,8 @@ keychain, the network or the real data directory.
 
 | id | class | domain |
 |---|---|---|
-| RED-REFLECTED-SECRET | S | JSON trees to depth 3 whose strings and keys are joined from a secret (8-16 lower-case hex digits), the redaction marker and other text |
-| RED-URL-QUERY | S | http(s) URLs: an optional user and password, a path, an `&`-joined query of credential and other names, a query-shaped fragment |
+| RED-REFLECTED-SECRET | S | JSON trees to depth 3 whose strings and keys are joined from a secret (8-16 hex digits), the redaction marker and other text |
+| RED-URL-QUERY | S | http(s) URLs: an optional user and password, a path, a query of credential and other names, a query-shaped fragment |
 | SEC-REF-ROUNDTRIP | P | scope x name, each every text of length <= 2 over `a A 0 - _ . space / :` (91 x 91 = 8 281 pairs), v1 and with 4 namespaces |
 | SEC-SECRET-NO-NEWLINE | S | non-empty secrets without surrogates, through a broker over the plaintext Store and over the memory backend |
 | SEC-SECRET-NO-NEWLINE | C | the empty secret through the plaintext Store |
@@ -110,7 +110,7 @@ def _same_shape(before, after):
 @given(_secret_and_tree())
 def test_red_a_reflected_secret_is_scrubbed_from_every_string_and_key(drawn):
     """RED-REFLECTED-SECRET, S (a search, not a proof): a secret of 8 to 16
-    lower-case hex digits, and a JSON tree (strings, numbers, booleans,
+    hex digits, and a JSON tree (strings, numbers, booleans,
     null, lists and objects) whose strings and keys are joined from the
     secret, the redaction marker, ``#2`` and other text.
 
@@ -188,8 +188,8 @@ def _url_with_secrets(draw):
 @given(_url_with_secrets())
 def test_red_no_credential_in_a_url_survives_redaction(drawn):
     """RED-URL-QUERY, S (a search, not a proof): URLs with an optional user
-    name and password, a path, an ``&``-joined query mixing credential names
-    (in both cases) and other names, and a query-shaped fragment.
+    name and password, a path, a query mixing credential names (in both
+    cases) and other names, and a query-shaped fragment.
 
     No password, no value of a credential-named parameter and no fragment
     value survives ``redact_url``; every parameter name is kept in order,
