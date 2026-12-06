@@ -10,6 +10,7 @@ quota gate and the host channel are recorders here; nothing reaches a model.
 | a Cell shapes its `host.llm` request so the quota reserves nothing | `test_a_host_llm_request_reserves_at_least_what_the_wire_will_send` | e8bfbdfc1, 286e8b64b |
 | an SDK answer a Cell reads the ordinary way raises | `test_what_load_skill_answered_reads_as_that_dict_and_slices_as_its_text` | f587a2a4e |
 | a bash refusal's reason is worded so the narration cannot read it back | `test_a_bash_refusal_reads_back_as_the_reason_the_host_gave` | 9c52d6740 |
+| a correct `host.submit_output` bullet is refused for how it is written | `test_a_completion_bullet_is_judged_by_its_verb_not_its_spelling` | 2e0c66c52, 7365de6b5, 12347377b, e2c99278a |
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from types import SimpleNamespace
 from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
+from openai4s.host import completion
 from openai4s.host.llm import LLMService
 from openai4s.sdk import bash as sdk_bash
 from openai4s.sdk.host import _Host
@@ -223,3 +225,101 @@ def test_a_bash_refusal_reads_back_as_the_reason_the_host_gave(reason, tail):
     assert told.endswith(suffix) and "\n" not in told
     assert not told[: -len(suffix)].endswith((".", " ")), told
     assert completions._host_refusal(told) == said
+
+
+# ---------------------------------------------------------------------------
+# a completion bullet is judged by its verb, not its spelling
+# ---------------------------------------------------------------------------
+
+#: Completed actions a bullet starts with: regular, irregular, prefixed onto
+#: an irregular, hyphenated, and the "'d" a model writes after an acronym.
+_PAST = [
+    "computed",
+    "merged",
+    "saved",
+    "ran",
+    "wrote",
+    "built",
+    "found",
+    "made",
+    "took",
+    "drew",
+    "kept",
+    "sent",
+    "fit",
+    "set",
+    "reset",
+    "split",
+    "reran",
+    "rewrote",
+    "rebuilt",
+    "redid",
+    "overwrote",
+    "undid",
+    "upheld",
+    "re-ran",
+    "re-read",
+    "re-fit",
+    "double-checked",
+    "log-transformed",
+    "qc'd",
+]
+#: Openings that report no completed action.
+_NOT_PAST = [
+    "compute",
+    "computing",
+    "will",
+    "rerun",
+    "run",
+    "output",
+    "present",
+    "upshot",
+    "next",
+]
+_FOREIGN = ["完成 Wald 检验", "検証した", "Проверил", "Überprüft", "ελέγχθηκε"]
+
+
+@st.composite
+def _bullets(draw):
+    verb = draw(st.sampled_from(_PAST + _NOT_PAST))
+    accepted = verb in _PAST
+    spelled = draw(st.sampled_from([str.lower, str.capitalize, str.upper]))(verb)
+    hyphen = draw(st.sampled_from(["-", "‐", "‑"]))
+    spelled = spelled.replace("-", hyphen)
+    opener, closer = draw(
+        st.sampled_from([("", ""), ("**", "**"), ('"', '"'), ("(", ")"), ("`", "`")])
+    )
+    after = draw(st.sampled_from(["", ",", ":", "."]))
+    rest = draw(st.text(alphabet="abcdefghij klmnop0123,.", max_size=20))
+    bullet = f"{draw(st.sampled_from(['', '  ']))}{opener}{spelled}{closer}{after} the {rest}"
+    if draw(st.booleans()):
+        # Another language: the English tense rule does not apply.
+        bullet = f"{bullet} {draw(st.sampled_from(_FOREIGN))}"
+        accepted = True
+    return bullet, accepted
+
+
+@given(bullets=st.lists(_bullets(), min_size=1, max_size=4))
+@example(bullets=[("Re‑ran the stats", True)])
+@example(bullets=[("Merged, deduplicated and sorted the reads", True)])
+@example(bullets=[("Overwrote the cache", True)])
+@example(bullets=[("PyDESeq2 完成 Wald 检验", True)])
+@example(bullets=[("Compute the score", False)])
+def test_a_completion_bullet_is_judged_by_its_verb_not_its_spelling(bullets):
+    """A completion bullet is accepted when it opens with a completed action
+    -- regular, irregular, prefixed onto an irregular, hyphenated with any
+    hyphen, in any case, inside Markdown or quotes, before a comma -- or
+    when it is written in a language the English tense rule does not
+    describe; an English bullet that opens with no completed action is
+    refused however it is dressed.
+
+    Generalises: 2e0c66c52, 7365de6b5, 12347377b, e2c99278a.
+    """
+    texts = [text for text, _ in bullets]
+    refusal = completion.validate_completion_bullets(texts)
+    refused = [text for text, accepted in bullets if not accepted]
+    if refused:
+        # The first bullet in order that opens with no completed action.
+        assert refusal is not None and repr(refused[0]) in refusal, (texts, refusal)
+    else:
+        assert refusal is None, (texts, refusal)
