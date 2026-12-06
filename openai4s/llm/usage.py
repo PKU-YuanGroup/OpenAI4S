@@ -147,7 +147,9 @@ class MeasuredUsage(_EvidenceCarrier):
     result to ``record_session_llm_usage``, which measures again -- must carry
     its verdict in its type. Otherwise the second call has to re-derive the
     verdict from the counters' shape, and a fallback that does that cannot
-    tell an already-vetted dict from a stripped copy.
+    tell an already-vetted dict from a stripped copy. Like ``UsageMetrics``,
+    its keys are a view: a meter charges its evidence's counters, so keys
+    merged into a verdict afterwards are never charged.
     """
 
     def __init__(self, counters: Any = (), evidence: Any = None) -> None:
@@ -261,7 +263,16 @@ def measured_usage(value: Any) -> MeasuredUsage:
     verdict is the one that records them.
     """
     if isinstance(value, MeasuredUsage):
-        return value  # already vetted; never re-derive a verdict
+        # Already vetted: never re-derive a verdict -- and the verdict is its
+        # evidence, not its keys. ``|`` and an item write change the keys of
+        # a MeasuredUsage, and used to be charged as they read.
+        evidence = value.evidence
+        counters = (
+            dict(evidence.counters) if evidence.final and evidence.attested else {}
+        )
+        if dict(value) == counters and all(type(v) is int for v in value.values()):
+            return value  # untouched: its keys are its evidence's counters
+        return MeasuredUsage(counters, _replace(evidence, counters=dict(counters)))
     if isinstance(value, RawUsage):
         return MeasuredUsage(_scan(value) if value.final else {})
     evidence = getattr(value, "evidence", None)

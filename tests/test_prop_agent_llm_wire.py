@@ -6,7 +6,7 @@ input, stated for all of them.
 | bug class | property | fixes |
 | --- | --- | --- |
 | metering trust lost or forged by a copy | ``test_usage_evidence_travels_with_the_type`` | 09771cf40, fa8105314 |
-| (open, xfail) the same for a verdict merged with other keys | ``test_a_measured_verdict_merged_with_keys_meters_as_its_evidence`` | 09771cf40 |
+| the same for a measured verdict merged with, or written over by, other keys | ``test_a_measured_verdict_merged_with_keys_meters_as_its_evidence``, ``test_a_measured_verdict_written_in_place_meters_as_its_evidence`` | 09771cf40 |
 | a sum of calls drops what one call carried | ``test_reviewer_usage_sum_keeps_every_call`` | 0cd800ef2 |
 | a call charged that never reached the provider, or a meter that raises | ``test_charge_call_meters_exactly_the_calls_that_reached_the_provider`` | 4287ee420 |
 | another wire's call metadata replayed as Gemini Part fields | ``test_gemini_replays_any_wires_call_with_part_fields_only`` | 41493a589, 974dafd15 |
@@ -103,7 +103,7 @@ def _preserving_copies(value: Any, extra: dict) -> dict[str, Any]:
     if isinstance(value, UsageMetrics):
         # Evidence, not keys: merging keys into normalized usage changes no
         # verdict. (A RawUsage's keys are its counters, so a merge is a new
-        # value; a merged MeasuredUsage verdict is the open case below.)
+        # value. A MeasuredUsage is merged in the property below.)
         copies["value | extra"] = value | extra
         copies["extra | value"] = extra | value
     else:
@@ -161,15 +161,6 @@ def test_usage_evidence_travels_with_the_type(value, extra):
         assert original[0] == expected
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "open: measured_usage returns a MeasuredUsage as it is, reading its "
-        "keys, and `|` rebuilds a MeasuredUsage around merged keys, so a "
-        "verdict merged with any mapping is charged with that mapping's "
-        "values (None, negative, text). Latent: no production path merges one."
-    ),
-)
 @given(raw=_RAW, final=st.booleans(), wire=_WIRES, extra=_RAW)
 @example(
     raw={"input_tokens": 5, "output_tokens": 2},
@@ -177,10 +168,22 @@ def test_usage_evidence_travels_with_the_type(value, extra):
     wire="claude",
     extra={"input_tokens": -1},
 )
+@example(
+    raw={"input_tokens": 5, "output_tokens": 2},
+    final=True,
+    wire="claude",
+    extra={"input_tokens": None, "output_tokens": "x", "total_tokens": 10**6},
+)
+@example(raw={}, final=False, wire="chatgpt", extra={"prompt_tokens": 9})
 def test_a_measured_verdict_merged_with_keys_meters_as_its_evidence(
     raw, final, wire, extra
 ):
-    """The same rule for a verdict merged with other keys.
+    """A verdict merged with other keys meters as the verdict it was.
+
+    ``|`` either way round rebuilds a ``MeasuredUsage`` around the merged
+    keys; ``measured_usage`` reads its evidence, so no merged key -- None, a
+    negative, text, a counter the measurement never saw -- is charged, and
+    the unanswered sends it carried are kept.
 
     Generalises: 09771cf40.
     """
@@ -188,6 +191,50 @@ def test_a_measured_verdict_merged_with_keys_meters_as_its_evidence(
     verdict = measured_usage(normalize_usage(RawUsage(raw, final=final), wire))
     assert _verdict(verdict | extra) == _verdict(verdict)
     assert _verdict(extra | verdict) == _verdict(verdict)
+
+
+@pytest.mark.parametrize("unanswered", [0, 2])
+@pytest.mark.parametrize(
+    "write",
+    [
+        pytest.param(lambda v: v.update(input_tokens=-1), id="update"),
+        pytest.param(lambda v: v.__setitem__("total_tokens", "x"), id="setitem"),
+        pytest.param(lambda v: v.__ior__({"cache_read": None}), id="|="),
+        pytest.param(lambda v: v.pop("input_tokens"), id="pop"),
+        pytest.param(lambda v: v.clear(), id="clear"),
+    ],
+)
+def test_a_measured_verdict_written_in_place_meters_as_its_evidence(write, unanswered):
+    """Writes ``|`` does not route through change the keys, not the verdict."""
+
+    usage = normalize_usage(
+        RawUsage({"input_tokens": 5, "output_tokens": 2}, final=True), "claude"
+    )
+    verdict = measured_usage(with_unanswered_sends(usage, unanswered))
+    before = _verdict(verdict)
+    assert before[0]["input_tokens"] == 5 and before[1] == unanswered
+    write(verdict)
+    assert _verdict(verdict) == before
+    # and a second measurement of the written value is the same verdict again
+    again = measured_usage(verdict)
+    assert isinstance(again, MeasuredUsage) and _verdict(again) == before
+
+
+@pytest.mark.parametrize("merged", [1.0, True, "1"], ids=["float", "bool", "text"])
+def test_a_verdict_merged_with_an_equal_count_still_meters_an_int(merged):
+    """A merged value equal to the count (``1.0 == True == 1``) is not it."""
+
+    usage = normalize_usage(
+        RawUsage({"input_tokens": 1, "output_tokens": 2}, final=True), "claude"
+    )
+    verdict = measured_usage(usage)
+    for value in (
+        verdict | {"input_tokens": merged},
+        {"input_tokens": merged} | verdict,
+    ):
+        metered = measured_usage(value)
+        assert dict(metered) == dict(verdict) and metered["input_tokens"] == 1
+        assert all(type(count) is int for count in metered.values())
 
 
 # --- a reviewer's several calls metered as one -----------------------------
