@@ -41,6 +41,16 @@ function meaning(o: Outcome): string | null {
   return "failed";
 }
 
+/** The glyph each state is drawn with. */
+const GLYPH: Record<string, string> = {
+  running: "loader",
+  ok: "check",
+  failed: "x",
+  stopped: "stop",
+  declined: "lock",
+  ended: "circle-dot",
+};
+
 const card = (id: string): HTMLElement =>
   (Array.from(messages().querySelectorAll(".activity")) as HTMLElement[]).find((node) => node.dataset.cellId === id)!;
 
@@ -98,10 +108,11 @@ describe("a live Cell card's state", () => {
             const el = card(`c-${i}`);
             expect(el.dataset.state, `cell ${i} after ${JSON.stringify(op)}`).toBe(expected.get(i));
             expect(el.classList.contains("ok")).toBe(expected.get(i) === "ok");
-            // The glyph claims success only for a cell that succeeded.
+            expect(el.classList.contains("running")).toBe(expected.get(i) === "running");
+            // The glyph says the same: a success check only for a cell that succeeded.
             const glyph = el.querySelector(".ic") as HTMLElement | null;
             expect(glyph).not.toBeNull();
-            expect(glyph!.getAttribute("data-icon") === "check").toBe(expected.get(i) === "ok");
+            expect(glyph!.getAttribute("data-icon")).toBe(GLYPH[expected.get(i)!]);
           }
         }
       }),
