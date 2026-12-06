@@ -18,7 +18,7 @@ search (a search, never a proof), **C** a counterexample, pinned and marked
 | L08 | P | all four wires keep a batch contiguous when notes arrive after its first result (histories of <= 4 blocks over 7 kinds, 2,801 each), and when a note arrives before its first result, with every note in recorded order (<= 4 blocks over 11 kinds, 16,105 each); was C: OpenAI Chat sent a note between results, and all four sent a note recorded before the first result between call and result |
 | L09 | P | every snake_case identifier over {a, b, 2, _} of length <= 7 (segments start with a letter), plus every key literal and keyword in ``openai4s/sdk`` |
 | L10 | P | container chains of depth 0..300 in 3 shapes, with and without a sibling scalar; one 100,000-deep chain under the default recursion limit |
-| L11 | C | a normalised Claude usage re-normalised from its JSON copy folds the cache again (160 -> 220); ``prompt_tokens=3.0`` is public 3 but metered invalid |
+| L11 | S + P | S: re-normalising the JSON copy of a normalised usage changes neither the public nor the metered counters, and the public and the metered reading accept and refuse the same counter values (was C: a Claude usage re-normalised folded its cache again, 160 -> 220; ``prompt_tokens=3.0`` was public 3 but metered invalid); P: only a mapping with all 8 normalised keys skips the fold (64 payloads) |
 | L12 | P | every attempt script of <= 4 attempts over 7 outcomes through the real ``post_sse`` (2,800 runs) |
 | L13 | P | every string of length <= 4 over a 9-letter alphabet, plus every effort in 8 casings with 4 paddings |
 """
@@ -1247,10 +1247,6 @@ def test_l10_sse_reader_refuses_an_event_past_the_nesting_bound():
 _COUNT = st.integers(0, 10**6)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="L11: normalize_usage folds Claude cache tokens into input again from a JSON copy (160 -> 220)",
-)
 @given(
     provider=st.sampled_from(["claude", "chatgpt", "ark", "gemini"]),
     raw=st.fixed_dictionaries(
@@ -1271,24 +1267,110 @@ _COUNT = st.integers(0, 10**6)
     },
 )
 def test_l11_normalising_a_normalised_usage_changes_nothing(provider, raw):
-    """C. ``normalize_usage`` is idempotent through the JSON copy a stored or
-    forwarded usage dict is."""
+    """S (a search, not a proof). ``normalize_usage`` is idempotent through
+    the JSON copy a stored or forwarded usage dict is, and the meter reads
+    every counter it measured the first time as the same number (the copy's
+    public defaults, such as an absent ``reasoning_tokens`` written as 0,
+    cannot be told from measurements and read as measured). The pinned
+    Claude usage used to fold its cache into the input a second time
+    (160 -> 220)."""
     from openai4s.llm.capabilities import normalize_usage
+    from openai4s.llm.usage import measured_usage
 
     once = normalize_usage(raw, provider)
     again = normalize_usage(json.loads(json.dumps(once)), provider)
     assert dict(again) == dict(once)
+    first, second = measured_usage(once), measured_usage(again)
+    assert {key: second.get(key) for key in first} == dict(first)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="L11: a float or numeric-string counter is public but refused by measured_usage",
+def test_l11_a_raw_claude_usage_still_folds_its_cache():
+    """P. The fold is skipped only for a mapping carrying every key
+    ``normalize_usage`` writes. Domain: the native Claude usage with each
+    subset of the 6 of those keys it lacks added, as 0 (64 payloads): only
+    the full set reads as already folded."""
+    from openai4s.llm.capabilities import _NORMALIZED_USAGE_KEYS, normalize_usage
+
+    native = {
+        "input_tokens": 100,
+        "output_tokens": 20,
+        "cache_read_input_tokens": 50,
+        "cache_creation_input_tokens": 10,
+    }
+    extra = [key for key in _NORMALIZED_USAGE_KEYS if key not in native]
+    count = 0
+    for size in range(len(extra) + 1):
+        for keys in itertools.combinations(extra, size):
+            payload = dict(native)
+            payload.update({key: 0 for key in keys})
+            count += 1
+            folded = normalize_usage(payload, "claude")["input_tokens"]
+            assert folded == (100 if len(keys) == len(extra) else 160), keys
+    assert count == 2 ** len(extra) == 64
+
+
+def _exact_reference(value) -> int | None:
+    """The counter a value is exactly, written independently of the code:
+    a non-negative int, a whole float up to 2**53, or 1..4,300 ASCII digits
+    with optional surrounding whitespace."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float):
+        whole = math.isfinite(value) and value == math.floor(value)
+        return int(value) if whole and 0 <= value <= 2**53 else None
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,4300}", value.strip()):
+        return int(value.strip())
+    return None
+
+
+_REFUSED = (
+    None,
+    False,
+    True,
+    -1,
+    1.5,
+    -0.5,
+    math.nan,
+    math.inf,
+    2.0**53 + 2,
+    "1.5",
+    "+3",
+    "-3",
+    "1_000",
+    "3e2",
+    "",
+    "x",
+    "\u0663",
+    "9" * 5000,
+    [],
+    {},
 )
-@given(prompt=st.one_of(_COUNT, _COUNT.map(float), _COUNT.map(str)), completion=_COUNT)
+
+
+@given(
+    prompt=st.one_of(
+        _COUNT,
+        _COUNT.map(float),
+        _COUNT.map(str),
+        st.sampled_from(_REFUSED),
+        st.floats(),
+        st.text(max_size=6),
+    ),
+    completion=_COUNT,
+)
 @example(prompt=3.0, completion=1)
+@example(prompt="3", completion=1)
+@example(prompt=2.0**53, completion=1)
+@example(prompt=2.0**53 + 2, completion=1)
 def test_l11_public_usage_and_metered_usage_agree(prompt, completion):
-    """C. The public counters and ``measured_usage`` never disagree on a
-    field: what the user is shown is what the meter charges."""
+    """S (a search, not a proof). The public counters and ``measured_usage``
+    accept and refuse the same values: an accepted counter is the same
+    number to both, a refused one is the public default 0 and absent from
+    the meter. Searched over ints, whole floats, digit strings, any float,
+    short text and 20 values a meter must refuse. ``3.0`` and ``"3"`` used to
+    be shown and not metered."""
     from openai4s.llm.capabilities import normalize_usage
     from openai4s.llm.usage import measured_usage
 
@@ -1297,7 +1379,11 @@ def test_l11_public_usage_and_metered_usage_agree(prompt, completion):
     )
     metered = measured_usage(public)
     for key in ("input_tokens", "output_tokens"):
-        assert metered.get(key) == public.get(key), key
+        if key in metered:
+            assert metered[key] == public[key], key
+        else:
+            assert public[key] == 0, key
+    assert metered.get("input_tokens") == _exact_reference(prompt)
 
 
 # ---------------------------------------------------------------------------

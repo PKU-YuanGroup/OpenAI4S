@@ -184,12 +184,45 @@ def copy_usage(value: Any, values: Mapping[str, Any] | None = None) -> UsageMetr
     return UsageMetrics(projected, evidence)
 
 
+#: The largest whole float that is certainly the count it reads as: past it a
+#: float may already be a rounded count.
+_EXACT_FLOAT_LIMIT = 2**53
+
+
+def exact_count(value: Any) -> int | None:
+    """``value`` as a token count, or ``None`` when it is not exactly one.
+
+    A non-negative ``int``; a whole, finite float no larger than 2**53 (some
+    relays write ``3.0``); or a string of ASCII decimal digits. Never a bool,
+    a negative, a fraction, a larger float or any other text. The public
+    counters (``normalize_usage``) and the meter read counters through this
+    one function, so what the user is shown is what is charged, and a meter
+    never charges a value it cannot read exactly.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return int(value) if value >= 0 else None
+    if isinstance(value, float):
+        if value.is_integer() and 0 <= value <= _EXACT_FLOAT_LIMIT:
+            return int(value)
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isascii() and text.isdigit():
+            try:
+                return int(text)
+            except ValueError:  # past int()'s 4,300-digit limit
+                return None
+    return None
+
+
 def _scan(value: Mapping[str, Any]) -> dict[str, int]:
     """The allow-listed key scan, now reachable only from a *typed* value."""
     result = {
-        key: item
+        key: count
         for key, item in value.items()
-        if key in _COUNTER_KEYS and type(item) is int and item >= 0
+        if key in _COUNTER_KEYS and (count := exact_count(item)) is not None
     }
     for canonical, alias in (
         ("input_tokens", "prompt_tokens"),
