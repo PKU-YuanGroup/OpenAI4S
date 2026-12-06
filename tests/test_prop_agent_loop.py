@@ -15,7 +15,10 @@ input, stated for all of them.
 from __future__ import annotations
 
 import json
-from typing import Any
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator
 
 import pytest
 from hypothesis import example, given
@@ -92,6 +95,7 @@ _QUOTED_EXAMPLES = [
     ["````markdown", "```python", "print('example')", "```", "````"],
     ["````md", "```", "print('example')", "```", "````"],
     ["~~~", "```python", "print('example')", "```", "~~~"],
+    ["~~~", "```", "print('example')", "```", "~~~"],
     ["```text", "print('not code')", "```"],
 ]
 
@@ -364,20 +368,28 @@ _STEP = st.one_of(
 )
 
 
-def _run(steps, results, *, cycle=False, grace=False, max_turns=None):
-    store = Store(":memory:")
-    root = store.new_frame(project_id="default", status="ready")
-    ledger = RuntimeActionLedger(store, root, "turn-1")
-    user = {"role": "user", "content": "Analyse the table."}
-    ledger.append_user(user)
-    state = RunState([user], max_turns=max_turns or len(steps))
-    if grace:
-        attach_progress_circuit(state, ProgressCircuit(corrective_grace=True))
-    model = _ScriptedModel(steps, cycle=cycle)
-    result = AgentEngine(model, _ScriptedExecutor(results), event_sink=ledger).run(
-        state
-    )
-    return store, root, state, model, result
+@contextmanager
+def _ran(
+    steps, results, *, cycle=False, grace=False, max_turns=None
+) -> Iterator[tuple]:
+    """Run a script against a real Action Ledger in a throwaway database."""
+
+    with tempfile.TemporaryDirectory() as directory:
+        store = Store(Path(directory) / "ledger.db")
+        try:
+            root = store.new_frame(project_id="default", status="ready")
+            ledger = RuntimeActionLedger(store, root, "turn-1")
+            user = {"role": "user", "content": "Analyse the table."}
+            ledger.append_user(user)
+            state = RunState([user], max_turns=max_turns or len(steps))
+            if grace:
+                attach_progress_circuit(state, ProgressCircuit(corrective_grace=True))
+            model = _ScriptedModel(steps, cycle=cycle)
+            engine = AgentEngine(model, _ScriptedExecutor(results), event_sink=ledger)
+            result = engine.run(state)
+            yield store, root, state, model, result
+        finally:
+            store.close()
 
 
 @pytest.mark.stubbed_backend
@@ -419,11 +431,8 @@ def test_the_rebuilt_circuit_is_the_live_circuit(steps, results, grace):
     Generalises: b64e123ad, e4be8d2e8, c334c04df, 0677aec55.
     """
 
-    store, root, state, _model, _result = _run(steps, results, grace=grace)
-    try:
+    with _ran(steps, results, grace=grace) as (store, root, state, _model, _result):
         assert restore_progress_circuit(store, root) == circuit_from_state(state)
-    finally:
-        store.close()
 
 
 #: Loops the circuit is built to stop, each as the cycle of replies a model
@@ -488,8 +497,8 @@ def test_a_repeated_reply_ends_the_turn_as_no_progress(cycle, errors):
     """
 
     results = ["[Tool error] permission denied"] * 64 if errors else ["same"] * 64
-    store, _root, _state, model, result = _run(cycle, results, cycle=True, max_turns=64)
-    store.close()
+    with _ran(cycle, results, cycle=True, max_turns=64) as ran:
+        _store, _root, _state, model, result = ran
     assert result.stop_reason == NO_PROGRESS_STOP_REASON
     assert model.calls <= 12
 
@@ -517,9 +526,7 @@ def test_two_alternating_calls_end_the_turn_as_no_progress(first, second):
     if first == second:
         second = "glob" if first != "glob" else "list"
     cycle = [("call", first, "", 0), ("call", second, "", 0)]
-    store, _root, _state, model, result = _run(
-        cycle, ["same"] * 64, cycle=True, max_turns=64
-    )
-    store.close()
+    with _ran(cycle, ["same"] * 64, cycle=True, max_turns=64) as ran:
+        _store, _root, _state, model, result = ran
     assert result.stop_reason == NO_PROGRESS_STOP_REASON
     assert model.calls <= 12
