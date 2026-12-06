@@ -10,6 +10,15 @@ import {
   type WizardReceipt,
   type WizardState,
 } from "../features/onboarding/machine";
+import {
+  capabilityBadgeRows,
+  capabilityBadgeText,
+} from "../features/onboarding/badges";
+import {
+  modelT,
+  type CapabilityReceipt,
+  type EffectiveCapabilities,
+} from "../features/customize/models";
 import { fc } from "./fc";
 
 /** Properties of the first-run wizard's state machine (`features/onboarding/machine.ts`). */
@@ -227,6 +236,57 @@ describe("the first-run wizard", () => {
           expect(decided.includes("path")).toBe(pathDecided);
           if (state.receipt?.reachable) expect(lastProbeReachable).toBe(true);
           expect(state.providerRequests).toBe(requests);
+        }
+      }),
+    );
+  });
+});
+
+describe("a model's capability badges", () => {
+  const evidence = fc.constantFrom(
+    "true" as const,
+    "false" as const,
+    "unknown" as const,
+  );
+  const capReceipt: fc.Arbitrary<CapabilityReceipt | null> = fc.option(
+    fc.record({
+      native_tool_call: evidence,
+      streaming: evidence,
+      stale: fc.boolean(),
+      native_completion: fc.boolean(),
+      reachable: fc.boolean(),
+    }),
+    { nil: null },
+  );
+  const one = fc.record({
+    value: fc.boolean(),
+    source: fc.constantFrom(
+      "catalog" as const,
+      "explicit_override" as const,
+      "probe" as const,
+    ),
+  });
+  const effective: fc.Arbitrary<EffectiveCapabilities | null> = fc.option(
+    fc.record({ tool_calling: one, streaming: one }, { requiredKeys: [] }),
+    { nil: null },
+  );
+
+  /**
+   * Rule: once a test has run (the profile has a probe receipt), no badge
+   * says the model is "not tested" -- the "In use" line never contradicts
+   * the "Last test" line above it; with no receipt, a catalogue default
+   * still says it was not tested.
+   * Generalises: bf09f09f3
+   */
+  it("never call a tested model untested", () => {
+    const untested = modelT("model.effective.source.catalog");
+    fc.assert(
+      fc.property(capReceipt, effective, (receipt, eff) => {
+        for (const row of capabilityBadgeRows(receipt, "", eff)) {
+          const text = capabilityBadgeText(row);
+          if (receipt) expect(text).not.toContain(untested);
+          else if (row.effective?.source === "catalog")
+            expect(text).toContain(untested);
         }
       }),
     );
