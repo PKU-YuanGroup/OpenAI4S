@@ -78,7 +78,7 @@ describe("decoding an artifact's bytes", () => {
    * or GB18030 Chinese that is not also valid UTF-8 decodes to its own text
    * and names that encoding; a prefix cut anywhere after the BOM decodes to a
    * prefix of that text with no replacement character at the cut.
-   * Generalises: 77ac34517, 6b4324ec9
+   * Generalises: 77ac34517
    */
   it("decodes every file to its text, and every cut to a clean prefix", () => {
     const hanzi = fc.tuple(fc.integer({ min: 0xb0, max: 0xd6 }), fc.integer({ min: 0xa1, max: 0xfe }));
@@ -423,8 +423,15 @@ describe("labels of open file tabs", () => {
           expect(label).toBe(String(tab.filename).split("/").pop());
           const folders = String(tab.filename).split("/").slice(0, -1).join("/");
           expect(folders.endsWith(hints[i] || "")).toBe(true);
-          const sameName = paths.filter((p) => p.split("/").pop() === label).length;
-          if (sameName === 1) expect(hints[i]).toBe("");
+          const others = paths.filter((p) => p !== tab.filename && p.split("/").pop() === label);
+          if (!others.length) expect(hints[i]).toBe("");
+          // Shortest: one folder fewer would read the same as another tab's.
+          const hint = (hints[i] || "").split("/");
+          if (hint.length > 1) {
+            const shorter = hint.slice(1).join("/");
+            const folderEnd = (p: string) => p.split("/").slice(0, -1).slice(-hint.length + 1).join("/");
+            expect(others.some((p) => folderEnd(p) === shorter)).toBe(true);
+          }
           return label + "\u0000" + hints[i];
         });
         expect(new Set(shown).size).toBe(shown.length);
@@ -487,12 +494,17 @@ describe("structures drawn from SMILES and SD files", () => {
     fc.assert(
       fc.property(
         fc.array(
-          fc.record({ body: smiles, repeat: fc.integer({ min: 1, max: 120 }), name: fc.option(fc.stringMatching(/^[a-z]{1,8}$/), { nil: null }) }),
+          fc.record({
+            body: smiles,
+            // The list cuts at 2000 characters: lengths on both sides of it.
+            length: fc.oneof(fc.integer({ min: 1, max: 80 }), fc.integer({ min: 1990, max: 4000 })),
+            name: fc.option(fc.stringMatching(/^[a-z]{1,8}$/), { nil: null }),
+          }),
           { minLength: 1, maxLength: 30 },
         ),
         fc.constantFrom("\n", "\r\n"),
         (lines, eol) => {
-          const full = lines.map((line) => line.body.repeat(line.repeat));
+          const full = lines.map((line) => line.body.repeat(Math.ceil(line.length / line.body.length)).slice(0, line.length));
           const text = ["# header comment", ...lines.map((line, i) => full[i] + (line.name ? " " + line.name : "")), ""].join(eol);
           const { items, total } = structureInputs(text, "mols.smi", renderers.smilesLines);
           expect(total).toBe(lines.length);
