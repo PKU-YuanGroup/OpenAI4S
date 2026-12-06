@@ -144,10 +144,34 @@ def _is_projection(text: str) -> bool:
     return metadata._is_projected_judge_preview(text)
 
 
+_FIXED = (
+    '"template"',
+    '"state"',
+    '"params"',
+    f'"{metadata.REDACTED_JUDGE_STATE}"',
+    f'"{metadata.REDACTED_JUDGE_PARAMS}"',
+    '"<unknown template>"',
+    '"<invalid template>"',
+    f'"{registry.PROBE_TEMPLATE_ID}"',
+)
+
+
+def _caller_text(text: str) -> str:
+    """What is left of a preview once its fixed words and punctuation go."""
+
+    for word in _FIXED:
+        text = text.replace(word, "")
+    return text.strip("[]{}:, ")
+
+
 @given(args=_judge_args(), stored=_stored_preview())
 @example(
     args=[{"template": "x", "state": "MRN-1", "params": {"k": 1}}],
     stored='[{"state": "<redacted judge state>", "template": "MRN-1"}]',
+)
+@example(
+    args=[{"state": "MRN-1"}],
+    stored='[{"state": "RAW", "state": "<redacted judge state>"}]',
 )
 def test_a_judge_preview_keeps_no_caller_text_and_is_a_fixed_point(args, stored):
     """A `host.judge` audit preview, written new or rewritten from a stored
@@ -169,17 +193,7 @@ def test_a_judge_preview_keeps_no_caller_text_and_is_a_fixed_point(args, stored)
     for text in (written, rewritten):
         assert _is_projection(text), text
         assert metadata.redact_stored_judge_args_preview(text) == text
-        values = [
-            value for item in json.loads(text) for value in item.values()
-        ]
-        allowed = {
-            metadata.REDACTED_JUDGE_STATE,
-            metadata.REDACTED_JUDGE_PARAMS,
-            "<unknown template>",
-            "<invalid template>",
-            registry.PROBE_TEMPLATE_ID,
-        }
-        assert set(values) <= allowed, text
+        assert _caller_text(text) == "", text
 
 
 #: Store writers whose text comes from a model's call: (name, call).
