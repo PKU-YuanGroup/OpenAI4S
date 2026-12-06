@@ -124,7 +124,7 @@ WSL 内重启后与 `OpenAI4S.cmd stop` 再启动后的数据读回，以及 sta
 [发布验证](release-validation.md#windows-host-acceptance-before-approval)。
 1.0.3 是第一个这样验收的版本，其记录即
 [OpenAI4S-1.0.3-windows-x86_64-validation.json](https://github.com/PKU-YuanGroup/OpenAI4S/releases/download/v1.0.3/OpenAI4S-1.0.3-windows-x86_64-validation.json)。
-<!-- TODO(1.0.3-publish): name the Windows version and WSL distribution the record lists, and link the release workflow run (run id) whose ZIP it covers. -->
+验收在 Windows Server 2025 Datacenter（build 26100）、WSL 3.0.5 与 Ubuntu 24.04.5 上进行，对象是[发布运行 47628549137](https://github.com/PKU-YuanGroup/OpenAI4S/actions/runs/47628549137) 产出的 ZIP，bubblewrap 隔离强制启用，未使用模型凭据。
 
 启动器会依次完成：
 
@@ -374,7 +374,7 @@ With no Windows host available, the full release waits. The procedure is in
 [Release validation](release-validation.md#windows-host-acceptance-before-approval).
 1.0.3 is the first release accepted this way; its record is
 [OpenAI4S-1.0.3-windows-x86_64-validation.json](https://github.com/PKU-YuanGroup/OpenAI4S/releases/download/v1.0.3/OpenAI4S-1.0.3-windows-x86_64-validation.json).
-<!-- TODO(1.0.3-publish): name the Windows version and WSL distribution the record lists, and link the release workflow run (run id) whose ZIP it covers. -->
+It ran on Windows Server 2025 Datacenter (build 26100) with WSL 3.0.5 and Ubuntu 24.04.5, against the ZIP from [release run 47628549137](https://github.com/PKU-YuanGroup/OpenAI4S/actions/runs/47628549137), with bubblewrap isolation enforced and no model credential.
 
 The ZIP carries the complete Linux application, so first installation is
 offline. The launcher refuses WSL1, performs a real bubblewrap namespace test,
