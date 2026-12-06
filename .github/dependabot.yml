@@ -39,6 +39,15 @@ multi-ecosystem-groups:
       day: "monday"
 
 updates:
+  # Besides `uv.lock`, the uv updater edits
+  # `deploy/container-requirements-science.txt`, the hash-pinned export of
+  # the lock that the container installs, and it can move a row there that
+  # it does not move in the lock: seven of the twelve uv rows in #289 did.
+  # `test_science_requirements_match_locked_export` then fails. Carry each
+  # such bump into the lock (`uv lock --upgrade-package <name>==<version>`)
+  # and export again with the command in the export's header. Exporting
+  # from the unchanged lock instead puts those rows back at their old
+  # versions, and nothing reports it.
   - package-ecosystem: "uv"
     directory: "/"
     patterns: ["*"]
