@@ -16,7 +16,7 @@ raises the bound of the depth-bounded proofs for a longer run.
 | K07 | P+S | two threads in one Cell, both increments landing before either id is formatted (the schedule that sent `hc-T-2` twice), send two ids (P); 8 threads x 40 calls send 320 distinct ids and each gets its own answer (S) |
 | K08 | P+C | a call preceded by k stale responses, k = 0..8, gets its own answer (P); k = 9 raises "protocol desync" (C) |
 | K09 | P | model of the frame readers (watchdog cell, direct cell, lifecycle restart, inspector), every interleaving; conformance tests tie each model step to the code |
-| K10 | P+C | 4 ids x 3 methods x 3 arg shapes x 7 dispatcher outcomes, plus the too-deep frame: exactly one response (P); a dispatcher raising `KeyboardInterrupt` gets none (C) |
+| K10 | P | 4 ids x 3 methods x 3 arg shapes x 7 dispatcher outcomes, plus the too-deep frame: exactly one response; a dispatcher raising `KeyboardInterrupt`, `SystemExit` or `GeneratorExit`, x the 4 ids: one error response, and the exception still propagates |
 | K11 | P+C | 14 dispatcher results: soft failure at the manager iff the Cell raises (P); `{"error": None}` is a soft failure the Cell reads as `None` (C) |
 | K12 | P | every sequence of 9 supervisor operations up to depth 4 (7,380; the env var raises the depth): a matching lease always names the current worker incarnation |
 | K13 | C | a slot restart that blocks holds the supervisor lock, so `interrupt_if_current` for another language waits for it |
@@ -1141,20 +1141,65 @@ def test_k10_a_frame_too_deep_to_read_gets_exactly_one_response():
     assert written[0]["error"] == protocol_mod.UNREADABLE_HOST_CALL
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="K10: _service_host_call catches Exception only; a dispatcher "
-    "raising KeyboardInterrupt/SystemExit leaves the worker waiting for an "
-    "answer that never comes (manager.py:1220)",
-)
-def test_k10_a_dispatcher_raising_keyboard_interrupt_still_answers():
-    kernel = _bare_kernel(dispatcher=_k10_dispatcher("interrupt"))
-    try:
-        kernel._service_host_call(_k10_frame("hc-1-1", "ping", []))
-    except KeyboardInterrupt:
-        pass
-    assert len(kernel._transport.written) == 1
+@pytest.mark.parametrize("raised", [KeyboardInterrupt, SystemExit, GeneratorExit])
+@pytest.mark.parametrize("call_id", _K10_IDS)
+def test_k10_a_dispatcher_raising_keyboard_interrupt_still_answers(raised, call_id):
+    """P over the 3 BaseExceptions that are not Exceptions x the 4 ids: the
+    worker gets exactly one error answer with the call's id, and the
+    exception still reaches the host's caller."""
+
+    def dispatcher(method, args):  # noqa: ARG001
+        raise raised()
+
+    kernel = _bare_kernel(dispatcher=dispatcher)
+    with pytest.raises(raised):
+        kernel._service_host_call(_k10_frame(call_id, "ping", []))
+    written = [json.loads(line) for line in kernel._transport.written]
+    assert len(written) == 1
+    assert written[0]["type"] == "host_response" and written[0]["id"] == call_id
+    assert raised.__name__ in written[0]["error"]
+
+
+_K10_CELL = """
+import sys
+worker = next(m for m in list(sys.modules.values())
+              if hasattr(m, "_HOST_CALL_WIRE_CAP") and hasattr(m, "host_call"))
+try:
+    worker.host_call("ping", [])
+except RuntimeError as error:
+    print("answered:", error)
+"""
+
+
+def test_k10_an_interrupted_host_call_leaves_the_kernel_serving(tmp_path):
+    """End to end: the interrupt reaches the caller of ``execute``, the
+    worker's call is answered (so its Cell ends instead of waiting), and the
+    next Cell runs and gets its own result."""
+
+    calls: list[str] = []
+
+    def dispatcher(method, args):  # noqa: ARG001
+        calls.append(method)
+        raise KeyboardInterrupt
+
+    with Kernel(dispatcher=dispatcher, cwd=str(tmp_path)) as kernel:
+        with pytest.raises(KeyboardInterrupt):
+            kernel.execute(_K10_CELL, cell_id="A")
+        # Unanswered, the worker would still be waiting inside A's host call
+        # and B would never run: bounded, so that fails rather than hangs.
+        out: dict = {}
+        runner = threading.Thread(
+            target=lambda: out.update(kernel.execute("print('next')", cell_id="B")),
+            daemon=True,
+        )
+        runner.start()
+        runner.join(30)
+        wedged = runner.is_alive()
+        if wedged:
+            kernel.kill_worker()
+        assert not wedged, "the next cell hung: the worker never got its answer"
+        assert (out["id"], out["stdout"]) == ("B", "next\n")
+    assert calls == ["ping"]
 
 
 # ---------------------------------------------------------------------------

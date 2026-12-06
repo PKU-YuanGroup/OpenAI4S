@@ -1281,6 +1281,19 @@ class Kernel:
                 self._respond({"type": "host_response", "id": call_id, "data": data})
         except Exception as e:  # noqa: BLE001
             self._respond({"type": "host_response", "id": call_id, "error": str(e)})
+        except BaseException as e:
+            # K10: a KeyboardInterrupt or SystemExit in the dispatcher still
+            # owes the worker its one answer -- it waits for it inside its
+            # host-call transaction, holding every later call -- and then
+            # goes on, to whoever is stopping this host.
+            self._respond(
+                {
+                    "type": "host_response",
+                    "id": call_id,
+                    "error": f"the host call was interrupted ({type(e).__name__})",
+                }
+            )
+            raise
 
     def restart(self) -> None:
         """Tear down the worker and spawn a clean one — a brand-new namespace.
