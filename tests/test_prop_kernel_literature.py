@@ -12,12 +12,19 @@ fetched.
 | a registry record with a part left null fails the whole batch | `test_a_crossref_record_with_any_part_null_or_missing_is_read` | d841513b2 |
 | a record's retraction status depends on order, or misreads a notice or a reinstatement | `test_a_records_status_is_its_strongest_standing_update` | 615bcc028, d49c31bc1 |
 | a reference is matched to a record by its spelling rather than the work | `test_a_reference_matches_the_record_it_was_copied_from_and_no_other` | 424aa3ec3 |
+| a registry that could not be read is reported as one that does not hold the DOI | `test_a_registry_that_could_not_be_read_never_reads_as_one_that_said_no` | 5e501add2, 6fbef49fa, 6e066ccea |
+
+The last property drives `verify_dois` through a stub Host fetch that
+answers as each generated registry does.
 """
 
 from __future__ import annotations
 
 import random
 import re
+import urllib.error
+import urllib.parse
+from types import SimpleNamespace
 
 import pytest
 from hypothesis import assume, example, given
@@ -468,3 +475,171 @@ def test_a_reference_matches_the_record_it_was_copied_from_and_no_other(referenc
         cited,
         row,
     )
+
+
+# ---------------------------------------------------------------------------
+# a registry that could not be read is never a registry that said "no"
+# ---------------------------------------------------------------------------
+
+#: DOIs whose URLs carry "404", and two the Crossref filter cannot carry.
+_CHECKED_DOIS = [
+    "10.1000/plain",
+    "10.5281/zenodo.404123",
+    "10.4040/x.1",
+    "10.1000/a,404",
+    "10.1000/b,c",
+]
+
+
+class _RequestsStyle(Exception):
+    """A failure that carries its HTTP status the way `requests` does."""
+
+    def __init__(self, message, status):
+        super().__init__(message)
+        self.response = SimpleNamespace(status_code=status)
+
+
+def _failure(kind, url):
+    """A registry request that failed without saying the DOI is not held."""
+    return {
+        "gateway": lambda: urllib.error.HTTPError(
+            url, 502, "Bad Gateway (upstream 127.0.0.1:4040)", {}, None
+        ),
+        "timeout": lambda: TimeoutError(f"timed out reading {url}"),
+        "proxy": lambda: _RequestsStyle(f"proxy at :4040 refused {url}", 503),
+        "answer": lambda: {"error": f"upstream 4040 failed for {url}"},
+        "answer_5xx": lambda: {"error": f"HTTP 503 for {url}", "status": 503},
+    }[kind]()
+
+
+def _not_held(kind, url):
+    """A registry's own "no such DOI": an HTTP 404 in the failure's fields."""
+    if kind == "answer":
+        return {"error": "Not Found", "status": 404}
+    return urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+
+_failures = st.sampled_from(["gateway", "timeout", "proxy", "answer", "answer_5xx"])
+
+
+@st.composite
+def _registry_worlds(draw):
+    dois = draw(st.lists(st.sampled_from(_CHECKED_DOIS), min_size=1, max_size=4))
+    world = {}
+    for doi in dict.fromkeys(dois):
+        world[doi] = {
+            "crossref": draw(st.sampled_from(["hold", "absent", "fail"])),
+            "datacite": draw(st.sampled_from(["hold", "absent", "fail"])),
+            "doi.org": draw(st.sampled_from([302, 404, 500, "fail"])),
+            "failure": draw(_failures),
+            "absence": draw(st.sampled_from(["status", "answer"])),
+        }
+    return dois, world
+
+
+def _registries(world):
+    """A Host fetch that answers as ``world`` says each registry does."""
+
+    def fetch(url, **kwargs):
+        if url.startswith(literature.CROSSREF_WORKS + "?"):
+            asked = url.split("filter=", 1)[1].split("&", 1)[0].split(",")
+            chunk = [urllib.parse.unquote(part[len("doi:") :]) for part in asked]
+            failing = [world[d] for d in chunk if world[d]["crossref"] == "fail"]
+            if failing:
+                raise_or_answer = _failure(failing[0]["failure"], url)
+            else:
+                items = [
+                    {"DOI": d, "title": ["A work"], "type": "journal-article"}
+                    for d in chunk
+                    if world[d]["crossref"] == "hold"
+                ]
+                return {"json": {"message": {"items": items}}}
+        else:
+            for prefix, registry in (
+                (literature.CROSSREF_WORKS + "/", "crossref"),
+                (literature.DATACITE_DOIS, "datacite"),
+                (literature.DOI_RESOLVER, "doi.org"),
+            ):
+                if url.startswith(prefix):
+                    doi = urllib.parse.unquote(url[len(prefix) :])
+                    break
+            facts = world[doi]
+            answer = facts[registry]
+            if registry == "doi.org":
+                if answer == "fail":
+                    raise ConnectionResetError(f"reset reading {url}")
+                return {"status": answer, "location": "https://publisher.example/x"}
+            if answer == "hold" and registry == "crossref":
+                return {"json": {"message": {"DOI": doi, "title": ["A work"]}}}
+            if answer == "hold":
+                record = {"doi": doi, "titles": [{"title": "A dataset"}]}
+                return {"json": {"data": {"attributes": record}}}
+            if answer == "absent":
+                raise_or_answer = _not_held(facts["absence"], url)
+            else:
+                raise_or_answer = _failure(facts["failure"], url)
+        if isinstance(raise_or_answer, BaseException):
+            raise raise_or_answer
+        return raise_or_answer
+
+    return fetch
+
+
+@pytest.mark.stubbed_backend
+@given(case=_registry_worlds())
+@example(
+    case=(
+        ["10.5281/zenodo.404123"],
+        {
+            "10.5281/zenodo.404123": {
+                "crossref": "absent",
+                "datacite": "fail",
+                "doi.org": 302,
+                "failure": "gateway",
+                "absence": "status",
+            }
+        },
+    )
+)
+def test_a_registry_that_could_not_be_read_never_reads_as_one_that_said_no(case):
+    """A DOI check reads a DOI as registered when a registry holds it, from
+    that registry's record; as not registered only when doi.org itself says
+    there is no such DOI; and a registry whose answer was a failure -- an
+    outage, a time-out, a gateway, whatever "404" its message or URL names
+    -- is never read as one that does not hold the DOI: the row says it
+    could not be read, and does not say the DOI is held by neither.
+
+    Generalises: 5e501add2, 6fbef49fa, 6e066ccea.
+    """
+    dois, world = case
+    answer = literature.verify_dois(dois, fetch=_registries(world), timeout=1.0)
+    rows = {row["doi"]: row for row in answer["results"]}
+    for doi, facts in world.items():
+        row = rows[doi]
+        crossref = facts["crossref"]
+        if "," not in doi:
+            # One filter request asks for them all; failed, it read none.
+            batch = [d for d in world if "," not in d]
+            if any(world[d]["crossref"] == "fail" for d in batch):
+                crossref = "fail"
+        said = (row, literature.status_cell(row))
+        if crossref == "hold":
+            assert row["registered"] is True and row["verified_by"] == "crossref", said
+            continue
+        if facts["datacite"] == "hold":
+            assert row["registered"] is True and row["verified_by"] == "datacite", said
+            continue
+        redirected = facts["doi.org"] == 302
+        both_said_no = crossref == "absent" and facts["datacite"] == "absent"
+        held_by_neither = "neither Crossref nor DataCite" in str(row.get("note"))
+        assert held_by_neither == (both_said_no and redirected), said
+        # Another registry's DOI only when Crossref answered without it.
+        assert (row.get("registry") == "other") == (
+            crossref == "absent" and redirected
+        ), said
+        assert (crossref == "fail") == bool(row.get("crossref_error")), said
+        assert (facts["datacite"] == "fail") == bool(row.get("datacite_error")), said
+        if crossref == "fail":
+            assert "not a Crossref record" not in said[1], said
+        expected = {302: True, 404: False}.get(facts["doi.org"])
+        assert row["registered"] is expected, said
