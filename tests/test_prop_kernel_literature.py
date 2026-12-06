@@ -432,13 +432,9 @@ def _references(draw):
     cited_year = year + draw(st.sampled_from([-1, 0, 1]))
     flaw = draw(st.sampled_from([None, "number", "year", "author"]))
     if flaw == "number":
-        cited_title = cited_title.replace(str(number), str(number + 1))
-        if str(number) not in " ".join(words[: max(4, split)]) and edit in (
-            "subtitle",
-            "cut",
-            "cut-word",
-        ):
+        if re.search(rf"\b{number}\b", cited_title) is None:
             flaw = None  # the number was not in the part that was cited
+        cited_title = cited_title.replace(str(number), str(number + 1))
     elif flaw == "year":
         cited_year = year + draw(st.sampled_from([-3, -2, 2, 3]))
     elif flaw == "author":
