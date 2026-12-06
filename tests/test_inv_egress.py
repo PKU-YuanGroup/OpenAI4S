@@ -895,12 +895,18 @@ def test_egr_a_loopback_destination_is_never_asked_about(monkeypatch):
     edges of 127.0.0.0/8 and an address inside, ``::1`` in three spellings
     and mapped, ``localhost`` and names below it in either case), bare and
     in URLs with each scheme, port and tail, in ``ask`` mode: ``ask_host``
-    asks nothing.
+    asks nothing, and the kernel egress proxy holds none of them for a card
+    (``_never_asked`` of the host as the proxy reads it). That the proxy
+    holds no other address that is not public for one rests on
+    EGR-PROXY-PUBLIC-ADDR: for an address, ``_never_asked`` is ``not
+    address_is_public``.
     """
 
     monkeypatch.setenv("OPENAI4S_EGRESS", "ask")
     assert egress.ask_host("https://zz.test/") == "zz.test"
+    assert not egress_proxy._never_asked("zz.test")
     for host in _LOOPBACK_HOSTS:
+        assert egress_proxy._never_asked(egress_proxy.normalize_host(host)), host
         assert egress.ask_host(host) is None, host
         for scheme, port, tail in itertools.product(
             ("http", "https"), ("", ":8760"), ("", "/x?q=1")
