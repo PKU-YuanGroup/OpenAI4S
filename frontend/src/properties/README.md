@@ -21,3 +21,11 @@ Vitest property tests for the workbench, written with fast-check. Each one state
 | [`turnStatus.prop.test.ts`](turnStatus.prop.test.ts) | The running turn's status row follows its latest event; one open counterexample is pinned as an expected failure. |
 | [`messages.prop.test.ts`](messages.prop.test.ts) | Step groups fold and add up; a failure's one way out. |
 | [`permission.prop.test.ts`](permission.prop.test.ts) | Approval card default scope and suggested rule. |
+| [`md.prop.test.ts`](md.prop.test.ts) | Markdown renderer: inline TeX vs prose dollars, intraword underscores, nesting bound, task lists, footnotes, link targets and the base path; four open counterexamples are pinned as expected failures. |
+| [`artifacts.prop.test.ts`](artifacts.prop.test.ts) | Artifact viewers and the dock: text decoding, table cells and sorting, Files order and counts, version deep links, tab labels and order, igv popups, structures, relative pictures. |
+| [`csv.prop.test.ts`](csv.prop.test.ts) | Delimited and JSON tables read back cell for cell; the Files tile shape agrees. |
+| [`scrub.prop.test.ts`](scrub.prop.test.ts) | Provider key shapes are hidden; model ids are shown as written. |
+| [`genome.prop.test.ts`](genome.prop.test.ts) | BED stays BED; tracks show each file's own coordinates. |
+| [`shell.prop.test.ts`](shell.prop.test.ts) | Base path, API request paths, search-link schemes, page language. |
+| [`notebook.prop.test.ts`](notebook.prop.test.ts) | A cell groups as a retry only when its code is similar. |
+| [`customize.prop.test.ts`](customize.prop.test.ts) | Permission rules: pattern as sent, grouping and group headings. |
