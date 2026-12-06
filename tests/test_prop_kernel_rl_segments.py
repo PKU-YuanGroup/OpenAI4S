@@ -7,7 +7,7 @@ calls are the Host's own (``host.rl_segment_start``, ``_observe`` and
 
 | bug class | property | fixes |
 |-----------|----------|-------|
-| a sequence of segment calls leaves a trajectory that names what is not there, a second segment of an episode refused, a refused call that wrote, or the shared connection left in a transaction | `test_segment_calls_keep_one_well_formed_trajectory` | 5be00e00b, 20cc99886, 43d32bca5, be444e128 |
+| a sequence of segment calls leaves a trajectory that names what is not there, a second segment of an episode refused, a refused call that wrote, or the shared connection left in a transaction | `test_segment_calls_keep_one_well_formed_trajectory` | 5be00e00b, 43d32bca5 |
 | a start refused for its parent leaves its episode behind | `test_a_refused_segment_start_writes_no_episode` (strict xfail, open) | 43d32bca5 |
 """
 
@@ -114,7 +114,7 @@ def test_segment_calls_keep_one_well_formed_trajectory(cfg, steps):
     closed with the status asked for; and a plain start in an episode the
     call may name is answered however many segments that episode has had.
 
-    Generalises: 5be00e00b, 20cc99886, 43d32bca5, be444e128.
+    Generalises: 5be00e00b, 43d32bca5.
     """
     store = get_store(cfg.db_path)
     frame = store.new_frame(kind="turn", project_id="science")
