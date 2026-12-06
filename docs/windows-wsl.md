@@ -34,8 +34,8 @@ Claude Science 首次启动自动准备 Python/R 环境并不完全相同。
 
 ### 密钥、分析环境和升级
 
-升级到 1.0.2 前，先停止旧服务并备份 WSL 内的整个 `~/.openai4s` 数据目录。
-本版会把数据库升到 schema 45（1.0.1 为 43），步骤与自定义数据目录说明见[升级指南](upgrading_zh.md)。
+升级到 1.0.3 前，先停止旧服务并备份 WSL 内的整个 `~/.openai4s` 数据目录。
+本版会把数据库升到 schema 52（1.0.2 为 45），步骤与自定义数据目录说明见[升级指南](upgrading_zh.md)。
 
 新 WSL 安装的模型密钥由当前 Windows 登录账户的 DPAPI 保护；已有可用的 Linux
 钥匙串会继续使用。无需为新安装手动配置 Linux 桌面钥匙串。DPAPI 密钥在 Windows 用户目录中加密保存，按 WSL 安装、Linux 用户和应用
@@ -93,13 +93,13 @@ bwrap --version
 
 ### 3. 启动 Windows 包
 
-从 [1.0.2 release](https://github.com/PKU-YuanGroup/OpenAI4S/releases/tag/v1.0.2) 下载
-[完整 ZIP](https://github.com/PKU-YuanGroup/OpenAI4S/releases/download/v1.0.2/OpenAI4S-1.0.2-windows-x86_64.zip)
-和 [SHA256SUMS](https://github.com/PKU-YuanGroup/OpenAI4S/releases/download/v1.0.2/SHA256SUMS)，放到同一目录。
+从 [1.0.3 release](https://github.com/PKU-YuanGroup/OpenAI4S/releases/tag/v1.0.3) 下载
+[完整 ZIP](https://github.com/PKU-YuanGroup/OpenAI4S/releases/download/v1.0.3/OpenAI4S-1.0.3-windows-x86_64.zip)
+和 [SHA256SUMS](https://github.com/PKU-YuanGroup/OpenAI4S/releases/download/v1.0.3/SHA256SUMS)，放到同一目录。
 在该目录打开 PowerShell，计算 ZIP 的 SHA-256：
 
 ```powershell
-Get-FileHash .\OpenAI4S-1.0.2-windows-x86_64.zip -Algorithm SHA256
+Get-FileHash .\OpenAI4S-1.0.3-windows-x86_64.zip -Algorithm SHA256
 ```
 
 将输出与 `SHA256SUMS` 中该 ZIP 对应的值逐字比较（忽略大小写），只有一致才继续。
@@ -122,6 +122,9 @@ WSL 内重启后与 `OpenAI4S.cmd stop` 再启动后的数据读回，以及 sta
 不在这次验收之内。验收记录在版本公开后以 `OpenAI4S-X.Y.Z-windows-x86_64-validation.json`
 附在 release 上；没有可用的 Windows 宿主时，完整发布等待。步骤见
 [发布验证](release-validation.md#windows-host-acceptance-before-approval)。
+1.0.3 是第一个这样验收的版本，其记录即
+[OpenAI4S-1.0.3-windows-x86_64-validation.json](https://github.com/PKU-YuanGroup/OpenAI4S/releases/download/v1.0.3/OpenAI4S-1.0.3-windows-x86_64-validation.json)。
+<!-- TODO(1.0.3-publish): name the Windows version and WSL distribution the record lists, and link the release workflow run (run id) whose ZIP it covers. -->
 
 启动器会依次完成：
 
@@ -293,9 +296,9 @@ $env:OPENAI4S_WSL_PROXY = 'http://172.24.128.1:7897'
 
 ### Credentials, analysis environments and updates
 
-Before upgrading to 1.0.2, stop the old service and back up the whole
+Before upgrading to 1.0.3, stop the old service and back up the whole
 `~/.openai4s` data directory inside WSL. This version migrates the database to
-schema 45 (1.0.1 used 43);
+schema 52 (1.0.2 used 45);
 see [Upgrading](upgrading.md) for the steps and custom data-directory handling.
 
 Fresh WSL installations use the current Windows login's DPAPI-protected storage;
@@ -337,13 +340,13 @@ no global WSL configuration change is needed.
    sudo apt install -y bubblewrap
    ```
 
-3. Download the [complete 1.0.2 ZIP](https://github.com/PKU-YuanGroup/OpenAI4S/releases/download/v1.0.2/OpenAI4S-1.0.2-windows-x86_64.zip)
-   and [SHA256SUMS](https://github.com/PKU-YuanGroup/OpenAI4S/releases/download/v1.0.2/SHA256SUMS)
-   from the [release](https://github.com/PKU-YuanGroup/OpenAI4S/releases/tag/v1.0.2)
+3. Download the [complete 1.0.3 ZIP](https://github.com/PKU-YuanGroup/OpenAI4S/releases/download/v1.0.3/OpenAI4S-1.0.3-windows-x86_64.zip)
+   and [SHA256SUMS](https://github.com/PKU-YuanGroup/OpenAI4S/releases/download/v1.0.3/SHA256SUMS)
+   from the [release](https://github.com/PKU-YuanGroup/OpenAI4S/releases/tag/v1.0.3)
    into the same directory. Open PowerShell there and calculate the ZIP's SHA-256:
 
    ```powershell
-   Get-FileHash .\OpenAI4S-1.0.2-windows-x86_64.zip -Algorithm SHA256
+   Get-FileHash .\OpenAI4S-1.0.3-windows-x86_64.zip -Algorithm SHA256
    ```
 
    Compare it with the ZIP's entry in `SHA256SUMS` (case-insensitively), and proceed
@@ -369,6 +372,9 @@ not bundled, so it is not part of the run. Once the release is public, the
 record is attached to it as `OpenAI4S-X.Y.Z-windows-x86_64-validation.json`.
 With no Windows host available, the full release waits. The procedure is in
 [Release validation](release-validation.md#windows-host-acceptance-before-approval).
+1.0.3 is the first release accepted this way; its record is
+[OpenAI4S-1.0.3-windows-x86_64-validation.json](https://github.com/PKU-YuanGroup/OpenAI4S/releases/download/v1.0.3/OpenAI4S-1.0.3-windows-x86_64-validation.json).
+<!-- TODO(1.0.3-publish): name the Windows version and WSL distribution the record lists, and link the release workflow run (run id) whose ZIP it covers. -->
 
 The ZIP carries the complete Linux application, so first installation is
 offline. The launcher refuses WSL1, performs a real bubblewrap namespace test,
