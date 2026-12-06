@@ -156,10 +156,17 @@ _DATA_DIR_SEGMENTS = (
     "tool-results",
     "session-imports",
 )
+#: Such a path starts a token, or follows a ``:`` (a PATH-style list, a URL
+#: scheme), ``file://``'s empty authority or a one-letter option (``-v/...``).
+#: It does not start after ``.``, ``~``, a word or a label (a relative path,
+#: ``<data_dir>/...``), nor at ``//`` (a URL authority names another host).
+#: The segment ends where the path does: a separator, the end, or a character
+#: no path here holds, so a JSON quote in the note's count ends it too.
 _DATA_DIR_PATH = re.compile(
-    r"(?<![\w.~<>/\\:-])(?:[A-Za-z]:)?[/\\][^\s\"'(),;:]*?(?=[/\\](?:"
+    r"(?:(?<![\w.~<>/\\-])|(?<=://)|(?<=(?<![\w.~-])-[A-Za-z]))"
+    r"(?:[A-Za-z]:)?(?:/(?!/)|\\)[^\s\"'(),;:]*?(?=[/\\](?:"
     + "|".join(re.escape(segment) for segment in _DATA_DIR_SEGMENTS)
-    + r")(?:[/\\]|$))"
+    + r")(?:[/\\\s\"'(),;:]|$))"
 )
 IMPORT_QUARANTINE_SETTING_PREFIX = "session:import-quarantine:"
 _DELIVERY_IMPORT_PENDING_CONTENT = (
