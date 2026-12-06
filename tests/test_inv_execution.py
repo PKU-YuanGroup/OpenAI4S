@@ -13,7 +13,7 @@ raises the bound of the depth-bounded proofs for a longer run.
 | E04 | P | 5 cell outcomes x stop x shutdown fault x lifetime-exit fault x receipt fault (80 runs): one terminal state, and the Notebook record, the receipt and the job all name it, a lifetime exit that raises included; every sequence of 7 receipt operations up to depth 4 on the real SQLite repository (2,800) |
 | E05 | P | every branch of the flush path (nothing pending, timer armed, timer already armed, due by bytes, due by time, failed write, back-off, timer firing, not running, finish) plus one launched job, with recording locks and a hand-fired timer |
 | E06 | P | every sequence of 5 launch/finish operations up to depth 4 with the cap at 2 (780), plus 8 concurrent launches |
-| E07 | C | `1e-400` (underflows to 0) and `1e309` (overflows to inf) disable the watchdog although positive and finite; `1e17` enables one whose budget never decreases |
+| E07 | P | 144 spellings (signs, exponents that underflow or overflow, digit runs, underscores, junk): a positive finite value enables the watchdog, kept below `MAX_TIMEOUT_S` (a year) so every budget decreases on each poll; 0, negative, inf and nan disable it; junk keeps 900 |
 | C01 | P | every sequence of 12 coordinator operations on one session up to depth 4 (22,620), queue depth 2 |
 | C02 | P | the same sequences, per session lifetime (reuse after `cleanup_session` is documented) |
 | C03 | P | the same sequences: queue order is submission order and a held ticket runs only through `release_held` |
@@ -991,16 +991,23 @@ def _e07_meaning(text: str) -> Decimal | None:
         return None
 
 
-def test_e07_control_ordinary_spellings_follow_their_meaning():
-    """P over 96 spellings without float underflow or overflow (signs,
-    padding, underscores, exponents, inf/nan, junk): a positive finite
-    timeout enables the watchdog with the nearest float to it, a non-positive
-    or non-finite one disables it, and text that is no number keeps 900 s."""
+def _e07_kept_as(meaning: Decimal) -> float:
+    """The timeout a positive finite meaning is kept as: the nearest float,
+    the smallest positive one where that is 0, and at most the clamp."""
+
+    nearest = float(meaning)
+    return min(nearest or math.ulp(0.0), watchdog_mod.MAX_TIMEOUT_S)
+
+
+def test_e07_every_spelling_follows_its_meaning():
+    """P over 144 spellings (signs, padding, underscores, exponents that
+    underflow and overflow a float, inf/nan, junk): a positive finite
+    timeout enables the watchdog, with the nearest float to it kept
+    positive and clamped to ``MAX_TIMEOUT_S``; a non-positive or non-finite
+    one disables it; text that is no number keeps 900 s."""
 
     checked = 0
     for text in _e07_spellings():
-        if "e-400" in text or "e309" in text:
-            continue
         policy = WatchdogPolicy.from_environment({"OPENAI4S_CELL_TIMEOUT": text})
         meaning = _e07_meaning(text)
         if meaning is None:
@@ -1009,55 +1016,43 @@ def test_e07_control_ordinary_spellings_follow_their_meaning():
             positive = meaning.is_finite() and meaning > 0
             assert policy.enabled == positive, text
             if positive:
-                assert policy.timeout_s == float(meaning), text
+                assert policy.timeout_s == _e07_kept_as(meaning), text
         checked += 1
-    assert checked == 96
+    assert checked == 144
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        pytest.param(
-            "1e-400",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason="E07: float('1e-400') underflows to 0.0, so a positive "
-                "timeout silently disables the watchdog (watchdog.py:78, 90)",
-            ),
-        ),
-        pytest.param(
-            "1e309",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason="E07: float('1e309') overflows to inf, so a finite "
-                "timeout silently disables the watchdog (watchdog.py:78, 90)",
-            ),
-        ),
-    ],
-)
+@pytest.mark.parametrize("text", ["1e-400", "1e309", "+0.5e-400", "1_0e309", "9" * 400])
 def test_e07_a_positive_finite_timeout_enables_the_watchdog(text):
     meaning = _e07_meaning(text)
     assert meaning is not None and meaning.is_finite() and meaning > 0
     assert WatchdogPolicy.from_environment({"OPENAI4S_CELL_TIMEOUT": text}).enabled
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="E07: from 2**54 s up `remaining -= slice_s` rounds back to "
-    "`remaining`, so OPENAI4S_CELL_TIMEOUT=1e17 enables a watchdog whose "
-    "budget never decreases and that never fires (watchdog.py:129-139)",
-)
-def test_e07_an_enabled_watchdog_spends_its_budget(monkeypatch):
-    policy = WatchdogPolicy.from_environment({"OPENAI4S_CELL_TIMEOUT": "1e17"})
-    assert policy.enabled
+@pytest.mark.parametrize("text", ["1e17", "1e309", "9" * 400, "31536000"])
+def test_e07_an_enabled_watchdog_spends_its_budget(monkeypatch, text):
+    """However large the timeout, each unpaused poll spends some of it: from
+    2**54 s up a one-second poll used to round back to the same budget, so
+    the watchdog never fired. The clamp keeps every budget below that."""
+
+    policy = WatchdogPolicy.from_environment({"OPENAI4S_CELL_TIMEOUT": text})
+    assert policy.enabled and policy.timeout_s <= watchdog_mod.MAX_TIMEOUT_S
     # Four unpaused one-second polls, then a cancellation ends the run.
     _run_virtual_watchdog(monkeypatch, policy, _Probe((), cancel_at=3))
     seen = _VirtualThread.remaining
     assert len(seen) == 4
     assert all(later < earlier for earlier, later in zip(seen, seen[1:]))
+
+
+def test_e07_the_bounds_hold_however_the_policy_is_built(monkeypatch):
+    """The clamp is the policy's, not only the environment reader's; and a
+    timeout that underflowed to the smallest float reaches the interrupt
+    rung after its first poll instead of being read as 'off'."""
+
+    assert WatchdogPolicy(timeout_s=1e17).timeout_s == watchdog_mod.MAX_TIMEOUT_S
+    assert not WatchdogPolicy(timeout_s=float("inf")).enabled
+    tiny = WatchdogPolicy.from_environment({"OPENAI4S_CELL_TIMEOUT": "1e-400"})
+    _run_virtual_watchdog(monkeypatch, tiny, _Probe((), cancel_at=None))
+    assert len(_VirtualThread.joins) == 1
 
 
 # ---------------------------------------------------------------------------

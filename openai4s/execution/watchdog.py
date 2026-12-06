@@ -11,6 +11,7 @@ import math
 import os
 import threading
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Mapping, TypeVar
 
 from openai4s.execution.coordinator import ExecutionCancelled
@@ -55,14 +56,30 @@ class KernelResetUnavailableCancellation(KernelCancellation):
     """Cancellation cleared the old namespace but replacement bootstrap failed."""
 
 
+#: The longest cell timeout the watchdog keeps: a year. A longer one, however
+#: written, is this. Far below 2**43 s, from where `remaining -= poll` (a
+#: poll is at least 1 ms) can round back to `remaining`, so a budget this
+#: size still runs out; above 2**54 s a one-second poll never spent any.
+MAX_TIMEOUT_S = 365 * 24 * 3600.0
+
+
 @dataclass(frozen=True)
 class WatchdogPolicy:
-    """Timing policy for a long-running persistent-kernel cell."""
+    """Timing policy for a long-running persistent-kernel cell.
+
+    ``timeout_s`` (``OPENAI4S_CELL_TIMEOUT``, 900 s by default): a positive
+    value enables the watchdog, clamped to ``MAX_TIMEOUT_S``; 0, a negative
+    value, ``inf`` or ``nan`` disables it; text that is no number keeps 900.
+    """
 
     timeout_s: float = 900.0
     poll_s: float = 1.0
     interrupt_grace_s: float = 10.0
     kill_grace_s: float = 10.0
+
+    def __post_init__(self) -> None:
+        if math.isfinite(self.timeout_s) and self.timeout_s > MAX_TIMEOUT_S:
+            object.__setattr__(self, "timeout_s", MAX_TIMEOUT_S)
 
     @classmethod
     def from_environment(
@@ -74,10 +91,17 @@ class WatchdogPolicy:
         kill_grace_s: float = 10.0,
     ) -> "WatchdogPolicy":
         source = os.environ if environ is None else environ
+        raw = source.get("OPENAI4S_CELL_TIMEOUT", "900") or 900
         try:
-            timeout_s = float(source.get("OPENAI4S_CELL_TIMEOUT", "900") or 900)
+            timeout_s = float(raw)
         except (TypeError, ValueError):
             timeout_s = 900.0
+        else:
+            if timeout_s == 0.0 or math.isinf(timeout_s):
+                # E07: `1e-400` reads as 0.0 and `1e309` as inf, the two
+                # spellings of "disabled", though each names a positive,
+                # finite number of seconds. Read what the text says.
+                timeout_s = _positive_finite_meaning(str(raw), timeout_s)
         return cls(
             timeout_s=timeout_s,
             poll_s=poll_s,
@@ -88,6 +112,22 @@ class WatchdogPolicy:
     @property
     def enabled(self) -> bool:
         return math.isfinite(self.timeout_s) and self.timeout_s > 0
+
+
+def _positive_finite_meaning(text: str, parsed: float) -> float:
+    """``parsed`` (0.0 or inf) unless ``text`` names a positive finite number.
+
+    Then the nearest positive float to it: the smallest one for a value that
+    underflowed, ``MAX_TIMEOUT_S`` (the clamp) for one that overflowed.
+    """
+
+    try:
+        exact = Decimal(text.strip())
+    except (InvalidOperation, ValueError):
+        return parsed
+    if not exact.is_finite() or exact <= 0:
+        return parsed
+    return math.ulp(0.0) if parsed == 0.0 else MAX_TIMEOUT_S
 
 
 def execute_with_watchdog(
