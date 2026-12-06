@@ -6,7 +6,7 @@ input, stated for all of them.
 | bug class | property | fixes |
 | --- | --- | --- |
 | a claim of executed work accepted from a run that executed nothing | ``test_zero_execution_refuses_every_claim_in_any_spelling`` | 67bfe094e, 983572104, 65a1b89a3 |
-| (open, xfail) the same for a verb carrying an invisible or dash character | ``test_zero_execution_refuses_a_verb_with_an_invisible_mark`` | 983572104 |
+| the same for a verb carrying an invisible or dash character | ``test_zero_execution_refuses_a_verb_with_an_invisible_mark`` | 983572104, and the fix that folds them |
 | a main table that cannot be drawn as given, at the top or in ``fields`` | ``test_a_main_table_is_judged_by_its_shape_wherever_it_sits`` | 746ba2569, 950fff824, 65a1b89a3 |
 """
 
@@ -14,7 +14,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
@@ -162,15 +161,6 @@ def test_zero_execution_refuses_every_claim_in_any_spelling(
 _INVISIBLE = ["​", "‍", "⁠", "­", "–", "−", "－"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "open: the tense rule accepts any word ending in -ed, but the claim "
-        "check folds only the three hyphens, so a zero-width space, soft "
-        "hyphen, word joiner, en dash or minus inside an -ed execution verb "
-        "('Compu​ted') passes both with nothing executed."
-    ),
-)
 @given(
     verb=st.sampled_from([v for v in _EXECUTION_VERBS if v.endswith("ed")]),
     mark=st.sampled_from(_INVISIBLE),
@@ -179,6 +169,13 @@ _INVISIBLE = ["​", "‍", "⁠", "­", "–", "−", "－"]
 @example(verb="computed", mark="​", data=None)
 def test_zero_execution_refuses_a_verb_with_an_invisible_mark(verb, mark, data):
     """The same rule for an -ed execution verb carrying an invisible mark.
+
+    The tense rule accepts any word ending in -ed, and the claim check used
+    to fold only the three hyphens, so a zero-width space, soft hyphen, word
+    joiner, en dash or minus inside an -ed execution verb ("Compu<U+200B>ted")
+    passed both with nothing executed. The bullet reader now drops invisible
+    format characters and reads every dash and the minus sign as a hyphen
+    before either rule runs.
 
     Generalises: 983572104.
     """
@@ -189,6 +186,33 @@ def test_zero_execution_refuses_a_verb_with_an_invisible_mark(verb, mark, data):
 
     assert validate_finalize_arguments(arguments) is None
     assert not _accepted(arguments, {"cells": 0, "tool_calls": 0})
+
+
+def test_zero_execution_refuses_every_verb_with_any_mark_at_any_cut():
+    """The same, exhaustively: every execution verb, -ed or irregular, with
+    each of the 7 marks at every position inside it, is read as that verb:
+    the bullet passes the tense rule exactly when the plain verb does, and a
+    run that executed nothing has it refused; any cell or tool call lets it
+    through.
+
+    Domain: the 32 execution verbs x 7 marks x every interior position.
+    """
+
+    checked = 0
+    for verb in _EXECUTION_VERBS:
+        plain = {"summary": "The answer.", "completion_bullets": [f"{verb} it"]}
+        plain_valid = validate_finalize_arguments(plain) is None
+        for mark in _INVISIBLE:
+            for cut in range(1, len(verb)):
+                bullet = f"{verb[:cut]}{mark}{verb[cut:]} the score".capitalize()
+                arguments = {"summary": "The answer.", "completion_bullets": [bullet]}
+                valid = validate_finalize_arguments(arguments) is None
+                assert valid == plain_valid, bullet
+                if valid:
+                    checked += 1
+                    assert not _accepted(arguments, {"cells": 0, "tool_calls": 0})
+                    assert _accepted(arguments, {"cells": 1, "tool_calls": 0})
+    assert checked > 1000
 
 
 _CELL = st.text(alphabet="abc 12.", max_size=6)
