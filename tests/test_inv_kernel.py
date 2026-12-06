@@ -18,11 +18,11 @@ raises the bound of the depth-bounded proofs for a longer run.
 | K09 | P | model of the frame readers (watchdog cell, direct cell, lifecycle restart, inspector), every interleaving; conformance tests tie each model step to the code |
 | K10 | P+C | 4 ids x 3 methods x 3 arg shapes x 7 dispatcher outcomes, plus the too-deep frame: exactly one response (P); a dispatcher raising `KeyboardInterrupt` gets none (C) |
 | K11 | P+C | 14 dispatcher results: soft failure at the manager iff the Cell raises (P); `{"error": None}` is a soft failure the Cell reads as `None` (C) |
-| K12 | P | every sequence of 9 supervisor operations up to depth 4 (6 with the env var): a matching lease always names the current worker incarnation |
+| K12 | P | every sequence of 9 supervisor operations up to depth 4 (7,380; the env var raises the depth): a matching lease always names the current worker incarnation |
 | K13 | C | a slot restart that blocks holds the supervisor lock, so `interrupt_if_current` for another language waits for it |
 | K14 | P | budgets 0..4 x every feed sequence of chunk sizes {0,1,2,3,5,7} up to depth 4 |
 | K15 | P | one or two SIGINTs at each of the 11 arrival points across two Cells (the five handler states), the real handler code |
-| K16 | P | every sequence of up to 4 Cells (5 with the env var) over 7 labels, plus a run past the 128-tag eviction |
+| K16 | P | every sequence of up to 4 Cells over 7 labels (2,800; the env var raises the depth), plus a run past the 128-tag eviction |
 | K17 | P | every sequence of {none, recycle, close} fd events before each of 3 reads |
 | K18 | P+S+C | ids over an 8-character alphabet up to length 3, both `ensure_ascii` (P); any text whose frame head fits 4,096 characters (S); the empty id, and 400 astral characters under `ensure_ascii=True` (C) |
 | K19 | P | every byte stream over {a, newline, 0xc3, 0xa9, 0xff} up to length 5, caps 1..4 |
