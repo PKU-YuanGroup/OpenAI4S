@@ -10,7 +10,7 @@ raises the bound of the depth-bounded proofs for a longer run.
 | E01 | P | 36 ladders: the cell thread ends before the timeout, at the interrupt, at the kill or never x delivery x restart outcome x after-restart hook x cancellation x result |
 | E02 | P | 9 (timeout, poll) pairs x every pause pattern up to length 5 x cancellation at no iteration or at any of 0..5 (3,969 runs, virtual clock) |
 | E03 | P | every 0 <= retained <= seen <= 40 x two prefixes and units, and the documented clamp for seen < retained over -5..5 |
-| E04 | P+C | 5 cell outcomes x stop x shutdown fault x lifetime-exit fault x receipt fault (80 runs); every sequence of 7 receipt operations up to depth 4 on the real SQLite repository (2,800); C: a lifetime exit that raises leaves the Notebook record `done` while the job and receipt say `failed` |
+| E04 | P | 5 cell outcomes x stop x shutdown fault x lifetime-exit fault x receipt fault (80 runs): one terminal state, and the Notebook record, the receipt and the job all name it, a lifetime exit that raises included; every sequence of 7 receipt operations up to depth 4 on the real SQLite repository (2,800) |
 | E05 | P | every branch of the flush path (nothing pending, timer armed, timer already armed, due by bytes, due by time, failed write, back-off, timer firing, not running, finish) plus one launched job, with recording locks and a hand-fired timer |
 | E06 | P | every sequence of 5 launch/finish operations up to depth 4 with the cap at 2 (780), plus 8 concurrent launches |
 | E07 | C | `1e-400` (underflows to 0) and `1e309` (overflows to inf) disable the watchdog although positive and finite; `1e17` enables one whose budget never decreases |
@@ -532,24 +532,34 @@ def test_e04_a_background_job_reaches_one_terminal_state_once(monkeypatch):
 
 
 @pytest.mark.stubbed_backend
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="E04: _note_outcome hands the Notebook the status before "
-    "_exit_lifetime runs; when the exit raises, the job, receipt and peek say "
-    "'failed' while the Notebook keeps 'done' (background.py:485-500)",
-)
 def test_e04_the_notebook_record_names_the_jobs_terminal_status(monkeypatch):
-    log, job = _run_background(
-        monkeypatch,
-        outcome="done",
-        stop=False,
-        shutdown_raises=False,
-        exit_raises=True,
-        finish_raises=False,
-    )
-    notebook = [entry[1] for entry in log if entry[0] == "notebook"]
-    assert notebook == [job.status]
+    """P over the same 80 runs: the lifetime is handed the outcome once,
+    before it exits (that exit is where it writes the Notebook cell), and
+    what it was handed is the job's terminal status and the receipt's --
+    a lifetime exit that raises afterwards changes none of them."""
+
+    for outcome, stop, shutdown_raises, exit_raises, finish_raises in itertools.product(
+        ("done", "error", "interrupted", "raises", "interrupt"),
+        (False, True),
+        (False, True),
+        (False, True),
+        (False, True),
+    ):
+        log, job = _run_background(
+            monkeypatch,
+            outcome=outcome,
+            stop=stop,
+            shutdown_raises=shutdown_raises,
+            exit_raises=exit_raises,
+            finish_raises=finish_raises,
+        )
+        case = (outcome, stop, shutdown_raises, exit_raises, finish_raises)
+        notebook = [i for i, entry in enumerate(log) if entry[0] == "notebook"]
+        exits = [i for i, entry in enumerate(log) if entry[0] == "lifetime_exit"]
+        assert [log[i][1] for i in notebook] == [job.status], case
+        assert len(exits) == 1 and notebook[0] < exits[0], case
+        finish = [entry[2] for entry in log if entry[0] == "finish"]
+        assert finish == [job.status], case
 
 
 _E04_RECEIPT_OPS = (
