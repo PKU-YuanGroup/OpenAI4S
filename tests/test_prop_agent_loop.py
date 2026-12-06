@@ -7,7 +7,7 @@ input, stated for all of them.
 | --- | --- | --- |
 | a fence line quoted inside a cell cuts the cell or runs the quote | ``test_a_complete_cell_is_extracted_whole`` | 91c47be85, a3e637073 |
 | a completion accepted beside a cell that never ran | ``test_a_finalize_beside_a_complete_cell_is_refused`` | a5e5efb7d |
-| the no-progress circuit rebuilt from the ledger differs from the live one | ``test_the_rebuilt_circuit_is_the_live_circuit`` | b64e123ad, e4be8d2e8, c334c04df, 0677aec55 |
+| the no-progress circuit rebuilt from the ledger differs from the live one | ``test_the_rebuilt_circuit_is_the_live_circuit`` | b64e123ad, e4be8d2e8, c334c04df, 0677aec55, 3ef973ef2 |
 | a loop the circuit never stops runs the turn to max_turns | ``test_a_repeated_reply_ends_the_turn_as_no_progress`` | c334c04df, cebc0b71e, e7d7b9c07 |
 | the same for two calls sent alternately | ``test_two_alternating_calls_end_the_turn_as_no_progress`` | c334c04df, cebc0b71e, and the fix that counts a cycle of two |
 | two calls sent alternately stopped while one of their answers moves | ``test_alternating_calls_whose_answer_moves_never_trip`` | the same fix |
@@ -290,6 +290,8 @@ def _reply(turn: int, spec: tuple) -> dict:
             calls = [_call(turn, "finalize_response", _FINALIZE_ARGUMENTS[spec[1]])]
     elif kind == "cell":
         content = "```python\nprint(1)\n```"
+    elif kind == "run_cell":
+        calls = [_call(turn, "run_cell", {"language": "python", "code": "print(1)"})]
     else:
         content = spec[1]
     message: dict = {"role": "assistant", "content": content}
@@ -364,6 +366,7 @@ _STEP = st.one_of(
     st.tuples(st.just("malformed"), st.sampled_from(["list_dir", "query"])),
     st.tuples(st.just("finalize"), st.sampled_from(["invalid", "malformed", "valid"])),
     st.tuples(st.just("cell")),
+    st.tuples(st.just("run_cell")),
     st.tuples(
         st.just("prose"), st.sampled_from(["", "Thinking.", _LONG, _LONG + " B"])
     ),
@@ -425,17 +428,28 @@ def _ran(
     results=["same"] * 12,
     grace=False,
 )
+@example(
+    steps=[
+        ("call", "list", _PROMISE, 0),
+        ("call", "glob", _PROMISE, 0),
+        ("run_cell",),
+        ("call", "query", "", 0),
+    ],
+    results=[],
+    grace=False,
+).via("3ef973ef2")
 def test_the_rebuilt_circuit_is_the_live_circuit(steps, results, grace):
     """After any run, the circuit rebuilt from the ledger is the live one.
 
     For any script of native calls (with or without a promise of code, with
     any results, engine notes riding on them), malformed calls, finalize
-    attempts, cells and prose, and with or without a child's corrective
-    grace, ``restore_progress_circuit`` reads back from the Action Ledger
-    exactly the circuit the run ended with, so a restart neither forgets a
-    streak nor counts a reply twice.
+    attempts, cells sent fenced or through ``run_cell``, and prose, and with or
+    without a child's corrective grace, ``restore_progress_circuit`` reads
+    back from the Action Ledger exactly the circuit the run ended with, so a
+    restart neither forgets a streak, nor a session's use of ``run_cell``, nor
+    counts a reply twice.
 
-    Generalises: b64e123ad, e4be8d2e8, c334c04df, 0677aec55.
+    Generalises: b64e123ad, e4be8d2e8, c334c04df, 0677aec55, 3ef973ef2.
     """
 
     with _ran(steps, results, grace=grace) as (store, root, state, _model, _result):
