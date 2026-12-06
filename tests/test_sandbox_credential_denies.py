@@ -497,6 +497,7 @@ def test_a_sandboxed_process_really_cannot_reach_the_keychain(tmp_path, monkeypa
     ), f"the keychain was reachable from inside the sandbox: {result.stdout[:200]}"
 
 
+@pytest.mark.network  # opens https://example.com
 @pytest.mark.skipif(sys.platform != "darwin", reason="Seatbelt is macOS-only")
 def test_certificate_validation_still_works_under_the_same_rules(tmp_path, monkeypatch):
     """The reason this fix could have been the wrong trade. On macOS the
