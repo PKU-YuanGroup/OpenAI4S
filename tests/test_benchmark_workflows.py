@@ -92,9 +92,8 @@ _COUNT_WORDS = {
 #: Every prose site that states the workflow/case counts, and how it states
 #: them. The package docstring and the two package READMEs are what a reader of
 #: the installed distribution sees; the root README pair is also the PyPI
-#: `long_description`; `workflows/README*.md` is the index the counts belong to;
-#: `CLAUDE.md` is the contributor guide; the test module's own docstring is the
-#: one a contributor reads first. `docs/v02-decisions.md` deliberately does not
+#: `long_description`; `workflows/README*.md` is the index the counts belong to; the test module's own
+#: docstring is the one a contributor reads first. `docs/v02-decisions.md` deliberately does not
 #: appear: it is a frozen decision record of the original "10 workflows / 20
 #: cases" plan, not a claim about the current tree.
 COUNT_SITES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
@@ -116,11 +115,6 @@ COUNT_SITES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "README_zh.md",
         rf"({_COUNT}) workflow / ({_COUNT}) case 跑在真实",
-        ("workflows", "cases"),
-    ),
-    (
-        "CLAUDE.md",
-        rf"holds the ({_COUNT}) science-workflow benchmark manifests \(({_COUNT}) cases\)",
         ("workflows", "cases"),
     ),
     (
