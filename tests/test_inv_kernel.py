@@ -7,7 +7,7 @@ raises the bound of the depth-bounded proofs for a longer run.
 
 | id  | class | domain, or the counterexample |
 |-----|-------|-------------------------------|
-| K01 | C | `execute(A)` left early (its `on_chunk` raised, or one non-JSON line on the wire); `execute(B)` returns A's response |
+| K01 | P | `execute(A)` left early (its `on_chunk` raised, or one non-JSON line on the wire), then `execute(B)`: B gets its own response and A's is dropped, once; a response to a request never sent, or already dropped, is a `KernelProtocolError` |
 | K02 | S+C | JSON objects round-trip through `_readline` (S); the line `1` comes back as an int and `x` raises `JSONDecodeError` (C) |
 | K03 | S+C | `_write_frame` writes one decodable line for any surrogate-free text, weighted towards JSON escapes and line ends (S); `print('\\udcff')` kills the worker (C) |
 | K04 | P+C | stream and capture agree for every write sequence of total length != cap, caps 1..4, totals 0..2*cap+1 (P); exactly `MAX_OUTPUT` characters disagree (C) |
@@ -163,15 +163,12 @@ def _leave_on_first_chunk(text):  # noqa: ARG001
     raise _StopReading("the caller stopped reading")
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="K01: execute returns the first response frame without checking its "
-    "id, so a cell abandoned mid-read hands its response to the next cell "
-    "(manager.py:749)",
-)
 @pytest.mark.parametrize("early_exit", ["on_chunk raises", "non-JSON line"])
 def test_k01_execute_returns_the_response_of_the_cell_it_sent(tmp_path, early_exit):
+    """A cell that left before its response (its ``on_chunk`` raised, or a
+    line on the wire could not be read) still gets answered by the worker;
+    the next cell discards that answer and returns its own."""
+
     with Kernel(dispatcher=_no_host, cwd=str(tmp_path)) as kernel:
         if early_exit == "on_chunk raises":
             with pytest.raises(_StopReading):
@@ -190,6 +187,45 @@ def test_k01_execute_returns_the_response_of_the_cell_it_sent(tmp_path, early_ex
         result = kernel.execute("print('from B')", cell_id="B")
         assert result["id"] == "B"
         assert result["stdout"] == "from B\n"
+        assert kernel._stale_responses == 1
+        # Discarded once: the next cell is answered directly.
+        assert kernel.execute("print('from C')", cell_id="C")["stdout"] == "from C\n"
+        assert kernel._stale_responses == 1
+
+
+def _response(call_id: str) -> str:
+    return json.dumps({"type": "response", "id": call_id, "stdout": call_id}) + "\n"
+
+
+def test_k01_only_an_abandoned_requests_response_is_discarded():
+    """The discard is bounded by what was abandoned: the response to an
+    abandoned request is dropped once; a response to a request this kernel
+    never sent (or one already dropped) is a protocol error, not the cell's
+    result and not a reason to read on forever."""
+
+    kernel = _bare_kernel([_response("A"), _response("B")])
+    kernel._unanswered_requests = deque(["A"])
+    kernel._protocol_transaction_lock = threading.Lock()
+    kernel._action_context_local = threading.local()
+    kernel._sinks = None
+    kernel.cwd = "."
+    with _patched_egress_off():
+        assert kernel.execute("x", cell_id="B")["stdout"] == "B"
+        assert list(kernel._unanswered_requests) == []
+        kernel._transport.lines.extend([_response("A"), _response("C")])
+        with pytest.raises(manager_mod.KernelProtocolError, match="'A'"):
+            kernel.execute("x", cell_id="C")
+    # C left without its answer: C is the one the next reader may drop.
+    assert list(kernel._unanswered_requests) == ["C"]
+
+
+@contextmanager
+def _patched_egress_off():
+    from openai4s import egress
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(egress, "egress_mode", lambda: "off")
+        yield
 
 
 # ---------------------------------------------------------------------------

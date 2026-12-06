@@ -13,6 +13,7 @@ from __future__ import annotations
 __all__ = [
     "KernelBusyError",
     "KernelInterruptUnavailable",
+    "KernelProtocolError",
     "KernelRestartFailed",
     "KernelWorkerExited",
 ]
@@ -20,6 +21,15 @@ __all__ = [
 
 class KernelBusyError(RuntimeError):
     """The worker protocol is owned by an in-flight cell transaction."""
+
+
+class KernelProtocolError(RuntimeError):
+    """The worker's stream held something the protocol does not allow.
+
+    A response to a request this manager has no record of sending, for one.
+    The cell that read it fails with this rather than taking that frame for
+    its own answer.
+    """
 
 
 class KernelWorkerExited(RuntimeError):

@@ -24,6 +24,7 @@ from openai4s.kernel.environment import build_kernel_environment
 from openai4s.kernel.errors import (
     KernelBusyError,
     KernelInterruptUnavailable,
+    KernelProtocolError,
     KernelWorkerExited,
 )
 from openai4s.kernel.font_cache import seed_kernel_font_cache
@@ -103,6 +104,10 @@ _SKILL_SIDECAR_INITIALIZATION_TIMEOUT_S = 15.0
 #: Starts of one local worker while bubblewrap keeps exiting at a file its
 #: command masked that was gone by the time it mounted (`_vanished_mask_target`).
 _VANISHED_MASK_SPAWN_ATTEMPTS = 3
+#: Execute requests sent to the current worker whose response no caller read
+#: (the caller left early). Their responses may still arrive; each is
+#: discarded once, and only these ids are. The oldest is forgotten past this.
+_MAX_UNANSWERED_REQUESTS = 32
 
 
 def _vanished_mask_target(wrapped_command: list[str], stderr: str) -> str | None:
@@ -336,6 +341,9 @@ class Kernel:
         # rather than silently dropped: a number nobody can read is the same
         # dropped frame with a better conscience.
         self._stale_stdout_chunks = 0
+        # Responses discarded because they answered an earlier, abandoned
+        # request (see `_unanswered_requests`, reset with each worker).
+        self._stale_responses = 0
         # The worker's own diagnostics, bounded. Public because the only point
         # of keeping them is that something can read them back.
         self.worker_log_tail: deque[str] = deque(maxlen=32)
@@ -389,6 +397,8 @@ class Kernel:
         from openai4s.platform_support import require_supported
 
         require_supported()
+        # A new worker owes no answer to a request the previous one was sent.
+        self._unanswered_requests: deque[str] = deque(maxlen=_MAX_UNANSWERED_REQUESTS)
         is_python_worker = self.argv is None
         if is_python_worker:
             self._skill_sidecar_attestation_key = os.urandom(32)
@@ -644,6 +654,24 @@ class Kernel:
             )
             return {}
 
+    def _discard_stale_response(self, frame: dict, cell_id: str) -> None:
+        """Drop the response to an abandoned request, or refuse the stream.
+
+        Bounded by construction: only ids in ``_unanswered_requests`` are
+        dropped, each once, so a stream of responses nobody asked for fails
+        the cell instead of being read forever.
+        """
+        pending = getattr(self, "_unanswered_requests", None)
+        stale_id = frame.get("id")
+        if pending is not None and isinstance(stale_id, str) and stale_id in pending:
+            pending.remove(stale_id)
+            self._stale_responses = getattr(self, "_stale_responses", 0) + 1
+            return
+        raise KernelProtocolError(
+            f"kernel protocol desynchronized: cell {cell_id!r} received a "
+            f"response to {stale_id!r:.80}, a request this kernel has no record of"
+        )
+
     def execute(
         self,
         code: str,
@@ -672,6 +700,9 @@ class Kernel:
                 else inherited_context or {}
             )
             capture: SinkCapture | None = None
+            # K01: the id of a request on the wire whose response was not
+            # read yet; still set on the way out means this call left early.
+            unanswered: str | None = None
             try:
                 if not self.is_alive():
                     raise RuntimeError("kernel worker is not alive")
@@ -713,6 +744,7 @@ class Kernel:
                     )
                     request["sink_out"] = capture.out_path
                     request["sink_err"] = capture.err_path
+                unanswered = cell_id
                 self._send(request)
 
                 stdout_chunks: list[str] = []
@@ -747,6 +779,13 @@ class Kernel:
                         )
                     ftype = frame.get("type")
                     if ftype == "response":
+                        if frame.get("id") != cell_id:
+                            # K01: the answer to an earlier request whose
+                            # caller left before reading it, or a protocol
+                            # error -- never this cell's result.
+                            self._discard_stale_response(frame, cell_id)
+                            continue
+                        unanswered = None
                         if capture is not None and frame.get("sink_capture"):
                             # The worker declares it sank to the host's fifos,
                             # so the host — not the worker — is what has the
@@ -835,6 +874,14 @@ class Kernel:
                         if isinstance(message, str) and message:
                             self.worker_log_tail.append(message[:2000])
             finally:
+                if unanswered is not None:
+                    # Left before its response (an `on_chunk` that raised, a
+                    # host call that did, a frame that could not be read):
+                    # the worker still answers it, and the next reader must
+                    # know that answer is not its own.
+                    pending = getattr(self, "_unanswered_requests", None)
+                    if pending is not None:
+                        pending.append(unanswered)
                 # No execute is in flight on the way out, including a refusal
                 # that never chose an id. A later host call must not reuse it.
                 self._inflight_execute_cell_id = None
