@@ -501,19 +501,79 @@ def _names_package_manager(word: str) -> bool:
     return _PACKAGE_MANAGER.fullmatch(word, start) is not None
 
 
+#: A code point written after a backslash in ANSI-C quoting (``$'...'``), in
+#: hex, as ``\u``/``\U``, or in octal: the escapes that can spell a letter.
+_ANSI_C_NUMBER = re.compile(
+    r"x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}"
+)
+
+
+def _quotes_removed(command: str) -> str:
+    """``command`` with its quoting removed, as the shell reads its words.
+
+    Single and double quotes, a backslash before a character (and a
+    backslash-newline, which joins two lines), ``$"..."``, and ANSI-C
+    ``$'...'`` with its escapes decoded: ``pip "install"``, ``pip
+    ins''tall`` and ``pip $'\\x69nstall'`` are ``pip install``. Nothing is
+    expanded. Quoted spaces read as spaces, so a quoted command
+    (``bash -c "pip install x"``) is read too. One pass over the text.
+    """
+
+    out: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(command):
+        char = command[index]
+        after = command[index + 1 : index + 2]
+        if quote == "'":
+            quote = "" if char == "'" else quote
+            out.append("" if char == "'" else char)
+        elif quote == "$'" and char == "\\" and after:
+            number = _ANSI_C_NUMBER.match(command, index + 1)
+            if number:
+                text = number.group()
+                code = int(text[1:], 16) if text[0] in "xuU" else int(text, 8)
+                out.append(chr(code) if code <= 0x10FFFF else "")
+                index = number.end()
+                continue
+            out.append(after)
+            index += 1
+        elif quote == "$'":
+            quote = "" if char == "'" else quote
+            out.append("" if char == "'" else char)
+        elif char == "\\" and after == "\n":
+            index += 1
+        elif char == "\\" and (not quote or after in '$`"\\'):
+            out.append(after)
+            index += 1
+        elif quote == '"':
+            quote = "" if char == '"' else quote
+            out.append("" if char == '"' else char)
+        elif char == "$" and after in ("'", '"'):
+            quote = "$'" if after == "'" else '"'
+            index += 1
+        elif char in ("'", '"'):
+            quote = char
+        else:
+            out.append(char)
+        index += 1
+    return "".join(out)
+
+
 def _asks_to_install(command: str) -> bool:
     """A package manager's word, any options, then an install verb.
 
     The verb may follow ``env`` or ``tool`` (``conda env create``, ``uv tool
     install``). ``python -m pip install`` and ``uv pip install`` need nothing
-    of their own: their ``pip`` is a command word as well.
+    of their own: their ``pip`` is a command word as well. A word there that
+    the shell expands (``${x:-install}``, ``{install,}``) may be the verb.
     """
 
     # "manager": after a manager's word and any options; "subcommand": after
     # those and then `env` or `tool`; "": neither.
     state = ""
     for word in command.split():
-        if state and word in _INSTALL_VERBS:
+        if state and (word in _INSTALL_VERBS or "$" in word or "{" in word):
             return True
         if state == "manager" and word in ("env", "tool"):
             state = "subcommand"
@@ -1016,13 +1076,20 @@ def installs_packages(tool: str, target: str = "") -> bool:
     Such a call asks every time: the approval card offers only "once", no
     standing allow rule is saved for it, and an existing one is ignored. A
     deny rule still applies.
+
+    The command is read as written and as the shell reads its words
+    (:func:`_quotes_removed`): a quoted verb (``pip "install" x``) was no
+    install, and a standing ``pip *`` allowed it.
     """
 
     if tool in ONCE_ONLY_TOOLS:
         return True
+    if tool != "bash":
+        return False
     command = target or ""
-    return tool == "bash" and (
-        _asks_to_install(command) or _R_INSTALL.search(command) is not None
+    return any(
+        _asks_to_install(text) or _R_INSTALL.search(text) is not None
+        for text in (command, _quotes_removed(command))
     )
 
 
