@@ -9,7 +9,7 @@ raises the bound of the depth-bounded proofs for a longer run.
 |-----|-------|-------------------------------|
 | K01 | C | `execute(A)` left early (its `on_chunk` raised, or one non-JSON line on the wire); `execute(B)` returns A's response |
 | K02 | S+C | JSON objects round-trip through `_readline` (S); the line `1` comes back as an int and `x` raises `JSONDecodeError` (C) |
-| K03 | S+C | `_write_frame` writes one decodable line for any surrogate-free text (S); `print('\\udcff')` kills the worker (C) |
+| K03 | S+C | `_write_frame` writes one decodable line for any surrogate-free text, weighted towards JSON escapes and line ends (S); `print('\\udcff')` kills the worker (C) |
 | K04 | P+C | stream and capture agree for every write sequence of total length != cap, caps 1..4, totals 0..2*cap+1 (P); exactly `MAX_OUTPUT` characters disagree (C) |
 | K05 | P+C | JSON costs at most 6 bytes for every one of the 1,112,064 scalar values (P); a response at its documented field limits (256 x 1,024-char control-character paths in `files_read` and in `files_written`) is dropped (C) |
 | K06 | C | the C locale with UTF-8 mode off: the manager's pipe is ASCII, the worker's UTF-8; a frame holding a CJK character cannot be sent |
@@ -263,12 +263,22 @@ def _strict_utf8_wire(monkeypatch):
     return raw
 
 
-@given(text=st.text(max_size=64), kind=st.sampled_from(["stdout_chunk", "log"]))
+#: Characters JSON must escape or that end a line somewhere, weighted in: the
+#: default text strategy drew no newline in the gate's 100 examples, so a
+#: writer that let one through raw went unnoticed by this search.
+_K03_SPECIAL = st.sampled_from(list('\n\r\t"\\\x00\x1f\x7f\x85  \U0001f600'))
+
+
+@given(
+    text=st.text(st.characters(codec="utf-8") | _K03_SPECIAL, max_size=64),
+    kind=st.sampled_from(["stdout_chunk", "log"]),
+)
 def test_k03_a_frame_of_any_surrogate_free_text_is_one_decodable_line(text, kind):
-    """S (a search, not a proof): Hypothesis' text strategy excludes lone
-    surrogates, the one class the strict writer refuses (see the C test
-    below). For everything else ``_write_frame`` puts exactly one line on the
-    wire and that line decodes to the frame."""
+    """S (a search, not a proof): the UTF-8 codec excludes lone surrogates,
+    the one class the strict writer refuses (see the C test below), and the
+    alphabet is weighted towards characters JSON escapes or that end a line.
+    For everything else ``_write_frame`` puts exactly one line on the wire
+    and that line decodes to the frame."""
 
     mp = pytest.MonkeyPatch()
     try:
