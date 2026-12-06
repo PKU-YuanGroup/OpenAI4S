@@ -21,12 +21,90 @@ reach outside.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from openai4s.config import DATA_ROOT_USERS_DIR as _USERS_DIR
 
 #: Default per-file upload ceiling (plan M1-8).
 MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+
+#: What the file system says an entry *is*: `(st_dev, st_ino)`.
+Identity = tuple[int, int]
+
+
+def _identity(path: Path) -> Identity | None:
+    """The entry `path` reaches without following a final link, or None."""
+    try:
+        st = os.lstat(path)
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _listing(directory: Path) -> list[tuple[str, Identity]]:
+    """The names `directory` stores, each with the entry it names."""
+    out: list[tuple[str, Identity]] = []
+    try:
+        with os.scandir(directory) as it:
+            for entry in it:
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                out.append((entry.name, (st.st_dev, st.st_ino)))
+    except OSError:
+        pass
+    return out
+
+
+def personal_area_of(
+    root: Path,
+    parts: tuple[str, ...],
+    *,
+    identity: Callable[[Path], Identity | None] = _identity,
+    listing: Callable[[Path], Iterable[tuple[str, Identity]]] = _listing,
+) -> str | None:
+    """Whose personal area `root/<parts>` is in, decided by what the entries are.
+
+    A case- or normalisation-insensitive volume (the macOS default) answers
+    `USERS/alice`, `users/ALICE` and a long-s spelling of `users` with the
+    directories of `users/alice`, so comparing the text of a segment let one
+    member read another's area. The namespace is the entry `root/users` *is*, and the
+    owner is the name the namespace stores for the entry the second segment
+    reaches. A path that reaches nothing keeps its text: there is nothing
+    behind it to read.
+    """
+    if len(parts) < 2:
+        return None
+    first = parts[0]
+    if first != _USERS_DIR:
+        reached = identity(root / first)
+        if reached is None or reached != identity(root / _USERS_DIR):
+            return None
+    name = parts[1]
+    wanted = identity(root / first / name)
+    if wanted is None:
+        return name
+    stored = sorted(n for n, ident in listing(root / first) if ident == wanted)
+    if not stored or name in stored:
+        return name
+    return stored[0]
+
+
+def is_personal_namespace(
+    root: Path,
+    candidate: Path,
+    *,
+    identity: Callable[[Path], Identity | None] = _identity,
+) -> bool:
+    """Whether `candidate` is `root/users` itself, under any spelling."""
+    if candidate.parent != root:
+        return False
+    if candidate.name == _USERS_DIR:
+        return True
+    reached = identity(candidate)
+    return reached is not None and reached == identity(root / _USERS_DIR)
 
 
 class FileAreaError(Exception):
@@ -106,16 +184,14 @@ class FileArea:
 
         `<root>/users/<name>/...` belongs to `<name>`. A fixed namespace,
         so the question is about a path and never a guess about whether a
-        directory called `alice` is a person or a dataset.
+        directory called `alice` is a person or a dataset. Which entries the
+        segments reach decides it, not their spelling (`personal_area_of`).
         """
         try:
             relative = candidate.relative_to(root)
         except ValueError:
             return None
-        parts = relative.parts
-        if len(parts) >= 2 and parts[0] == _USERS_DIR:
-            return parts[1]
-        return None
+        return personal_area_of(root, relative.parts)
 
     def resolve(self, raw: str, *, reader: str | None = None) -> Path:
         """The real path behind a client-supplied one, or a refusal.
@@ -135,7 +211,8 @@ class FileArea:
             raise FileAreaError(400, "path is required", "path_required")
         try:
             candidate = Path(text).expanduser().resolve()
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
+            # ValueError: an embedded NUL, which no file system path holds.
             raise FileAreaError(400, f"unresolvable path: {exc}") from exc
         root = self.root_of(candidate)
         if root is None:
@@ -280,7 +357,9 @@ class FileArea:
             raise FileAreaError(400, "not a directory", "not_a_directory")
         root = self.root_of(target)
         personal_namespace = bool(
-            reader is not None and root is not None and target == root / _USERS_DIR
+            reader is not None
+            and root is not None
+            and is_personal_namespace(root, target)
         )
         entries = []
         truncated = False
@@ -325,4 +404,10 @@ class FileArea:
         return target
 
 
-__all__ = ["FileArea", "FileAreaError", "MAX_UPLOAD_BYTES"]
+__all__ = [
+    "FileArea",
+    "FileAreaError",
+    "MAX_UPLOAD_BYTES",
+    "is_personal_namespace",
+    "personal_area_of",
+]
