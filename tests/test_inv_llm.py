@@ -1,0 +1,1115 @@
+"""Implicit invariants of the LLM client layer, settled as tests.
+
+Each test names the invariant it settles and its class: **P** proven by
+exhausting a stated finite domain through the real code, **S** a Hypothesis
+search (a search, never a proof), **C** a counterexample, pinned and marked
+``xfail(strict=True)`` so the day the code changes the test says so.
+``OPENAI4S_INV_DEPTH`` raises the bound of the exhaustive proofs.
+
+| id  | class | domain (size) or counterexample |
+|-----|-------|---------------------------------|
+| L01 | C | ``parse_retry_after("9" * 309)`` raises ``OverflowError``; ``post_json`` lets it out as a raw ``OverflowError`` instead of a ``TransportError`` |
+| L02 | P | every failure script of 5 error kinds whose length is the send ceiling, x 3 retry ceilings x 3 budgets x 2 deadlines x jitter at both ends (9,300 runs) |
+| L03 | P | the same scripts, plus a one-shot compatibility loop on the shared state; ``max_attempts_for_retries`` on [-64, 64] and 12 non-int values |
+| L04 | P | every byte stream over {a, LF} of length <= 12 x 3 read sizes with the byte limits patched to 3/6/10 (24,573 runs) |
+| L05 | P | every script of <= 4 stream steps over 10 step kinds: event, comment, bad JSON, read timeout, reset, cancel, handler bug, handler stop, deadline, oversize line (11,111 runs) |
+| L06 | S + C | S: round trip and per-chunk bound for surrogate-free text; C: a lone surrogate (``"\\ud83d"``) makes ``TextBuffer.put`` raise ``UnicodeEncodeError`` |
+| L07 | C | the same id-less call in two turns gets the same local id, so a replayed history names one ``tool_use`` id twice |
+| L08 | P + C | P: Anthropic/Gemini/Responses keep a batch contiguous when notes arrive after its first result (histories of <= 4 blocks over 7 kinds, 2,800); C: OpenAI Chat emits such a note between results, and all four emit a note recorded before the first result between call and result |
+| L09 | P | every snake_case identifier over {a, b, 2, _} of length <= 7 (segments start with a letter), plus every key literal and keyword in ``openai4s/sdk`` |
+| L10 | P | container chains of depth 0..300 in 3 shapes, with and without a sibling scalar; one 100,000-deep chain under the default recursion limit |
+| L11 | C | a normalised Claude usage re-normalised from its JSON copy folds the cache again (160 -> 220); ``prompt_tokens=3.0`` is public 3 but metered invalid |
+| L12 | P | every attempt script of <= 4 attempts over 7 outcomes through the real ``post_sse`` (2,800 runs) |
+| L13 | P | every string of length <= 4 over a 9-letter alphabet, plus every effort in 8 casings with 4 paddings |
+"""
+
+from __future__ import annotations
+
+import http.server
+import io
+import itertools
+import json
+import math
+import os
+import queue
+import re
+import threading
+import urllib.error
+from types import SimpleNamespace
+
+import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
+
+from openai4s.llm import transport
+from openai4s.llm.models import (
+    LLMError,
+    LLMResponseTooLarge,
+    ResponseHeaderTimeoutError,
+    StreamReadError,
+    TransportError,
+    parse_retry_after,
+)
+
+#: Bound multiplier for the exhaustive proofs; the gate runs depth 0.
+_EXTRA = max(0, int(os.environ.get("OPENAI4S_INV_DEPTH", "0") or 0))
+
+
+# ---------------------------------------------------------------------------
+# L01 parse_retry_after is total
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="L01: float(int(raw)) in llm/models.py:parse_retry_after overflows on 309+ digits",
+)
+@given(st.text())
+@example("9" * 309)
+def test_l01_parse_retry_after_returns_none_or_a_finite_non_negative_delay(value):
+    """C. The header parser is total: ``None`` or a finite delay >= 0.
+
+    Searched over arbitrary text; the pinned example is the shortest
+    all-nines delta whose integer does not fit a float.
+    """
+    result = parse_retry_after(value, now=1.7e9)
+    assert result is None or (math.isfinite(result) and result >= 0)
+
+
+class _RetryAfterHandler(http.server.BaseHTTPRequestHandler):
+    retry_after = "9" * 309
+
+    def do_POST(self):  # noqa: N802 - http.server's hook name
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.send_response(503)
+        self.send_header("Retry-After", self.retry_after)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    def log_message(self, *args):  # noqa: D401 - silence the stdlib logger
+        pass
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="L01: a 503 with a 309-digit Retry-After escapes post_json as OverflowError",
+)
+def test_l01_post_json_fails_only_with_a_typed_transport_error():
+    """C. Whatever a provider answers, ``post_json`` fails with an ``LLMError``.
+
+    A local server on an ephemeral loopback port answers 503 with a 309-digit
+    ``Retry-After``; one send, so no backoff is attempted.
+    """
+    server = http.server.HTTPServer(("127.0.0.1", 0), _RetryAfterHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with pytest.raises(LLMError):
+            transport.post_json(
+                f"http://127.0.0.1:{server.server_port}/v1",
+                {"x": 1},
+                {"Content-Type": "application/json"},
+                5,
+                provider="openai",
+                max_attempts=1,
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# ---------------------------------------------------------------------------
+# L02 / L03 the retry loop's sleep budget and send ceiling
+# ---------------------------------------------------------------------------
+
+#: (status, Retry-After) of one failed send. 429 with no header and with
+#: ``Retry-After: 0`` take the rate-limit ladder; 503 takes the plain one or
+#: the server's own delay.
+_FAILURES = ((429, None), (429, 0.0), (503, None), (503, 2.5), (503, 40.0))
+
+
+class _Clock:
+    """A monotonic clock that only the injected sleep advances."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, delay: float) -> None:
+        self.now += delay
+
+
+def _retry_run(monkeypatch, script, *, max_retries, budget, total_timeout, jitter_high):
+    """Drive the real ``_retry_loop`` through one failure script.
+
+    Returns the shared ``CallState``, the sleeps taken as ``(start, delay,
+    error)``, the number of sends, and how the loop ended.
+    """
+    clock = _Clock()
+    monkeypatch.setattr(transport, "time", SimpleNamespace(monotonic=clock.monotonic))
+    monkeypatch.setattr(
+        transport.random,
+        "uniform",
+        lambda low, high: high if jitter_high else low,
+    )
+    cfg = SimpleNamespace(
+        max_retries=max_retries,
+        retry_budget_s=budget,
+        total_timeout_s=total_timeout,
+        retry_max_delay_s=8.0,
+    )
+    state = transport.CallState.from_config(cfg)
+    sleeps: list[tuple[float, float, TransportError]] = []
+    sends: list[int] = []
+    last: list[TransportError] = []
+
+    def attempt():
+        index = len(sends)
+        sends.append(index)
+        status, retry_after = script[index]
+        err = TransportError(
+            "scripted",
+            provider="p",
+            operation="chat",
+            status=status,
+            retryable=True,
+            retry_after=retry_after,
+        )
+        last[:] = [err]
+        raise err
+
+    def sleep(delay):
+        sleeps.append((clock.now, delay, last[0]))
+        clock.sleep(delay)
+
+    outcome = "returned"
+    try:
+        transport._retry_loop(
+            attempt,
+            provider="p",
+            operation="chat",
+            max_attempts=None,
+            base_backoff=transport.DEFAULT_BASE_BACKOFF,
+            max_backoff=None,
+            retry_budget=None,
+            sleep=sleep,
+            call_state=state,
+        )
+    except TransportError as err:
+        outcome = getattr(err, "retry_stop", None) or "raised"
+    return state, sleeps, len(sends), outcome
+
+
+def _retry_domain():
+    """Every failure script whose length is the send ceiling, per policy."""
+    retry_counts = (0, 2, 3) + tuple(range(4, 4 + _EXTRA))
+    for max_retries in retry_counts:
+        ceiling = transport.max_attempts_for_retries(max_retries)
+        for script in itertools.product(_FAILURES, repeat=ceiling):
+            for budget in (0.0, 3.0, 30.0):
+                for total_timeout in (6.0, 900.0):
+                    for jitter_high in (False, True):
+                        yield script, max_retries, budget, total_timeout, jitter_high
+
+
+@pytest.fixture
+def _quiet_llm_events(monkeypatch):
+    monkeypatch.setattr(transport, "llm_event", lambda *args, **kwargs: {})
+
+
+def test_l02_backoff_sleeps_stay_inside_budget_cap_and_deadline(
+    monkeypatch, _quiet_llm_events
+):
+    """P. Sleeps of one logical call stay inside its budget, cap and deadline.
+
+    Domain: every failure script over 5 kinds (429 with no ``Retry-After``,
+    429 with ``Retry-After: 0``, 503 with none, 503 asking 2.5 s, 503 asking
+    40 s) whose length is the send ceiling, for retry counts {0, 2, 3},
+    budgets {0, 3, 30} s, total timeouts {6, 900} s, and the jitter draw at
+    both ends of its interval: 9,300 runs through the real ``_retry_loop``
+    and ``_sleep_for`` with a virtual clock. Claims, per run:
+
+    * the sum of sleeps equals ``state.spent`` and is at most the budget;
+    * every delay is the server's ``Retry-After`` or lies in [0, cap];
+    * no sleep starts so late that it would end at or past the deadline.
+    """
+    runs = 0
+    for script, max_retries, budget, total_timeout, jitter_high in _retry_domain():
+        runs += 1
+        state, sleeps, _sends, _outcome = _retry_run(
+            monkeypatch,
+            script,
+            max_retries=max_retries,
+            budget=budget,
+            total_timeout=total_timeout,
+            jitter_high=jitter_high,
+        )
+        case = (script, max_retries, budget, total_timeout, jitter_high)
+        spent = 0.0
+        for start, delay, err in sleeps:
+            spent += delay
+            assert delay == err.retry_after or 0.0 <= delay <= 8.0, case
+            assert start + delay < state.deadline, case
+        assert spent == state.spent, case
+        assert state.spent <= budget, case
+    assert runs >= 9300
+
+
+def test_l03_sends_and_retries_never_exceed_their_ceilings(
+    monkeypatch, _quiet_llm_events
+):
+    """P. One logical call sends at most ``max_attempts`` times.
+
+    Domain: the 9,300 runs of L02. Claims: sends <= ``state.max_attempts``
+    (which is ``max_attempts_for_retries(max_retries)``), retries <= the
+    configured count, and a one-shot compatibility loop run afterwards on the
+    same ``CallState`` (as the providers do after a refused stream) adds no
+    send beyond the shared ceiling.
+    """
+    for script, max_retries, budget, total_timeout, jitter_high in _retry_domain():
+        state, sleeps, sends, _outcome = _retry_run(
+            monkeypatch,
+            script,
+            max_retries=max_retries,
+            budget=budget,
+            total_timeout=total_timeout,
+            jitter_high=jitter_high,
+        )
+        case = (script, max_retries, budget, total_timeout, jitter_high)
+        assert state.max_attempts == transport.max_attempts_for_retries(max_retries)
+        assert sends == state.attempts <= state.max_attempts, case
+        assert state.retries == len(sleeps) <= max_retries, case
+        extra: list[int] = []
+
+        def compat():
+            extra.append(1)
+            return {}
+
+        try:
+            transport._retry_loop(
+                compat,
+                provider="p",
+                operation="chat",
+                max_attempts=1,
+                base_backoff=transport.DEFAULT_BASE_BACKOFF,
+                max_backoff=None,
+                retry_budget=None,
+                sleep=lambda delay: None,
+                call_state=state,
+            )
+        except TransportError:
+            pass
+        assert sends + len(extra) <= state.max_attempts, case
+
+
+def test_l03_every_retry_setting_allows_at_least_two_sends():
+    """P. ``max_attempts_for_retries`` is >= 2 on [-64, 64] and 12 odd values.
+
+    Two sends is the floor that keeps the stream-refused compatibility POST.
+    """
+    odd = [True, False, None, 2.0, "3", 10**100, -(10**100), math.nan, math.inf]
+    for value in [*range(-64, 65), *odd, [], {}, object()]:
+        assert transport.max_attempts_for_retries(value) >= 2, value
+
+
+# ---------------------------------------------------------------------------
+# L04 / L05 the SSE reader's byte bounds and its output_committed flag
+# ---------------------------------------------------------------------------
+
+_IDLE_EXCHANGE = SimpleNamespace(io_timeout=lambda: 5.0, expired=False)
+
+
+class _SSEBytes:
+    """An SSE body served ``size`` bytes per ``read1``, counting what left."""
+
+    def __init__(self, body: bytes, size: int) -> None:
+        self.body = body
+        self.size = size
+        self.offset = 0
+        self.headers: dict[str, str] = {}
+
+    def read1(self, limit: int) -> bytes:
+        take = min(limit, self.size)
+        chunk = self.body[self.offset : self.offset + take]
+        self.offset += len(chunk)
+        return chunk
+
+    def close(self) -> None:
+        pass
+
+
+def _lines_with_terminators(body: bytes) -> list[bytes]:
+    lines = body.split(b"\n")
+    out = [line + b"\n" for line in lines[:-1]]
+    if lines[-1]:
+        out.append(lines[-1])
+    return out
+
+
+def test_l04_sse_reader_refuses_exactly_the_streams_past_a_byte_bound(monkeypatch):
+    """P. ``_consume`` raises ``LLMResponseTooLarge`` iff a bound is exceeded.
+
+    The three bounds are patched to LINE=3, EVENT=6, TOTAL=10 bytes so every
+    boundary is reachable. Domain: every byte string over {``a``, ``\\n``} of
+    length 0..12 (8,191 bodies) served 1, 2 or 4,096 bytes per read: 24,573
+    runs. Claims: the reader raises ``LLMResponseTooLarge`` exactly when some
+    line (with its terminator) is longer than LINE, some event (its lines
+    and the blank line ending it) is longer than EVENT, or the body is longer
+    than TOTAL; it raises nothing else; and it never takes more than TOTAL+1
+    bytes from the response.
+    """
+    line_cap, event_cap, total_cap = 3, 6, 10
+    monkeypatch.setattr(transport, "MAX_SSE_LINE_BYTES", line_cap)
+    monkeypatch.setattr(transport, "MAX_SSE_EVENT_BYTES", event_cap)
+    monkeypatch.setattr(transport, "MAX_SSE_BYTES", total_cap)
+    max_len = 12 + 2 * _EXTRA
+    runs = 0
+    for length in range(max_len + 1):
+        for letters in itertools.product(b"a\n", repeat=length):
+            body = bytes(letters)
+            lines = _lines_with_terminators(body)
+            event = 0
+            event_over = False
+            for line in lines:
+                event += len(line)
+                event_over = event_over or event > event_cap
+                if line.rstrip(b"\r\n") == b"":
+                    event = 0
+            expected = (
+                any(len(line) > line_cap for line in lines)
+                or event_over
+                or len(body) > total_cap
+            )
+            for size in (1, 2, 4096):
+                runs += 1
+                resp = _SSEBytes(body, size)
+                raised = None
+                try:
+                    transport._consume(
+                        resp,
+                        lambda event: None,
+                        provider="p",
+                        exchange=_IDLE_EXCHANGE,
+                        call_state=transport.CallState(),
+                    )
+                except LLMResponseTooLarge as err:
+                    raised = err
+                assert (raised is not None) == expected, (body, size)
+                assert resp.offset <= total_cap + 1, (body, size)
+    assert runs >= 24573
+
+
+class _SSESteps:
+    """An SSE body driven by a script of steps, one per ``read1``."""
+
+    EVENT = b'data: {"n": 1}\n\n'
+    COMMENT = b": keep-alive\n"
+
+    def __init__(self, steps, world) -> None:
+        self.steps = list(steps)
+        self.world = world
+        self.headers: dict[str, str] = {}
+
+    def read1(self, limit: int) -> bytes:
+        if not self.steps:
+            return b""
+        step = self.steps.pop(0)
+        world = self.world
+        if step == "event":
+            return self.EVENT
+        if step == "comment":
+            return self.COMMENT
+        if step == "bad_json":
+            return b"data: {oops\n\n"
+        if step == "timeout":
+            raise TimeoutError("read timed out")
+        if step == "reset":
+            raise ConnectionResetError("reset by peer")
+        if step == "oversize":
+            return b"data: " + b"x" * 100 + b"\n"
+        if step == "cancel":
+            world["cancelled"] = True
+        elif step == "handler_bug":
+            world["handler"] = "raise"
+        elif step == "handler_stop":
+            world["handler"] = "stop"
+        elif step == "deadline":
+            world["state"].deadline = transport.time.monotonic() - 1.0
+        return self.COMMENT
+
+    def close(self) -> None:
+        pass
+
+
+_STREAM_STEPS = (
+    "event",
+    "comment",
+    "bad_json",
+    "timeout",
+    "reset",
+    "cancel",
+    "handler_bug",
+    "handler_stop",
+    "deadline",
+    "oversize",
+)
+
+
+def test_l05_output_committed_is_exactly_whether_an_event_was_delivered(
+    monkeypatch,
+):
+    """P. Every ``TransportError`` from the SSE reader carries
+    ``output_committed`` equal to "an event already reached ``on_event``",
+    and a retryable one is never committed.
+
+    Domain: every script of 0..4 steps (11,111 scripts) over 10 step kinds:
+    an event, a comment, an event with invalid JSON, a read timeout, a
+    connection reset, the caller cancelling, the event handler starting to
+    raise, the handler asking to stop, the call deadline passing, and a line
+    past the (patched, 64-byte) line bound. Also claimed: nothing but an
+    ``LLMError`` ever leaves the reader, so no other failure can be retried.
+    """
+    monkeypatch.setattr(transport, "MAX_SSE_LINE_BYTES", 64)
+    depth = 4 + _EXTRA
+    runs = 0
+    for length in range(depth + 1):
+        for steps in itertools.product(_STREAM_STEPS, repeat=length):
+            runs += 1
+            state = transport.CallState()
+            world = {"cancelled": False, "handler": "ok", "state": state}
+            delivered: list[dict] = []
+
+            def on_event(event, world=world, delivered=delivered):
+                delivered.append(event)
+                if world["handler"] == "raise":
+                    raise ValueError("handler bug")
+                return world["handler"] == "stop"
+
+            def should_cancel(world=world):
+                return world["cancelled"]
+
+            try:
+                transport._consume(
+                    _SSESteps(steps, world),
+                    on_event,
+                    provider="p",
+                    should_cancel=should_cancel,
+                    exchange=_IDLE_EXCHANGE,
+                    call_state=state,
+                )
+            except TransportError as err:
+                assert err.output_committed == bool(delivered), steps
+                assert not (err.retryable and err.output_committed), steps
+            except LLMError:
+                pass
+    assert runs == sum(10**n for n in range(depth + 1))
+
+
+# ---------------------------------------------------------------------------
+# L06 the provider-thread text buffer
+# ---------------------------------------------------------------------------
+
+
+def _through_buffer(text: str, limit: int) -> tuple[list[str], int]:
+    """Put ``text`` from this thread while a second thread drains the buffer."""
+    from openai4s.agent.stream_buffer import TextBuffer
+
+    buf = TextBuffer(cancelled=lambda: False, remaining=lambda: 1.0, limit=limit)
+    got: list[str] = []
+    done = threading.Event()
+
+    def drain() -> None:
+        while not (done.is_set() and buf.empty()):
+            try:
+                got.append(buf.get(0.01))
+            except queue.Empty:
+                pass
+
+    consumer = threading.Thread(target=drain, daemon=True)
+    consumer.start()
+    try:
+        buf.put(text)
+    finally:
+        done.set()
+        consumer.join(5)
+    return got, buf.peak_bytes
+
+
+@given(text=st.text(max_size=48), limit=st.integers(4, 16))
+def test_l06_text_buffer_round_trips_and_bounds_every_chunk(text, limit):
+    """S (a search, not a proof). For surrogate-free text, the chunks a
+    consumer reads concatenate to the input, each is at most ``limit`` UTF-8
+    bytes, and the buffer never holds more than ``limit`` bytes."""
+    got, peak = _through_buffer(text, limit)
+    assert "".join(got) == text
+    assert all(len(chunk.encode("utf-8")) <= limit for chunk in got)
+    assert peak <= limit
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="L06: TextBuffer.put encodes with strict UTF-8; a lone surrogate raises",
+)
+@given(text=st.text(st.characters(exclude_categories=()), max_size=16))
+@example(text="hi \ud83d")
+def test_l06_text_buffer_accepts_every_str_a_provider_can_decode(text):
+    """C. ``json.loads`` hands a provider adapter a lone surrogate when a
+    server splits a pair across two SSE events (``"\\ud83d"``); the buffer
+    should carry it like any other ``str``."""
+    got, _peak = _through_buffer(text, 1024)
+    assert "".join(got) == text
+
+
+# ---------------------------------------------------------------------------
+# L07 tool-call ids
+# ---------------------------------------------------------------------------
+
+_CALL = st.tuples(
+    st.sampled_from(["web_search", "read_file"]), st.sampled_from(["p53", "x"])
+)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="L07: an id-less call's id hashes (provider, ordinal, name, args); equal calls in two turns share it",
+)
+@given(turns=st.lists(st.lists(_CALL, min_size=1, max_size=2), min_size=1, max_size=3))
+@example(turns=[[("web_search", "p53")], [("web_search", "p53")]])
+def test_l07_tool_call_ids_are_unique_across_a_transcript(turns):
+    """C. Every call in a replayed history has its own id.
+
+    Each turn is one reply from a provider that sent no wire ids (Gemini
+    often does not). The pinned case is the same search in two turns.
+    """
+    from openai4s.llm.messages import _anthropic_messages
+    from openai4s.llm.tooling import _normalized_tool_call
+
+    history: list[dict] = [{"role": "user", "content": "q"}]
+    for turn in turns:
+        calls = [
+            _normalized_tool_call(
+                provider="gemini", ordinal=ordinal, name=name, arguments={"q": query}
+            )
+            for ordinal, (name, query) in enumerate(turn)
+        ]
+        history.append({"role": "assistant", "content": "", "tool_calls": calls})
+        history.extend(
+            {"role": "tool", "tool_call_id": call["id"], "content": "r"}
+            for call in calls
+        )
+    _system, wire = _anthropic_messages(history)
+    ids = [
+        block["id"]
+        for message in wire
+        if message["role"] == "assistant"
+        for block in message["content"]
+        if block["type"] == "tool_use"
+    ]
+    assert len(ids) == len(set(ids)), ids
+
+
+# ---------------------------------------------------------------------------
+# L08 the four wire assemblers keep a tool batch contiguous
+# ---------------------------------------------------------------------------
+
+
+def _merge(items: list[tuple]) -> list[tuple]:
+    """Merge adjacent call items, and adjacent result items, into one each."""
+    out: list[tuple] = []
+    for kind, ids in items:
+        if out and kind in ("calls", "results") and out[-1][0] == kind:
+            out[-1] = (kind, out[-1][1] + ids)
+        else:
+            out.append((kind, ids))
+    return out
+
+
+def _openai_items(history):
+    from openai4s.llm.messages import _openai_messages
+
+    items = []
+    for message in _openai_messages(history):
+        if message["role"] == "tool":
+            items.append(("results", [message["tool_call_id"]]))
+        elif message.get("tool_calls"):
+            items.append(("calls", [call["id"] for call in message["tool_calls"]]))
+        else:
+            items.append(("other", []))
+    return _merge(items)
+
+
+def _anthropic_items(history):
+    from openai4s.llm.messages import _anthropic_messages
+
+    items = []
+    for message in _anthropic_messages(history)[1]:
+        blocks = message["content"] if isinstance(message["content"], list) else []
+        calls = [b["id"] for b in blocks if b.get("type") == "tool_use"]
+        results = [b["tool_use_id"] for b in blocks if b.get("type") == "tool_result"]
+        if calls:
+            items.append(("calls", calls))
+        elif results and len(results) == len(blocks):
+            items.append(("results", results))
+        else:
+            items.append(("other", []))
+    return items
+
+
+def _gemini_items(history):
+    from openai4s.llm.messages import _gemini_contents
+
+    items = []
+    for content in _gemini_contents(history)[1]:
+        parts = content["parts"]
+        calls = [p["functionCall"]["name"] for p in parts if "functionCall" in p]
+        results = [
+            p["functionResponse"]["name"] for p in parts if "functionResponse" in p
+        ]
+        if calls:
+            items.append(("calls", calls))
+        elif results and len(results) == len(parts):
+            items.append(("results", results))
+        else:
+            items.append(("other", []))
+    return items
+
+
+def _responses_items(history):
+    from openai4s.llm.messages import _responses_input
+
+    items = []
+    for item in _responses_input(history)[1]:
+        if item.get("type") == "function_call":
+            items.append(("calls", [item["call_id"]]))
+        elif item.get("type") == "function_call_output":
+            items.append(("results", [item["call_id"]]))
+        else:
+            items.append(("other", []))
+    return _merge(items)
+
+
+_WIRES = {
+    "openai_chat": _openai_items,
+    "anthropic": _anthropic_items,
+    "gemini": _gemini_items,
+    "responses": _responses_items,
+}
+
+
+def _batch_violations(items: list[tuple]) -> list[int]:
+    """Indexes of call items not followed at once by all of their results."""
+    bad = []
+    for index, (kind, ids) in enumerate(items):
+        if kind != "calls":
+            continue
+        following = items[index + 1] if index + 1 < len(items) else ("other", [])
+        if following[0] != "results" or not set(ids) <= set(following[1]):
+            bad.append(index)
+    return bad
+
+
+def _history(blocks) -> list[dict]:
+    """A canonical history: each batch answered in order, notes inside it.
+
+    A block is ``"user"``, ``"system"``, ``"text"`` or a batch ``(k, gaps)``:
+    an assistant message with ``k`` calls, then their ``k`` results, with a
+    system note recorded right before result ``g`` for every ``g`` in
+    ``gaps``. Gemini answers by name, so every call name is unique too.
+    """
+    history: list[dict] = []
+    serial = itertools.count()
+    for block in blocks:
+        if block == "user":
+            history.append({"role": "user", "content": "u"})
+        elif block == "system":
+            history.append({"role": "system", "content": "s"})
+        elif block == "text":
+            history.append({"role": "assistant", "content": "t"})
+        else:
+            count, gaps = block
+            names = [f"f{next(serial)}" for _ in range(count)]
+            calls = [{"id": name, "name": name, "arguments": {}} for name in names]
+            history.append({"role": "assistant", "content": "", "tool_calls": calls})
+            for position, name in enumerate(names):
+                if position in gaps:
+                    history.append({"role": "system", "content": "note"})
+                history.append(
+                    {"role": "tool", "tool_call_id": name, "name": name, "content": "r"}
+                )
+    return history
+
+
+#: Batches whose notes arrive only after the batch's first result.
+_LATE_NOTE_BATCHES = ((1, ()), (2, ()), (2, (1,)), (3, (1, 2)))
+_BLOCKS = ("user", "system", "text", *_LATE_NOTE_BATCHES)
+
+
+def _late_note_histories():
+    for length in range(4 + _EXTRA + 1):
+        yield from itertools.product(_BLOCKS, repeat=length)
+
+
+@pytest.mark.parametrize("wire", ["anthropic", "gemini", "responses"])
+def test_l08_assemblers_answer_each_batch_before_any_other_content(wire):
+    """P. Anthropic, Gemini and Responses put a batch's results right after
+    its calls, holding any note recorded between two results until the batch
+    is answered.
+
+    Domain: every history of 0..4 blocks over 7 kinds (user, system,
+    assistant text, and batches of 1, 2, 2-with-a-note-between and
+    3-with-notes-between-each results): 2,801 histories per wire.
+    """
+    items_of = _WIRES[wire]
+    count = 0
+    for blocks in _late_note_histories():
+        count += 1
+        assert _batch_violations(items_of(_history(blocks))) == [], blocks
+    assert count >= 2801
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="L08: llm/messages._openai_messages emits a system note between two results of one batch",
+)
+def test_l08_openai_chat_answers_each_batch_before_any_other_content():
+    """C. The same claim for OpenAI Chat, which has no hold: the inventory's
+    history (user, calls a+b, result a, note, result b) is pinned first,
+    then the whole 2,801-history domain."""
+    pinned = ("user", (2, (1,)))
+    assert _batch_violations(_openai_items(_history(pinned))) == []
+    for blocks in _late_note_histories():
+        assert _batch_violations(_openai_items(_history(blocks))) == [], blocks
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="L08: every assembler emits a note recorded before a batch's first result between call and result",
+)
+@pytest.mark.parametrize("wire", sorted(_WIRES))
+def test_l08_a_note_before_the_first_result_stays_after_the_batch(wire):
+    """C (found here, beyond the inventory). A system note recorded after the
+    assistant's calls and before their first result goes out between them on
+    all four wires: the holds in ``llm/messages.py`` start only once a result
+    is pending."""
+    pinned = ("user", (1, (0,)))
+    assert _batch_violations(_WIRES[wire](_history(pinned))) == []
+
+
+# ---------------------------------------------------------------------------
+# L09 the SDK's top-level key codec
+# ---------------------------------------------------------------------------
+
+_SNAKE = re.compile(r"[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)*")
+
+
+def _sdk_key_vocabulary() -> set[str]:
+    import ast
+    from pathlib import Path
+
+    import openai4s.sdk as sdk
+
+    keys: set[str] = set()
+    for path in Path(sdk.__file__).parent.glob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Dict):
+                keys.update(
+                    key.value
+                    for key in node.keys
+                    if isinstance(key, ast.Constant) and isinstance(key.value, str)
+                )
+            elif isinstance(node, ast.Call):
+                keys.update(kw.arg for kw in node.keywords if kw.arg)
+    return {key for key in keys if re.fullmatch(r"[a-z_][a-z0-9_]*", key)}
+
+
+def test_l09_codec_restores_every_snake_case_key():
+    """P. ``decode_args(encode_args(...))`` gives back each top-level key.
+
+    Domain: every identifier over {a, b, 2, _} of length <= 7 whose
+    underscore-separated segments each start with a letter (3,198 keys),
+    plus every snake-looking string key and keyword the SDK's own source
+    writes. Keys outside the grammar do not round-trip (``data_2d`` comes
+    back ``data2d``, ``x__y`` comes back ``x_y``); none is in the SDK today.
+    """
+    from openai4s.sdk.host import decode_args, encode_args
+
+    keys = {
+        "".join(letters)
+        for length in range(1, 8 + _EXTRA)
+        for letters in itertools.product("ab2_", repeat=length)
+    }
+    domain = {key for key in keys if _SNAKE.fullmatch(key)}
+    vocabulary = _sdk_key_vocabulary()
+    assert len(domain) >= 3198 and "max_tokens" in vocabulary
+    for key in sorted(domain | vocabulary):
+        assert decode_args(encode_args([{key: 1, "gone": None}, key])) == [
+            {key: 1},
+            key,
+        ], key
+
+
+# ---------------------------------------------------------------------------
+# L10 the JSON nesting guard
+# ---------------------------------------------------------------------------
+
+
+def _chain(depth: int, shape: str, sibling: bool):
+    """``depth`` nested containers, built without recursion."""
+    value: object = "leaf"
+    for level in range(depth):
+        kind = shape if shape != "mixed" else ("list" if level % 2 else "dict")
+        if kind == "list":
+            value = [1, value] if sibling else [value]
+        else:
+            value = {"a": 1, "b": value} if sibling else {"b": value}
+    return value
+
+
+def test_l10_nesting_guard_counts_containers_exactly():
+    """P. ``nests_too_deep(v)`` iff ``v`` nests more than 100 containers.
+
+    Domain: chains of depth 0..300 of lists, dicts and alternating
+    dict/list, each with and without a scalar sibling at every level (1,806
+    values). Depth counts containers, so 100 nested lists around a scalar
+    are allowed and 101 are refused. The same verdict decides whether a tool
+    call's arguments survive ``_parse_tool_arguments`` (for dict roots).
+    """
+    from openai4s.llm.tooling import (
+        MAX_JSON_NESTING,
+        _parse_tool_arguments,
+        nests_too_deep,
+    )
+
+    assert MAX_JSON_NESTING == 100
+    for depth in range(301 + 100 * _EXTRA):
+        for shape in ("list", "dict", "mixed"):
+            for sibling in (False, True):
+                value = _chain(depth, shape, sibling)
+                assert nests_too_deep(value) == (depth > 100), (depth, shape)
+                if isinstance(value, dict) and depth <= 400:
+                    _raw, parsed, error = _parse_tool_arguments(json.dumps(value))
+                    assert (parsed is None) == (depth > 100), (depth, shape)
+                    assert (error is not None) == (depth > 100), (depth, shape)
+
+
+def test_l10_nesting_guard_never_recurses():
+    """P. A 100,000-deep chain is judged under the default recursion limit,
+    which a recursive walk would exhaust a hundred times over."""
+    from openai4s.llm.tooling import nests_too_deep
+
+    assert nests_too_deep(_chain(100_000, "mixed", False)) is True
+    assert nests_too_deep([[0]] * 100_000) is False
+
+
+def test_l10_sse_reader_refuses_an_event_past_the_nesting_bound():
+    """P. An SSE event reaches ``on_event`` iff it nests at most 100 levels.
+
+    Domain: dict chains of depth 95..105 as one event each (11 streams).
+    """
+    for depth in range(95, 106):
+        event = json.dumps(_chain(depth, "dict", False)).encode()
+        delivered: list[dict] = []
+        resp = _SSEBytes(b"data: " + event + b"\n\n", 4096)
+        try:
+            transport._consume(
+                resp,
+                delivered.append,
+                provider="p",
+                exchange=_IDLE_EXCHANGE,
+                call_state=transport.CallState(),
+            )
+        except LLMError as err:
+            assert not isinstance(err, TransportError), depth
+        assert bool(delivered) == (depth <= 100), depth
+
+
+# ---------------------------------------------------------------------------
+# L11 usage normalisation
+# ---------------------------------------------------------------------------
+
+_COUNT = st.integers(0, 10**6)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="L11: normalize_usage folds Claude cache tokens into input again from a JSON copy (160 -> 220)",
+)
+@given(
+    provider=st.sampled_from(["claude", "chatgpt", "ark", "gemini"]),
+    raw=st.fixed_dictionaries(
+        {"input_tokens": _COUNT, "output_tokens": _COUNT},
+        optional={
+            "cache_read_input_tokens": _COUNT,
+            "cache_creation_input_tokens": _COUNT,
+        },
+    ),
+)
+@example(
+    provider="claude",
+    raw={
+        "input_tokens": 100,
+        "output_tokens": 20,
+        "cache_read_input_tokens": 50,
+        "cache_creation_input_tokens": 10,
+    },
+)
+def test_l11_normalising_a_normalised_usage_changes_nothing(provider, raw):
+    """C. ``normalize_usage`` is idempotent through the JSON copy a stored or
+    forwarded usage dict is."""
+    from openai4s.llm.capabilities import normalize_usage
+
+    once = normalize_usage(raw, provider)
+    again = normalize_usage(json.loads(json.dumps(once)), provider)
+    assert dict(again) == dict(once)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="L11: a float or numeric-string counter is public but refused by measured_usage",
+)
+@given(prompt=st.one_of(_COUNT, _COUNT.map(float), _COUNT.map(str)), completion=_COUNT)
+@example(prompt=3.0, completion=1)
+def test_l11_public_usage_and_metered_usage_agree(prompt, completion):
+    """C. The public counters and ``measured_usage`` never disagree on a
+    field: what the user is shown is what the meter charges."""
+    from openai4s.llm.capabilities import normalize_usage
+    from openai4s.llm.usage import measured_usage
+
+    public = normalize_usage(
+        {"prompt_tokens": prompt, "completion_tokens": completion}, "chatgpt"
+    )
+    metered = measured_usage(public)
+    for key in ("input_tokens", "output_tokens"):
+        assert metered.get(key) == public.get(key), key
+
+
+# ---------------------------------------------------------------------------
+# L12 a streamed call is replayed at most once, never after output
+# ---------------------------------------------------------------------------
+
+_ATTEMPT_OUTCOMES = (
+    "header_timeout",
+    "silent",
+    "partial",
+    "ok",
+    "reset",
+    "refused",
+    "http_503",
+)
+
+
+class _AttemptResponse:
+    """One opened SSE response: its body is decided by the attempt outcome."""
+
+    def __init__(self, outcome: str) -> None:
+        self.outcome = outcome
+        self.reads = 0
+        self.headers: dict[str, str] = {}
+
+    def read1(self, limit: int) -> bytes:
+        self.reads += 1
+        if self.outcome == "silent":
+            raise TimeoutError("idle")
+        if self.outcome == "reset":
+            raise ConnectionResetError("reset")
+        if self.reads == 1:
+            return b'data: {"n": 1}\n\n'
+        if self.outcome == "partial":
+            raise TimeoutError("idle")
+        return b""
+
+    def close(self) -> None:
+        pass
+
+
+@pytest.mark.stubbed_backend
+def test_l12_stream_replays_at_most_once_and_never_after_output(monkeypatch):
+    """P. Through the real ``post_sse`` and ``_retry_loop``, with the network
+    open replaced by a scripted one.
+
+    Domain: every script of 4 attempt outcomes (2,401) over 7 outcomes: no
+    response headers in time, a stream that opens and stays silent, one
+    event then silence, one event then a clean end, a reset before any
+    event, a refused connection, and HTTP 503. The call allows 4 sends.
+    Claims: no send follows a send whose event reached ``on_event``; a
+    header timeout and a silent stream are each followed by at most one
+    further send; and there are never more sends than the ceiling.
+    """
+    from openai4s.http_deadline import ResponseHeaderTimeout
+
+    monkeypatch.setattr(transport, "llm_event", lambda *args, **kwargs: {})
+    depth = 4 + _EXTRA
+    for script in itertools.product(_ATTEMPT_OUTCOMES, repeat=depth):
+        sends: list[str] = []
+        delivered_in: list[int] = []
+
+        def fake_urlopen(request, *, timeout, exchange, script=script, sends=sends):
+            outcome = script[len(sends)]
+            sends.append(outcome)
+            if outcome == "header_timeout":
+                raise ResponseHeaderTimeout("no response headers")
+            if outcome == "refused":
+                raise urllib.error.URLError(ConnectionRefusedError("refused"))
+            if outcome == "http_503":
+                raise urllib.error.HTTPError(
+                    request.full_url, 503, "busy", {}, io.BytesIO(b"{}")
+                )
+            return _AttemptResponse(outcome)
+
+        monkeypatch.setattr(transport, "_urlopen", fake_urlopen)
+        state = transport.CallState(max_attempts=depth)
+        try:
+            transport.post_sse(
+                "http://127.0.0.1:9/v1",
+                {},
+                {},
+                5.0,
+                lambda event, sends=sends: delivered_in.append(len(sends)),
+                provider="p",
+                sleep=lambda delay: None,
+                call_state=state,
+            )
+        except LLMError:
+            pass
+        if delivered_in:
+            assert len(sends) == delivered_in[0], script
+        for kind in ("header_timeout", "silent"):
+            replays = sum(
+                1 for index, outcome in enumerate(sends[:-1]) if outcome == kind
+            )
+            assert replays <= 1, script
+        assert len(sends) <= state.max_attempts, script
+
+
+# ---------------------------------------------------------------------------
+# L13 the reasoning-effort normaliser
+# ---------------------------------------------------------------------------
+
+
+def test_l13_normalize_effort_is_idempotent_onto_efforts_or_empty():
+    """P. ``normalize_effort`` maps into ``EFFORTS | {""}``, is idempotent,
+    and maps every casing of an effort, padded with whitespace, to it.
+
+    Domain: every string of length <= 4 over {l, o, w, h, L, W, space, tab,
+    x} (7,381 strings), 6 non-strings, and each of the 3 efforts in every
+    casing (88) with 4 paddings.
+    """
+    from openai4s.llm.reasoning import EFFORTS, normalize_effort
+
+    strings = [
+        "".join(letters)
+        for length in range(5 + _EXTRA)
+        for letters in itertools.product("lowhLW \tx", repeat=length)
+    ]
+    for value in [*strings, None, 0, False, True, [], 1.5]:
+        once = normalize_effort(value)
+        assert once in {*EFFORTS, ""}, value
+        assert normalize_effort(once) == once, value
+    for effort in EFFORTS:
+        for upper in itertools.product((False, True), repeat=len(effort)):
+            cased = "".join(c.upper() if u else c for c, u in zip(effort, upper))
+            for pad in ("", " ", "\t", " \n "):
+                assert normalize_effort(pad + cased + pad) == effort
