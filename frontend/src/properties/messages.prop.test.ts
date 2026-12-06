@@ -51,19 +51,34 @@ class FakeEl {
 
 const KINDS = ["cell", "bash", "search", "fetch", "files", "edit", "artifact", "skill", "env", "mcp", "subagent", "weird"];
 
+const cardArb: fc.Arbitrary<TurnItem> = fc.record({
+  type: fc.constant("card" as const),
+  kind: fc.constantFrom(...KINDS),
+  status: fc.constantFrom<CardStatus>("done", "done", "failed", "declined", "running"),
+});
+
 const itemArb: fc.Arbitrary<TurnItem> = fc.oneof(
-  {
-    weight: 5,
-    arbitrary: fc.record({
-      type: fc.constant("card" as const),
-      kind: fc.constantFrom(...KINDS),
-      status: fc.constantFrom<CardStatus>("done", "done", "failed", "declined", "running"),
-    }),
-  },
+  { weight: 5, arbitrary: cardArb },
   { weight: 2, arbitrary: fc.constant<TurnItem>({ type: "empty" }) },
   { weight: 2, arbitrary: fc.constant<TurnItem>({ type: "progress" }) },
   { weight: 2, arbitrary: fc.constant<TurnItem>({ type: "other" }) },
 );
+
+/** A turn: single items, and now and then a narrated run (progress, blank prose, three cards). */
+const turnArb: fc.Arbitrary<TurnItem[]> = fc
+  .array(
+    fc.oneof(
+      { weight: 6, arbitrary: itemArb.map((item) => [item]) },
+      {
+        weight: 1,
+        arbitrary: fc
+          .tuple(cardArb, cardArb, cardArb)
+          .map((cards): TurnItem[] => [{ type: "progress" }, { type: "empty" }, ...cards]),
+      },
+    ),
+    { maxLength: 10 },
+  )
+  .map((chunks) => chunks.flat());
 
 /** What one part of the summary counts: its number, or one when it says so in words. */
 function partCount(part: string): number {
@@ -84,7 +99,7 @@ describe("a turn's steps folded under one row", () => {
     for (const lang of ["en", "zh"] as const) {
       await setLang(lang);
       fc.assert(
-        fc.property(fc.array(itemArb, { maxLength: 16 }), (items) => {
+        fc.property(turnArb, (items) => {
           const spans = groupSpans(items);
           // The runs, by the model's words that split them.
           const runs: number[][] = [[]];
