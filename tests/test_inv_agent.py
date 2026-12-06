@@ -689,14 +689,27 @@ def test_a10_attempt_states_are_total_and_cancellation_wins():
     class CancelledByTimeout(KernelCancellation, TimeoutError):
         pass
 
-    classes = [*_all_exception_classes(), CancelledByTimeout]
-    assert len(classes) > 100
-    checked = 0
-    for cls in classes:
+    def build(cls):
+        # The constructor first: a class with two built-in bases (the
+        # synthetic one) refuses ``__new__`` alone.
+        try:
+            return cls("timeout cancelled")
+        except Exception:  # noqa: BLE001 - needs other arguments
+            pass
         try:
             exc = cls.__new__(cls)
             exc.args = ("timeout cancelled",)
+            return exc
         except Exception:  # noqa: BLE001 - a type that cannot be built bare
+            return None
+
+    classes = [*_all_exception_classes(), CancelledByTimeout]
+    assert len(classes) > 100
+    assert isinstance(build(CancelledByTimeout), TimeoutError)
+    checked = 0
+    for cls in classes:
+        exc = build(cls)
+        if exc is None:
             continue
         checked += 1
         state = attempt_state_for_exception(exc, otherwise="worker_died")
