@@ -31,6 +31,8 @@ DEFAULT_HEARTBEAT_S = 20
 MAX_CONTROL_JSON = 64 * 1024
 MAX_DATA_CHUNK = 256 * 1024
 MAX_FRAME_BYTES = 1 << 20  # single WS frame ceiling on the tunnel
+MAX_REQUEST_ID = 0xFFFFFFFF  # what a data frame header can carry
+MAX_CREDIT_GRANT = 1024  # chunks one CREDIT frame may grant (the relay sends 1)
 
 # ---- data frame header -------------------------------------------------------
 _DATA_HEADER = struct.Struct(">BIB")  # category, request_id, flags
@@ -84,7 +86,14 @@ def encode_control(obj: dict[str, Any]) -> bytes:
         raise ProtocolError("control frame must be an object with a string type")
     if obj["type"] not in CONTROL_TYPES:
         raise ProtocolError(f"unknown control type: {obj['type']!r}")
-    payload = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    try:
+        text = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+        payload = text.encode("utf-8")
+    except (ValueError, RecursionError) as error:
+        # A lone surrogate (UnicodeEncodeError) the relay put in a ping's `ts`
+        # escaped the sender and took the read loop down with it; so did a
+        # `ts` nested just shallowly enough to decode (RecursionError, 3.11).
+        raise ProtocolError("control frame is not encodable") from error
     if len(payload) > MAX_CONTROL_JSON:
         raise ProtocolError("control frame exceeds size limit")
     return payload
@@ -109,6 +118,19 @@ def decode_control(payload: bytes) -> dict[str, Any]:
     if not isinstance(kind, str) or kind not in CONTROL_TYPES:
         raise ProtocolError(f"unknown control type: {kind!r}")
     return obj
+
+
+def control_int(msg: dict[str, Any], key: str, *, hi: int = MAX_REQUEST_ID) -> int:
+    """`msg[key]` as an integer in ``[0, hi]``, or :class:`ProtocolError`.
+
+    `int()` of whatever an untrusted peer sent raised ValueError (``"x"``),
+    OverflowError (``1e400`` parses to infinity) or TypeError (a list) out
+    of the read loop, and an unbounded count drove unbounded work.
+    """
+    value = msg.get(key)
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= hi:
+        raise ProtocolError(f"control field {key!r} is not an integer in [0, {hi}]")
+    return value
 
 
 # ---- data --------------------------------------------------------------------
@@ -175,8 +197,10 @@ __all__ = [
     "HTTP_REQUEST",
     "HTTP_RESPONSE",
     "MAX_CONTROL_JSON",
+    "MAX_CREDIT_GRANT",
     "MAX_DATA_CHUNK",
     "MAX_FRAME_BYTES",
+    "MAX_REQUEST_ID",
     "PING",
     "PONG",
     "PROTO_VERSION",
@@ -188,6 +212,7 @@ __all__ = [
     "SHARE_REVOKED",
     "SHARE_UNREGISTER",
     "WELCOME",
+    "control_int",
     "decode_control",
     "decode_data",
     "encode_control",
