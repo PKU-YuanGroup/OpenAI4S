@@ -12,13 +12,19 @@ quota gate and the host channel are recorders here; nothing reaches a model.
 | a bash refusal's reason is worded so the narration cannot read it back | `test_a_bash_refusal_reads_back_as_the_reason_the_host_gave` | 9c52d6740 |
 | a correct `host.submit_output` bullet is refused for how it is written | `test_a_completion_bullet_is_judged_by_its_verb_not_its_spelling` | 2e0c66c52, 7365de6b5, 12347377b, e2c99278a |
 | a request for network access saves a rule for every host, or for none | `test_a_network_request_is_asked_about_only_when_it_names_one_host` | 7a9267b5b |
+| a readiness probe raises, or dials past its guards, on a URL it cannot read | `test_a_readiness_probe_answers_ready_or_not_and_dials_only_its_own_port` | 0df953a0c, 031591a69 |
 """
 
 from __future__ import annotations
 
+import http.client
 import json
+import re
+import urllib.error
 from types import SimpleNamespace
+from unittest import mock
 
+import pytest
 from hypothesis import assume, example, given
 from hypothesis import strategies as st
 
@@ -369,3 +375,99 @@ def test_a_network_request_is_asked_about_only_when_it_names_one_host(domain, ot
     names = others + [stored + "x", "x" + stored, "z." + stored, "", "*"]
     widened = [name for name in names if name != stored and perm_match(name, stored)]
     assert not widened, (domain, stored, widened)
+
+
+# ---------------------------------------------------------------------------
+# a readiness probe answers ready or not, and dials only what it may
+# ---------------------------------------------------------------------------
+
+_OWN_PORT = 1234
+_PROBE_HOSTS = st.sampled_from(
+    ["127.0.0.1", "[::1]", "localhost", "169.254.169.254", "10.0.0.1"]
+)
+_PORT_TEXTS = st.sampled_from(
+    ["1234", "01234", "99999", "+1234", "%201234", "1_234", "-1", "x", "1234x"]
+    + ["\t1234", "12\n34", "1234\r", " 1234", "", "65536", "0", "8080"]
+)
+_OWN_DIAL = re.compile(r"https?://(?:127\.0\.0\.1|\[::1\]|localhost):([0-9]+)/[!-~]*")
+
+
+def _answers():
+    """What the probe's connection does: raises, or answers with a status."""
+    return st.one_of(
+        st.sampled_from(
+            [
+                urllib.error.URLError("refused"),
+                ConnectionRefusedError(61, "refused"),
+                ValueError("no such location"),
+                http.client.BadStatusLine("SSH-2.0-OpenSSH_9.6"),
+                http.client.RemoteDisconnected("closed"),
+                http.client.InvalidURL("control characters"),
+            ]
+        ),
+        st.integers(100, 599),
+    )
+
+
+@pytest.mark.stubbed_backend
+@given(
+    scheme=st.sampled_from(["http", "https"]),
+    host=_PROBE_HOSTS,
+    port=_PORT_TEXTS,
+    own=st.sampled_from([_OWN_PORT, None]),
+    answer=_answers(),
+)
+@example(scheme="http", host="127.0.0.1", port="99999", own=_OWN_PORT, answer=200)
+@example(scheme="http", host="127.0.0.1", port="\t1234", own=_OWN_PORT, answer=200)
+@example(
+    scheme="http",
+    host="127.0.0.1",
+    port="1234",
+    own=_OWN_PORT,
+    answer=http.client.BadStatusLine("SSH-2.0"),
+)
+def test_a_readiness_probe_answers_ready_or_not_and_dials_only_its_own_port(
+    scheme, host, port, own, answer
+):
+    """Probing an endpoint registered under any URL answers ready or not
+    ready -- whatever its port text, and whatever comes back on the line,
+    HTTP or not -- and never raises; the only URL dialled past the guards is
+    the daemon's own loopback port, written as that port with nothing a
+    client would drop or send as it is.
+
+    Generalises: 0df953a0c, 031591a69.
+    """
+    from openai4s.host import endpoints
+
+    dialled = []
+
+    class _Response:
+        status = answer if isinstance(answer, int) else None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def getcode(self):
+            return self.status
+
+    class _Opener:
+        def open(self, url, timeout=None):
+            dialled.append(url)
+            if isinstance(answer, BaseException):
+                raise answer
+            return _Response()
+
+    url = f"{scheme}://{host}:{port}"
+    with mock.patch.object(endpoints, "_probe_opener", lambda pin=None: _Opener()):
+        ready = endpoints.probe_ready(url, "/health", timeout=0.1, own_port=own)
+    assert isinstance(ready, bool), ready
+    for target in dialled:
+        own_dial = _OWN_DIAL.fullmatch(target)
+        assert own is not None and own_dial and int(own_dial[1]) == own, target
+    if dialled:
+        assert ready == (isinstance(answer, int) and 200 <= answer < 300)
+    else:
+        assert ready is False
