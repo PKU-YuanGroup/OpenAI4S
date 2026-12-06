@@ -493,6 +493,11 @@ def isolated_openai4s_home(tmp_path, monkeypatch):
         # only planted dist/). OPENAI4S_WEBUI_NEXT is the retired F-04 name.
         "OPENAI4S_WEBUI",
         "OPENAI4S_WEBUI_NEXT",
+        # G-10 sub-path. `openai4s serve --base-path` writes it straight into
+        # os.environ, so a leftover `/bio` sends every later redirect to
+        # `/bio/...` and puts the base meta into every served page. The serial
+        # suite (the release quality gate) failed 13 tests this way.
+        "OPENAI4S_BASE_PATH",
         # A real You.com key would turn the stubbed search tests into a live
         # POST to ydc-index.io.
         "YDC_API_KEY",
