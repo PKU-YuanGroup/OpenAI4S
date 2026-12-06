@@ -462,8 +462,13 @@ def literal_permission_pattern(text: str) -> str:
     fnmatch reads as that literal character. (``perm_match``'s equality
     shortcut still admits the bracketed spelling itself; that string differs
     from ``text`` only by those brackets, so it never names a broader action.)
+
+    The empty text has none: ``perm_match`` reads an empty pattern as ``*``,
+    so the pattern for nothing was the rule for every command.
     """
 
+    if not text:
+        raise ValueError("an empty text names no command to match exactly")
     return _GLOB_METACHARACTERS.sub(lambda match: f"[{match.group(0)}]", text)
 
 
