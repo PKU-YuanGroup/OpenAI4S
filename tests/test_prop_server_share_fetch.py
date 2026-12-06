@@ -56,7 +56,14 @@ _NETWORKS = (
 
 @st.composite
 def _address(draw):
-    network_text, public = draw(st.sampled_from(_NETWORKS))
+    # Half public, half not: a hop is mostly otherwise acceptable, so the one
+    # defect a case carries is what decides it.
+    network_text, public = draw(
+        st.one_of(
+            st.sampled_from([n for n in _NETWORKS if n[1]]),
+            st.sampled_from([n for n in _NETWORKS if not n[1]]),
+        )
+    )
     network = ipaddress.ip_network(network_text)
     offset = draw(
         st.integers(min_value=0, max_value=min(network.num_addresses - 1, 2**20))
@@ -91,8 +98,14 @@ def _host_text(address: str) -> str:
 def _hop(draw):
     """A hop URL, the resolver answers for its name, and what the answers are."""
 
-    scheme = draw(st.sampled_from(("https", "http", "HTTPS", "ftp", "file", "")))
-    userinfo = draw(st.sampled_from(("", "user@", "user:pw@", ":@")))
+    scheme = draw(
+        st.one_of(
+            st.just("https"), st.sampled_from(("http", "HTTPS", "ftp", "file", ""))
+        )
+    )
+    userinfo = draw(
+        st.one_of(st.just(""), st.sampled_from(("user@", "user:pw@", ":@")))
+    )
     literal = draw(st.booleans())
     answers = draw(st.lists(_address(), min_size=1, max_size=3))
     if literal:
@@ -123,9 +136,14 @@ def _hop(draw):
     )
 
 
-@given(hop=_hop(), allow_insecure=st.booleans())
+@given(
+    hop=_hop(),
+    allow_insecure=st.booleans(),
+    # One network per example as well, so each class is decided on its own.
+    network=st.sampled_from(_NETWORKS),
+)
 def test_a_hop_is_dialled_only_at_https_and_public_addresses_it_checked(
-    hop, allow_insecure
+    hop, allow_insecure, network
 ):
     """A share hop is let through only as ``https`` with no credentials, a port
     a socket can have, and a name whose every address is public -- the
@@ -144,6 +162,17 @@ def test_a_hop_is_dialled_only_at_https_and_public_addresses_it_checked(
         assert fetch._validate_url(
             "https://8.8.8.8/bundle", allow_insecure=allow_insecure
         ) == (False, ("8.8.8.8", ("8.8.8.8",)))
+        # The network's first host address, by name: refused unless public.
+        first = str(next(iter(ipaddress.ip_network(network[0]).hosts()), ""))
+        first = first or str(ipaddress.ip_network(network[0])[0])
+        table["share.example"] = [first]
+        try:
+            fetch._validate_url("https://share.example/b", allow_insecure=False)
+            let_through = True
+        except fetch.BundleFetchError:
+            let_through = False
+        assert let_through == network[1], network
+        table["share.example"] = answers
         try:
             exempt, pin = fetch._validate_url(url, allow_insecure=allow_insecure)
         except fetch.BundleFetchError:
