@@ -286,36 +286,41 @@ _TRANSACTION_CONTROL = ("BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELE
 
 
 def test_mig_atomic_every_statement_runs_inside_the_one_transaction(tmp_path, observer):
-    """P: between the runner's BEGIN and its COMMIT nothing ends the transaction.
+    """P: only the two read-only checks precede BEGIN; nothing ends it early.
 
     Domain: every statement SQLite executes during the upgrade from every k in
     0..N-1 (52 upgrades, about 6,500 statements), observed by a trace callback
-    on the Store's own connection. A step that committed (``conn.commit()``,
-    ``executescript``) or opened its own transaction would show up here.
+    on the Store's own connection. The runner must read the version and the
+    integrity check, then BEGIN, and from there to its single COMMIT every
+    statement must run inside that transaction. A step that committed
+    (``conn.commit()``, ``executescript``), opened its own transaction, or a
+    write before the BEGIN would show up here.
     """
 
     fresh = _fresh(observer, tmp_path / "fresh")
     for k in range(N):
         seen: list[tuple[str, bool]] = []
         observer.trace = lambda conn, path, sql, seen=seen: seen.append(
-            (
-                sql.lstrip().split(None, 1)[0].upper() if sql.strip() else "",
-                conn.in_transaction,
-            )
+            (" ".join(sql.split()).upper(), conn.in_transaction)
         )
         _open(_stamped_copy(fresh, tmp_path / f"k{k}", k))
         observer.trace = None
-        verbs = [verb for verb, _ in seen]
-        begin = verbs.index("BEGIN")
-        commit = len(verbs) - 1 - verbs[::-1].index("COMMIT")
-        assert verbs[commit - 1] == "PRAGMA", f"from version {k}: stamp precedes COMMIT"
-        inside = seen[begin + 1 : commit + 1]
-        assert inside, f"from version {k}"
-        control = [verb for verb, _ in inside[:-1] if verb in _TRANSACTION_CONTROL]
+        texts = [text for text, _active in seen]
+        assert texts[:3] == [
+            "PRAGMA USER_VERSION",
+            "PRAGMA INTEGRITY_CHECK",
+            "BEGIN",
+        ], f"from version {k}"
+        assert texts[-2:] == [f"PRAGMA USER_VERSION = {N}", "COMMIT"], k
+        inside = seen[3:]
+        control = [
+            text
+            for text, _active in inside[:-1]
+            if text.split(" ", 1)[0] in _TRANSACTION_CONTROL
+        ]
         assert control == [], f"from version {k}: {control}"
-        outside = [index for index, (_verb, active) in enumerate(inside) if not active]
+        outside = [text for text, active in inside if not active]
         assert outside == [], f"from version {k}: statements outside the transaction"
-        assert all(verb not in _TRANSACTION_CONTROL for verb, _ in seen[:begin])
 
 
 def _kill_points(observer: _Observer, root: Path, path: Path) -> list[tuple[str, Path]]:
@@ -385,6 +390,7 @@ def test_mig_atomic_an_error_at_any_step_leaves_the_old_database(tmp_path, obser
     """
 
     starts: list[int] = []
+    commits: list[int] = []
     count = [0]
     begin = [0]
 
@@ -403,8 +409,10 @@ def test_mig_atomic_an_error_at_any_step_leaves_the_old_database(tmp_path, obser
         count[0] += 1
         if sql.lstrip().upper().startswith("BEGIN") and not begin[0]:
             begin[0] = count[0]
-        if sql.lstrip().upper().startswith(("PRAGMA USER_VERSION =", "COMMIT")):
+        if sql.lstrip().upper().startswith("PRAGMA USER_VERSION ="):
             starts.append(count[0])
+        if sql.lstrip().upper().startswith("COMMIT"):
+            commits.append(count[0])
 
     dry = tmp_path / "dry" / "openai4s.db"
     dry.parent.mkdir()
@@ -412,9 +420,8 @@ def test_mig_atomic_an_error_at_any_step_leaves_the_old_database(tmp_path, obser
     observer.trace = count_and_mark
     _open(dry)
     observer.before = observer.trace = None
+    starts.append(commits[-1])
     assert len(starts) == N + 2
-
-    assert begin[0] and min(starts) > begin[0]
     # The statements before BEGIN only read (the version and integrity
     # checks); a failure there is a refusal to start, not a partial upgrade.
     points = range(begin[0], count[0] + 1) if _DEPTH >= 1 else sorted(set(starts))
