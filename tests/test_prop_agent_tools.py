@@ -44,13 +44,16 @@ _PARTS = [
 @example(parts=["＊", ".", "example", ".", "​"]).via("81ccc17d2")
 @example(parts=["［"]).via("81ccc17d2")
 @example(parts=[".", " ", "."]).via("81ccc17d2")
+@example(parts=[".", "com"]).via("discovered failure")
+@example(parts=["。", "a", ".", "com", "。", "。"]).via("discovered failure")
 def test_a_network_request_asks_about_and_remembers_one_host(parts: list[str]) -> None:
     """A network request is refused, or asks about one host and remembers one.
 
     Whatever text a request names as its domain, either it is refused before
     any card, or its card names a host in ASCII and the rule each answer to
-    that card would store, as an allow and as a deny, is a host rather than
-    a glob, and is saved.
+    that card would store, as an allow and as a deny, is that host -- not a
+    glob, and not another host -- and is saved. (``.com`` asked about
+    ``.com`` and remembered ``com``, every name below it.)
 
     Generalises: 81ccc17d2.
     """
@@ -62,6 +65,7 @@ def test_a_network_request_asks_about_and_remembers_one_host(parts: list[str]) -
     assert target and target.isascii()
     for decision in ("allow", "deny"):
         stored = network_rule_text(target, decision)
+        assert stored == target, (decision, stored)
         assert egress.rule_names_host(stored), (decision, stored)
         assert network_rule_refusal(target, decision) is None
 
