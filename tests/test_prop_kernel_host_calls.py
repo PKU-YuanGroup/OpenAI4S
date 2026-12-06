@@ -12,7 +12,7 @@ quota gate and the host channel are recorders here; nothing reaches a model.
 | a bash refusal's reason is worded so the narration cannot read it back | `test_a_bash_refusal_reads_back_as_the_reason_the_host_gave` | 9c52d6740 |
 | a correct `host.submit_output` bullet is refused for how it is written | `test_a_completion_bullet_is_judged_by_its_verb_not_its_spelling` | 2e0c66c52, 7365de6b5, 12347377b, e2c99278a |
 | a request for network access saves a rule for every host, or for none | `test_a_network_request_is_asked_about_only_when_it_names_one_host` | 7a9267b5b |
-| a readiness probe raises, or dials past its guards, on a URL it cannot read | `test_a_readiness_probe_answers_ready_or_not_and_dials_only_its_own_port` | 0df953a0c, 031591a69 |
+| a readiness probe raises, or dials past its guards, on a URL it cannot read | `test_a_readiness_probe_answers_ready_or_not_and_dials_only_its_own_port` | 0df953a0c, 031591a69, 52e2833aa |
 | the agent's memory tools hand back, or save back, a memory out of effect | `test_the_agents_memory_never_hands_back_or_brings_back_what_is_out_of_effect` | a2a94ee43, 3f4893ab1 |
 """
 
@@ -439,7 +439,7 @@ def test_a_readiness_probe_answers_ready_or_not_and_dials_only_its_own_port(
     the daemon's own loopback port, written as that port with nothing a
     client would drop or send as it is.
 
-    Generalises: 0df953a0c, 031591a69.
+    Generalises: 0df953a0c, 031591a69, 52e2833aa.
     """
     from openai4s.host import endpoints
 

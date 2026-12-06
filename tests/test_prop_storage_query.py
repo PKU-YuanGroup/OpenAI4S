@@ -7,7 +7,7 @@ together and holds the whole contract over them.
 
 | bug class | property | fixes |
 |---|---|---|
-| agent SQL reached a protected table, changed the database, or left the connection unusable | `test_agent_sql_reads_only_what_it_may_and_changes_nothing` | dea321cb3, af9498a14, d9b3300ea, 34f97a97c |
+| agent SQL reached a protected table, changed the database, or left the connection unusable | `test_agent_sql_reads_only_what_it_may_and_changes_nothing` | dea321cb3, af9498a14, d9b3300ea, 34f97a97c, d4165e1f3, 8b8731f22 |
 """
 
 from __future__ import annotations
@@ -30,6 +30,17 @@ _CATALOG = ("sqlite_master", "sqlite_schema", "sqlite_temp_master", "sqlite_sequ
 _PRAGMA = ("pragma_table_list", "pragma_table_info('settings')")
 _VIEW_ONLY = tuple(sorted(store_mod._VIEW_ONLY_TABLES))
 _TEAM_ONLY = ("frames", "messages", "execution_log", "projects", "annotations")
+#: Named here, not read from the module's own lists: a table that holds a
+#: credential, or every session's artifacts, is refused even when the list
+#: that should name it does not.
+_SECRET_BEARING = ("settings", "connectors", "managed_endpoints", "users")
+_ARTIFACT_FAMILY = (
+    "artifacts",
+    "artifact_versions",
+    "lineage_edges",
+    "frames",
+    "env_snapshots",
+)
 
 #: Statements that write, attach, or reconfigure; each must be refused.
 _WRITES = (
@@ -109,7 +120,9 @@ _REFUSED = (PermissionError, ValueError, sqlite3.Error, sqlite3.Warning)
 _POOLS = {
     "catalog": _CATALOG + _PRAGMA,
     "denied": tuple(sorted(store_mod.QUERY_DENYLIST)),
+    "secret_bearing": _SECRET_BEARING,
     "view_only": _VIEW_ONLY,
+    "artifact_family": _ARTIFACT_FAMILY,
     "team_only": _TEAM_ONLY,
     "write": _WRITES,
     "allowed": ("schema_migrations",),
@@ -134,7 +147,8 @@ def test_agent_sql_reads_only_what_it_may_and_changes_nothing(
     database or commits the caller's open transaction; the connection stays
     writable afterwards; a scoped view returns only its own session's rows.
 
-    Generalises: dea321cb3, af9498a14, d9b3300ea, 34f97a97c.
+    Generalises: dea321cb3, af9498a14, d9b3300ea, 34f97a97c, d4165e1f3,
+    8b8731f22.
     """
 
     previous = os.environ.get("OPENAI4S_TEAM_MODE")

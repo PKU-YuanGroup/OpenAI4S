@@ -6,7 +6,7 @@ generated inputs; the fixes it generalises are named in its docstring.
 
 | bug class | property | fixes |
 |-----------|----------|-------|
-| a path a Cell names is read, or asked about, outside the directory it is confined to | `test_a_named_path_is_served_only_from_inside_its_scope_and_refused_alike_outside` | 677f3f042, 70c96c8f3 |
+| a path a Cell names is read, or asked about, outside the directory it is confined to | `test_a_named_path_is_served_only_from_inside_its_scope_and_refused_alike_outside` | 677f3f042, 70c96c8f3, 54f330571 |
 """
 
 from __future__ import annotations
@@ -111,7 +111,7 @@ def test_a_named_path_is_served_only_from_inside_its_scope_and_refused_alike_out
     a link, is refused, and refused the same way whether or not anything
     exists there.
 
-    Generalises: 677f3f042, 70c96c8f3.
+    Generalises: 677f3f042, 70c96c8f3, 54f330571.
     """
     with tempfile.TemporaryDirectory() as scratch:
         base = Path(os.path.realpath(scratch))
