@@ -933,6 +933,9 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_prop_server_share_memory.py`](test_prop_server_share_memory.py) | 性质：项目外记忆的任何字句都不随共享带出。 |
 | [`test_prop_server_turns.py`](test_prop_server_turns.py) | 性质：流水线脚本运行、过深的 Cell、规划块、回合后的计划状态。 |
 | [`test_prop_server_ws_resume.py`](test_prop_server_ws_resume.py) | 性质：续传的 WebSocket 客户端要么拿到完整事件流，要么被告知有缺口。 |
+| [`test_prop_net_rules.py`](test_prop_net_rules.py) | 网络、抓取与 bash 权限规则的 Hypothesis 性质：再存一次不变、存为其主机或被拒；deny 覆盖每种写法与工具通配；网络页只列能打开主机的规则；串联不放宽；安装检测线性时间；迁移 52 不放宽且报告不留密钥。 |
+| [`test_prop_net_egress.py`](test_prop_net_egress.py) | 运行时授权与已存放行规则的 Hypothesis 性质：打开哪些主机、对哪个会话、直到撤销或被拒。 |
+| [`test_prop_net_webtools.py`](test_prop_net_webtools.py) | Web 请求的 Hypothesis 性质：规则所问即客户端所连主机；URL、请求头、打开器协议、代理、限速与公网地址。 |
 
 ## 子目录
 

@@ -935,6 +935,9 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_prop_server_share_memory.py`](test_prop_server_share_memory.py) | Property: no word of an outside-project memory rides along in a share. |
 | [`test_prop_server_turns.py`](test_prop_server_turns.py) | Properties: pipeline-script runs, too-deep Cells, planner blocks, plan status after a turn. |
 | [`test_prop_server_ws_resume.py`](test_prop_server_ws_resume.py) | Property: a resuming WebSocket client holds the whole stream or is told of the gap. |
+| [`test_prop_net_rules.py`](test_prop_net_rules.py) | Hypothesis properties of network, fetch and bash permission rules: stored as itself again, as its host or refused; a deny covers every spelling and tool glob; the Network page lists what opens a host; chaining never loosens; install detection in linear time; migration 52 never loosens and its report keeps no secret. |
+| [`test_prop_net_egress.py`](test_prop_net_egress.py) | Hypothesis properties of runtime grants and saved allows: what they open, for which session, until revoked or denied. |
+| [`test_prop_net_webtools.py`](test_prop_net_webtools.py) | Hypothesis properties of web requests: the rules see the host the client dials; URL, headers, opener schemes, proxies, rate limits and public addresses. |
 
 ## Subdirectories
 
