@@ -924,6 +924,17 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_inv_snapshots.py`](test_inv_snapshots.py) | Workspace CAS round-trip, blob and tree addressing, GC safety, restore confinement, one checkpoint per source. |
 | [`test_inv_events.py`](test_inv_events.py) | The event stream's sequence, replay and stale-cursor rules, model-checked over every interleaving. |
 | [`test_inv_sandbox_profiles.py`](test_inv_sandbox_profiles.py) | Seatbelt quoting and rule order, read-isolation roots, and credential denies and bwrap masks, by enumeration. |
+| [`test_prop_server_cited_dois.py`](test_prop_server_cited_dois.py) | Properties: a cited DOI is held exactly when unchecked; a run's completion is sent back at most once. |
+| [`test_prop_server_completions.py`](test_prop_server_completions.py) | Properties: the line after a Cell names its exception and real output size; a metric row reads as submitted. |
+| [`test_prop_server_http.py`](test_prop_server_http.py) | Properties over gateway HTTP plumbing: paths, headers, ranges, static files. |
+| [`test_prop_server_memory.py`](test_prop_server_memory.py) | Properties over memory capture rules on generated lines. |
+| [`test_prop_server_model_credentials.py`](test_prop_server_model_credentials.py) | Property: a model key goes only to the provider and endpoint it was entered for. |
+| [`test_prop_server_package.py`](test_prop_server_package.py) | Properties: local directories leave a session package relabelled; artifact sub-directories are kept. |
+| [`test_prop_server_routes.py`](test_prop_server_routes.py) | Properties over gateway routes: generated ids, queries, bodies, recovery menus, internal errors. |
+| [`test_prop_server_share_fetch.py`](test_prop_server_share_fetch.py) | Properties: every share-import hop is checked and dialled as checked. |
+| [`test_prop_server_share_memory.py`](test_prop_server_share_memory.py) | Property: no word of an outside-project memory rides along in a share. |
+| [`test_prop_server_turns.py`](test_prop_server_turns.py) | Properties: pipeline-script runs, too-deep Cells, planner blocks, plan status after a turn. |
+| [`test_prop_server_ws_resume.py`](test_prop_server_ws_resume.py) | Property: a resuming WebSocket client holds the whole stream or is told of the gap. |
 
 ## Subdirectories
 

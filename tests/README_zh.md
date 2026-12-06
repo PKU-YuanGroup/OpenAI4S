@@ -922,6 +922,17 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_inv_snapshots.py`](test_inv_snapshots.py) | 工作区 CAS 往返、blob 与 tree 寻址、GC 安全、恢复不越界、每个来源只有一个检查点。 |
 | [`test_inv_events.py`](test_inv_events.py) | 对所有交错做模型检查：事件流的序号、重放与过期游标规则。 |
 | [`test_inv_sandbox_profiles.py`](test_inv_sandbox_profiles.py) | 穷举验证 Seatbelt 字符串转义与规则顺序、读隔离根、凭据拒绝与 bwrap 遮蔽。 |
+| [`test_prop_server_cited_dois.py`](test_prop_server_cited_dois.py) | 性质：引用的 DOI 恰在未核验时被拦下；一次运行的完成回报至多一次。 |
+| [`test_prop_server_completions.py`](test_prop_server_completions.py) | 性质：Cell 之后的一行说出异常与真实输出量；指标行按提交原样显示。 |
+| [`test_prop_server_http.py`](test_prop_server_http.py) | 网关 HTTP 管道的性质：路径、请求头、Range、静态文件。 |
+| [`test_prop_server_memory.py`](test_prop_server_memory.py) | 记忆捕获规则在生成行上的性质。 |
+| [`test_prop_server_model_credentials.py`](test_prop_server_model_credentials.py) | 性质：模型 key 只发往录入它的 provider 与端点。 |
+| [`test_prop_server_package.py`](test_prop_server_package.py) | 性质：本机目录在会话包中被改写为标签；Artifact 子目录保留。 |
+| [`test_prop_server_routes.py`](test_prop_server_routes.py) | 网关路由的性质：生成的 id、查询、请求体、恢复菜单、内部错误。 |
+| [`test_prop_server_share_fetch.py`](test_prop_server_share_fetch.py) | 性质：共享导入的每一跳都先检查、按检查结果拨号。 |
+| [`test_prop_server_share_memory.py`](test_prop_server_share_memory.py) | 性质：项目外记忆的任何字句都不随共享带出。 |
+| [`test_prop_server_turns.py`](test_prop_server_turns.py) | 性质：流水线脚本运行、过深的 Cell、规划块、回合后的计划状态。 |
+| [`test_prop_server_ws_resume.py`](test_prop_server_ws_resume.py) | 性质：续传的 WebSocket 客户端要么拿到完整事件流，要么被告知有缺口。 |
 
 ## 子目录
 
