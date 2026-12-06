@@ -2,7 +2,7 @@
 
 | Bug class | Property | Fixes |
 | --- | --- | --- |
-| The line after a Cell misreported it: a caret line as the error, a preview's line count as the output's size | ``test_the_line_after_a_cell_names_its_exception_and_its_real_output_size`` | ae8ab4226, ac3230a68 |
+| The line after a Cell misreported it: a caret line as the error, a preview's line count as the output's size | ``test_the_line_after_a_cell_names_its_exception_and_its_real_output_size`` | ae8ab4226, ac3230a68, 6f898ad85 |
 | A metric read differently from what the agent submitted | ``test_a_metric_reads_as_submitted_with_its_unit_set_apart`` | dad84b604, 713586d6f |
 """
 
@@ -95,7 +95,7 @@ def test_the_line_after_a_cell_names_its_exception_and_its_real_output_size(
     output: it gives the real size, in characters when the model saw a cut
     and in lines when only the chat's own preview is shorter.
 
-    Generalises: ae8ab4226, ac3230a68
+    Generalises: ae8ab4226, ac3230a68, 6f898ad85
     """
     observation = format_observation(
         {
