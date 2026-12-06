@@ -623,6 +623,42 @@ def _reset_preinstall_status() -> None:
 
 
 # ---------------------------------------------------------------------------
+# property tests (Hypothesis)
+# ---------------------------------------------------------------------------
+#
+# The default profile is derandomized: the examples a property sees are a
+# function of the test alone, so the offline gate gives the same verdict on
+# every run and a red property is never the luck of one CI job. No example
+# database either: it would write `.hypothesis/` into the checkout, and the
+# directory-README gate counts untracked files. To search wider than the gate
+# does, pick the other profile:
+#
+#   OPENAI4S_HYPOTHESIS_PROFILE=explore uv run pytest tests/test_prop_*.py
+
+from hypothesis import HealthCheck  # noqa: E402
+from hypothesis import settings as _hypothesis_settings  # noqa: E402
+
+_hypothesis_settings.register_profile(
+    "gate",
+    derandomize=True,
+    database=None,
+    deadline=None,
+    max_examples=100,
+    print_blob=True,
+    suppress_health_check=[HealthCheck.too_slow],
+)
+_hypothesis_settings.register_profile(
+    "explore",
+    database=None,
+    deadline=None,
+    max_examples=2000,
+    print_blob=True,
+    suppress_health_check=[HealthCheck.too_slow],
+)
+_hypothesis_settings.load_profile(os.environ.get("OPENAI4S_HYPOTHESIS_PROFILE", "gate"))
+
+
+# ---------------------------------------------------------------------------
 # response-shape capture (off unless asked for)
 # ---------------------------------------------------------------------------
 #
