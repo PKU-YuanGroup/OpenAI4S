@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import ast
 import re
+import subprocess
 import sys
 import tomllib
+import types
 from pathlib import Path
 
 import pytest
@@ -185,3 +187,145 @@ def test_check_changes_names_only_commands_that_exist():
         for word in gate.command:
             if word.startswith("scripts/"):
                 assert (ROOT / word).is_file(), word
+
+
+def test_check_changes_says_how_long_to_allow_before_it_starts(monkeypatch, capsys):
+    """Six of twelve agents that knew only this script's name started it
+    under a 10-minute command limit and lost the run when the suite was
+    killed. The plan they read first now says how long to allow."""
+    module = _check_changes()
+    monkeypatch.setattr(module, "changed_paths", lambda: ["openai4s/store.py"])
+    printed_before_each_gate = []
+
+    def run(command, *args, **kwargs):
+        printed_before_each_gate.append(capsys.readouterr().out)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(module, "subprocess", types.SimpleNamespace(run=run))
+    assert module.main(["--dry-run"]) == 0
+    assert "30 minutes" in capsys.readouterr().out
+    assert module.main([]) == 0
+    assert "30 minutes" in printed_before_each_gate[0]
+
+
+GUIDE = ROOT / "CLAUDE.md"
+
+#: Words the guide shows as an example argument rather than as a name.
+GUIDE_PLACEHOLDERS = frozenset({"tests/test_x.py"})
+
+_CODE_SPAN = re.compile(r"`([^`\n]+)`")
+_PATH_WORD = re.compile(
+    r"(?:[\w.-]+/)+[\w.-]*|[\w-]+\.(?:py|md|toml|ya?ml|json|sh|mjs|R|css|js|lock)"
+)
+_SNAKE_WORD = re.compile(r"_?[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+")
+
+
+def _code_words(text: str) -> list[str]:
+    words = []
+    for span in _CODE_SPAN.findall(text):
+        if "://" not in span:
+            words += [
+                word.strip(",;:()[]'\"").removeprefix("./").removeprefix("@")
+                for word in span.split()
+            ]
+    return words
+
+
+def guide_paths(text: str) -> set[str]:
+    return {
+        word
+        for word in _code_words(text)
+        if _PATH_WORD.fullmatch(word) and not word.startswith(("~", "-", "$"))
+    }
+
+
+def guide_identifiers(text: str) -> set[str]:
+    return {
+        name
+        for word in _code_words(text)
+        if not _PATH_WORD.fullmatch(word)
+        for name in _SNAKE_WORD.findall(word)
+    }
+
+
+def _tracked_paths() -> tuple[set[str], set[str]]:
+    try:
+        listed = subprocess.run(
+            ["git", "ls-files", "-z"],
+            cwd=ROOT,
+            capture_output=True,
+            check=True,
+            timeout=60,
+        ).stdout.decode("utf-8")
+    except (OSError, subprocess.SubprocessError):
+        pytest.skip("not a git checkout")
+    files = set(filter(None, listed.split("\0")))
+    dirs = {parent.as_posix() for name in files for parent in Path(name).parents}
+    return files, dirs - {"."}
+
+
+def unresolved_paths(paths: set[str], files: set[str], dirs: set[str]) -> list[str]:
+    """A path resolves from the root, from `openai4s/`, or as the tail of a
+    tracked path (the guide may name `r_worker.R` or `webui/vendor/`)."""
+    names = files | dirs
+    missing = []
+    for word in sorted(paths - GUIDE_PLACEHOLDERS):
+        path = word.rstrip("/")
+        if path in names or f"openai4s/{path}" in names:
+            continue
+        if not any(name.endswith(f"/{path}") for name in names):
+            missing.append(word)
+    return missing
+
+
+def unmatched_identifiers(identifiers: set[str]) -> list[str]:
+    """Identifiers that appear as a whole word in no tracked file but the guide."""
+    if not identifiers:
+        return []
+    patterns = [arg for name in sorted(identifiers) for arg in ("-e", name)]
+    try:
+        grep = subprocess.run(
+            ["git", "grep", "-I", "-h", "-o", "-w", "-F", *patterns, "--", "."]
+            + [":(exclude)CLAUDE.md", ":(exclude)AGENTS.md"],
+            cwd=ROOT,
+            capture_output=True,
+            timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pytest.skip("not a git checkout")
+    if grep.returncode not in (0, 1):  # 1 means no line matched
+        pytest.skip(f"git grep failed: {grep.stderr.decode('utf-8', 'replace')}")
+    found = set(grep.stdout.decode("utf-8", "replace").splitlines())
+    return sorted(identifiers - found)
+
+
+def test_the_guide_names_only_paths_that_exist():
+    """A renamed file leaves the guide pointing at nothing, and an agent that
+    trusts it searches for a module that is gone."""
+    files, dirs = _tracked_paths()
+    text = GUIDE.read_text(encoding="utf-8")
+    assert not unresolved_paths(guide_paths(text), files, dirs)
+
+
+def test_the_guide_names_only_identifiers_that_exist():
+    """The same for the locks, frames and variables it names."""
+    _tracked_paths()  # skips outside a git checkout
+    text = GUIDE.read_text(encoding="utf-8")
+    assert not unmatched_identifiers(guide_identifiers(text))
+
+
+#: The guide's size when a pre-registered blind ablation measured it
+#: (2026-12-05: two real bug fixes from this repository, three fresh runs per
+#: text). Neither the 35 KB guide it replaced nor a 6-7 KB text of task-domain
+#: rules scored the 2 points out of 10 more that keeping them required.
+#: Text past this size has not been measured.
+GUIDE_BUDGET_BYTES = 2048
+
+
+def test_the_guide_stays_within_the_size_it_was_measured_at():
+    size = len(GUIDE.read_bytes())
+    assert size <= GUIDE_BUDGET_BYTES, (
+        f"CLAUDE.md is {size} bytes, past the {GUIDE_BUDGET_BYTES} it was measured"
+        " at: make the new rule a test or a lint check, or measure the longer text"
+        " first"
+    )

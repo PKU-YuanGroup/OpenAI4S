@@ -31,6 +31,8 @@ class Gate:
     command: tuple[str, ...]
     #: Path prefixes that make this gate necessary; `ALWAYS` for every change.
     triggers: tuple[str, ...]
+    #: What a caller must know before starting it; printed with the plan.
+    note: str = ""
 
 
 # pre-commit covers formatting, ruff, strict mypy, CSS tokens and the bilingual
@@ -41,10 +43,17 @@ GATES: tuple[Gate, ...] = (
         ("uv", "run", "pre-commit", "run", "--all-files"),
         (ALWAYS,),
     ),
+    # An agent that knows only this script's name tends to start it under a
+    # 10-minute command limit, and loses the run when the suite is killed.
     Gate(
         "pytest",
         ("uv", "run", "pytest", "-n", "auto", "--maxprocesses=4", "--dist", "loadfile"),
         (ALWAYS,),
+        note=(
+            "the whole suite runs longer than 10 minutes on four workers: start"
+            " this script with a time limit of 30 minutes or more, or it is"
+            " killed before it reports"
+        ),
     ),
     Gate(
         "response-contract",
@@ -139,6 +148,10 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"{len(paths)} changed file(s); gates: {', '.join(g.name for g in gates) or 'none'}"
     )
+    # Before any gate starts, so a run that is cut short has still said it.
+    for gate in gates:
+        if gate.note:
+            print(f"  note on {gate.name}: {gate.note}", flush=True)
     if args.dry_run:
         for gate in gates:
             print(f"  {gate.name}: {' '.join(gate.command)}")
