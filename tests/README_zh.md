@@ -910,6 +910,11 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_update_discovery.py`](test_update_discovery.py) | 有没有更新的版本，以及更常见的——这个答案到底知不知道。模块能产生的每一种失败都被逐一构造出来：网络被关、出站被拒、SSRF、包在 `URLError` 里的超时、429/503、超尺寸响应体、畸形文档、被撤回的版本、证人不一致、证人缺失——并逐一检查它渲染成 `unknown` 而不是 `up_to_date`，因为一个在 DNS 失败时说「已是最新」的更新器会让用户不再去看。此外还有：`OPENAI4S_UPDATE_SOURCE=offline` 这道栓——用「把 `webtools` 本身换成会让测试失败的东西」来证明；对着注入时钟的六小时缓存，以及失败后短得多的重试；还有一次 AST 遍历，断言 `openai4s/update/` 下没有任何模块写出出站原语。 |
 | [`test_update_verify.py`](test_update_verify.py) | 在停任何东西、换任何东西之前，这份载荷必须满足什么。那条顺序规则单独占一节：`SHA256SUMS` 里某个 bundle 的摘要，只有在两个来源都描述的那个 wheel 已经对上之后才被采信——而且这是结构性的，不是写在注释里的：`digest_for` 需要一个 `Witnesses`，而只有 `agree()` 造得出来。一份在 wheel 上对得上、却伪造了 sdist 的清单，照样被拒。执行探针通过注入的 runner 驱动，跑的是一个恶意载荷能打印出来的 stdout——那段 stdout 正来自被判定的那份代码，所以合法但不是对象的 JSON、不是数字的 `schema_version`，都得是拒绝，而不是从「提交前最后一道闸」里漏出来的 `AttributeError`。写这些时抓出三个缺陷，那是其一，还有两个：`$` 也会匹配在结尾换行之前，于是 `"a"*64 + "\n"` 被读成摘要、`"0.4.0\n"` 被读成版本，而那个版本随后会变成目录名和 URL 里的一段；以及，只记录权限位、没有 `S_IFMT` 的成员——`zipfile.writestr` 和 hatchling 产出的都是这种——被当成「不是普通文件」拒掉了。 |
 | [`test_update_routes.py`](test_update_routes.py) | `GET /updates/status` 与显式的 `POST /updates/check`。GET 只读检查缓存、从不联网；失败是 `unknown`，绝不报成“已是最新”；响应不带发现过程的内部信息、安装路径或下载地址；成员在碰到缓存或套接字之前就被拒绝；`apply_available` 恒为 false；并用 AST 判定没有任何 Tool、`host.*` 能力或 Skill 导入 update 包。 |
+| [`test_inv_llm.py`](test_inv_llm.py) | LLM 客户端层不变量 L01–L13（重试预算、SSE 上限、流提交、消息组装、键编码、用量），在有限域上穷举证明，或以 strict xfail 钉住反例。 |
+| [`test_inv_agent.py`](test_inv_agent.py) | 智能体循环与工具批处理不变量 A01–A12、B01–B03（轮数上限、批次应答、压缩切点、观察预算、账本恢复、并行波次），证明或钉住反例。 |
+| [`test_inv_orchestration.py`](test_inv_orchestration.py) | 不变量 O01–O05、H01–H04、R01–R02：reconciler 重放式模型检查、判定/完成/会话/委派边界、RL 预算账本，证明或钉住反例。 |
+| [`test_inv_kernel.py`](test_inv_kernel.py) | 内核协议不变量 K01–K19：穷举证明、Hypothesis 搜索，以及以 strict xfail 固定的反例。 |
+| [`test_inv_execution.py`](test_inv_execution.py) | 看门狗、后台任务、执行协调器与 SDK 调用归属的不变量 E01–E07、C01–C03、S01：证明、搜索与 strict xfail 反例。 |
 
 ## 子目录
 

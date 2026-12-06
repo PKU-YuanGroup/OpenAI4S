@@ -861,11 +861,15 @@ def test_k09_conformance_execute_holds_k_while_it_reads(tmp_path):
     """The model's cell thread: `acqK` before its first read, `relK` after
     its last. A host call is serviced between two reads, on the reader."""
 
-    observed: list[bool] = []
+    # Every host call is recorded with its method: with optional packages
+    # installed the worker also asks the host to resolve the files a cell's
+    # imports open, so the cell's own call is not the only one.
+    observed: list[tuple[str, bool]] = []
     holder: dict[str, Kernel] = {}
 
     def dispatcher(method, args):  # noqa: ARG001
-        observed.append(holder["kernel"]._protocol_transaction_lock.locked())
+        held = holder["kernel"]._protocol_transaction_lock.locked()
+        observed.append((method, held))
         return "pong"
 
     with Kernel(dispatcher=dispatcher, cwd=str(tmp_path)) as kernel:
@@ -874,7 +878,8 @@ def test_k09_conformance_execute_holds_k_while_it_reads(tmp_path):
         result = kernel.execute("print(host._call('ping', []))")
         assert result["error"] is None and result["stdout"] == "pong\n"
         assert kernel._protocol_transaction_lock.locked() is False
-    assert observed == [True]
+    assert [held for method, held in observed if method == "ping"] == [True]
+    assert all(held for _method, held in observed)
 
 
 def test_k09_conformance_inspect_tries_k_and_restart_takes_none(tmp_path):
