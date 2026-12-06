@@ -91,13 +91,21 @@ def _openai_messages(messages: list[dict]) -> list[dict]:
     # a tool result carries follow the whole tool batch as one user message --
     # a user message between two results of one batch is a rejected request.
     pending_images: list[dict] = []
+    # A system note recorded while a tool batch is being answered (after the
+    # calls, before or between their results) is held until the batch is: a
+    # tool-call message not followed at once by all of its results is a
+    # rejected request, as on the other wires.
+    held_system: list[dict] = []
+    answering_tools = False
 
-    def flush_images() -> None:
+    def close_batch() -> None:
         if pending_images:
             out.append(
                 {"role": "user", "content": _to_openai_content(list(pending_images))}
             )
             pending_images.clear()
+        out.extend(held_system)
+        held_system.clear()
 
     for message in messages:
         role = message.get("role")
@@ -112,12 +120,17 @@ def _openai_messages(messages: list[dict]) -> list[dict]:
             )
             pending_images.extend(image_parts_of(message))
             continue
-        flush_images()
         item = {
             "role": role,
             "content": _to_openai_content(message.get("content")),
         }
+        if role == "system" and answering_tools:
+            held_system.append(item)
+            continue
+        close_batch()
+        answering_tools = False
         if role == "assistant" and message.get("tool_calls"):
+            answering_tools = True
             wire_calls: list[dict] = []
             for original_call in message["tool_calls"]:
                 call = _history_tool_call(original_call)
@@ -134,7 +147,7 @@ def _openai_messages(messages: list[dict]) -> list[dict]:
                 )
             item["tool_calls"] = wire_calls
         out.append(item)
-    flush_images()
+    close_batch()
     return out
 
 
@@ -155,7 +168,10 @@ def _anthropic_messages(messages: list[dict]) -> tuple[str, list[dict]]:
     # note, a permission resolution) must not be emitted between the
     # assistant's tool_use and its tool_result: Anthropic rejects that request,
     # and the note is durable history, so every later turn would fail too.
+    # Held from the calls on, not only once a result is pending: a note
+    # recorded before the first result is inside the batch too.
     held_system: list[str] = []
+    answering_tools = False
 
     def flush_results() -> None:
         if pending_results:
@@ -171,7 +187,7 @@ def _anthropic_messages(messages: list[dict]) -> tuple[str, list[dict]]:
             if isinstance(content, str) and content:
                 if not conv and not pending_results:
                     system_parts.append(content)
-                elif pending_results:
+                elif pending_results or answering_tools:
                     held_system.append(content)
                 else:
                     conv.append(_mid_timeline_system(content))
@@ -197,6 +213,7 @@ def _anthropic_messages(messages: list[dict]) -> tuple[str, list[dict]]:
             continue
 
         flush_results()
+        answering_tools = role == "assistant" and bool(message.get("tool_calls"))
         if role == "assistant":
             wire_state = message.get("wire_state") or {}
             raw_blocks = wire_state.get("anthropic_content")
@@ -245,6 +262,7 @@ def _gemini_contents(
     # Same rule as the Anthropic assembler: a functionCall must be answered by
     # its functionResponse before any other turn content.
     held_system: list[str] = []
+    answering_tools = False
     # G-98: images a function result carries go as inline data in a user turn
     # right after the function responses, as the held system notes do.
     pending_images: list[dict] = []
@@ -271,7 +289,7 @@ def _gemini_contents(
             if isinstance(content, str) and content:
                 if not contents and not pending_results:
                     system_parts.append(content)
-                elif pending_results:
+                elif pending_results or answering_tools:
                     held_system.append(content)
                 else:
                     contents.append(mid_timeline(content))
@@ -295,6 +313,7 @@ def _gemini_contents(
             continue
 
         flush_results()
+        answering_tools = role == "assistant" and bool(message.get("tool_calls"))
         if role == "assistant":
             normalized_calls = [
                 _history_tool_call(call) for call in message.get("tool_calls") or ()
@@ -398,8 +417,13 @@ def _responses_input(messages: list[dict]) -> tuple[str, list[dict]]:
                     if not answering_tools:
                         flush_system()
             continue
-        answering_tools = role == "tool"
-        if not answering_tools:
+        # Open from an assistant's calls until the next message that is not
+        # one of their results: a note recorded before the first result is
+        # inside the batch too.
+        answering_tools = role == "tool" or (
+            role == "assistant" and bool(message.get("tool_calls"))
+        )
+        if role != "tool":
             flush_images()
             flush_system()
         if role == "tool":

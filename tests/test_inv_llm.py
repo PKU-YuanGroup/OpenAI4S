@@ -15,7 +15,7 @@ search (a search, never a proof), **C** a counterexample, pinned and marked
 | L05 | P | every script of <= 4 stream steps over 10 step kinds: event, comment, bad JSON, read timeout, reset, cancel, handler bug, handler stop, deadline, oversize line (11,111 runs) |
 | L06 | S + P | S: round trip and per-chunk bound for surrogate-free text, and for every ``str`` the buffer carries each lone surrogate as U+FFFD (was C: ``"\\ud83d"`` made ``TextBuffer.put`` raise ``UnicodeEncodeError``); P: ``well_formed_text`` against a reference on 66,430 strings, and a pair split across two deltas is whole in the reply on the 3 streaming wires |
 | L07 | S | transcripts of 1-3 turns of 1-2 id-less calls through the real Gemini and OpenAI Chat adapters replay with one ``tool_use`` id per call, and a reply parsed twice for one request keeps its ids (was C: the same id-less call in two turns got the same local id) |
-| L08 | P + C | P: Anthropic/Gemini/Responses keep a batch contiguous when notes arrive after its first result (histories of <= 4 blocks over 7 kinds, 2,800); C: OpenAI Chat emits such a note between results, and all four emit a note recorded before the first result between call and result |
+| L08 | P | all four wires keep a batch contiguous when notes arrive after its first result (histories of <= 4 blocks over 7 kinds, 2,801 each), and when a note arrives before its first result, with every note in recorded order (<= 4 blocks over 11 kinds, 16,105 each); was C: OpenAI Chat sent a note between results, and all four sent a note recorded before the first result between call and result |
 | L09 | P | every snake_case identifier over {a, b, 2, _} of length <= 7 (segments start with a letter), plus every key literal and keyword in ``openai4s/sdk`` |
 | L10 | P | container chains of depth 0..300 in 3 shapes, with and without a sibling scalar; one 100,000-deep chain under the default recursion limit |
 | L11 | C | a normalised Claude usage re-normalised from its JSON copy folds the cache again (160 -> 220); ``prompt_tokens=3.0`` is public 3 but metered invalid |
@@ -978,15 +978,17 @@ def _history(blocks) -> list[dict]:
     A block is ``"user"``, ``"system"``, ``"text"`` or a batch ``(k, gaps)``:
     an assistant message with ``k`` calls, then their ``k`` results, with a
     system note recorded right before result ``g`` for every ``g`` in
-    ``gaps``. Gemini answers by name, so every call name is unique too.
+    ``gaps``. Gemini answers by name, so every call name is unique too, and
+    every system message is numbered so its order can be checked.
     """
     history: list[dict] = []
     serial = itertools.count()
+    notes = itertools.count()
     for block in blocks:
         if block == "user":
             history.append({"role": "user", "content": "u"})
         elif block == "system":
-            history.append({"role": "system", "content": "s"})
+            history.append({"role": "system", "content": f"s{next(notes)}"})
         elif block == "text":
             history.append({"role": "assistant", "content": "t"})
         else:
@@ -996,7 +998,7 @@ def _history(blocks) -> list[dict]:
             history.append({"role": "assistant", "content": "", "tool_calls": calls})
             for position, name in enumerate(names):
                 if position in gaps:
-                    history.append({"role": "system", "content": "note"})
+                    history.append({"role": "system", "content": f"note{next(notes)}"})
                 history.append(
                     {"role": "tool", "tool_call_id": name, "name": name, "content": "r"}
                 )
@@ -1031,32 +1033,83 @@ def test_l08_assemblers_answer_each_batch_before_any_other_content(wire):
     assert count >= 2801
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="L08: llm/messages._openai_messages emits a system note between two results of one batch",
-)
 def test_l08_openai_chat_answers_each_batch_before_any_other_content():
-    """C. The same claim for OpenAI Chat, which has no hold: the inventory's
-    history (user, calls a+b, result a, note, result b) is pinned first,
-    then the whole 2,801-history domain."""
+    """P. The same claim for OpenAI Chat, which used to have no hold (the
+    inventory's history -- user, calls a+b, result a, note, result b -- sent
+    the note between the two results). The pinned history first, then the
+    whole 2,801-history domain."""
     pinned = ("user", (2, (1,)))
     assert _batch_violations(_openai_items(_history(pinned))) == []
+    count = 0
     for blocks in _late_note_histories():
+        count += 1
         assert _batch_violations(_openai_items(_history(blocks))) == [], blocks
+    assert count >= 2801
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="L08: every assembler emits a note recorded before a batch's first result between call and result",
-)
+def _system_texts(wire: str, history: list[dict]) -> list[str]:
+    """Every system message the wire sends, in wire order: the leading ones
+    as policy, the later ones as timeline notes."""
+    from openai4s.llm.messages import (
+        _anthropic_messages,
+        _gemini_contents,
+        _openai_messages,
+        _responses_input,
+    )
+
+    marker = "[system] "
+    if wire == "openai_chat":
+        return [
+            m["content"] for m in _openai_messages(history) if m["role"] == "system"
+        ]
+    if wire == "anthropic":
+        policy, messages = _anthropic_messages(history)
+        timeline = [m["content"] for m in messages if isinstance(m["content"], str)]
+    elif wire == "gemini":
+        policy, contents = _gemini_contents(history)
+        timeline = [
+            part.get("text", "") for content in contents for part in content["parts"]
+        ]
+    else:
+        policy, items = _responses_input(history)
+        timeline = [
+            part.get("text", "")
+            for item in items
+            if item.get("role") == "user"
+            for part in item["content"]
+        ]
+    leading = policy.split("\n\n") if policy else []
+    return leading + [t[len(marker) :] for t in timeline if t.startswith(marker)]
+
+
+#: Batches with a note before their first result, and with notes after it.
+_EARLY_NOTE_BATCHES = ((1, (0,)), (2, (0,)), (2, (0, 1)), (3, (0, 2)))
+_ALL_BLOCKS = (*_BLOCKS, *_EARLY_NOTE_BATCHES)
+
+
 @pytest.mark.parametrize("wire", sorted(_WIRES))
 def test_l08_a_note_before_the_first_result_stays_after_the_batch(wire):
-    """C (found here, beyond the inventory). A system note recorded after the
-    assistant's calls and before their first result goes out between them on
-    all four wires: the holds in ``llm/messages.py`` start only once a result
-    is pending."""
+    """P. A system note recorded after the assistant's calls and before
+    their first result goes out after the batch's last result, and every
+    note keeps its recorded order. (All four wires used to send it between
+    the calls and their first result: the holds started only once a result
+    was pending.)
+
+    Domain: the pinned history, then every history of 0..4 blocks over 11
+    kinds (user, system, assistant text, the 4 late-note batches and 4
+    batches with a note before the first result): 16,105 histories per wire.
+    """
     pinned = ("user", (1, (0,)))
     assert _batch_violations(_WIRES[wire](_history(pinned))) == []
+    count = 0
+    for length in range(5 + _EXTRA):
+        for blocks in itertools.product(_ALL_BLOCKS, repeat=length):
+            count += 1
+            history = _history(blocks)
+            assert _batch_violations(_WIRES[wire](history)) == [], blocks
+            recorded = [m["content"] for m in history if m["role"] == "system"]
+            assert _system_texts(wire, history) == recorded, blocks
+    assert count >= 16105
 
 
 # ---------------------------------------------------------------------------
