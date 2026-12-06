@@ -1449,6 +1449,12 @@ def _summary_chunk(
     extra: dict[str, Any] = {}
     if should_cancel is not None:
         extra["should_cancel"] = should_cancel
+    # A summary restates what the transcript already says; the least thinking
+    # the model allows keeps a mid-turn compaction from stalling the turn
+    # behind a reasoning phase (the H-34 lowering the title call uses).
+    from openai4s.llm.reasoning import with_least_thinking
+
+    summary_llm = with_least_thinking(cfg.llm)
 
     def _billed(**kwargs: Any) -> dict:
         # Compaction is the largest unmetered burst the daemon makes: a wide
@@ -1458,7 +1464,9 @@ def _summary_chunk(
         if quota_gate is not None:
             quota_gate()
         try:
-            reply = chat(request, cfg.llm, temperature=_SUMMARY_TEMPERATURE, **kwargs)
+            reply = chat(
+                request, summary_llm, temperature=_SUMMARY_TEMPERATURE, **kwargs
+            )
         except BaseException as error:
             if usage_sink is not None and not getattr(error, "llm_not_started", False):
                 usage_sink(getattr(error, "usage", None))

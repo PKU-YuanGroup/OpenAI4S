@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, MutableMapping, Protocol
 
 from openai4s.endpoint_identity import normalize_endpoint
+from openai4s.llm.reasoning import with_least_thinking
 from openai4s.server.review_reader import (
     ReviewReader,
     open_for_review,
@@ -892,7 +893,11 @@ class ReviewService:
             mode = "recheck"
         step_id = f"review-{uuid.uuid4().hex[:12]}"
         config_provider = self.ports.review_config_for or self.llm_config
-        config = config_provider(state)
+        # A verdict is a bounded JSON answer. With the model's default thinking
+        # a reasoning model spent its whole 1 800-token budget reasoning (1 471
+        # of 1 515 tokens on doubao-seed-evolving) and every review ended "no
+        # valid JSON object", 59-87 s after the answer.
+        config = with_least_thinking(config_provider(state))
         step_input: dict[str, Any] = {
             "mode": mode,
             "model": config.model or None,
