@@ -575,6 +575,9 @@ def _peak_rss_kb() -> int:
 # --- synchronous host RPC ---------------------------------
 
 _HOST_CALL_SEQ = 0
+#: Held only to allocate the next sequence number: never across a write, a
+#: read or the host-call transaction, so it orders nothing else.
+_HOST_CALL_SEQ_LOCK = threading.Lock()
 _ACTIVE_CELL_ID: list[str | None] = [None]
 _ACTIVE_CELL_ORIGIN = [""]
 # The audit hook installed at worker initialization owns the observer.  A
@@ -662,8 +665,14 @@ def host_call(method: str, args: list) -> object:
     _PROTOCOL_WRITE_LOCK only while writing. Bounded-discard on id-mismatch.
     """
     global _HOST_CALL_SEQ
-    _HOST_CALL_SEQ += 1
-    call_id = f"hc-{int(time.time())}-{_HOST_CALL_SEQ}"
+    # K07: increment and read as one step, under a lock that guards nothing
+    # else. Two threads of a Cell could interleave between them and send the
+    # same id, and the id is all that tells a call's answer from a stale
+    # answer to an abandoned one.
+    with _HOST_CALL_SEQ_LOCK:
+        _HOST_CALL_SEQ += 1
+        seq = _HOST_CALL_SEQ
+    call_id = f"hc-{int(time.time())}-{seq}"
     args = _attach_cell_context(method, args)
     payload = json.dumps(
         {"type": "host_call", "id": call_id, "method": method, "args": args},

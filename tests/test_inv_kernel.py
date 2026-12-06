@@ -13,7 +13,7 @@ raises the bound of the depth-bounded proofs for a longer run.
 | K04 | P | stream and capture agree, marker included, for every write sequence with caps 1..4 and totals 0..2*cap+1, the cap itself included; the marker appears exactly when the total passed the cap |
 | K05 | P+C | JSON costs at most 6 bytes for every one of the 1,112,064 scalar values (P); a response at its documented field limits (256 x 1,024-char control-character paths in `files_read` and in `files_written`) is dropped (C) |
 | K06 | P | the C locale with UTF-8 mode off: the transport writes and reads UTF-8 like the worker, so a frame holding a CJK character round-trips, and a real kernel runs a cell that sends and prints one |
-| K07 | C | two threads in one Cell: both increments land before either id is formatted, so both calls carry `hc-T-2` |
+| K07 | P+S | two threads in one Cell, both increments landing before either id is formatted (the schedule that sent `hc-T-2` twice), send two ids (P); 8 threads x 40 calls send 320 distinct ids and each gets its own answer (S) |
 | K08 | P+C | a call preceded by k stale responses, k = 0..8, gets its own answer (P); k = 9 raises "protocol desync" (C) |
 | K09 | P | model of the frame readers (watchdog cell, direct cell, lifecycle restart, inspector), every interleaving; conformance tests tie each model step to the code |
 | K10 | P+C | 4 ids x 3 methods x 3 arg shapes x 7 dispatcher outcomes, plus the too-deep frame: exactly one response (P); a dispatcher raising `KeyboardInterrupt` gets none (C) |
@@ -615,14 +615,11 @@ def test_k06_a_kernel_under_the_c_locale_runs_a_cjk_cell():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="K07: `_HOST_CALL_SEQ += 1` and the id's later read of it are not "
-    "under any lock; two threads that both increment before either formats "
-    "send the same id (worker.py:647-648)",
-)
 def test_k07_two_threads_never_send_the_same_host_call_id(wire, monkeypatch):
+    """The interleaving that sent one id twice: both threads increment before
+    either formats its id (the clock call sits between the two). The number
+    is now read with the increment, so the ids differ."""
+
     monkeypatch.setattr(worker_mod, "_HOST_CALL_SEQ", 0)
     sent: list[str] = []
 
@@ -664,6 +661,39 @@ def test_k07_two_threads_never_send_the_same_host_call_id(wire, monkeypatch):
     assert not first.is_alive() and not second.is_alive()
     assert len(sent) == 2
     assert sent[0] != sent[1], sent
+
+
+def test_k07_concurrent_callers_get_distinct_ids(wire, monkeypatch):
+    """Eight threads, forty calls each, through the real transaction: every
+    id sent is distinct, and each call gets the answer sent for its id."""
+
+    monkeypatch.setattr(worker_mod, "_HOST_CALL_SEQ", 0)
+    sent: list[str] = []
+
+    def readline():
+        call = json.loads(wire.lines[-1])
+        sent.append(call["id"])
+        return json.dumps(
+            {"type": "host_response", "id": call["id"], "data": call["id"]}
+        )
+
+    monkeypatch.setattr(worker_mod, "_readline_protocol", readline)
+    answers: list[object] = []
+    start = threading.Barrier(8)
+
+    def caller():
+        start.wait(5)
+        for _ in range(40):
+            answers.append(worker_mod.host_call("m", []))
+
+    threads = [threading.Thread(target=caller) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert not any(thread.is_alive() for thread in threads)
+    assert len(sent) == 320 and len(set(sent)) == 320
+    assert sorted(map(str, answers)) == sorted(sent)
 
 
 # ---------------------------------------------------------------------------
