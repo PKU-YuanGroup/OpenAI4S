@@ -65,7 +65,7 @@ describe("reading a BED file", () => {
         fc.constantFrom("\n", "\r\n"),
         (lines, extras, headers, kind, eol) => {
           let filename = "peaks.bed";
-          let rows = lines;
+          let rows: Array<{ chrom: string; start: number; end: number; name: string; fields: string[] }> = lines;
           let custom = extras;
           if (kind !== "named") {
             filename = "regions.txt";
