@@ -6,7 +6,7 @@ input, stated for all of them.
 | bug class | property | fixes |
 | --- | --- | --- |
 | OpenAI stream reassembly of tool-call fragments | ``test_openai_stream_reassembles_what_the_blocking_reply_says`` | 9ce6c4638, cb5f8280f, 1cdde7e34 |
-| Anthropic stream reconstruction of content blocks | ``test_anthropic_stream_rebuilds_the_blocking_content`` | cb5f8280f, 588efa490, 1cdde7e34, 6a685409f |
+| Anthropic stream reconstruction of content blocks | ``test_anthropic_stream_rebuilds_the_blocking_content`` | cb5f8280f, 1cdde7e34 |
 | (open, xfail) the same for a server-tool input streamed in fragments | ``test_anthropic_stream_rebuilds_a_streamed_server_tool_input`` | cb5f8280f |
 | tool arguments read the same on every wire, never crash | ``test_tool_arguments_parse_totally_and_agree_across_wires`` | 6a685409f, 9ce6c4638, cb5f8280f |
 | a stream failure is classified by where it happened | ``test_stream_failures_are_classified_by_where_they_happened`` | c8d9ae6f1, 4e3186f23 |
@@ -364,9 +364,10 @@ def test_anthropic_stream_rebuilds_the_blocking_content(blocks, data):
     signature), tool_use, redacted_thinking, server-tool result and unknown
     blocks, with every delta cut anywhere, the stream rebuilds exactly the
     blocks the blocking response carries, the same text and the same
-    normalized calls, and a stop reason is always set.
+    normalized calls, and a stop reason is always set; every piece of thinking
+    reaches the reasoning listener as it streams.
 
-    Generalises: cb5f8280f, 588efa490, 1cdde7e34, 6a685409f.
+    Generalises: cb5f8280f, 1cdde7e34.
     """
 
     _assert_anthropic_parity(blocks, data)
@@ -409,6 +410,7 @@ def _assert_anthropic_parity(blocks: list[dict], data) -> None:
                 return
 
     cfg = _cfg("claude", "claude-sonnet-4-5")
+    thought: list[str] = []
     streamed = _chat_anthropic(
         [{"role": "user", "content": "go"}],
         cfg,
@@ -418,6 +420,7 @@ def _assert_anthropic_parity(blocks: list[dict], data) -> None:
         None,
         None,
         on_delta=lambda _piece: None,
+        on_reasoning=thought.append,
         post_json=_no_blocking,
         post_sse=post_sse,
     )
@@ -442,6 +445,10 @@ def _assert_anthropic_parity(blocks: list[dict], data) -> None:
     ]
     assert streamed["finish_reason"] == blocking["finish_reason"]
     assert streamed["provider_finish_reason"]
+    # Every piece of thinking reaches the listener while it streams; the
+    # line breaks between blocks are presentation, not content.
+    thinking = [b.get("thinking") or "" for b in blocks if b["type"] == "thinking"]
+    assert "".join(thought).replace("\n", "") == "".join(thinking).replace("\n", "")
 
 
 # --- tool arguments ---------------------------------------------------------
