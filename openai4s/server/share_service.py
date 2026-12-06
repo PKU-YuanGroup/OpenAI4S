@@ -435,6 +435,12 @@ class ShareService:
         row = self.store.get_share(share_id)
         if row is None or row["status"] != "ready":
             return None
+        # Expiry is a fact at the moment of the request, not at the next
+        # sweep: the sweeper runs once a minute, and until it did an expired
+        # share kept serving. The same rule `list_expired_shares` applies.
+        expires_at = row.get("expires_at")
+        if expires_at is not None and expires_at <= int(self._clock() * 1000):
+            return None
         pointer = self._read_pointer(share_id)
         if pointer is None:
             return None
