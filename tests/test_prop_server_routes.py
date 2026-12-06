@@ -14,14 +14,17 @@ routes' contract, so the capture leaves these tests out on purpose.
 | an unknown or deleted id answered 200 ``{}``, or took a message | ``test_an_id_the_store_does_not_hold_is_404_and_changes_nothing`` | e9b5a2f09, 6d372ab25, ea3f54e69, cc76d379c |
 | a malformed ``running`` flag or ``limit`` answered the unfiltered page or 500 | ``test_a_list_query_is_refused_400_unless_it_is_well_formed`` | 1357c1475, b92671c31, ba856f415 |
 | ``POST /frames`` without a usable ``project_id`` named a project nobody created | ``test_creating_a_session_needs_a_project_id_string`` | 8ba7645dd |
+| an unhandled exception's text reached the client in a tidy envelope | ``test_an_exception_a_route_did_not_author_reaches_the_client_as_internal_error`` | c38ddea00 |
 """
 
 from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 import tempfile
 from pathlib import Path
+from unittest import mock
 from urllib.parse import quote, urlencode
 
 import pytest
@@ -30,7 +33,8 @@ from hypothesis import strategies as st
 
 from openai4s.config import Config, LLMConfig
 from openai4s.server import gateway as gateway_mod
-from openai4s.server import local_auth
+from openai4s.server import local_auth, project_listing
+from openai4s.server.errors import GatewayError, error_code_for
 
 pytestmark = pytest.mark.stubbed_backend
 
@@ -90,6 +94,8 @@ class _Daemon:
         handler.headers = {
             "Content-Length": "0",
             local_auth.TOKEN_HEADER: self.token,
+            # The id the route binds and every error body names.
+            "X-Request-Id": "req-prop",
         }
         if body is not None:
             handler._body = lambda: body
@@ -350,3 +356,88 @@ def test_creating_a_session_needs_a_project_id_string(project_id, extra):
     else:
         assert status == 400, (body, payload)
         assert payload["code"] == "project_id_required"
+
+
+# --------------------------------------------------------------------------- #
+# what an exception may say to the client
+# --------------------------------------------------------------------------- #
+
+#: Text an exception can carry that the client must never be sent.
+_CANARIES = (
+    "authorization: Bearer sk-live-CANARY0123456789",
+    "/Users/canary/Documents/grant-embargo.csv",
+    "rsync -av --delete /srv/raw root@10.0.0.4:/backup",
+)
+_BASES = (
+    RuntimeError,
+    OSError,
+    PermissionError,
+    FileNotFoundError,
+    ValueError,
+    KeyError,
+    TypeError,
+    sqlite3.OperationalError,
+    Exception,
+)
+_GATEWAY_STATUSES = (400, 403, 404, 409, 413, 422, 429, 500, 503)
+
+
+@st.composite
+def _raised(draw) -> Exception:
+    """An exception a route's backend raises: unknown, or a ``GatewayError``."""
+
+    if draw(st.integers(0, 3)) == 0:
+        status = draw(st.sampled_from(_GATEWAY_STATUSES))
+        message = draw(st.text(min_size=1, max_size=20))
+        code = draw(
+            st.one_of(st.none(), st.sampled_from(["model_unavailable", "busy"]))
+        )
+        return GatewayError(status, message, code)
+    base: type[Exception] = draw(st.sampled_from(_BASES))
+    if draw(st.booleans()):
+        # A private subclass: its name is the caller's, not this repository's.
+        name = draw(st.from_regex(r"[A-Z][A-Za-z_]{2,20}", fullmatch=True))
+        base = type(name, (base,), {})
+    message = draw(st.sampled_from(_CANARIES)) + draw(st.text("abc /:", max_size=6))
+    error = base(message)
+    if draw(st.booleans()):
+        error.output_committed = True  # type: ignore[attr-defined]
+    return error
+
+
+@given(_raised())
+def test_an_exception_a_route_did_not_author_reaches_the_client_as_internal_error(
+    error,
+):
+    """An exception a route's backend raises reaches the client as ``500
+    internal error`` with the request's id and nothing of its text or type
+    name; a ``GatewayError`` keeps the status, message and code it was
+    written with. ``output_committed`` is carried out, and only as true.
+
+    Generalises: c38ddea00
+    """
+
+    node = _daemon()
+    with mock.patch.object(project_listing, "list_projects_page", side_effect=error):
+        status, payload = node.call("GET", "/projects")
+    if isinstance(error, GatewayError):
+        assert status == error.code
+        assert payload["error"] == error.message
+        assert payload["code"] == (error.error_code or error_code_for(error.code))
+        assert payload["status"] == error.code
+        assert payload["request_id"] == "req-prop"
+        return
+    expected: dict = {
+        "error": "internal error",
+        "code": "internal_error",
+        "status": 500,
+        "request_id": "req-prop",
+    }
+    if getattr(error, "output_committed", False):
+        expected["output_committed"] = True
+    assert (status, payload) == (500, expected)
+    text = json.dumps(payload)
+    if type(error) not in _BASES:
+        assert type(error).__name__ not in text
+    for canary in _CANARIES:
+        assert canary not in text
