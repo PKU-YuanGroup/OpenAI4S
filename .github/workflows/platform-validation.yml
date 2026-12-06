@@ -1,0 +1,265 @@
+name: Windows host acceptance
+
+# docs/release-validation.md, "Windows host acceptance before approval": the
+# checklist run on a Windows/WSL2 host with the ZIP of one release-workflow
+# run, before the `pypi` deployment of that run is approved. This branch is
+# never merged. `release-check/candidate.json` is the candidate block copied
+# unchanged from that run's summary; each push runs the checklist against the
+# run it names and uploads the host record.
+on:
+  push:
+    branches: [chore/platform-validation-v1.0.3]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  windows-host:
+    runs-on: windows-2025
+    timeout-minutes: 75
+    env:
+      WSL_UTF8: '1'
+      OPENAI4S_NONINTERACTIVE: '1'
+      # The runner has no desktop: the launcher's own browser open is
+      # suppressed and step 4 drives a Windows Chromium through the same
+      # token bootstrap instead.
+      OPENAI4S_NO_OPEN: '1'
+      OPENAI4S_WSL_DISTRO: openai4s-release-check
+      OPENAI4S_WSL_DATA_DIR: /home/oa/release-check
+      OPENAI4S_WSL_PYPI_INDEX: 'off'
+      OPENAI4S_WSL_CONDA_MIRROR: 'off'
+      OPENAI4S_WSL_FAKE_IP_DNS: 'off'
+      OPENAI4S_PORT: '18760'
+      OPENAI4S_SECRET_STORE: env
+      OPENAI4S_SECRET_ENV: '1'
+      OPENAI4S_SKIP_DOTENV: '1'
+      OPENAI4S_UPDATE_SOURCE: offline
+      OPENAI4S_OPENMHS: 'off'
+      OPENAI4S_KERNEL_SANDBOX: enforce
+      # Step 5 runs Notebook Cells: the switch Settings → General turns on.
+      OPENAI4S_NOTEBOOK_REPL: '1'
+      WSLENV: OPENAI4S_SECRET_STORE:OPENAI4S_SECRET_ENV:OPENAI4S_SKIP_DOTENV:OPENAI4S_UPDATE_SOURCE:OPENAI4S_OPENMHS:OPENAI4S_KERNEL_SANDBOX:OPENAI4S_NOTEBOOK_REPL
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: 1 zip_digest - download the run's ZIP and check it against the candidate
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory platform-evidence, steps, cand | Out-Null
+          function Step($status, $detail) { @{ status = $status; detail = $detail } | ConvertTo-Json | Set-Content -Encoding utf8 steps/zip_digest.json }
+          $c = Get-Content release-check/candidate.json -Raw | ConvertFrom-Json
+          gh run download $c.workflow_run_id -R $env:GITHUB_REPOSITORY -n windows-package -D cand
+          if ($LASTEXITCODE) { Step failed 'the run has no windows-package artifact'; throw 'download failed' }
+          $zip = Get-ChildItem cand -Recurse -File | Where-Object Name -eq $c.zip | Select-Object -First 1
+          if (-not $zip) { Step failed 'the artifact holds no ZIP of the candidate name'; throw 'no zip' }
+          $digest = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -ne $c.zip_sha256) { Step failed "the ZIP hashes to $($digest.Substring(0,12)), not the candidate"; throw 'digest mismatch' }
+          Expand-Archive $zip.FullName -DestinationPath pkg
+          $folder = Get-ChildItem pkg -Directory | Select-Object -First 1
+          if (-not (Test-Path (Join-Path $folder.FullName 'OpenAI4S.cmd'))) { Step failed 'the extracted folder has no OpenAI4S.cmd'; throw 'no launcher' }
+          "ZIP_PATH=$($zip.FullName)" >> $env:GITHUB_ENV
+          "PKG=$($folder.FullName)" >> $env:GITHUB_ENV
+          Step passed "SHA-256 $($digest.Substring(0,12)) matches the candidate"
+
+      - name: 2 isolation - a throwaway WSL2 distribution and user
+        shell: pwsh
+        run: |
+          wsl --version
+          wsl --set-default-version 2
+          if ($LASTEXITCODE) { throw 'WSL2 is not available on this runner' }
+          wsl --install -d Ubuntu-24.04 --name openai4s-release-check --web-download --no-launch
+          if ($LASTEXITCODE) {
+            # No --name on this WSL: install, then re-import under the throwaway name.
+            wsl --install -d Ubuntu-24.04 --web-download --no-launch
+            if ($LASTEXITCODE) { throw 'Ubuntu installation failed' }
+            wsl -d Ubuntu-24.04 -u root -- true
+            wsl --export Ubuntu-24.04 ubuntu.tar
+            if ($LASTEXITCODE) { throw 'export failed' }
+            wsl --import openai4s-release-check C:\wsl\openai4s-release-check ubuntu.tar --version 2
+            if ($LASTEXITCODE) { throw 'import failed' }
+            wsl --unregister Ubuntu-24.04
+            Remove-Item ubuntu.tar
+          }
+          wsl -d openai4s-release-check -u root -- bash -lc 'apt-get update && apt-get install -y bubblewrap && useradd -m -s /bin/bash oa && printf ''[user]\ndefault=oa\n'' > /etc/wsl.conf'
+          if ($LASTEXITCODE) { throw 'ordinary-user setup failed' }
+          wsl --terminate openai4s-release-check
+          $who = (wsl -d openai4s-release-check -- id -un | Out-String).Trim()
+          if ($who -ne 'oa') { throw "the default user is $who, not oa" }
+          wsl -l -v
+
+      - name: 3 cmd_start - install and start through OpenAI4S.cmd
+        shell: pwsh
+        run: |
+          function Step($status, $detail) { @{ status = $status; detail = $detail } | ConvertTo-Json | Set-Content -Encoding utf8 steps/cmd_start.json }
+          $output = & (Join-Path $env:PKG 'OpenAI4S.cmd') 2>&1
+          $code = $LASTEXITCODE
+          ($output | Out-String) -replace '(?i)([?&]token=)[^&#\s]+', '$1<redacted>' | Set-Content platform-evidence/windows-launcher.log
+          if ($code) { Step failed "OpenAI4S.cmd exited $code"; throw 'launcher failed' }
+          $health = Invoke-RestMethod http://127.0.0.1:18760/health
+          if ($health.status -ne 'ok') { Step failed "health answered $($health.status)"; throw 'health' }
+          Step passed 'OpenAI4S.cmd exited 0 and /health answered ok'
+
+      - name: 4 browser_auth - Windows Chromium reaches the authenticated workbench
+        shell: pwsh
+        run: |
+          function Step($status, $detail) { @{ status = $status; detail = $detail } | ConvertTo-Json | Set-Content -Encoding utf8 steps/browser_auth.json }
+          $denied = Invoke-WebRequest http://127.0.0.1:18760/api/v1/projects -SkipHttpErrorCheck
+          if ($denied.StatusCode -ne 401) { Step failed "without the token the API answered $($denied.StatusCode)"; throw '401' }
+          npm ci --ignore-scripts
+          if ($LASTEXITCODE) { throw 'npm ci failed' }
+          npx --no-install playwright install chromium
+          if ($LASTEXITCODE) { throw 'browser install failed' }
+          $env:OPENAI4S_TOKEN = (wsl -d openai4s-release-check -- cat /home/oa/release-check/access-token | Out-String).Trim()
+          Write-Output "::add-mask::$env:OPENAI4S_TOKEN"
+          node scripts/validate_windows_browser.mjs
+          $code = $LASTEXITCODE
+          Remove-Item Env:OPENAI4S_TOKEN
+          if ($code) { Step failed 'the browser did not reach the authenticated workbench'; throw 'browser' }
+          Step passed 'headless Windows Chromium signed in through the token bootstrap; the API refused an unauthenticated request with 401'
+
+      - name: 5 python_sample - two Python Cells, a figure and two CSV versions
+        shell: pwsh
+        run: |
+          function Step($status, $detail) { @{ status = $status; detail = $detail } | ConvertTo-Json | Set-Content -Encoding utf8 steps/python_sample.json }
+          $env:OPENAI4S_TOKEN = (wsl -d openai4s-release-check -- cat /home/oa/release-check/access-token | Out-String).Trim()
+          Write-Output "::add-mask::$env:OPENAI4S_TOKEN"
+          python scripts/windows_host_check.py sample --port 18760 --state platform-evidence/sample-state.json 2> sample.err
+          $code = $LASTEXITCODE
+          Remove-Item Env:OPENAI4S_TOKEN
+          Get-Content sample.err
+          if ($code) { Step failed ((Get-Content sample.err -Raw).Trim()); throw 'sample' }
+          $s = Get-Content platform-evidence/sample-state.json -Raw | ConvertFrom-Json
+          Step passed "windows-check.csv versions 2, first SHA-256 $($s.csv_first_sha256.Substring(0,12)); one figure captured"
+
+      - name: 6 wsl_restart_readback - the shipped runtime smoke inside WSL
+        shell: pwsh
+        run: |
+          function Step($status, $detail) { @{ status = $status; detail = $detail } | ConvertTo-Json | Set-Content -Encoding utf8 steps/wsl_restart_readback.json }
+          $tar = Get-ChildItem (Join-Path $env:PKG 'payload') -Filter '*.tar.gz' | Select-Object -First 1
+          $encoding = [Console]::OutputEncoding
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+          $payload = (wsl -d openai4s-release-check --exec wslpath -a $tar.FullName | Out-String).Trim()
+          $evidence = (wsl -d openai4s-release-check --exec wslpath -a "$PWD\platform-evidence" | Out-String).Trim()
+          [Console]::OutputEncoding = $encoding
+          $app = '/home/oa/release-check/app/current'
+          wsl -d openai4s-release-check --exec "$app/runtime/bin/python3" "$app/src/scripts/installed_runtime_smoke.py" --bundle $payload --report /home/oa/runtime-smoke-wsl.json
+          $code = $LASTEXITCODE
+          wsl -d openai4s-release-check --exec cp /home/oa/runtime-smoke-wsl.json "$evidence/runtime-smoke-wsl.json"
+          $r = Get-Content platform-evidence/runtime-smoke-wsl.json -Raw | ConvertFrom-Json
+          $passed = @($r.checks.PSObject.Properties | Where-Object Value -eq 'passed' | ForEach-Object Name)
+          if ($code -or $r.status -ne 'passed' -or 'restart_readback' -notin $passed) { Step failed "smoke exit $code, status $($r.status)"; throw 'smoke' }
+          Step passed "installed_runtime_smoke status passed, restart_readback among $($passed.Count) passed checks"
+
+      - name: 7 relaunch_readback - stop, start again, read the first version back
+        shell: pwsh
+        run: |
+          function Step($status, $detail) { @{ status = $status; detail = $detail } | ConvertTo-Json | Set-Content -Encoding utf8 steps/relaunch_readback.json }
+          $launcher = Join-Path $env:PKG 'OpenAI4S.cmd'
+          & $launcher stop
+          if ($LASTEXITCODE) { Step failed 'stop failed before the relaunch'; throw 'stop' }
+          $output = & $launcher 2>&1
+          $code = $LASTEXITCODE
+          ($output | Out-String) -replace '(?i)([?&]token=)[^&#\s]+', '$1<redacted>' | Set-Content platform-evidence/windows-relaunch.log
+          if ($code) { Step failed "the relaunch exited $code"; throw 'relaunch' }
+          $env:OPENAI4S_TOKEN = (wsl -d openai4s-release-check -- cat /home/oa/release-check/access-token | Out-String).Trim()
+          Write-Output "::add-mask::$env:OPENAI4S_TOKEN"
+          python scripts/windows_host_check.py readback --port 18760 --state platform-evidence/sample-state.json 2> readback.err
+          $code = $LASTEXITCODE
+          Remove-Item Env:OPENAI4S_TOKEN
+          Get-Content readback.err
+          if ($code) { Step failed ((Get-Content readback.err -Raw).Trim()); throw 'readback' }
+          Step passed 'both Cells and both CSV versions listed after the relaunch; the first version reads back byte for byte'
+
+      - name: 8-9 r_unavailable and sandbox_enforced - doctor
+        shell: pwsh
+        run: |
+          function Step($name, $status, $detail) { @{ status = $status; detail = $detail } | ConvertTo-Json | Set-Content -Encoding utf8 "steps/$name.json" }
+          & (Join-Path $env:PKG 'OpenAI4S.cmd') doctor --json > platform-evidence/windows-doctor.json
+          $doctorExit = $LASTEXITCODE
+          $doctor = Get-Content platform-evidence/windows-doctor.json -Raw | ConvertFrom-Json
+          $fails = @($doctor.checks | Where-Object status -eq 'fail' | ForEach-Object name)
+          $runtime = $doctor.checks | Where-Object name -eq 'runtime'
+          if ($runtime.facts.rscript -eq $false -and ($fails | Where-Object { $_ -ne 'model' }).Count -eq 0) {
+            Step r_unavailable passed "doctor runtime reports rscript false; doctor exit $doctorExit with only the unconfigured model failing"
+          } else {
+            Step r_unavailable failed "rscript $($runtime.facts.rscript); failing checks: $($fails -join ', ')"
+          }
+          $iso = $doctor.checks | Where-Object name -eq 'isolation'
+          if ($iso.facts.backend -eq 'bubblewrap' -and $iso.facts.enforced -eq $true -and $iso.facts.self_test_passed -eq $true -and $iso.facts.network_policy -eq 'blocked') {
+            Step sandbox_enforced passed 'isolation: bubblewrap, enforced, self-test passed, network blocked'
+          } else {
+            Step sandbox_enforced failed "isolation: $($iso.facts.backend), enforced $($iso.facts.enforced), self-test $($iso.facts.self_test_passed), network $($iso.facts.network_policy)"
+          }
+          "ISO_FACTS=bubblewrap enforced $($iso.facts.enforced), self-test $($iso.facts.self_test_passed), network $($iso.facts.network_policy)" >> $env:GITHUB_ENV
+          $global:LASTEXITCODE = 0
+
+      - name: 10 status_stop
+        shell: pwsh
+        run: |
+          function Step($status, $detail) { @{ status = $status; detail = $detail } | ConvertTo-Json | Set-Content -Encoding utf8 steps/status_stop.json }
+          $launcher = Join-Path $env:PKG 'OpenAI4S.cmd'
+          & $launcher status
+          $running = $LASTEXITCODE
+          & $launcher stop
+          $stopped = $LASTEXITCODE
+          $after = (& $launcher status 2>&1 | Out-String)
+          $afterCode = $LASTEXITCODE
+          if ($running -eq 0 -and $stopped -eq 0 -and $afterCode -ne 0 -and $after -match 'not running') {
+            Step passed 'status reported the daemon, stop stopped it, status then reported it not running'
+          } else {
+            Step failed "status $running, stop $stopped, status after $afterCode"
+            throw 'status/stop'
+          }
+
+      - name: 11 host facts and the record
+        if: always()
+        shell: pwsh
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          $wsl = ((wsl --version | Out-String) -replace "`0", '' -split "`r?`n" | Where-Object { $_ -match '^(WSL|Kernel)' }) -join '; '
+          $distro = (wsl -d openai4s-release-check -- sh -c '. /etc/os-release && echo "$PRETTY_NAME"' | Out-String).Trim()
+          $bwrap = (wsl -d openai4s-release-check -- bwrap --version | Out-String).Trim()
+          @{
+            windows = "$($os.Caption) $($os.Version) (OS build $($os.BuildNumber)), GitHub-hosted windows-2025 runner"
+            wsl = $wsl
+            distro = $distro
+            sandbox = "$bwrap; doctor isolation: $env:ISO_FACTS"
+          } | ConvertTo-Json | Set-Content -Encoding utf8 host.json
+          Get-Content host.json
+          python scripts/windows_host_check.py record --candidate release-check/candidate.json --steps steps --host host.json --out platform-evidence/windows-host-record.json --distro openai4s-release-check --user oa --data-dir /home/oa/release-check --port 18760 --recorded-at (Get-Date -AsUTC -Format 'yyyy-MM-dd') --notes "Run by GitHub Actions run $env:GITHUB_RUN_ID on a GitHub-hosted windows-2025 runner with WSL2. The launcher's own browser open was suppressed (no desktop); step 4 drove headless Windows Chromium through the same token bootstrap. Steps 5 and 7 used the authenticated loopback API from Windows (scripts/windows_host_check.py on branch chore/platform-validation-v1.0.3)."
+          Get-Content platform-evidence/windows-host-record.json
+
+      - name: Verify the record against the candidate
+        if: always()
+        shell: pwsh
+        run: |
+          python scripts/release_receipts.py verify-windows-host platform-evidence/windows-host-record.json --candidate release-check/candidate.json --zip $env:ZIP_PATH
+
+      - name: Remove the throwaway distribution
+        if: always()
+        shell: pwsh
+        run: |
+          wsl --terminate openai4s-release-check
+          wsl --unregister openai4s-release-check
+          $global:LASTEXITCODE = 0
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-host-record
+          path: |
+            platform-evidence/
+            steps/
+            host.json
+          retention-days: 90
