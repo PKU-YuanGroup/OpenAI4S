@@ -12,6 +12,7 @@ import {
 import { jsonResponse } from "../features/artifacts/http-stub";
 import { loadArtifacts } from "../features/artifacts/load";
 import { filesKind, resetFilesIndexState } from "../features/artifacts/state";
+import { pdfSiblingImage } from "../features/artifacts/thumbs";
 import type { ArtifactRow } from "../features/artifacts/types";
 import {
   artifacts as artifactsSignal,
@@ -302,6 +303,54 @@ describe("the Files panel", () => {
           }
         },
       ),
+    );
+  });
+});
+
+describe("a PDF card's picture", () => {
+  /**
+   * Rule: a PDF card shows a same-named raster image only if it is another
+   * file of the same session that no listing says was deleted (the session
+   * listing knows, the project index does not), and shows one whenever such
+   * an image is listed.
+   * Generalises: f8dfbb16c
+   */
+  it("is a same-named image of its session that no listing calls deleted", () => {
+    const listing = fc.record({
+      id: fc.constantFrom("a1", "a2", "a3", "a4"),
+      stem: fc.constantFrom("fig", "fig2", "Fig"),
+      ext: fc.constantFrom(".png", ".jpg", ".svg", ".pdf", ".csv"),
+      session: fc.constantFrom("f1", "f2"),
+      deleted: fc.option(fc.boolean(), { nil: undefined }),
+    });
+    fc.assert(
+      fc.property(fc.array(listing, { maxLength: 8 }), (raw) => {
+        const pdf = {
+          id: "pdf",
+          filename: "out/fig.pdf",
+          root_frame_id: "f1",
+        } as ArtifactRow;
+        // One file id may be listed twice: by the session listing and the project index.
+        const rows = raw.map(
+          (r) =>
+            ({
+              id: r.id,
+              filename: "out/" + r.stem + r.ext,
+              root_frame_id: r.session,
+              ...(r.deleted === undefined ? {} : { exists: !r.deleted }),
+            }) as ArtifactRow,
+        );
+        const deletedIds = new Set(
+          rows.filter((r) => r.exists === false).map((r) => r.id),
+        );
+        const fits = (r: ArtifactRow) =>
+          r.root_frame_id === "f1" &&
+          !deletedIds.has(r.id) &&
+          /^out\/fig\.(png|jpg|svg)$/.test(String(r.filename));
+        const picked = pdfSiblingImage(pdf, [pdf, ...rows, null]);
+        if (picked) expect(fits(picked)).toBe(true);
+        expect(picked !== null).toBe(rows.some(fits));
+      }),
     );
   });
 });
