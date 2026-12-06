@@ -184,7 +184,8 @@ def _children() -> list[tuple[str, str]]:
 def test_a_session_only_route_refuses_any_sub_frame_with_404(route, which, segment):
     """A Session-only route asked with a sub-agent's frame id, at any depth,
     answers ``404 not_a_session_root`` -- never a 500 -- and writes nothing
-    for the sub-agent or its Session.
+    for the sub-agent or its Session; nor does the sub-agent's recovery menu
+    offer an action as enabled.
 
     Generalises: 8b516f735, a62fbebd5, 7ce87c283
     """
@@ -199,6 +200,10 @@ def test_a_session_only_route_refuses_any_sub_frame_with_404(route, which, segme
     assert node.counts() == before
     assert node.store.get_frame(child) is not None
     assert node.submitted == []
+    # The recovery menu offers nothing the route above refuses.
+    status, menu = node.call("GET", f"/frames/{child}/recovery/actions")
+    assert status == 200
+    assert not [a["id"] for a in menu["actions"] if a.get("enabled")], menu
 
 
 # --------------------------------------------------------------------------- #
