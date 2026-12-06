@@ -43,7 +43,8 @@ class _Data:
         self.config.ensure_dirs()
         self.user = self.root / "data" / "user-skills"
         self.user.mkdir(parents=True, exist_ok=True)
-        self.outside = self.root / "outside"
+        # A sibling whose name starts like the user Skills folder's.
+        self.outside = self.root / "data" / "user-skills-elsewhere"
         self.outside.mkdir()
         self.count = 0
 
@@ -177,15 +178,22 @@ _PLANTS = ("none", "skill_folder", "skill_document", "skill_document_dangling")
 _NAMES = ("plate-reader", "Plate Reader", "../plate-reader", "plate/../reader")
 
 
-@given(st.sampled_from(_PLANTS), st.sampled_from(_NAMES), st.booleans())
-@example("skill_folder", "plate-reader", False)
-@example("skill_document", "plate-reader", True)
+@given(
+    st.sampled_from(("save", "save_existing", "delete")),
+    st.sampled_from(_PLANTS),
+    st.sampled_from(_NAMES),
+)
+@example("save", "skill_folder", "plate-reader")
+@example("save_existing", "skill_document", "plate-reader")
+@example("delete", "skill_folder", "plate-reader")
 def test_a_save_writes_nothing_outside_the_user_skills_folder(
-    plant: str, name: str, existing: bool
+    operation: str, plant: str, name: str
 ) -> None:
-    """A Customize save writes only inside the user Skills folder: where a
-    link has been left in place of the Skill's folder or of its SKILL.md,
-    the save is refused and every file the link leads to is as it was.
+    """A Customize save or delete touches only what is inside the user
+    Skills folder: where a link has been left in place of a Skill's folder
+    or of its SKILL.md -- leading to a sibling folder whose name merely
+    starts like the user Skills folder's -- every file the link leads to is
+    as it was, and a save is refused.
 
     Generalises: 599c30ba3
     """
@@ -194,7 +202,11 @@ def test_a_save_writes_nothing_outside_the_user_skills_folder(
         service = SkillCustomizationService(SkillLoader(cfg=data.config))
         slug = service.slug(name)
         victim = data.outside / "SKILL.md"
-        victim.write_text("---\nname: elsewhere\n---\n\nNot yours.\n", "utf-8")
+        victim.write_text(
+            f"---\nname: {slug}\ndescription: elsewhere\n---\n\nNot yours.\n",
+            "utf-8",
+        )
+        (data.outside / "data.csv").write_text("a,b\n1,2\n", "utf-8")
         target = data.user / slug
         if plant == "skill_folder":
             target.symlink_to(data.outside, target_is_directory=True)
@@ -205,13 +217,21 @@ def test_a_save_writes_nothing_outside_the_user_skills_folder(
             target.mkdir()
             (target / "SKILL.md").symlink_to(data.outside / "made-by-a-save.md")
         before = data.files_outside()
-        saved = service.create_or_update(
-            name, "A description", "A body.", existing=existing
-        )
+        if operation == "delete":
+            result = service.delete(slug)
+        else:
+            result = service.create_or_update(
+                name,
+                "A description",
+                "A body.",
+                existing=operation == "save_existing",
+            )
         after = data.files_outside()
         assert after == before, sorted(set(before) ^ set(after))
-        if plant != "none":
-            assert saved.get("ok") is not True, saved
+        if plant != "none" and operation != "delete":
+            # A save cannot keep its promise through the link: refused. (A
+            # delete may remove the Skill's own folder, link and all.)
+            assert result.get("ok") is not True, result
     finally:
         data.close()
 
