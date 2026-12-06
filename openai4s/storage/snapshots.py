@@ -614,22 +614,24 @@ class WorkspaceCAS:
         target = self._entry_map(self.get_tree(target_tree_id))
         for change in preview["writes"]:
             relative = _safe_relative(change["path"])
-            destination = (base / relative).resolve()
-            if base not in destination.parents:
+            if base not in (base / relative).resolve().parents:
                 raise ValueError(f"restore escaped workspace: {relative}")
             entry = target[relative]
+            # The resolved path is only the guard: writing it would follow a
+            # link whose target is inside ``base``.
             self._write_below(
                 base,
-                destination,
+                base / relative,
                 self.get_blob(entry["blob"]),
                 mode=entry["mode"],
             )
         for relative in preview["deletes"]:
-            destination = (base / _safe_relative(relative)).resolve()
-            if base not in destination.parents:
+            destination = base / _safe_relative(relative)
+            if base not in destination.resolve().parents:
                 raise ValueError(f"restore escaped workspace: {relative}")
             try:
-                # R1-ART-16: removed inside its folder, held and no-follow.
+                # R1-ART-16: removed inside its folder, held and no-follow,
+                # by the name the tree gives (a link there is what goes).
                 unlink_file_nofollow(base, destination.relative_to(base).parts)
             except FileNotFoundError:
                 pass
@@ -673,8 +675,8 @@ class WorkspaceCAS:
             relative = _safe_relative(str(entry.get("path") or ""))
             if wanted is not None and relative not in wanted:
                 continue
-            target = (base / relative).resolve()
-            if base not in target.parents and target != base:
+            resolved = (base / relative).resolve()
+            if base not in resolved.parents and resolved != base:
                 raise ValueError(f"materialize escaped destination: {relative}")
             mode = (
                 int(file_mode)
@@ -683,7 +685,7 @@ class WorkspaceCAS:
             )
             self._write_below(
                 base,
-                target,
+                base / relative,
                 self.get_blob(str(entry["blob"])),
                 mode=mode & 0o777,
             )
@@ -779,7 +781,7 @@ class WorkspaceCAS:
 
     @staticmethod
     def _write_below(base: Path, destination: Path, data: bytes, *, mode: int) -> None:
-        """Atomically replace ``destination``, a resolved path inside ``base``.
+        """Atomically replace ``destination``, ``base`` joined with a tree path.
 
         R1-ART-16: ``base`` is a workspace a kernel owns. The check that
         ``destination`` resolves inside it is made by the caller before this
@@ -787,7 +789,10 @@ class WorkspaceCAS:
         The write therefore goes through folders opened below ``base``
         without following a link and held (missing ones are made there), and
         the new file is renamed over the name inside the folder it was made
-        in, never by a path that could be redirected.
+        in, never by a path that could be redirected. ``destination`` is not
+        resolved: a resolved path has already followed any link inside
+        ``base``, so a link above the file stops the write and a link at its
+        name is replaced.
         """
         write_file_nofollow(
             base,
