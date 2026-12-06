@@ -1,0 +1,383 @@
+"""Properties of one logical model call: what it reports, sends and adopts.
+
+A call can be retried inside the transport, replaced by a fallback under the
+same call state, sent to a model that cannot see the images in its history,
+and decided by probe evidence that arrives out of order. Each of those has
+billed a send twice, billed a send that never left, refused every later turn,
+or let a delayed probe decide a request.
+
+| Bug class | Property | Fixes |
+| --- | --- | --- |
+| A send abandoned unanswered is metered by two outcomes, or a failure that never left the process is billable | `test_every_unanswered_send_is_reported_once_and_an_unsent_failure_is_not_billable` | a86e0927e, a5af1353a |
+| A history holding images fails every turn on a text-only model, or sends it image bytes | `test_a_text_only_model_gets_any_image_history_as_text` | 8bc8cb07b, a1051675f |
+| Probe evidence depends on the order receipts arrive in | `test_the_adopted_receipt_is_the_latest_observation_in_any_arrival_order` | 5477a041b |
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
+
+from openai4s.agent.runtime import _sendable_messages
+from openai4s.config import LLMConfig
+from openai4s.llm import capabilities as caps
+from openai4s.llm import client
+from openai4s.llm.images import IMAGE_PARTS_KEY, IMAGES_KEY, NOT_SHOWN_NOTE
+from openai4s.llm.transport import CallState
+from openai4s.llm.usage import unanswered_sends
+
+pytestmark = pytest.mark.stubbed_backend
+
+_REPLY = {
+    "choices": [
+        {"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}
+    ],
+    "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+}
+
+
+def _no_stream(*_args: Any, **_kwargs: Any) -> None:
+    raise AssertionError("a blocking call must not stream")
+
+
+# --- unanswered sends and unsent failures ------------------------------------
+
+
+class _Failure(Exception):
+    pass
+
+
+#: How one call of a fallback chain ends.
+#: reply: a reply came back. sent: the request was written, then the call
+#: failed. unsent: the call failed before any request was written (the total
+#: deadline found spent). evidence: an injected transport that never latches
+#: ``sent`` failed with counters that came back.
+_ENDS = ["reply", "sent", "unsent", "evidence"]
+_STEP = st.tuples(st.integers(0, 2), st.sampled_from(_ENDS))
+
+
+@given(chain=st.lists(_STEP, min_size=1, max_size=4))
+@example(chain=[(1, "reply"), (0, "reply")]).via("a86e0927e")
+@example(chain=[(1, "sent"), (0, "reply"), (1, "sent")]).via("a86e0927e")
+@example(chain=[(0, "unsent")]).via("a5af1353a")
+@example(chain=[(0, "evidence")]).via("a5af1353a")
+def test_every_unanswered_send_is_reported_once_and_an_unsent_failure_is_not_billable(
+    chain,
+):
+    """Across the calls of one fallback chain sharing a call state, where every
+    reply is metered and a failure only when it is the chain's outcome, each
+    send that was abandoned unanswered and asked again is reported exactly
+    once; and a failure is marked not started exactly when no request left the
+    process and no usage came back.
+
+    Generalises: a86e0927e, a5af1353a
+    """
+
+    cfg = LLMConfig(
+        provider="chatgpt",
+        model="gpt-5",
+        api_key="test-key",
+        base_url="https://provider.invalid/v1",
+    )
+    state = CallState()
+    settled = [0]
+
+    def write(call_state: CallState) -> None:
+        if call_state.unanswered_pending:
+            settled[0] += 1
+        call_state.mark_sent()
+
+    def stub(abandons: int, end: str):
+        def post_json(url, payload, headers, timeout, *, call_state=None):
+            for _ in range(abandons):
+                call_state.attempts += 1
+                write(call_state)
+                call_state.unanswered_pending = True
+            if end == "unsent":
+                raise _Failure("the total deadline was spent before a send")
+            call_state.attempts += 1
+            if end == "evidence":
+                error = _Failure("failed after counters came back")
+                error.usage = {"prompt_tokens": 2, "completion_tokens": 1}
+                raise error
+            write(call_state)
+            if end == "sent":
+                raise _Failure("the connection reset after the request was written")
+            return copy.deepcopy(_REPLY)
+
+        return post_json
+
+    reported = 0
+    for index, (abandons, end) in enumerate(chain):
+        sent_before = state.sent
+        try:
+            reply = client.chat(
+                [{"role": "user", "content": "hi"}],
+                cfg,
+                post_json=stub(abandons, end),
+                post_sse=_no_stream,
+                call_state=state,
+            )
+        except _Failure as error:
+            assert end != "reply"
+            left = sent_before or abandons > 0 or end == "sent"
+            came_back = end == "evidence"
+            assert error.llm_not_started == (not left and not came_back)
+            if index == len(chain) - 1:
+                reported += unanswered_sends(error.usage)
+        else:
+            assert end == "reply"
+            reported += unanswered_sends(reply["usage"])
+    assert reported == settled[0]
+
+
+# --- a history with images on a text-only model ------------------------------
+
+_TEXT_ONLY = [("stepfun", "step-3.5-flash"), ("openai_responses", "gpt-5")]
+_SEGMENTS = ["user", "user-image", "assistant", "tool", "tool-parts", "tool-refs"]
+
+
+def _history(segments: list[str], images_per_message: int) -> list[dict[str, Any]]:
+    history: list[dict[str, Any]] = []
+    picture = 0
+
+    def image() -> dict[str, Any]:
+        nonlocal picture
+        picture += 1
+        return {"type": "image", "mime": "image/png", "data": f"IMGDATA{picture}"}
+
+    for turn, kind in enumerate(segments):
+        if kind == "user":
+            history.append({"role": "user", "content": f"q{turn}"})
+        elif kind == "user-image":
+            parts = [{"type": "text", "text": f"look {turn}"}]
+            parts += [image() for _ in range(images_per_message)]
+            history.append({"role": "user", "content": parts})
+        elif kind == "assistant":
+            history.append({"role": "assistant", "content": f"a{turn}"})
+        else:
+            call_id = f"call_{turn}"
+            history.append(
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {"name": "run_cell", "arguments": "{}"},
+                        }
+                    ],
+                }
+            )
+            result: dict[str, Any] = {
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": f"out {turn}",
+            }
+            if kind == "tool-parts":
+                result[IMAGE_PARTS_KEY] = [{"type": "text", "text": "fig"}] + [
+                    image() for _ in range(images_per_message)
+                ]
+            elif kind == "tool-refs":
+                result[IMAGES_KEY] = [
+                    {
+                        "type": "image_ref",
+                        "path": f"/nonexistent/figure-{turn}.png",
+                        "sha256": "0" * 64,
+                        "mime": "image/png",
+                    }
+                ]
+            history.append(result)
+    history.append({"role": "user", "content": "next"})
+    return history
+
+
+def _holds_image(message: dict[str, Any]) -> bool:
+    content = message.get("content")
+    return (
+        IMAGE_PARTS_KEY in message
+        or IMAGES_KEY in message
+        or (
+            isinstance(content, list)
+            and any(part.get("type") == "image" for part in content)
+        )
+    )
+
+
+@given(
+    segments=st.lists(st.sampled_from(_SEGMENTS), max_size=5),
+    images_per_message=st.integers(1, 2),
+    target=st.sampled_from(_TEXT_ONLY),
+)
+@example(
+    segments=["user-image", "assistant"], images_per_message=1, target=_TEXT_ONLY[0]
+).via("8bc8cb07b")
+@example(segments=["tool-parts"], images_per_message=2, target=_TEXT_ONLY[1]).via(
+    "a1051675f"
+)
+@example(
+    segments=["tool-refs", "user"], images_per_message=1, target=_TEXT_ONLY[0]
+).via("a1051675f")
+def test_a_text_only_model_gets_any_image_history_as_text(
+    segments, images_per_message, target
+):
+    """A history holding images, inline or viewed by a Cell, reaches a
+    text-only model as a request with no image in it and a not-shown note
+    where each image was, the call succeeds, and the history keeps every image
+    for a model that can see it.
+
+    Generalises: 8bc8cb07b, a1051675f
+    """
+
+    provider, model = target
+    cfg = LLMConfig(provider=provider, model=model, api_key="test-key")
+    history = _history(segments, images_per_message)
+    before = copy.deepcopy(history)
+    sent: list[Any] = []
+
+    def post_json(url, payload, headers, timeout):
+        sent.append(payload)
+        return copy.deepcopy(_REPLY)
+
+    def post_sse(url, payload, headers, timeout, on_event):
+        sent.append(payload)
+        item = {
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "output_text", "text": "ok"}],
+        }
+        on_event({"type": "response.output_item.done", "output_index": 0, "item": item})
+        on_event(
+            {
+                "type": "response.completed",
+                "response": {"status": "completed", "output": [item]},
+            }
+        )
+
+    reply = client.chat(
+        _sendable_messages(history, cfg), cfg, post_json=post_json, post_sse=post_sse
+    )
+
+    assert reply["content"] == "ok"
+    assert history == before
+    wire = json.dumps(sent)
+    assert "IMGDATA" not in wire
+    assert "/nonexistent/" not in wire
+    holders = sum(_holds_image(message) for message in history)
+    assert wire.count(NOT_SHOWN_NOTE) >= holders
+
+
+# --- receipts arriving in any order ------------------------------------------
+
+_ENDPOINTS = ["https://a.example/v1", "https://b.example/v1"]
+_MODELS = ["M1", " m1 ", "m2", ""]
+_WIRE_NAMES = ["openai", "OPENAI", "anthropic"]
+_OBSERVED = [None, 0, 5, 10, "10", "x"]
+_FIELD = st.sampled_from([caps.EVIDENCE_TRUE, caps.EVIDENCE_FALSE, "unknown", None])
+
+
+@st.composite
+def _receipts(draw: Any) -> list[dict[str, Any]]:
+    ids = draw(
+        st.lists(st.sampled_from([f"r{n}" for n in range(8)]), max_size=6, unique=True)
+    )
+    return [
+        {
+            "receipt_id": receipt_id,
+            "receipt_sha256": f"sha-{receipt_id}",
+            "endpoint": draw(st.sampled_from(_ENDPOINTS)),
+            "model": draw(st.sampled_from(_MODELS)),
+            "wire": draw(st.sampled_from(_WIRE_NAMES)),
+            "observed_at": draw(st.sampled_from(_OBSERVED)),
+            "native_tool_call": draw(_FIELD),
+            "streaming": draw(_FIELD),
+        }
+        for receipt_id in ids
+    ]
+
+
+def _rank(receipt: dict[str, Any]) -> tuple[int, str]:
+    try:
+        observed = int(receipt["observed_at"])
+    except (TypeError, ValueError):
+        observed = -1
+    return observed, receipt["receipt_id"]
+
+
+def _positive(receipt: dict[str, Any]) -> bool:
+    return caps.EVIDENCE_TRUE in (receipt["native_tool_call"], receipt["streaming"])
+
+
+def _adopted_after(receipts: list[dict[str, Any]]) -> dict[Any, str]:
+    with (
+        patch.dict(caps._RECEIPT_OVERLAYS, clear=True),
+        patch.dict(caps._RECEIPT_EVIDENCE_LATEST, clear=True),
+    ):
+        for receipt in receipts:
+            caps.replace_receipt_overlay(receipt)
+        return {
+            key: str(value.get("receipt_id"))
+            for key, value in caps._RECEIPT_OVERLAYS.items()
+        }
+
+
+_TIE = {
+    "endpoint": _ENDPOINTS[0],
+    "model": "m1",
+    "wire": "openai",
+    "observed_at": 5,
+    "streaming": None,
+}
+
+
+@given(receipts=_receipts(), order=st.randoms(use_true_random=False))
+@example(
+    receipts=[
+        {**_TIE, "receipt_id": "r2", "receipt_sha256": "b", "native_tool_call": "true"},
+        {
+            **_TIE,
+            "receipt_id": "r1",
+            "receipt_sha256": "a",
+            "native_tool_call": "false",
+        },
+    ],
+    order=None,
+).via("5477a041b")
+def test_the_adopted_receipt_is_the_latest_observation_in_any_arrival_order(
+    receipts, order
+):
+    """Whatever order a key's receipts arrive in, the evidence that decides
+    its next request is its receipt with the largest observed_at (ties broken
+    by the larger receipt id): adopted when that receipt is positive, nothing
+    when it is not, the same as a restart that replays them in rank order.
+
+    Generalises: 5477a041b
+    """
+
+    arrived = list(receipts)
+    if order is not None:
+        order.shuffle(arrived)
+    adopted = _adopted_after(arrived)
+    restarted = _adopted_after(sorted(receipts, key=_rank))
+
+    latest: dict[Any, dict[str, Any]] = {}
+    for receipt in receipts:
+        key = caps.receipt_evidence_key(receipt)
+        if key is None:
+            continue
+        if key not in latest or _rank(receipt) > _rank(latest[key]):
+            latest[key] = receipt
+    expected = {
+        key: receipt["receipt_id"]
+        for key, receipt in latest.items()
+        if _positive(receipt)
+    }
+    assert adopted == expected
+    assert restarted == expected
