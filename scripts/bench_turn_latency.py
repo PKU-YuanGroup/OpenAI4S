@@ -5,16 +5,21 @@ latency. It starts its own daemon in a scratch data directory (never the real
 ``~/.openai4s``), sends each task as a message to a new session, and reports
 per task, in seconds from the moment the message was sent:
 
+- ``ready_s``: the answer was written (its Reviewer card opened then);
 - ``answer_s``: the turn returned (``POST /message`` with ``wait: true``),
-  which is when the composer is free again;
-- ``review_s``: the turn's Reviewer card settled (it ends after its turn);
+  which is when the composer is free again; ``held_s`` is the difference,
+  what the turn did after its answer was ready;
+- ``review_s``: the turn's Reviewer card settled (``review_call_s`` after the
+  answer was ready);
 - ``idle_s``: nothing of the session runs or waits any more (a review
   follow-up turn and its re-check included);
 
-and the model calls the daemon made meanwhile (count and summed wall time,
-from its event log). The model and its key come from the environment, as for
-``openai4s serve``, e.g. ``OPENAI4S_LLM_PROVIDER=ark OPENAI4S_LLM_MODEL=...
-ARK_API_KEY=...``; nothing here reads or prints a key.
+and the model calls the daemon made meanwhile, from its event log: the turn's
+own (``agent_calls``, ``agent_model_s``, up to ``ready_s``) and all of them,
+the title, memory and Reviewer calls included. The Reviewer's reasoning tokens
+come from the usage it recorded. The model and its key come from the
+environment, as for ``openai4s serve``, e.g. ``OPENAI4S_LLM_PROVIDER=ark
+OPENAI4S_LLM_MODEL=... ARK_API_KEY=...``; nothing here reads or prints a key.
 
 ``--source DIR`` runs the daemon from another checkout (``PYTHONPATH`` and the
 working directory point at it) with this interpreter's packages, to time two
@@ -30,12 +35,14 @@ import argparse
 import json
 import os
 import socket
+import sqlite3
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.request
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -160,13 +167,20 @@ class Daemon:
         with urllib.request.urlopen(request, timeout=timeout) as reply:
             return json.loads(reply.read().decode() or "null")
 
-    def model_calls(self, since: float, until: float) -> list[float]:
-        """Durations (s) of the model calls that ended in ``[since, until]``."""
+    def model_calls(
+        self, since: float, until: float
+    ) -> list[tuple[float, float, bool]]:
+        """``(ended, seconds, agent)`` of each model call ended in the window.
 
-        durations: list[float] = []
+        ``agent``: made on the turn's own request (its log line carries the
+        request's correlation id); the title, memory and Reviewer calls run
+        on threads of their own and carry none.
+        """
+
+        calls: list[tuple[float, float, bool]] = []
         log = self.data_dir / "logs" / "events.log"
         if not log.is_file():
-            return durations
+            return calls
         with log.open(encoding="utf-8") as lines:
             for line in lines:
                 try:
@@ -177,8 +191,32 @@ class Daemon:
                     continue
                 ended = float(event.get("ts") or 0)
                 if since <= ended <= until:
-                    durations.append(float(event.get("duration_ms") or 0) / 1000)
-        return durations
+                    seconds = float(event.get("duration_ms") or 0) / 1000
+                    calls.append((ended, seconds, bool(event.get("correlation_id"))))
+        return calls
+
+    def review_tokens(self, frame_id: str) -> list[dict]:
+        """The usage the Reviewer calls of a session recorded, oldest first."""
+
+        database = self.data_dir / "openai4s.db"
+        try:
+            with closing(
+                sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=5)
+            ) as db:
+                rows = db.execute(
+                    "SELECT usage FROM llm_usage_calls WHERE root_frame_id = ? "
+                    "AND purpose = 'review' ORDER BY call_id",
+                    (frame_id,),
+                ).fetchall()
+        except sqlite3.Error:
+            return []
+        usage = []
+        for (raw,) in rows:
+            try:
+                usage.append(json.loads(raw or "{}"))
+            except ValueError:
+                continue
+        return usage
 
 
 def _reviews(daemon: Daemon, frame_id: str) -> list[dict]:
@@ -225,11 +263,28 @@ def run_task(daemon: Daemon, project_id: str, text: str, limit_s: float) -> dict
         time.sleep(0.5)
     cards = _reviews(daemon, frame_id)
     calls = daemon.model_calls(wall0, time.time())
+    # The Reviewer's card opens once the answer is written, in either tree: the
+    # moment the answer was ready, whatever the turn did after it.
+    ready_s = answer_s
+    if cards and cards[0].get("created_at"):
+        opened = float(cards[0]["created_at"])
+        opened = opened / 1000 if opened > 1e11 else opened  # ms or s
+        ready_s = min(answer_s, opened - wall0)
+    agent = [
+        seconds for ended, seconds, own in calls if own and ended <= wall0 + ready_s + 1
+    ]
+    tokens = daemon.review_tokens(frame_id)
     return {
         "frame_id": frame_id,
         "status": result.get("status"),
+        "ready_s": round(ready_s, 2),
         "answer_s": round(answer_s, 2),
+        # How long the composer stayed locked after the answer was ready.
+        "held_s": round(answer_s - ready_s, 2),
         "review_s": None if review_s is None else round(review_s, 2),
+        "review_call_s": (
+            None if review_s is None else round(max(review_s, answer_s) - ready_s, 2)
+        ),
         "idle_s": None if idle_s is None else round(idle_s, 2),
         "reviews": [
             {
@@ -239,9 +294,26 @@ def run_task(daemon: Daemon, project_id: str, text: str, limit_s: float) -> dict
             }
             for card in cards
         ],
+        "review_reasoning_tokens": [
+            int(usage.get("reasoning_tokens") or 0) for usage in tokens
+        ],
+        "agent_calls": len(agent),
+        "agent_model_s": round(sum(agent), 2),
         "model_calls": len(calls),
-        "model_s": round(sum(calls), 2),
+        "model_s": round(sum(seconds for _ended, seconds, _own in calls), 2),
     }
+
+
+_MEDIANS = (
+    "ready_s",
+    "answer_s",
+    "held_s",
+    "review_call_s",
+    "idle_s",
+    "agent_calls",
+    "agent_model_s",
+    "model_s",
+)
 
 
 def _summary(rows: list[dict]) -> dict:
@@ -249,7 +321,7 @@ def _summary(rows: list[dict]) -> dict:
         values = [row[key] for row in rows if row.get(key) is not None]
         return round(statistics.median(values), 2) if values else None
 
-    return {key: median(key) for key in ("answer_s", "review_s", "idle_s", "model_s")}
+    return {key: median(key) for key in _MEDIANS}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -297,10 +369,13 @@ def main(argv: list[str] | None = None) -> int:
                     row = run_task(daemon, project_id, text, args.limit)
                     rows.append(row)
                     print(
-                        f"{name} #{run}: answer {row['answer_s']} s, review "
-                        f"{row['review_s']} s, idle {row['idle_s']} s, "
-                        f"{row['model_calls']} model calls ({row['model_s']} s) "
-                        f"{row['status']}",
+                        f"{name} #{run}: ready {row['ready_s']} s, composer free "
+                        f"{row['answer_s']} s (held {row['held_s']} s), review "
+                        f"{row['review_s']} s ({row['review_call_s']} s, reasoning "
+                        f"tokens {row['review_reasoning_tokens']}), idle "
+                        f"{row['idle_s']} s; agent {row['agent_calls']} calls "
+                        f"({row['agent_model_s']} s), all {row['model_calls']} "
+                        f"calls ({row['model_s']} s) {row['status']}",
                         flush=True,
                     )
                 report["tasks"][name] = {"runs": rows, "median": _summary(rows)}
