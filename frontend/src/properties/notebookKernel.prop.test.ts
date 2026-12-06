@@ -2,9 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { nbT } from "../features/notebook/copy";
 import {
+  handleKernelStatus,
   runtimeStatusText,
   shownKernelSlot,
 } from "../features/notebook/kernel";
+import { sanitizeSecurity } from "../features/timeline/sanitize";
+import type { SecurityState } from "../features/timeline/types";
+import { securityState } from "../stores/timeline";
+import type { WsMessage } from "../features/ws/types";
 import { kernelExited, kernelStatusLine } from "../features/notebook/Notebook";
 import {
   queryReplReceipt,
@@ -212,6 +217,43 @@ describe("a manual Cell's receipt", () => {
           for (const s of seen) expect(s).toEqual([left, left > 0]);
         },
       ),
+    );
+  });
+});
+
+describe("a kernel_status message's sandbox", () => {
+  // Rule: a kernel_status that carries a sandbox replaces only the sandbox
+  // half of the security state, scrubbed as every other security write is,
+  // and keeps the permission half the Timeline already read.
+  // Generalises: 296b614df
+  it("replaces only the scrubbed sandbox half of the security state", () => {
+    const text = fc.oneof(fc.string({ maxLength: 8 }), fc.string({ minLength: 40, maxLength: 600 }));
+    const sandboxRaw = fc.record(
+      {
+        state: text,
+        mode: text,
+        backend: text,
+        enforced: fc.boolean(),
+        detail: text,
+        network_policy: text,
+        extra_secret: text,
+      },
+      { requiredKeys: ["state"] },
+    );
+    const permissionRaw = fc.record({
+      mode: fc.constantFrom("ask", "auto", "deny", "read-only"),
+      pending_count: fc.nat({ max: 9 }),
+    });
+    fc.assert(
+      fc.property(fc.option(fc.tuple(sandboxRaw, permissionRaw), { nil: null }), sandboxRaw, (prior, sandbox) => {
+        const before = prior ? sanitizeSecurity({ sandbox: prior[0], permission: prior[1] }) : null;
+        securityState.value = before;
+        handleKernelStatus({ type: "kernel_status", sandbox } as unknown as WsMessage);
+        const after = securityState.value as SecurityState;
+        const scrubbed = sanitizeSecurity({ sandbox });
+        expect(after.sandbox).toEqual(scrubbed.sandbox);
+        expect(after.permission).toEqual(before ? before.permission : scrubbed.permission);
+      }),
     );
   });
 });
