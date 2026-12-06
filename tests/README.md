@@ -938,6 +938,9 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_prop_net_rules.py`](test_prop_net_rules.py) | Hypothesis properties of network, fetch and bash permission rules: stored as itself again, as its host or refused; a deny covers every spelling and tool glob; the Network page lists what opens a host; chaining never loosens; install detection in linear time; migration 52 never loosens and its report keeps no secret. |
 | [`test_prop_net_egress.py`](test_prop_net_egress.py) | Hypothesis properties of runtime grants and saved allows: what they open, for which session, until revoked or denied. |
 | [`test_prop_net_webtools.py`](test_prop_net_webtools.py) | Hypothesis properties of web requests: the rules see the host the client dials; URL, headers, opener schemes, proxies, rate limits and public addresses. |
+| [`test_inv_auth.py`](test_inv_auth.py) | Exhaustive invariants through real code: token comparison, concurrent minting under every two-minter schedule, single-use sign-in codes, the login `next` rule in Python and `login.js`, username keys vs personal dirs, loopback-only service identity, update witnesses and digest shape. |
+| [`test_inv_file_boundaries.py`](test_inv_file_boundaries.py) | File-area, static-file and archive confinement proven by enumeration against `realpath` and real extraction. |
+| [`test_inv_share.py`](test_inv_share.py) | Web-share invariants: WebSocket frames, tunnel codecs, Range parsing, safe joins, one active share per frame, lease balance. |
 
 ## Subdirectories
 

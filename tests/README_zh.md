@@ -936,6 +936,9 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_prop_net_rules.py`](test_prop_net_rules.py) | 网络、抓取与 bash 权限规则的 Hypothesis 性质：再存一次不变、存为其主机或被拒；deny 覆盖每种写法与工具通配；网络页只列能打开主机的规则；串联不放宽；安装检测线性时间；迁移 52 不放宽且报告不留密钥。 |
 | [`test_prop_net_egress.py`](test_prop_net_egress.py) | 运行时授权与已存放行规则的 Hypothesis 性质：打开哪些主机、对哪个会话、直到撤销或被拒。 |
 | [`test_prop_net_webtools.py`](test_prop_net_webtools.py) | Web 请求的 Hypothesis 性质：规则所问即客户端所连主机；URL、请求头、打开器协议、代理、限速与公网地址。 |
+| [`test_inv_auth.py`](test_inv_auth.py) | 用真实代码穷举验证：令牌比较、两个铸造者所有调度下的并发铸造、一次性登录码、Python 与 `login.js` 的 `next` 规则、用户名键与个人目录、仅回环的服务身份、更新见证与摘要格式。 |
+| [`test_inv_file_boundaries.py`](test_inv_file_boundaries.py) | 以 `realpath` 和真实解压为参照，穷举证明文件区、静态文件与归档的路径约束。 |
+| [`test_inv_share.py`](test_inv_share.py) | 网页分享不变量：WebSocket 帧、隧道编解码、Range 解析、安全拼接、每帧一个活动分享、租约平衡。 |
 
 ## 子目录
 
