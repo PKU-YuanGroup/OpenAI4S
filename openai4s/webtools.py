@@ -1722,7 +1722,9 @@ def content_window(content: str, *, offset: int = 0, max_chars: int = 20000) -> 
 
     total = len(content)
     start = min(max(0, int(offset or 0)), total)
-    end = min(total, start + max(0, int(max_chars)))
+    # At least one character a page: with 0 or less, `next_offset` named the
+    # offset just read, and reading on from it never ended.
+    end = min(total, start + max(1, int(max_chars)))
     window: dict = {
         "truncated": end < total,
         "content": content[start:end],

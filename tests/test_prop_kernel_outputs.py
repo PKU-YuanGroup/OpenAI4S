@@ -9,7 +9,7 @@ generated inputs; the fixes it generalises are named in its docstring.
 | a bounded output channel keeps more, or other, than the head it promises | `test_a_bounded_output_channel_keeps_the_head_whatever_the_chunking` | 1881eed3f, fd94a3355 |
 | the fact that decided a step is cut from the Reviewer's bounded copy | `test_the_fact_that_decided_a_step_survives_the_reviewers_bounded_copy` | 0fdd1ca35, 1cd517c7b, 6944b1492, 51a700f7e, ef8c70c9b, 7beff1489, d060dbb51, a407b367a, d896b9c86 |
 | a delegation answer prints as an unreadable dump or merges unlike outputs | `test_a_delegation_answer_prints_one_row_per_child_and_one_line_per_output_shape` | fcba7639d, 3be3f4432, 139430c56 |
-| a cut text does not say where it was cut | `test_a_cut_text_says_exactly_where_it_was_cut` | 06ebb4564, 85f06f30f |
+| a cut text does not say where it was cut | `test_a_cut_text_says_exactly_where_it_was_cut`, `test_reading_on_ends_whatever_the_page_size` (a page size of 0 or less) | 06ebb4564, 85f06f30f |
 """
 
 from __future__ import annotations
@@ -566,3 +566,29 @@ def test_a_cut_text_says_exactly_where_it_was_cut(
         assert finished["total_chars"] == total
     else:
         assert finished["text"] == document
+
+
+@given(
+    document=st.text(min_size=1, max_size=60),
+    max_chars=st.integers(min_value=-5, max_value=0),
+    first_offset=st.integers(min_value=-5, max_value=70),
+)
+@example(document="abc", max_chars=0, first_offset=0)
+def test_reading_on_ends_whatever_the_page_size(document, max_chars, first_offset):
+    """A page size of 0 or less reads one character a page rather than
+    none: each `next_offset` moves on, so reading on from it ends with the
+    whole rest of the document, instead of naming the same offset forever."""
+
+    start = min(max(0, first_offset), len(document))
+    collected, offset = [], first_offset
+    for _ in range(len(document) + 1):
+        window = webtools.content_window(document, offset=offset, max_chars=max_chars)
+        collected.append(window["content"])
+        if not window["truncated"]:
+            break
+        assert len(window["content"]) == 1
+        assert window["next_offset"] == max(0, offset) + 1
+        offset = window["next_offset"]
+    else:
+        raise AssertionError(f"still truncated after {len(document) + 1} pages")
+    assert "".join(collected) == document[start:]
