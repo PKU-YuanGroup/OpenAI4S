@@ -6,6 +6,7 @@
 
 import { fetchArtifactText, isArtifactReadAborted } from "../artifacts/api";
 import { filesT, readFailureText, readRetryHelps } from "../artifacts/copy";
+import { sheetHiddenText } from "../artifacts/sheet";
 import { paintIcon } from "../icons/paths";
 import { isReady } from "../../compat/stub";
 import { _tbl } from "../../stores/artifacts";
@@ -323,15 +324,9 @@ export function renderTableInto(holder: HTMLElement, fname: string, url: string)
     const scroll = el("div", "nbc-table-scroll");
     scroll.appendChild(tbl);
     holder.appendChild(scroll);
-    const hiddenRows = Math.max(0, rows.length - 51);
-    const hiddenCols = Math.max(0, width - 24);
-    if (hiddenRows && hiddenCols) {
-      holder.appendChild(el("div", "nbc-table-more", t("nb.table.bothHidden", hiddenRows, hiddenCols)));
-    } else if (hiddenRows) {
-      holder.appendChild(el("div", "nbc-table-more", t("nb.table.rowsHidden", hiddenRows)));
-    } else if (hiddenCols) {
-      holder.appendChild(el("div", "nbc-table-more", t("nb.table.colsHidden", hiddenCols)));
-    }
+    // R1-UIB-7: the Files viewer's sentence, so one hidden row reads "1 row".
+    const more = sheetHiddenText({ rows: rows.length - 1, columns: width }, 50, 24);
+    if (more) holder.appendChild(el("div", "nbc-table-more", more));
   };
   const cache = _tbl.value || {};
   const hit = cache[url];

@@ -315,21 +315,43 @@ describe("counts in English sentences", () => {
     );
   });
 
-  // R1-UIB-7 reported this surface and left it: the live Notebook's inline
-  // table note reads its sentence straight from the dictionary.
-  it.fails("names one hidden row in the singular in the live Notebook table (open: … 1 rows not shown)", () => {
+  // The live Notebook's inline table note says what the Files viewer says
+  // (R1-UIB-7 reported it and left it): one hidden row or column in the
+  // singular, the noun agreeing with each count, in either language.
+  it("names one hidden row in the singular in the live Notebook table (… 1 row not shown)", async () => {
     vi.stubGlobal("document", stubDocument());
-    const holder = stubRoot();
-    // A header and 51 rows: the table draws 50 of them.
-    _tbl.value = { "/t.csv": Array.from({ length: 52 }, (_, i) => ["r" + i]) };
-    try {
-      renderTableInto(holder as unknown as HTMLElement, "t.csv", "/t.csv");
-    } finally {
-      _tbl.value = Object.create(null) as Record<string, unknown>;
-    }
     const texts = (node: StubNode): string[] => [node.textContent || "", ...node.children.flatMap(texts)];
-    const note = texts(holder).find((text) => text.startsWith("…")) || "";
-    expect(note).toBe("… 1 row not shown");
+    /** The note under a table with this many rows and columns past the 50 × 24 it draws. */
+    const note = (hiddenRows: number, hiddenColumns: number): string => {
+      const holder = stubRoot();
+      const header = Array.from({ length: 24 + hiddenColumns }, (_, i) => "c" + i);
+      _tbl.value = { "/t.csv": [header, ...Array.from({ length: 50 + hiddenRows }, (_, i) => header.map(() => "r" + i))] };
+      try {
+        renderTableInto(holder as unknown as HTMLElement, "t.csv", "/t.csv");
+      } finally {
+        _tbl.value = Object.create(null) as Record<string, unknown>;
+      }
+      return texts(holder).find((text) => text.startsWith("…")) || "";
+    };
+    expect(note(1, 0)).toBe("… 1 row not shown");
+    expect(note(1, 1)).toBe("… 1 row and 1 column not shown");
+    expect(note(0, 0)).toBe("");
+    for (const rows of [0, 1, 2]) {
+      for (const columns of [0, 1, 2]) {
+        expect(note(rows, columns)).not.toMatch(PLURAL);
+        expect(note(rows, columns)).not.toMatch(SINGULAR_FOR_MANY);
+      }
+    }
+    // A language change repaints the page, which the stub document cannot.
+    vi.unstubAllGlobals();
+    await setLang("zh");
+    try {
+      vi.stubGlobal("document", stubDocument());
+      expect(note(1, 0)).toBe("… 1 行未显示");
+    } finally {
+      vi.unstubAllGlobals();
+      await setLang("en");
+    }
   });
 });
 
