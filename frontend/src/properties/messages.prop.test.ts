@@ -16,6 +16,7 @@ import {
   type CardStatus,
   type TurnItem,
 } from "../features/messages/stepGroup";
+import { failureHint } from "../features/send/turn";
 import { fc } from "./fc";
 
 afterAll(async () => {
@@ -174,10 +175,11 @@ describe("a failed turn's way out", () => {
   // Continue after a stop that kept its work (kernel deaths included), Retry
   // after a lost connection, the model settings for a failure fixed there --
   // and never two buttons that submit a turn; it does not repeat a cause its
-  // own sentence already gives; it quotes a support id once; and the text
-  // Continue sends, in the page's language, is known as the button's in
-  // either language, never as the user's words.
-  // Generalises: 86e3ba869, e9f89c258, 7afe43b0a, e83544d5a, 2db0da6d7
+  // own sentence already gives; it quotes a support id once; the status
+  // line under a bubble that offers Continue or the model settings adds
+  // nothing to it; and the text Continue sends, in the page's language, is
+  // known as the button's in either language, never as the user's words.
+  // Generalises: 86e3ba869, e9f89c258, 7afe43b0a, e83544d5a, 2db0da6d7, 8d9bdb036, 0fbc05831, 1bf4c79be, 5f759dc0a
   it("offers the one way out a failure has, and says each thing once", async () => {
     vi.stubGlobal("document", { createElement: (tag: string) => new FakeEl(tag), querySelectorAll: () => [] });
     try {
@@ -201,6 +203,9 @@ describe("a failed turn's way out", () => {
               expect(isContinuePrompt(typed)).toBe(typed.trim() === continuePrompt().trim() && typed.trim() !== "");
               const box = failureMeta({ code, output_committed: committed, request_id: requestId }) as unknown as FakeEl;
               const recoverable = RECOVERABLE.includes(String(code));
+              if (recoverable || SETUP.includes(String(code))) {
+                expect(failureHint({ code, output_committed: committed, request_id: requestId }, true)).toBe("");
+              }
               expect(box.withClass("turn-continue").length).toBe(recoverable || code === "llm_network" ? 1 : 0);
               expect(box.withClass("turn-retry").length).toBe(code === "llm_network" ? 1 : 0);
               expect(box.withClass("turn-open-models").length).toBe(SETUP.includes(String(code)) ? 1 : 0);
