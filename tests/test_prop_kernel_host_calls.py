@@ -11,6 +11,7 @@ quota gate and the host channel are recorders here; nothing reaches a model.
 | an SDK answer a Cell reads the ordinary way raises | `test_what_load_skill_answered_reads_as_that_dict_and_slices_as_its_text` | f587a2a4e |
 | a bash refusal's reason is worded so the narration cannot read it back | `test_a_bash_refusal_reads_back_as_the_reason_the_host_gave` | 9c52d6740 |
 | a correct `host.submit_output` bullet is refused for how it is written | `test_a_completion_bullet_is_judged_by_its_verb_not_its_spelling` | 2e0c66c52, 7365de6b5, 12347377b, e2c99278a |
+| a request for network access saves a rule for every host, or for none | `test_a_network_request_is_asked_about_only_when_it_names_one_host` | 7a9267b5b |
 """
 
 from __future__ import annotations
@@ -323,3 +324,48 @@ def test_a_completion_bullet_is_judged_by_its_verb_not_its_spelling(bullets):
         assert refusal is not None and repr(refused[0]) in refusal, (texts, refusal)
     else:
         assert refusal is None, (texts, refusal)
+
+
+# ---------------------------------------------------------------------------
+# a request for network access is asked about only when it names one host
+# ---------------------------------------------------------------------------
+
+_DOMAIN_PIECES = st.sampled_from(
+    list("ab.-*?[]!:/@%#1E ") + ["xn--", "::", "https://", "。", "＊", "­", "ı"]
+)
+_domains = st.lists(_DOMAIN_PIECES, max_size=10).map("".join)
+_other_hosts = st.sampled_from(
+    ["a", "b", "a.b", "b.a", "ab", "aa", "x.a.b", "a-b", "1", "::1", "e", "a.b.c"]
+)
+
+
+@given(domain=_domains, others=st.lists(_other_hosts, max_size=6))
+@example(domain="*", others=["a"])
+@example(domain="*.a", others=["x.a"])
+@example(domain="a?", others=["ab"])
+@example(domain="[ab]", others=["a"])
+@example(domain="   ", others=[])
+def test_a_network_request_is_asked_about_only_when_it_names_one_host(domain, others):
+    """A ``request_network_access`` that reaches the approval card names one
+    host: the rule an answer for the session, the project or always would
+    save for it is that host, matching no other name -- never empty, never
+    every host, never a glob.
+
+    Generalises: 7a9267b5b.
+    """
+    from openai4s import egress
+    from openai4s.host_dispatch import HostDispatcher
+    from openai4s.storage.permissions import perm_match
+
+    dispatcher = HostDispatcher.__new__(HostDispatcher)
+    refusal = dispatcher._refusal_before_approval(
+        "request_network_access", [{"domain": domain}]
+    )
+    if refusal is not None:
+        return
+    host = egress.domain_of(domain)
+    stored = egress.rule_pattern(host)
+    assert host and stored and stored != "*", (domain, host, stored)
+    names = others + [stored + "x", "x" + stored, "z." + stored, "", "*"]
+    widened = [name for name in names if name != stored and perm_match(name, stored)]
+    assert not widened, (domain, stored, widened)
