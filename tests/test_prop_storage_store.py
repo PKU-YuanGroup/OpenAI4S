@@ -7,7 +7,7 @@ uses.
 
 | bug class | property | fixes |
 |---|---|---|
-| deleting a session left rows that named it, or took rows it did not own | `test_deleting_one_session_removes_its_rows_and_nothing_else` | 3c4f52311, 8961e0dc0, c402c8f31, 45baeea3c |
+| deleting a session left rows that named it, or took rows it did not own | `test_deleting_one_session_removes_its_rows_and_nothing_else` | 3c4f52311, 8961e0dc0, c402c8f31, 45baeea3c, 16ab78771, aa9fd481b |
 | same-millisecond rows came back in insertion order, and keyset pages skipped or repeated one | `test_children_and_session_pages_follow_one_total_order` | 76de0f496 |
 | the session list read a field from somewhere other than the frame it lists | `test_a_session_list_row_agrees_with_the_frame_it_lists` | c8410f38e |
 | the notebook list, cell detail and kernel monitor disagreed about one cell | `test_every_reader_of_a_cell_tells_the_same_story` | 10b9ef50e, 4d4f8992e |
@@ -64,6 +64,7 @@ _WRITERS = (
     "llm_usage",
     "seen",
     "settings",
+    "rl",
 )
 
 
@@ -170,6 +171,22 @@ def _write(store: Store, tmp: str, writer: str, root: str, frame: str) -> list[s
         record_session_llm_usage(store, frame, _usage(10, 1), purpose="title")
     elif writer == "seen":
         store.session_seen.mark_seen(root, "user:u1")
+    elif writer == "rl":
+        # An RL episode of this frame, with a run admitted, claimed and
+        # stepped: requests, results and step receipts carry no episode id.
+        from openai4s.rl.models import Episode
+        from openai4s.rl.requests import normalize_request, request_fingerprint
+
+        episode = Episode(f"ep-{uuid.uuid4().hex[:10]}", "analyze", frame, now)
+        store.rl.ensure_episode(episode)
+        request = normalize_request(
+            episode, [{"role": "user", "content": "go"}], max_turns=2
+        )
+        request_id = f"req-{uuid.uuid4().hex[:10]}"
+        store.rl.runs.admit(request_id, request)
+        store.rl.runs.claim(request_id, request_fingerprint(request), "owner-1")
+        store.rl.runs.claim_step(request_id, "owner-1", "step-0", 0, "fp-0")
+        return [episode.episode_id, request_id]
     elif writer == "settings":
         model_options.patch_session(store, root, {"subagent_model": "model-b"})
         for name in ("review:auto", "review:followup", "delegation"):
@@ -232,7 +249,8 @@ def test_deleting_one_session_removes_its_rows_and_nothing_else(
     takes a memory proposal only it made, and leaves every row that does not
     name it exactly as it was.
 
-    Generalises: 3c4f52311, 8961e0dc0, c402c8f31, 45baeea3c.
+    Generalises: 3c4f52311, 8961e0dc0, c402c8f31, 45baeea3c, 16ab78771,
+    aa9fd481b.
     """
 
     victim %= len(sessions)
