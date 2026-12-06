@@ -10,7 +10,7 @@ then the per-child normalisation, exactly as ``host.delegate`` does.
 | a child named by its specialist preamble or a shared brief, not by what it was asked | ``test_a_child_is_told_and_named_by_what_it_was_asked`` | 56d12d441, 323bb6eab |
 | the same when the ask sits in ``task`` under a specialist | ``test_a_task_brief_is_named_by_its_task_not_its_persona`` | 56d12d441, and the fix that strips the persona from ``task`` too |
 | a brief's sections missing, out of order, unshared or under the persona | ``test_a_brief_reaches_every_child_under_fixed_headings`` | 4a2ca3513 |
-| (open, xfail) a dict item spelled with ``prompt`` reaches its child as no task | ``test_an_item_spelled_with_prompt_reaches_its_child`` | 4a2ca3513 |
+| a dict item spelled with ``prompt`` reaches its child as no task | ``test_an_item_spelled_with_prompt_reaches_its_child`` | 4a2ca3513, and the fix that reads ``prompt`` as the item's task |
 | a child Cell's observed files dropped, swapped or unbounded | ``test_a_child_cell_keeps_the_files_it_read_and_wrote`` | 864fc31a8 |
 """
 
@@ -21,7 +21,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
@@ -320,40 +319,47 @@ def test_a_brief_reaches_every_child_under_fixed_headings(
             assert section.strip() == str(expected[key]).strip(), (key, body)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "open: a dict item is spread into its child's spec, so the child of "
-        "{'prompt': ...} has a top-level `prompt` that neither `_spec_to_task` "
-        "nor `_task_headline` reads (they read `prompt` only inside "
-        "`request`): the child is told '(no task provided)' and has no name."
-    ),
-)
 @given(
     specialist=st.sampled_from(_SPECIALISTS),
     fan_out=st.booleans(),
+    shared_task=st.booleans(),
     ask=_ask(),
 )
-@example(specialist=None, fan_out=False, ask=("Count the reads.", "Count the reads."))
+@example(
+    specialist=None,
+    fan_out=False,
+    shared_task=False,
+    ask=("Count the reads.", "Count the reads."),
+)
 def test_an_item_spelled_with_prompt_reaches_its_child(
-    specialist: str | None, fan_out: bool, ask: tuple[str, str]
+    specialist: str | None, fan_out: bool, shared_task: bool, ask: tuple[str, str]
 ) -> None:
     """A dict item's ``prompt`` is its child's task and names it.
 
     The Host service decorates ``request``, ``task`` and ``prompt`` alike as
-    the spellings a dict item may use; each must reach the child.
+    the spellings a dict item may use; each must reach the child. For any
+    ask, alone or in a fan-out beside a request item and a shared brief's
+    ``task``, under any specialist or none, the child of ``{"prompt": ...}``
+    is told its ask, with the persona exactly when a specialist was named,
+    and is named by the ask's first sentence. Before the fix the item's
+    ``prompt`` was spread into the child where no reader looked: it was told
+    "(no task provided)" and had no name.
 
     Generalises: 4a2ca3513.
     """
     text, headline = ask
     item = {"prompt": text}
-    spec: dict[str, Any] = {"request": [item] if fan_out else item}
+    spec: dict[str, Any] = {"request": ["Another ask.", item] if fan_out else item}
     if specialist:
         spec["name"] = specialist
+    if fan_out and shared_task:
+        spec["task"] = "Shared brief for every child. Keep it short."
 
-    (child,) = _children(spec)
+    child = _children(spec)[-1]
 
-    assert text.strip() in _spec_to_task(child)
+    told = _spec_to_task(child)
+    assert text.strip() in told
+    assert (PERSONA_OPENER in told) == bool(specialist)
     assert _task_headline(child) == headline
 
 

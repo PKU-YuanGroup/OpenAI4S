@@ -3032,6 +3032,12 @@ def _normalize_item(item: Any, parent_spec: dict[str, Any]) -> dict[str, Any]:
         # fan-out item must inherit rather than clobber the inherited value
         # (or crash the turn-budget parser on a present-but-None steps).
         item = {key: value for key, value in item.items() if value is not None}
+        if "prompt" in item and "request" not in item and "task" not in item:
+            # `prompt` is the third spelling of an item's ask (the Host service
+            # decorates it like `request` and `task`). Spread into the child
+            # as is, no reader of the child's spec saw it: the child was told
+            # "(no task provided)" and had no name. It is the item's task.
+            item["task"] = item.pop("prompt")
         normalized = dict(inherited)
         normalized.update(item)
         # `update` lets a child REPLACE what it inherited, which for a resource
