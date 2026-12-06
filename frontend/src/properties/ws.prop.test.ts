@@ -98,7 +98,9 @@ describe("the socket's sequence gate", () => {
       fc.property(fc.array(frameArb, { maxLength: 60 }), (frames) => {
         resetStoreFields();
         currentId.value = "f-1";
-        let epoch: string | null = null;
+        // A page that has already connected once: the daemon's epoch is known.
+        _streamEpoch.value = "e1";
+        let epoch: string | null = "e1";
         let highest: Record<string, number> = {};
         for (const frame of frames) {
           dispatched = [];
