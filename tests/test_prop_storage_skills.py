@@ -37,9 +37,13 @@ def _sidecar(draw) -> tuple[bytes, list[str]]:
         depth = draw(st.sampled_from((1, 40, 1_500)))
         default = "+".join(["1"] * depth)
         if name == "Model":
-            lines.append(f"class Model:\n    def __init__(self, k={default}):\n        pass\n")
+            lines.append(
+                f"class Model:\n    def __init__(self, k={default}):\n        pass\n"
+            )
         else:
-            lines.append(f'def {name}(x, label="é", k={default}):\n    """Do {name}."""\n')
+            lines.append(
+                f'def {name}(x, label="é", k={default}):\n    """Do {name}."""\n'
+            )
     exported = None
     if draw(st.booleans()) and chosen:
         exported = draw(st.lists(st.sampled_from(chosen), unique=True))
@@ -94,8 +98,16 @@ def test_the_sidecar_gate_answers_what_the_kernels_import_would(sidecar, limit):
             assert [line.split("(", 1)[0] for line in helpers] == public
 
 
-_ODDITIES = ("fine", "fifo_document", "directory_document", "not_utf8_document",
-             "fifo_sidecar", "directory_sidecar", "no_document", "closed_directory")
+_ODDITIES = (
+    "fine",
+    "fifo_document",
+    "directory_document",
+    "not_utf8_document",
+    "fifo_sidecar",
+    "directory_sidecar",
+    "no_document",
+    "closed_directory",
+)
 
 
 def _within(fn, seconds: float = 20.0):

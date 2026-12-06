@@ -46,7 +46,9 @@ def _expected_host(candidate: str) -> bool:
     return authority.split(":", 1)[0].lower() in ("github.com", "www.github.com")
 
 
-_VERSION = st.from_regex(r"\d{1,2}\.\d{1,2}\.\d{1,2}(rc\d|\.dev\d|a\d)?", fullmatch=True)
+_VERSION = st.from_regex(
+    r"\d{1,2}\.\d{1,2}\.\d{1,2}(rc\d|\.dev\d|a\d)?", fullmatch=True
+)
 _SUFFIXES = ("-py3-none-any.whl", ".tar.gz", "-arm64.dmg", "-windows-x64.zip")
 
 
@@ -62,8 +64,11 @@ _SUFFIXES = ("-py3-none-any.whl", ".tar.gz", "-arm64.dmg", "-windows-x64.zip")
     ),
     release=_VERSION,
     built=st.lists(
-        st.tuples(st.sampled_from(("openai4s", "OpenAI4S")), _VERSION,
-                  st.sampled_from(_SUFFIXES)),
+        st.tuples(
+            st.sampled_from(("openai4s", "OpenAI4S")),
+            _VERSION,
+            st.sampled_from(_SUFFIXES),
+        ),
         max_size=4,
     ),
 )
@@ -91,7 +96,10 @@ def test_the_release_gate_matches_hosts_and_versions_exactly(lines, release, bui
     ):
         (Path(tmp) / "pyproject.toml").write_text(document, encoding="utf-8")
         chosen = next((url for url in candidates if _expected_host(url)), None)
-        no_origin = lambda *_a, **_kw: SimpleNamespace(returncode=1, stdout=b"")  # noqa: E731
+
+        def no_origin(*_args: object, **_kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(returncode=1, stdout=b"")
+
         if chosen is None:
             with pytest.raises(pipeline.ReleaseError):
                 pipeline.canonical_source_uri(runner=no_origin)

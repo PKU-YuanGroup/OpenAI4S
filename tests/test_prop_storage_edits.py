@@ -92,9 +92,7 @@ def test_an_edit_reports_a_match_exactly_when_the_row_exists(ops):
 
 
 _FIELDS = ("description", "system_prompt", "skill_names", "connectors", "unrestricted")
-_TEXT = st.text(
-    alphabet=st.characters(exclude_categories=("Cs",)), max_size=6
-)
+_TEXT = st.text(alphabet=st.characters(exclude_categories=("Cs",)), max_size=6)
 _ALLOWLIST = st.none() | st.lists(st.sampled_from(("a", "b", "c")), max_size=3)
 _VALUES = {
     "description": _TEXT,

@@ -114,9 +114,7 @@ _OPS = st.lists(
 
 
 @given(ops=_OPS)
-@example(
-    ops=[("create", "member"), ("login", 0), ("disable", 0), ("enable", 0)]
-)
+@example(ops=[("create", "member"), ("login", 0), ("disable", 0), ("enable", 0)])
 def test_the_instance_never_loses_its_last_enabled_admin(ops):
     """Once an enabled admin exists one always does: disabling the last is
     refused and changes nothing, while every other disable, enable or reset
@@ -145,7 +143,9 @@ def test_the_instance_never_loses_its_last_enabled_admin(ops):
             return sum(
                 1
                 for user in users
-                if user["role"] == "admin" and not user["disabled"] and user["id"] != skip
+                if user["role"] == "admin"
+                and not user["disabled"]
+                and user["id"] != skip
             )
 
         for op, arg in ops:

@@ -86,12 +86,17 @@ def _strings(value):
 @given(
     record=st.dictionaries(st.sampled_from(_KEYS), _value(), max_size=8),
     lines=st.lists(
-        st.tuples(st.sampled_from(("Traceback (most recent call last)", "warn", "x")),
-                  st.sampled_from(_CANARIES)),
+        st.tuples(
+            st.sampled_from(("Traceback (most recent call last)", "warn", "x")),
+            st.sampled_from(_CANARIES),
+        ),
         max_size=4,
     ),
-    token=st.text(alphabet="ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789",
-                  min_size=32, max_size=40),
+    token=st.text(
+        alphabet="ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789",
+        min_size=32,
+        max_size=40,
+    ),
 )
 @example(
     record={

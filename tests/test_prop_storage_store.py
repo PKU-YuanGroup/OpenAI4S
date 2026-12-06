@@ -8,6 +8,11 @@ uses.
 | bug class | property | fixes |
 |---|---|---|
 | deleting a session left rows that named it, or took rows it did not own | `test_deleting_one_session_removes_its_rows_and_nothing_else` | 3c4f52311, 8961e0dc0, c402c8f31, 45baeea3c |
+| same-millisecond rows came back in insertion order, and keyset pages skipped or repeated one | `test_children_and_session_pages_follow_one_total_order` | 76de0f496 |
+| the session list read a field from somewhere other than the frame it lists | `test_a_session_list_row_agrees_with_the_frame_it_lists` | c8410f38e |
+| the notebook list, cell detail and kernel monitor disagreed about one cell | `test_every_reader_of_a_cell_tells_the_same_story` | 10b9ef50e, 4d4f8992e |
+| the list's newest-message read named a different message than the listing's last | `test_the_newest_message_head_is_the_newest_message` | 1c8229579 |
+| a project card counted sessions its list hides | `test_a_project_card_counts_the_sessions_its_list_shows` | 9695039a4 |
 """
 
 from __future__ import annotations

@@ -189,9 +189,7 @@ def _tree(top: Path) -> set[str]:
     parts=st.lists(st.sampled_from(_CWD_SEGMENTS), min_size=1, max_size=4),
     absolute=st.booleans(),
 )
-def test_a_job_cwd_is_inside_the_root_or_refused_without_side_effects(
-    parts, absolute
-):
+def test_a_job_cwd_is_inside_the_root_or_refused_without_side_effects(parts, absolute):
     """A job's working directory resolves inside the jobs root, links followed,
     or the submit is refused and creates nothing anywhere; an accepted one
     creates nothing outside the root.
@@ -223,5 +221,7 @@ def test_a_job_cwd_is_inside_the_root_or_refused_without_side_effects(
         else:
             assert answer.get("code") == "job_manager_closed", answer
             assert inside
-            assert {path for path in after - before if not path.startswith("root")} == set()
+            assert {
+                path for path in after - before if not path.startswith("root")
+            } == set()
             assert target.is_dir()

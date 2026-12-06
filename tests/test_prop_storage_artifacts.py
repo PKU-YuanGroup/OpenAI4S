@@ -50,11 +50,7 @@ def _save(store, tmp, scope, name, *, path=None, artifact_id=None):
     )
 
 
-@given(
-    made=st.lists(
-        st.tuples(st.integers(0, 2), st.sampled_from(_NAMES)), max_size=6
-    )
-)
+@given(made=st.lists(st.tuples(st.integers(0, 2), st.sampled_from(_NAMES)), max_size=6))
 def test_a_filename_resolves_only_when_exactly_one_artifact_carries_it(made):
     """Asked by name, with or without a session, the resolver answers the one
     artifact of that exact name, and nothing when none or several carry it.
@@ -109,14 +105,14 @@ def test_versioned_since_names_every_artifact_with_a_version_since(saves, since)
             store._artifacts._clock_ms = lambda ms=ms: ms
             own = [aid for aid, owner in made if owner == session]
             artifact_id = own[target % len(own)] if own and target >= 0 else None
-            saved = _save(
-                store, tmp, scopes[session], "f.csv", artifact_id=artifact_id
-            )
+            saved = _save(store, tmp, scopes[session], "f.csv", artifact_id=artifact_id)
             if artifact_id is None:
                 made.append((saved["artifact_id"], session))
             versions.append((saved["artifact_id"], session, ms))
         for session, (_project, root) in enumerate(scopes):
-            expected = {aid for aid, owner, ms in versions if owner == session and ms >= since}
+            expected = {
+                aid for aid, owner, ms in versions if owner == session and ms >= since
+            }
             assert store.artifact_ids_versioned_since(root, since) == expected
         store.close()
 

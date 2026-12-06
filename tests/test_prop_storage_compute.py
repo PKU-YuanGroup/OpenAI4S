@@ -74,7 +74,9 @@ def test_a_compute_job_is_reachable_only_by_its_owner(made, steps, page):
             if clash:
                 with pytest.raises(Exception, match="UNIQUE"):
                     store.create_compute_job(
-                        job_id=job_id, provider="ssh:h", idempotency_key=key,
+                        job_id=job_id,
+                        provider="ssh:h",
+                        idempotency_key=key,
                         owner_key=owner,
                     )
                 assert not store._conn.in_transaction
@@ -217,9 +219,7 @@ _FORBIDDEN = (
     "GITHUB_TOKEN",
 )
 _ENV_NAMES = st.sampled_from(
-    sorted(
-        {*compute_manager._HELPER_ENV_ALLOWLIST, *_REQUIRED, *_FORBIDDEN}
-    )
+    sorted({*compute_manager._HELPER_ENV_ALLOWLIST, *_REQUIRED, *_FORBIDDEN})
 ) | st.from_regex(r"[A-Za-z_][A-Za-z0-9_]{0,12}", fullmatch=True)
 
 
@@ -227,9 +227,7 @@ _ENV_NAMES = st.sampled_from(
     environ=st.dictionaries(_ENV_NAMES, st.text(max_size=4), max_size=24),
     declared=st.lists(st.sampled_from(_REQUIRED), max_size=2),
 )
-@example(
-    environ={name: "v" for name in (*_REQUIRED, *_FORBIDDEN)}, declared=[]
-)
+@example(environ={name: "v" for name in (*_REQUIRED, *_FORBIDDEN)}, declared=[])
 def test_the_provider_helper_sees_only_allowlisted_names(environ, declared):
     """The helper's environment is a sub-mapping of the daemon's, by exact
     allowlisted name: a credential, a loader or interpreter hook, a provider's
@@ -257,9 +255,7 @@ _SEGMENTS = ("in", "out", "loop", "..", ".", "new", "work-evil", "", "a b")
 @given(
     parts=st.lists(st.sampled_from(_SEGMENTS), min_size=1, max_size=4),
     absolute=st.booleans(),
-    name=st.text(
-        alphabet=st.sampled_from("ab./\\-\x00 "), min_size=0, max_size=6
-    ),
+    name=st.text(alphabet=st.sampled_from("ab./\\-\x00 "), min_size=0, max_size=6),
 )
 def test_a_transfer_path_stays_where_it_was_aimed(parts, absolute, name):
     """A direct-transfer local path resolves inside the workspace (links

@@ -132,9 +132,11 @@ def _stored_preview(draw):
     text = json.dumps([{k: item[k] for k in keys}], separators=separators)
     if draw(st.booleans()):
         # A duplicated key that hides a raw value behind a marker.
-        text = text.replace(
-            '"state"', '"state": "RAW-STATE", "state"', 1
-        ) if '"state"' in text else text
+        text = (
+            text.replace('"state"', '"state": "RAW-STATE", "state"', 1)
+            if '"state"' in text
+            else text
+        )
     if draw(st.booleans()):
         text = text[: draw(st.integers(0, len(text)))]
     return text
