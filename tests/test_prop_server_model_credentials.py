@@ -15,7 +15,7 @@ from typing import Any
 from unittest import mock
 from urllib.parse import urlsplit
 
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from openai4s.config import Config, LLMConfig
@@ -86,6 +86,21 @@ def _setting(draw: st.DrawFn) -> dict[str, Any]:
 
 
 @given(_setting())
+# A keyless profile Customize's local discovery adds, while its provider's
+# cloud key is exported.
+@example(
+    setting={
+        "environment": {"OPENAI4S_CHATGPT_API_KEY": _env_key("chatgpt")},
+        "profile": {
+            "profile_id": "mp-1",
+            "provider": "chatgpt",
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": "m",
+            "api_key": "",
+        },
+        "revision": None,
+    }
+)
 def test_a_key_goes_only_to_the_provider_and_endpoint_it_was_entered_for(
     setting: dict[str, Any],
 ) -> None:
