@@ -97,6 +97,9 @@ _PORT_RE = re.compile(r"[0-9]{1,5}")
 #: hold; the request line and an authority hold no tab either.
 _CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f]")
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
+#: IPv4-compatible (deprecated, RFC 4291) and IPv4-translated (RFC 2765).
+_V4_COMPATIBLE = ipaddress.ip_network("::/96")
+_V4_TRANSLATED = ipaddress.ip_network("::ffff:0:0:0/96")
 _FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
 _HOP_BY_HOP = frozenset(
     {
@@ -450,7 +453,10 @@ def _embedded_ipv4(
     if isinstance(addr, ipaddress.IPv6Address):
         if addr.ipv4_mapped is not None:
             return addr.ipv4_mapped
-        if addr in _NAT64:
+        if addr in _NAT64 or addr in _V4_COMPATIBLE or addr in _V4_TRANSLATED:
+            # The compatible and translated forms carry the address in the
+            # last 32 bits as NAT64 does, and ``ipaddress`` calls both global:
+            # ``::7f00:1`` and ``::ffff:0:7f00:1`` passed as public.
             return ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
         if addr.sixtofour is not None:
             return addr.sixtofour
@@ -466,7 +472,8 @@ def address_is_public(
     link-local (the 169.254.169.254 metadata service included), CGNAT
     (another cloud's metadata), multicast, reserved and documentation
     ranges, the retired site-local space, and an IPv4 address smuggled
-    inside IPv6 (mapped, NAT64, 6to4). Teredo is refused outright. The one
+    inside IPv6 (mapped, compatible, translated, NAT64, 6to4). Teredo is
+    refused outright. The one
     exception is the Fake-IP DNS bridge (``OPENAI4S_ALLOW_FAKE_IP_DNS``), on
     the same terms as the Host's web tools: a 198.18.0.0/15 answer for an
     allowlisted host *name*.
