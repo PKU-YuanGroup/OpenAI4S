@@ -1,11 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { nbT } from "../features/notebook/copy";
+import { setNotebookApi } from "../features/notebook/cells";
 import {
   handleKernelStatus,
+  invalidateKernelCache,
+  kernelView,
+  refreshKernelState,
   runtimeStatusText,
   shownKernelSlot,
+  type KernelView,
 } from "../features/notebook/kernel";
+import { currentId } from "../stores/session";
 import { sanitizeSecurity } from "../features/timeline/sanitize";
 import type { SecurityState } from "../features/timeline/types";
 import { securityState } from "../stores/timeline";
@@ -24,9 +30,10 @@ import { fc } from "./fc";
 /**
  * Properties of how the Notebook describes its kernels: the runtime badge
  * (and the Timeline strip, which reads the same words), the status line and
- * the REPL header (`features/notebook/kernel.ts`, `Notebook.tsx`); and the
+ * the REPL header (`features/notebook/kernel.ts`, `Notebook.tsx`); the
  * receipts that stop a manual Cell whose answer was lost from running twice
- * (`features/notebook/receipt.ts`).
+ * (`features/notebook/receipt.ts`); and the kernel reads and `kernel_status`
+ * messages that feed those descriptions.
  */
 
 afterEach(() => {
@@ -253,6 +260,91 @@ describe("a kernel_status message's sandbox", () => {
         const scrubbed = sanitizeSecurity({ sandbox });
         expect(after.sandbox).toEqual(scrubbed.sandbox);
         expect(after.permission).toEqual(before ? before.permission : scrubbed.permission);
+      }),
+    );
+  });
+});
+
+describe("the open session's kernel read", () => {
+  /** Lets every answered read run to its end; no timer is involved. */
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+  }
+  /** Read through a call, so the reset to null below does not narrow later reads. */
+  const view = (): KernelView | null => kernelView.value;
+
+  type Step =
+    | { k: "switch"; sid: string }
+    | { k: "refresh" }
+    | { k: "answer"; pick: number }
+    | { k: "invalidate" };
+  const step: fc.Arbitrary<Step> = fc.oneof(
+    fc.constantFrom("s1", "s2", "s3").map((sid): Step => ({ k: "switch", sid })),
+    fc.constant<Step>({ k: "refresh" }),
+    fc.nat().map((pick): Step => ({ k: "answer", pick })),
+    fc.constant<Step>({ k: "invalidate" }),
+  );
+
+  // Rule: once its reads have answered, a session that was refreshed while
+  // open shows its own kernel status, and one more refresh shows the status
+  // from after the last invalidation, whatever other sessions' reads and
+  // invalidations happened in between.
+  // Generalises: 082c20b82
+  it("shows the open session's own status, read again after an invalidation", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(1_700_000_000_000);
+    await fc.assert(
+      fc.asyncProperty(fc.array(step, { maxLength: 24 }), async (steps) => {
+        // The server's status for a session is the number of invalidations
+        // (kernel restarts) before the read was sent.
+        let restarts = 0;
+        const pending: { sid: string; answer: () => void }[] = [];
+        setNotebookApi((path) => {
+          const sid = /^\/frames\/([^/]+)\/kernel$/.exec(path)?.[1] ?? "";
+          const st = { sid, restarts };
+          return new Promise((resolve) => {
+            pending.push({ sid, answer: () => resolve(st) });
+          });
+        });
+        const answerAll = async (): Promise<void> => {
+          while (pending.length) {
+            pending.shift()!.answer();
+            await settle();
+          }
+        };
+        invalidateKernelCache();
+        kernelView.value = null;
+        currentId.value = "s0";
+        let refreshedWhileOpen = false;
+        try {
+          for (const s of steps) {
+            if (s.k === "switch") {
+              if (s.sid !== currentId.value) refreshedWhileOpen = false;
+              currentId.value = s.sid;
+            } else if (s.k === "refresh") {
+              refreshedWhileOpen = true;
+              void refreshKernelState();
+            } else if (s.k === "answer") {
+              if (pending.length) pending.splice(s.pick % pending.length, 1)[0]?.answer();
+              await settle();
+            } else {
+              restarts += 1;
+              invalidateKernelCache();
+            }
+          }
+          await answerAll();
+          if (!refreshedWhileOpen) return;
+          const open = currentId.value;
+          const shown = view();
+          expect(shown && shown.sid).toBe(open);
+          expect(shown && (shown.st as { sid?: string } | null)?.sid).toBe(open);
+          void refreshKernelState();
+          await answerAll();
+          expect(view()?.st).toEqual({ sid: open, restarts });
+        } finally {
+          await answerAll();
+          setNotebookApi(null);
+        }
       }),
     );
   });
