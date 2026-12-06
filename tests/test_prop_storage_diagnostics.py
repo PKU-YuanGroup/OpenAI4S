@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from openai4s import diagnostics
@@ -30,14 +30,22 @@ _CANARIES = (
 class _Alias(str):
     """A string whose own methods claim to be an allowed literal."""
 
+    claim = "error"
+
     def __eq__(self, other):  # noqa: D105 - the point is to lie
         return True
 
     def __hash__(self):
-        return hash("error")
+        return hash(self.claim)
 
     def lower(self):
-        return "error"
+        return self.claim
+
+
+def _alias(text: str, claim: str) -> _Alias:
+    value = _Alias(text)
+    value.claim = claim
+    return value
 
 
 _LITERALS = ("error", "warning", "web", "ok", "unhandled_exception", "3.12.1")
@@ -51,7 +59,7 @@ def _value(draw):
         st.sampled_from(
             (
                 canary,
-                _Alias(canary),
+                _alias(canary, draw(st.sampled_from(_LITERALS))),
                 [canary],
                 {"nested": canary},
                 f"{draw(st.sampled_from(_LITERALS))} {canary}",
@@ -84,6 +92,16 @@ def _strings(value):
     ),
     token=st.text(alphabet="ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789",
                   min_size=32, max_size=40),
+)
+@example(
+    record={
+        "surface": _alias("privatecohortalpha", "web"),
+        "event": _alias("/srv/lab/patient-42", "unhandled_exception"),
+        "level": _alias("rm -rf ~/Datasets", "error"),
+        "status": _alias("a1b2c3d4e5f60718", "ok"),
+    },
+    lines=[],
+    token="A" * 32,
 )
 def test_a_shared_diagnostic_carries_no_caller_text(record, lines, token):
     """A structured log line, a plain one and the daemon's banner URL reach
