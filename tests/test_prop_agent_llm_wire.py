@@ -5,7 +5,7 @@ input, stated for all of them.
 
 | bug class | property | fixes |
 | --- | --- | --- |
-| metering trust lost or forged by a copy | ``test_usage_evidence_travels_with_the_type`` | 09771cf40, fa8105314 |
+| metering trust lost or forged by a copy | ``test_usage_evidence_travels_with_the_type`` | 09771cf40, fa8105314, cc801345c |
 | the same for a measured verdict merged with, or written over by, other keys | ``test_a_measured_verdict_merged_with_keys_meters_as_its_evidence``, ``test_a_measured_verdict_written_in_place_meters_as_its_evidence`` | 09771cf40 |
 | a sum of calls drops what one call carried | ``test_reviewer_usage_sum_keeps_every_call`` | 0cd800ef2 |
 | a call charged that never reached the provider, or a meter that raises | ``test_charge_call_meters_exactly_the_calls_that_reached_the_provider`` | 4287ee420 |
@@ -144,7 +144,7 @@ def test_usage_evidence_travels_with_the_type(value, extra):
     (``dict()``, ``{**x}``, a JSON round trip) meters as nothing, so no copy can
     certify counters the evidence refused.
 
-    Generalises: 09771cf40, fa8105314.
+    Generalises: 09771cf40, fa8105314, cc801345c.
     """
 
     original = _verdict(value)
