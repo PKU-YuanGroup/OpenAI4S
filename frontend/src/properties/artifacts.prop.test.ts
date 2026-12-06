@@ -1,14 +1,17 @@
 import { createRequire } from "node:module";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { artifactTabKey } from "../features/artifacts/cache";
 import { countText } from "../features/artifacts/copy";
 import { artifactDeepLinkSearch, parseArtifactDeepLink, resolveArtifactVersion } from "../features/artifacts/deeplink";
 import { filesPanelCount, sortArtifactsForFiles } from "../features/artifacts/files-index";
 import { escapeHtml, popupHtml } from "../features/artifacts/genome-browser";
 import { siblingPath } from "../features/artifacts/markdown-assets";
+import { versionAtAnswer } from "../features/artifacts/links";
 import { genomeCountText } from "../features/artifacts/renderers";
 import { compareSheetCells, sheetCellText, sheetHiddenText, sheetShapeText } from "../features/artifacts/sheet";
 import { sdfRecords, structureInputs } from "../features/artifacts/structure-depiction";
+import { moveTab, moveTabTo } from "../features/artifacts/tab-order";
 import { decodeArtifactBytes } from "../features/artifacts/text-encoding";
 import { thumbShapeLabel } from "../features/artifacts/thumbs";
 import type { ArtifactRow, ArtifactVersionRow } from "../features/artifacts/types";
@@ -435,6 +438,78 @@ describe("labels of open file tabs", () => {
           return label + "\u0000" + hints[i];
         });
         expect(new Set(shown).size).toBe(shown.length);
+      }),
+    );
+  });
+});
+
+describe("reordering open file tabs", () => {
+  /**
+   * Rule: moving a tab by keyboard or by drag puts that tab where it was
+   * sent (clamped to the strip), keeps every other tab in its order, loses
+   * and adds none, and reports no change when nothing would move.
+   * Generalises: 1a26f9573
+   */
+  it("moves one tab and keeps the others in order", () => {
+    const tabsArb = fc
+      .uniqueArray(fc.stringMatching(/^[a-f0-9]{3}$/), { minLength: 1, maxLength: 7 })
+      .chain((ids) =>
+        fc.tuple(
+          fc.constant(ids.map((id, i): ArtifactRow => (i % 3 === 2 ? { id, version_id: "v" + i, _exactVersion: true } : { id }))),
+          fc.nat(ids.length - 1),
+          fc.nat(ids.length - 1),
+          fc.integer({ min: -9, max: 9 }),
+          fc.boolean(),
+        ),
+      );
+    const key = artifactTabKey;
+    fc.assert(
+      fc.property(tabsArb, ([tabs, from, to, delta, after]) => {
+        const moved = tabs[from] as ArtifactRow;
+        const others = tabs.filter((tab) => tab !== moved);
+        const byKey = moveTab(tabs, key(moved), delta);
+        const target = Math.max(0, Math.min(tabs.length - 1, from + delta));
+        if (target === from) expect(byKey).toBeNull();
+        else {
+          expect(byKey!.indexOf(moved)).toBe(target);
+          expect(byKey!.filter((tab) => tab !== moved)).toEqual(others);
+        }
+        const anchor = tabs[to] as ArtifactRow;
+        const byDrag = moveTabTo(tabs, key(moved), key(anchor), after);
+        if (anchor === moved) return void expect(byDrag).toBeNull();
+        const expected = others.slice();
+        expected.splice(expected.indexOf(anchor) + (after ? 1 : 0), 0, moved);
+        if (expected.every((tab, i) => tab === tabs[i])) expect(byDrag).toBeNull();
+        else expect(byDrag).toEqual(expected);
+      }),
+    );
+  });
+});
+
+describe("the version an answer described", () => {
+  /**
+   * Rule: when a file has moved on since an answer, the version the answer
+   * described is the newest one saved at or before the answer's time, and
+   * the count of newer versions is how many were saved after it; with no
+   * newer version, or none from before the answer, nothing is said.
+   * Generalises: 3e1d7ddc1
+   */
+  it("names the newest version not written after the answer", () => {
+    const stamp = fc.record({
+      version_id: fc.option(fc.stringMatching(/^v[0-9]{1,3}$/), { nil: undefined }),
+      created_at: fc.oneof(fc.integer({ min: 0, max: 1000 }), fc.constant(-1)),
+    });
+    fc.assert(
+      fc.property(fc.uniqueArray(stamp, { maxLength: 8, selector: (s) => s.created_at }), fc.integer({ min: -10, max: 1010 }), (stamps, answered) => {
+        const base = Date.UTC(2026, 0, 1);
+        const versions = stamps.map((s) => ({ version_id: s.version_id, created_at: s.created_at < 0 ? "not a date" : new Date(base + s.created_at * 1000).toISOString() }));
+        const answeredAt = base + answered * 1000;
+        const known = stamps.filter((s) => s.version_id && s.created_at >= 0);
+        const before = known.filter((s) => base + s.created_at * 1000 <= answeredAt).sort((x, y) => y.created_at - x.created_at);
+        const newer = known.length - before.length;
+        const found = versionAtAnswer(versions, answeredAt);
+        if (!newer || !before.length) return void expect(found).toBeNull();
+        expect(found).toEqual({ versionId: (before[0] as { version_id: string }).version_id, newer });
       }),
     );
   });
