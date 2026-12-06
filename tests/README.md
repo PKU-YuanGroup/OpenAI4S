@@ -920,6 +920,10 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_inv_permissions.py`](test_inv_permissions.py) | Permission-rule invariants settled on stated domains: proofs by enumeration, one search, two pinned counterexamples. |
 | [`test_inv_egress.py`](test_inv_egress.py) | Egress guard and proxy invariants: guard and client read one host, deny beats grant, public addresses, IPv6 spellings; one pinned counterexample. |
 | [`test_inv_redaction.py`](test_inv_redaction.py) | Redaction and secret-reference invariants: reflected secrets, URL credentials, reference round trip, broker round trip; one pinned counterexample. |
+| [`test_inv_migrations.py`](test_inv_migrations.py) | The migration runner's invariants by enumeration (contiguous steps, re-entrant suffix, one transaction under kill and error, scrub copies, future schema), and that a redirected data dir never opens the default instance. |
+| [`test_inv_snapshots.py`](test_inv_snapshots.py) | Workspace CAS round-trip, blob and tree addressing, GC safety, restore confinement, one checkpoint per source. |
+| [`test_inv_events.py`](test_inv_events.py) | The event stream's sequence, replay and stale-cursor rules, model-checked over every interleaving. |
+| [`test_inv_sandbox_profiles.py`](test_inv_sandbox_profiles.py) | Seatbelt quoting and rule order, read-isolation roots, and credential denies and bwrap masks, by enumeration. |
 
 ## Subdirectories
 

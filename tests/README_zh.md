@@ -918,6 +918,10 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_inv_permissions.py`](test_inv_permissions.py) | 权限规则不变量：在声明的有限域上穷举证明，一项搜索，两个固定反例。 |
 | [`test_inv_egress.py`](test_inv_egress.py) | 出网守卫与代理不变量：守卫与客户端读同一主机、deny 优先于授权、公网地址、IPv6 写法；一个固定反例。 |
 | [`test_inv_redaction.py`](test_inv_redaction.py) | 脱敏与密钥引用不变量：回显密钥、URL 凭据、引用往返、broker 往返；一个固定反例。 |
+| [`test_inv_migrations.py`](test_inv_migrations.py) | 穷举验证迁移执行器的不变量（步骤连续、后缀可重入、终止与出错时仍是单一事务、清洗副本、未来版本拒绝），并验证重定向数据目录后不会打开默认实例。 |
+| [`test_inv_snapshots.py`](test_inv_snapshots.py) | 工作区 CAS 往返、blob 与 tree 寻址、GC 安全、恢复不越界、每个来源只有一个检查点。 |
+| [`test_inv_events.py`](test_inv_events.py) | 对所有交错做模型检查：事件流的序号、重放与过期游标规则。 |
+| [`test_inv_sandbox_profiles.py`](test_inv_sandbox_profiles.py) | 穷举验证 Seatbelt 字符串转义与规则顺序、读隔离根、凭据拒绝与 bwrap 遮蔽。 |
 
 ## 子目录
 
