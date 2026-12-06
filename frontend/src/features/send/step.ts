@@ -1416,15 +1416,27 @@ function noteStepEnded(handle: StepHandle, at: number): void {
   noteTurnActivity(at);
 }
 
+/**
+ * Put away the composer's "reviewing" line, and nothing else: a review now
+ * reaches its verdict after its turn ended, when the hint may be saying
+ * something about the next turn.
+ */
+function clearReviewingHint(): void {
+  const shown = typeof document !== "undefined" ? document.getElementById("composer-hint")?.textContent : "";
+  if ((shown || "").trim() === sendCopy("reviewing")) hint("");
+}
+
 export function updateLiveStep(m: Record<string, unknown>): void {
   const h = stepRegistry()[String(m.step_id || "")];
   if (!h) return;
   h.step.status = m.status != null ? String(m.status) : h.step.status;
   h.step.output = rec(m.output);
   if (m.summary != null) h.step.summary = String(m.summary);
-  if (h.step.status !== "running") noteStepEnded(h, Date.now());
+  // A review ends after its turn: no model call follows it, and the turn the
+  // status row may be timing by then is the next one.
+  if (h.step.status !== "running" && h.step.kind !== "review") noteStepEnded(h, Date.now());
   applyStepState(h, LAZY_BODY);
-  if (h.step.kind === "review" && m.status !== "running") hint("");
+  if (h.step.kind === "review" && m.status !== "running") clearReviewingHint();
   down();
 }
 

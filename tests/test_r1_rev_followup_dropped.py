@@ -10,12 +10,15 @@ card read "being checked" for good, live and after every reload.
 
 from __future__ import annotations
 
+import copy
+import threading
 import time
 from types import SimpleNamespace
 
 import pytest
 
-from tests.test_review import _review_context
+from openai4s.server import gateway as gateway_mod
+from tests.test_review import _hold_turn_end, _review_cards, _review_context
 
 _ISSUES = [
     {
@@ -63,23 +66,18 @@ def test_a_follow_up_dropped_before_it_ran_leaves_the_card_unresolved(
 
     monkeypatch.setattr(runner, "_loop", loop)
 
-    def reviewer(st, emit, **kwargs):
-        store.add_step(
-            step_id="review-1",
-            frame_id=fid,
-            kind="review",
-            title="Reviewer",
-            input={"mode": "auto"},
-            status="done",
-        )
+    def reviewer(evidence, _cfg):
         return {
             "verdict": "issues",
             "summary": "1 issue",
-            "issues": _ISSUES,
-            "step_id": "review-1",
+            "issues": copy.deepcopy(_ISSUES),
         }
 
-    monkeypatch.setattr(runner, "_run_reviewer", reviewer)
+    monkeypatch.setattr(gateway_mod, "review_evidence", reviewer)
+    # The review ends after its turn: the follow-up waits in the queue only
+    # while the turn still holds the session, so the turn waits for the drop.
+    dropping = threading.Event()
+    _hold_turn_end(monkeypatch, runner, dropping)
 
     # The person drops the queued follow-up before it runs: the queue's
     # "remove" is the exact cancel of that queued ticket. Either at once
@@ -95,6 +93,7 @@ def test_a_follow_up_dropped_before_it_ran_leaves_the_card_unresolved(
                 fid, job.execution_id, owner={"kind": "agent", "id": job.job_id}
             )
         )
+        dropping.set()
 
     def submit(root, project, text, *args, **kwargs):
         job = original_submit(root, project, text, *args, **kwargs)
@@ -118,8 +117,13 @@ def test_a_follow_up_dropped_before_it_ran_leaves_the_card_unresolved(
     # The follow-up never ran.
     assert len(turns) == 1
 
+    assert runner.reviews.join_background(fid)
+    [first] = _review_cards(store, fid)
+
     def resolution():
-        [card] = [s for s in store.list_steps(fid) if s.get("step_id") == "review-1"]
+        [card] = [
+            s for s in store.list_steps(fid) if s.get("step_id") == first["step_id"]
+        ]
         return (card.get("output") or {}).get("resolution") or {}
 
     assert _wait(lambda: resolution().get("status") != "in_progress"), resolution()
@@ -130,6 +134,8 @@ def test_a_follow_up_dropped_before_it_ran_leaves_the_card_unresolved(
     live = [
         e["output"]["resolution"]["status"]
         for e in hub.events
-        if e.get("type") == "step_update" and e.get("step_id") == "review-1"
+        if e.get("type") == "step_update"
+        and e.get("step_id") == first["step_id"]
+        and "resolution" in (e.get("output") or {})
     ]
     assert live == ["in_progress", "unresolved"]

@@ -2,10 +2,11 @@
 
 An automatic review that found problems used to end as a card. Now, when it
 reports findings at or above a severity threshold, they become the input of
-one follow-up turn -- queued behind the answer like any message, labelled in
-the transcript as review findings -- asking the agent to verify each, fix what
-is real (saving the corrected file as a new version) and say which did not
-reproduce. The agent reports per finding through ``review_outcomes`` in its
+one follow-up turn -- queued once the review ends, after the answer's turn,
+and only while the session is where that turn left it (``session_moved_on``);
+labelled in the transcript as review findings -- asking the agent to verify
+each, fix what is real (saving the corrected file as a new version) and say
+which did not reproduce. The agent reports per finding through ``review_outcomes`` in its
 completion (``finalize_response`` or ``host.submit_output``), and the review
 card ends as Fixed, Not reproduced or Unresolved.
 
@@ -414,6 +415,51 @@ def recheck_request(
     return found or None
 
 
+def newest_request_seq(store: Any, root_frame_id: str) -> int:
+    """The newest message sent to the agent in a session, on any branch."""
+
+    try:
+        newest = store.list_messages(root_frame_id, newest_first=True, limit=50)
+    except Exception:  # noqa: BLE001 - unreadable: nothing newer is known
+        return 0
+    return max(
+        (
+            int(message.get("seq") or 0)
+            for message in newest
+            if message.get("role") == "user"
+        ),
+        default=0,
+    )
+
+
+def session_moved_on(
+    store: Any,
+    root_frame_id: str,
+    queue: Mapping[str, Any],
+    *,
+    execution_id: str,
+    since_seq: int,
+) -> bool:
+    """Whether a session went on after a reviewed turn ended.
+
+    The review finishes after its turn now. Its findings are handed back only
+    while the session is where that turn left it: ``queue`` (the execution
+    coordinator's snapshot) shows no other turn running or waiting, and no
+    message newer than ``since_seq`` arrived. Otherwise a follow-up would
+    answer findings about an answer the person has already moved past, so
+    they stay on the card.
+    """
+
+    if queue.get("closed") or int(queue.get("queued_count") or 0):
+        return True
+    owner = queue.get("owner")
+    if isinstance(owner, Mapping) and str(owner.get("execution_id") or "") != (
+        execution_id
+    ):
+        return True
+    return newest_request_seq(store, root_frame_id) > since_seq
+
+
 class ReviewFollowups:
     """Plans, hands over and settles review follow-up turns."""
 
@@ -557,11 +603,13 @@ __all__ = [
     "label_text",
     "message_label",
     "min_severity",
+    "newest_request_seq",
     "qualifying_findings",
     "reader_label",
     "reader_text",
     "recheck_request",
     "resolution",
+    "session_moved_on",
     "session_switch_key",
     "stored_label",
 ]

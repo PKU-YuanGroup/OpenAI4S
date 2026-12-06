@@ -11,13 +11,16 @@ as "Review findings · N to check"; the queue now does the same.
 
 from __future__ import annotations
 
+import copy
+import threading
 import time
 from types import SimpleNamespace
 
 import pytest
 
+from openai4s.server import gateway as gateway_mod
 from tests.test_r1_rev_followup_dropped import _ISSUES
-from tests.test_review import _review_context
+from tests.test_review import _hold_turn_end, _review_context
 
 
 @pytest.mark.stubbed_backend
@@ -50,26 +53,18 @@ def test_the_queued_follow_up_previews_as_its_label(
 
     monkeypatch.setattr(runner, "_loop", loop)
 
-    calls: list[str] = []
-
-    def reviewer(st, emit, **kwargs):
-        calls.append(f"review-{len(calls) + 1}")
-        store.add_step(
-            step_id=calls[-1],
-            frame_id=fid,
-            kind="review",
-            title="Reviewer",
-            input={"mode": "auto"},
-            status="done",
-        )
+    def reviewer(evidence, _cfg):
         return {
             "verdict": "issues",
             "summary": "1 issue",
-            "issues": _ISSUES,
-            "step_id": calls[-1],
+            "issues": copy.deepcopy(_ISSUES),
         }
 
-    monkeypatch.setattr(runner, "_run_reviewer", reviewer)
+    monkeypatch.setattr(gateway_mod, "review_evidence", reviewer)
+    # The review ends after its turn: its follow-up waits in the queue only
+    # while that turn still holds the session, so the turn waits for it.
+    looked = threading.Event()
+    _hold_turn_end(monkeypatch, runner, looked)
     original_submit = runner.submit_message
     queued: list[dict] = []
 
@@ -83,6 +78,7 @@ def test_the_queued_follow_up_previews_as_its_label(
                 for item in snapshot.get("queue") or []
                 if item.get("execution_id") == job.execution_id
             )
+            looked.set()
         return job
 
     monkeypatch.setattr(runner, "submit_message", submit)
@@ -95,3 +91,9 @@ def test_the_queued_follow_up_previews_as_its_label(
     preview = item["metadata"]["preview"]
     assert preview == label
     assert prompt_words not in preview
+    # The follow-up and its re-check run to the end before the test does.
+    assert runner.reviews.join_background(fid, timeout=20)
+    deadline = time.monotonic() + 20
+    while runner.is_running(fid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert runner.reviews.join_background(fid, timeout=20)

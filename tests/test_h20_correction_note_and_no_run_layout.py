@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from openai4s.server import gateway as gateway_mod
 from openai4s.server.completions import completion_message, turn_ran_nothing
 from openai4s.server.gateway import _GATEWAY_PROMPT_EXTRA
 from tests.test_review import _review_context
@@ -191,15 +192,7 @@ def test_the_gateway_ends_a_follow_up_with_the_correction_note(monkeypatch, tmp_
 
     monkeypatch.setattr(runner, "_loop", loop)
 
-    def reviewer(st, emit, **kwargs):
-        store.add_step(
-            step_id="review-1",
-            frame_id=fid,
-            kind="review",
-            title="Reviewer",
-            input={"mode": "auto"},
-            status="done",
-        )
+    def reviewer(evidence, _cfg):
         return {
             "verdict": "issues",
             "summary": "issues",
@@ -207,12 +200,12 @@ def test_the_gateway_ends_a_follow_up_with_the_correction_note(monkeypatch, tmp_
                 {"severity": "high", "title": "Reported IC50 does not match"},
                 {"severity": "medium", "title": "n is not stated"},
             ],
-            "step_id": "review-1",
         }
 
-    monkeypatch.setattr(runner, "_run_reviewer", reviewer)
+    monkeypatch.setattr(gateway_mod, "review_evidence", reviewer)
     runner.submit_message(fid, "default", "Fit the IC50 curves")
     assert _wait(lambda: len(turns) == 2 and not runner.is_running(fid)), turns
+    assert runner.reviews.join_background(fid)
     assert _wait(
         lambda: "Corrections to the previous answer:" in _assistant_text(store, fid)
     )

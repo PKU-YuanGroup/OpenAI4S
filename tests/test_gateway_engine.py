@@ -2220,9 +2220,10 @@ def test_cancel_after_llm_reply_prevents_returned_cell(monkeypatch, tmp_path):
 
     monkeypatch.setattr(gateway_mod, "chat", fake_chat)
     monkeypatch.setattr(runner, "_execute_and_log", unexpected_execute)
+    # A turn's review opens in the turn (`prepare`) and ends after it.
     monkeypatch.setattr(
-        runner,
-        "_run_reviewer",
+        runner.reviews,
+        "prepare",
         lambda *args, **kwargs: pytest.fail("cancelled turn must not be reviewed"),
     )
     runner.store.set_setting(f"review:auto:{frame_id}", "1")

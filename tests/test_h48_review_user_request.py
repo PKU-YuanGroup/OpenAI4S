@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from openai4s.server import gateway as gateway_mod
 from openai4s.server import message_origin
 from openai4s.server.review_policy import person_request
 from tests.test_review import _review_context
@@ -76,13 +77,14 @@ def test_a_plan_execution_turn_is_reviewed_against_the_persons_request(
     monkeypatch.setattr(runner, "_loop", loop)
     requests: list[str] = []
 
-    def reviewer(st, emit, **kwargs):
-        requests.append(kwargs["user_text"])
-        return {"verdict": "pass", "summary": "ok", "issues": [], "step_id": "r"}
+    def reviewer(evidence, _cfg):
+        requests.append(evidence["user_request"])
+        return {"verdict": "pass", "summary": "ok", "issues": []}
 
-    monkeypatch.setattr(runner, "_run_reviewer", reviewer)
+    monkeypatch.setattr(gateway_mod, "review_evidence", reviewer)
     runner.submit_message(fid, "default", "Fit the IC50 curves")
     assert _wait(lambda: len(turns) == 1 and not runner.is_running(fid))
     runner.submit_message(fid, "default", _PLAN_SEED)
     assert _wait(lambda: len(turns) == 2 and not runner.is_running(fid))
+    assert runner.reviews.join_background(fid)
     assert requests == ["Fit the IC50 curves", "Fit the IC50 curves"]

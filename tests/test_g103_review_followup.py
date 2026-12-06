@@ -11,15 +11,17 @@ round per user turn: the follow-up is neither reviewed nor followed up.
 
 from __future__ import annotations
 
+import copy
 import time
 from types import SimpleNamespace
 
 import pytest
 
 from openai4s.agent.finalize import validate_finalize_arguments
+from openai4s.server import gateway as gateway_mod
 from openai4s.server import review_followup as followup_mod
 from openai4s.server.gateway import make_handler
-from tests.test_review import _Hub, _review_context
+from tests.test_review import _Hub, _review_cards, _review_context
 
 _ISSUES = [
     {
@@ -186,29 +188,21 @@ def test_a_review_with_findings_queues_one_follow_up_that_settles_the_card(
 
     rechecks: list = []
 
-    def reviewer(st, emit, **kwargs):
-        reviews.append(kwargs["user_text"])
-        rechecks.append(kwargs.get("recheck"))
-        step_id = f"review-{len(reviews)}"
-        store.add_step(
-            step_id=step_id,
-            frame_id=fid,
-            kind="review",
-            title="Reviewer",
-            input={"mode": "auto"},
-            status="done",
-        )
+    def reviewer(evidence, _cfg):
+        reviews.append(evidence["user_request"])
+        rechecks.append(evidence.get("recheck"))
         return {
             "verdict": "issues",
             "summary": "2 issues",
-            "issues": _ISSUES,
-            "step_id": step_id,
+            "issues": copy.deepcopy(_ISSUES),
         }
 
-    monkeypatch.setattr(runner, "_run_reviewer", reviewer)
+    monkeypatch.setattr(gateway_mod, "review_evidence", reviewer)
 
     runner.submit_message(fid, "default", "Fit the IC50 curves")
     assert _wait(lambda: len(turns) == 2 and not runner.is_running(fid)), turns
+    assert runner.reviews.join_background(fid)
+    first = _review_cards(store, fid)[0]["step_id"]
 
     # The user's turn is reviewed; H-15: the follow-up gets one light re-check
     # of the two findings it was given (against the person's request, H-48),
@@ -225,7 +219,7 @@ def test_a_review_with_findings_queues_one_follow_up_that_settles_the_card(
     label = followup_mod.stored_label(users[1])
     # H-10: the label lists the findings the conversation shows in its place.
     assert {k: label[k] for k in ("review_step_id", "findings")} == {
-        "review_step_id": "review-1",
+        "review_step_id": first,
         "findings": 2,
     }
     assert [item["id"] for item in label["items"]] == [1, 3]
@@ -243,7 +237,7 @@ def test_a_review_with_findings_queues_one_follow_up_that_settles_the_card(
     assert "review_followup" not in rows[0]
     assert rows[1]["review_followup"] == label
 
-    [card] = [s for s in store.list_steps(fid) if s.get("step_id") == "review-1"]
+    [card] = [s for s in store.list_steps(fid) if s.get("step_id") == first]
     resolution = card["output"]["resolution"]
     assert resolution["status"] == "fixed"
     assert [i["outcome"] for i in resolution["items"]] == ["fixed", "not_reproduced"]
@@ -251,6 +245,8 @@ def test_a_review_with_findings_queues_one_follow_up_that_settles_the_card(
     updates = [
         e["output"]["resolution"]["status"]
         for e in hub.events
-        if e.get("type") == "step_update" and e.get("step_id") == "review-1"
+        if e.get("type") == "step_update"
+        and e.get("step_id") == first
+        and "resolution" in (e.get("output") or {})
     ]
     assert updates == ["in_progress", "fixed"]

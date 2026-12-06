@@ -311,10 +311,14 @@ from openai4s.server.review_followup import followup_enabled as review_followup_
 from openai4s.server.review_followup import followup_preview as _followup_preview
 from openai4s.server.review_followup import followup_text as _followup_text
 from openai4s.server.review_followup import message_label as _followup_label
-from openai4s.server.review_followup import recheck_request
+from openai4s.server.review_followup import (
+    newest_request_seq,
+    recheck_request,
+    session_moved_on,
+)
 from openai4s.server.review_followup import stored_label as _followup_stored
 from openai4s.server.review_policy import person_request, turn_did_work
-from openai4s.server.reviews import ReviewPorts, ReviewService
+from openai4s.server.reviews import PreparedReview, ReviewPorts, ReviewService
 from openai4s.server.scientific_review import ScientificReviewService
 from openai4s.server.security_headers import (
     artifact_content_disposition,
@@ -8549,10 +8553,16 @@ class SessionRunner:
         return self._after_execution_cancel(root_frame_id, result)
 
     def cancel_review(self, root_frame_id: str) -> dict:
-        """Cancel the root-scoped evidence review operation, if present."""
+        """Cancel the root-scoped evidence review operation, if present.
+
+        Also the reviews finishing after their turns: the session is going.
+        """
 
         with self._lock:
+            background = self.reviews.cancel_background_locked(root_frame_id)
             if root_frame_id not in self.reviews.operations:
+                if background:
+                    return {"ok": True, "frame_id": root_frame_id, "scope": "review"}
                 return {
                     "ok": False,
                     "frame_id": root_frame_id,
@@ -11071,6 +11081,47 @@ class SessionRunner:
                 ),
             )
 
+    def _review_after_turn(
+        self,
+        st: SessionState,
+        emit,
+        prepared: PreparedReview,
+        *,
+        user_text: str,
+        review_round: int,
+        execution_id: str,
+    ) -> None:
+        """Finish a turn's Reviewer once the turn has ended.
+
+        G-103: its findings become a follow-up turn only while the session is
+        where the turn left it -- no other turn running or queued, no newer
+        message; otherwise they stay on the card for the person to read.
+        """
+
+        root_frame_id = st.root_frame_id
+        since_seq = newest_request_seq(self.store, root_frame_id)
+
+        def on_done(review: dict | None) -> None:
+            if review is None:
+                return
+            try:
+                queue = self.executions.snapshot(root_frame_id)
+            except Exception:  # noqa: BLE001 - unknown: hand nothing back
+                return
+            if session_moved_on(
+                self.store,
+                root_frame_id,
+                queue,
+                execution_id=execution_id,
+                since_seq=since_seq,
+            ):
+                return
+            self._queue_review_followup(
+                st, emit, review, user_text, review_round=review_round
+            )
+
+        self.reviews.start_background(prepared, on_done=on_done)
+
     def review_call_inflight(self, root_frame_id: str) -> bool:
         return self.reviews.call_inflight(root_frame_id)
 
@@ -13244,7 +13295,11 @@ class SessionRunner:
                         else ()
                     ),
                 )
-                review = self._run_reviewer(
+                # The card opens and its evidence is read here, in the turn;
+                # the verdict arrives after the turn has ended. Waited for in
+                # the turn, it held the composer 59-87 s after the answer on
+                # a reasoning model.
+                prepared = self.reviews.prepare(
                     st,
                     emit,
                     user_text=review_request,
@@ -13254,6 +13309,11 @@ class SessionRunner:
                     step_count_before=step_count_before,
                     recheck=recheck,
                 )
+                if prepared is not None and (
+                    st.guardian_blocked_reason or st.cancel.is_set()
+                ):
+                    self.reviews.abandon(prepared)
+                    prepared = None
                 if st.guardian_blocked_reason:
                     status = "blocked_by_guardian"
                 elif st.cancel.is_set():
@@ -13262,17 +13322,18 @@ class SessionRunner:
                         cancel_identity = self._close_cancelled_turn(
                             st, emit, turn_identity, user_text
                         )
-                else:
-                    self._queue_review_followup(
+                elif prepared is not None:
+                    self._review_after_turn(
                         st,
                         emit,
-                        review,
-                        user_text,
+                        prepared,
+                        user_text=user_text,
                         review_round=(
                             int(review_followup.get("round") or 1) + 1
                             if review_followup
                             else 1
                         ),
+                        execution_id=str(getattr(execution, "execution_id", "")),
                     )
             if (
                 (not gated)
