@@ -89,7 +89,8 @@ describe("a finished cell's digest", () => {
         fc.constantFrom("ValueError", "ZeroDivisionError", "pkg.HostError", "KeyboardInterrupt", "Error in f()"),
         visible,
         csi,
-        (lines, newline, kind, message, colour) => {
+        fc.string({ unit: fc.constantFrom("😀", "🧬", "图", "a", " ", "\t"), minLength: 40, maxLength: 120 }),
+        (lines, newline, kind, message, colour, long) => {
           const stdout = lines.map((states) => states.map((s) => s.raw).join("\r")).join(newline);
           const last = [...lines].reverse().map(shown).find(Boolean) || "";
           expect(outputDigest("ok", { stdout })).toBe(last);
@@ -102,13 +103,15 @@ describe("a finished cell's digest", () => {
           if (!/^(?:[A-Za-z_][\w.]*(?:Error|Exception|Interrupt|Exit)\b|Error\b)/.test(last)) expect(tail).toBe(headline);
           expect(outputDigest("failed", { error })).toBe(tail);
 
-          const clipped = clipDigest(last);
-          const flat = Array.from(last.replace(/\s+/g, " ").trim());
-          expect(Array.from(clipped).length).toBeLessThanOrEqual(DIGEST_CHARS);
-          expect(LONE_SURROGATE.test(clipped)).toBe(false);
-          if (flat.length <= DIGEST_CHARS) expect(clipped).toBe(flat.join(""));
-          else expect(clipped.endsWith("…") && flat.join("").startsWith(clipped.slice(0, -1))).toBe(true);
-          expect(/[\x1b\r\n]/.test(clipped)).toBe(false);
+          for (const text of [last, long]) {
+            const clipped = clipDigest(text);
+            const flat = Array.from(text.replace(/\s+/g, " ").trim());
+            expect(Array.from(clipped).length).toBeLessThanOrEqual(DIGEST_CHARS);
+            expect(LONE_SURROGATE.test(clipped)).toBe(false);
+            if (flat.length <= DIGEST_CHARS) expect(clipped).toBe(flat.join(""));
+            else expect(clipped.endsWith("…") && flat.join("").startsWith(clipped.slice(0, -1))).toBe(true);
+            expect(/[\x1b\r\n\t]/.test(clipped)).toBe(false);
+          }
         },
       ),
     );
