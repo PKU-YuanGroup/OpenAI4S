@@ -20,7 +20,7 @@ search (a search, never a proof), **C** a counterexample, pinned and marked
 | A11 | P | stdout <= the budget, any stderr/error, including adversarial copies of the section; and a budgeted stdout whose tail repeats a marker's ending, saved or not, with or without a copy in stderr (16) |
 | A12 | P | 39 batches of 1-3 uniquely named calls, and 252 batches of 2-3 calls whose ids repeat (every assignment from {a, b}), live transcript == restored (two calls sharing one id used to restore as the second result twice) |
 | B01 | P | every batch of <= 3 calls over 4 behaviours x 3 schedulings x 2 limits (3,769 runs); and a ``KeyboardInterrupt`` or ``SystemExit`` from any call of 1..3 under every scheduling (204 runs) propagates carrying one result per call, which the real Engine records first |
-| B02 | P + C | P: symmetry/reflexivity/wildcards over 17 keys, overlap over canonical paths of depth <= 3; C: ``workspace:a`` vs ``workspace:a/`` do not conflict |
+| B02 | P | symmetry/reflexivity/wildcards over 17 keys, overlap over canonical paths of depth <= 3; and overlap decided by the lexically normalised paths over 72 spellings of 12 paths (5,184 pairs) |
 | B03 | P | every completion order of a parallel wave of 2, 3 and 4 calls (32 orders) |
 """
 
@@ -1295,14 +1295,58 @@ def test_b02_resource_conflict_is_symmetric_reflexive_and_cautious():
             ), (first, second)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="B02: control._resources_conflict compares raw targets; a trailing slash or ./ hides the overlap",
-)
 @pytest.mark.parametrize("other", ["workspace:a/", "workspace:./a", "workspace:a//"])
 def test_b02_one_directory_spelled_two_ways_conflicts_with_itself(other):
-    """C. The same directory with a trailing slash, a ``./`` prefix or a
-    doubled slash is treated as independent, so two writes to it could share
-    a parallel wave. Unreachable today: no tool emits ``workspace:`` keys."""
+    """P. The same directory with a trailing slash, a ``./`` prefix or a
+    doubled slash conflicts with itself: targets are compared after lexical
+    normalisation, so two writes to it never share a parallel wave.
+    (``project_files`` already normalises the keys it emits.)"""
     assert posixpath.normpath(other.partition(":")[2]) == "a"
     assert _resources_conflict(("workspace:a",), (other,))
+
+
+def test_b02_conflict_is_decided_by_the_normalised_paths():
+    """P. Two workspace keys conflict iff their lexically normalised paths
+    are equal or one is an ancestor of the other, however each is spelled;
+    the root and anything above it conflict with every workspace key.
+
+    Domain: 12 canonical paths over segments {a, b, ab} of depth 1..2, each
+    spelled 6 ways (as is, trailing ``/``, leading ``./``, doubled slashes,
+    trailing ``/.``, behind ``x/../``): every pair of the 72 keys (5,184),
+    and each key against 6 spellings of the root or a parent of it.
+    """
+    canonical = [
+        "/".join(segments)
+        for depth in (1, 2)
+        for segments in itertools.product(("a", "b", "ab"), repeat=depth)
+    ]
+
+    def spellings(path):
+        return (
+            path,
+            path + "/",
+            "./" + path,
+            path.replace("/", "//") + "//",
+            path + "/.",
+            "x/../" + path,
+        )
+
+    keys = [
+        (path, f"workspace:{spelled}")
+        for path in canonical
+        for spelled in spellings(path)
+    ]
+    assert len(keys) == 72
+    for first, first_key in keys:
+        for second, second_key in keys:
+            overlap = (
+                first == second
+                or second.startswith(first + "/")
+                or first.startswith(second + "/")
+            )
+            assert _resources_conflict((first_key,), (second_key,)) == overlap, (
+                first_key,
+                second_key,
+            )
+        for root in ("./", "a/..", "..", "../..", "./../", "a/../.."):
+            assert _resources_conflict((first_key,), (f"workspace:{root}",)), root

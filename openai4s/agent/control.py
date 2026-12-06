@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import posixpath
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Mapping
@@ -400,16 +401,37 @@ def _resources_conflict(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
                 return True
             if first == second:
                 return True
-            if first_namespace == "workspace":
-                first_path = first_target.rstrip("/")
-                second_path = second_target.rstrip("/")
-                if first_path == "." or second_path == ".":
-                    return True
-                if first_path.startswith(second_path + "/") or second_path.startswith(
-                    first_path + "/"
-                ):
-                    return True
+            if first_namespace == "workspace" and _workspace_paths_overlap(
+                first_target, second_target
+            ):
+                return True
     return False
+
+
+def _workspace_paths_overlap(first: str, second: str) -> bool:
+    """Whether one workspace target is the other or an ancestor of it.
+
+    Compared after lexical normalisation (no filesystem access), so ``a/``,
+    ``./a`` and ``a//`` are the directory ``a``. The root, anything above it,
+    and an absolute path beside a relative one (the root is unknown here)
+    are not proof of independence.
+    """
+    paths = []
+    for target in (first, second):
+        path = posixpath.normpath(target)
+        if path.startswith("//"):  # POSIX keeps a leading "//"; it is "/"
+            path = "/" + path.lstrip("/")
+        if all(part in {".", ".."} for part in path.split("/")):
+            return True
+        paths.append(path)
+    left, right = paths
+    if left.startswith("/") != right.startswith("/"):
+        return True
+    return (
+        left == right
+        or left.startswith(right.rstrip("/") + "/")
+        or right.startswith(left.rstrip("/") + "/")
+    )
 
 
 __all__ = [
