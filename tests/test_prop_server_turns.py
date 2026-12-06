@@ -43,30 +43,32 @@ _SCRIPT_NAMES = st.one_of(
 )
 _VARIABLES = st.sampled_from(["SCRIPT", "path", "target", "p"])
 
-#: A Python Cell's text for each form, ``{s}`` the script, ``{v}`` a variable.
-#: ``True``: the form runs the script. ``"var"``: it runs whatever ``{v}`` was
-#: assigned. ``False``: it names the script without running it.
-_PY_FORMS: list[tuple[str, Any]] = [
-    ('import runpy\nrunpy.run_path("{s}", run_name="__main__")', True),
-    ('exec(open("{s}").read())', True),
-    ('import subprocess\nsubprocess.run(["python", "{s}"], check=True)', True),
-    ('host.bash("python {s}")', True),
-    ('{v} = "{s}"\nimport runpy\nrunpy.run_path({v})', True),
-    ("import runpy\nrunpy.run_path({v})", "var"),
-    ('{v} = "{s}"', False),
-    ('{v} = "other_{s}"', False),
-    ("# next: python {s}", False),
-    ('print("now run python {s}")', False),
-    ('"""Usage: python {s}"""\nx = 1', False),
-    ('with open("{s}", "w") as fh:\n    fh.write("print(1)")', False),
-    ("host.exec_background(\"import runpy; runpy.run_path('{s}')\")", False),
-    ('import runpy\nrunpy.run_path("other_{s}")', False),
+#: Cell texts by what they do, ``{s}`` the script and ``{v}`` a variable:
+#: run the script; run whatever ``{v}`` was assigned (in the same Cell or
+#: another); name the script without running it.
+_PY_RUNS = [
+    'import runpy\nrunpy.run_path("{s}", run_name="__main__")',
+    'exec(open("{s}").read())',
+    'import subprocess\nsubprocess.run(["python", "{s}"], check=True)',
+    'host.bash("python {s}")',
 ]
-_R_FORMS: list[tuple[str, Any]] = [
-    ('source("{s}")', True),
-    ('writeLines(lines, "{s}")', False),
-    ('cat("{s} written\\n")', False),
+_PY_VAR_RUNS = [
+    '{v} = "{s}"\nimport runpy\nrunpy.run_path({v})',
+    "import runpy\nrunpy.run_path({v})",
+    'import subprocess\nsubprocess.run(["python", {v}])',
 ]
+_PY_NOT_RUNS = [
+    '{v} = "{s}"',
+    '{v} = "other_{s}"',
+    "# next: python {s}",
+    'print("now run python {s}")',
+    '"""Usage: python {s}"""\nx = 1',
+    'with open("{s}", "w") as fh:\n    fh.write("print(1)")',
+    "host.exec_background(\"import runpy; runpy.run_path('{s}')\")",
+    'import runpy\nrunpy.run_path("other_{s}")',
+]
+_R_RUNS = ['source("{s}")']
+_R_NOT_RUNS = ['writeLines(lines, "{s}")', 'cat("{s} written\\n")']
 _FAILED = ["error", "failed", "interrupted", "cancelled"]
 
 
@@ -77,11 +79,17 @@ def _turn_cells(draw: st.DrawFn) -> tuple[str, list[dict[str, Any]], bool]:
     assigned: set[str] = set()
     pending_var_runs: list[str] = []
     ran = False
-    for _ in range(draw(st.integers(1, 5))):
+    for _ in range(draw(st.integers(1, 4))):
         language = draw(st.sampled_from(["python", "python", "python", "r"]))
-        template, runs = draw(
-            st.sampled_from(_PY_FORMS if language == "python" else _R_FORMS)
-        )
+        # Most Cells name the script without running it, so that the one Cell
+        # that decides the answer is often alone in the turn.
+        kind = draw(st.sampled_from(["not", "not", "run", "var"]))
+        if language == "r":
+            kind = "run" if kind == "run" else "not"
+            template = draw(st.sampled_from(_R_RUNS if kind == "run" else _R_NOT_RUNS))
+        else:
+            forms = {"run": _PY_RUNS, "var": _PY_VAR_RUNS, "not": _PY_NOT_RUNS}
+            template = draw(st.sampled_from(forms[kind]))
         variable = draw(_VARIABLES)
         failed = draw(st.booleans())
         cell: dict[str, Any] = {
@@ -91,11 +99,11 @@ def _turn_cells(draw: st.DrawFn) -> tuple[str, list[dict[str, Any]], bool]:
         }
         if failed and draw(st.booleans()):
             cell["status"], cell["error"] = "ok", "Traceback: boom"
-        if template.startswith('{v} = "{s}"'):
+        if template.startswith('{v} = "{s}"') and language == "python":
             assigned.add(variable)
-        if runs == "var" and not failed:
+        if kind == "var" and not failed:
             pending_var_runs.append(variable)
-        elif runs is True and not failed:
+        elif kind == "run" and not failed:
             ran = True
         cells.append(cell)
     # A variable is the kernel's from one Cell to the next, whichever Cell of
