@@ -16,6 +16,7 @@ import io
 import ipaddress
 import socket
 import urllib.error
+import urllib.parse
 from email.message import Message
 from unittest import mock
 
@@ -148,7 +149,9 @@ def test_a_hop_is_dialled_only_at_https_and_public_addresses_it_checked(
         except fetch.BundleFetchError:
             return
     assert port is None or 0 <= port <= 65535, url
-    assert "@" not in url.split("//", 1)[1].split("/", 1)[0], url
+    # No credential rides along (an empty `:@` carries none).
+    parsed = urllib.parse.urlparse(url)
+    assert not parsed.username and not parsed.password, url
     if exempt:
         assert allow_insecure and host in ("localhost", "127.0.0.1", "[::1]"), url
         assert pin is None
@@ -234,8 +237,8 @@ def test_every_redirect_hop_is_checked_before_it_is_dialled(chain, relay_answers
     assert len(validated) - len(dialled) in (0, 1)
     for url, pin in dialled:
         assert url.startswith("https://")
-        host = url.split("//", 1)[1].split("/", 1)[0]
-        assert "@" not in host
+        parsed = urllib.parse.urlparse(url)
+        assert not parsed.username and not parsed.password
         assert pin is not None and set(pin[1]) == set(table[pin[0]])
         for address in pin[1]:
             assert ipaddress.ip_address(address).is_global
