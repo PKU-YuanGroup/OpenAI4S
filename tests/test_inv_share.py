@@ -8,7 +8,7 @@ a minimal counterexample as a strict xfail and leave the product code alone.
 
 | invariant | class | domain |
 |---|---|---|
-| WS-FRAME-ROUNDTRIP | P | 8 boundary lengths x 16 opcodes x FIN x mask x 3 reader modes x 2 ``max_len``, valid and invalid text bodies: 3,240 frames; every 2-byte header in lenient mode, and every first byte x 10 boundary second bytes x 6 tails x 3 modes: 111,616 reads |
+| WS-FRAME-ROUNDTRIP | P | 8 boundary lengths x 16 opcodes x FIN x mask x 3 reader modes x 2 ``max_len``, valid and invalid text bodies: 3,240 frames; every 2-byte header in lenient mode, and every first byte x 10 boundary second bytes x 8 tails x 3 modes: 126,976 reads |
 | WS-FRAME-ROUNDTRIP (close reason UTF-8) | C | strict-mode close frame ``03 e8 ff`` |
 | TUN-DATA-ROUNDTRIP (data) | P | 6 request ids x 5 chunk sizes x end x abort (120 encodes); every category x flags byte at 3 ids (196,608 decodes); every short payload |
 | TUN-DATA-ROUNDTRIP (control) | S | Hypothesis JSON objects with a whitelisted ``type`` |
@@ -154,6 +154,8 @@ _TAILS = [
     b"\x00" * 300,
     b"\xff" * 300,
     struct.pack(">H", 126) + b"\x00" * 300,
+    struct.pack(">H", 125) + b"\x00" * 300,
+    struct.pack(">Q", 150) + b"\x00" * 300,
     struct.pack(">Q", 0x10000) + b"\x00" * 300,
     struct.pack(">Q", 1 << 63) + b"\x00" * 300,
 ]
@@ -164,12 +166,14 @@ def test_ws_reader_never_raises_or_overreads_on_any_header():
 
     Domain: every first two bytes (65,536) in lenient mode with a 300-byte
     zero tail; and every first byte x every second byte whose length field is
-    a boundary (0, 1, 125, 126, 127, masked and not) x 6 tails (empty, zeros,
-    ones, a 16-bit 126, a 64-bit 65536, a 64-bit with the high bit) x 3
-    reader modes, with ``max_len`` 200.
+    a boundary (0, 1, 125, 126, 127, masked and not) x 8 tails (empty, zeros,
+    ones, a 16-bit 126 and a non-canonical 16-bit 125, a non-canonical 64-bit
+    150, a 64-bit 65536, a 64-bit with the high bit) x 3 reader modes, with
+    ``max_len`` 200: 126,976 reads.
 
     The reader never raises, never takes more than ``max_len + 14`` bytes,
-    and anything it returns is a final, known-opcode frame within the limits.
+    and anything it returns is a final, known-opcode frame within the limits
+    whose length was written in its shortest form.
     """
     max_len = 200
     cases = [(b0, b1, _TAILS[1], None) for b0 in range(256) for b1 in range(256)]
@@ -189,7 +193,11 @@ def test_ws_reader_never_raises_or_overreads_on_any_header():
             op, data = got
             assert b0 & 0x80 and not b0 & 0x70 and op == b0 & 0x0F and op in _VALID
             assert len(data) <= (125 if op in _CONTROL else max_len), (b0, b1)
-    assert len(cases) == 65536 + 256 * 10 * 6 * 3
+            if b1 & 0x7F == 126:
+                assert int.from_bytes(tail[:2], "big") >= 126, (b0, b1, tail[:8])
+            elif b1 & 0x7F == 127:
+                assert int.from_bytes(tail[:8], "big") >= 0x10000, (b0, b1, tail[:8])
+    assert len(cases) == 65536 + 256 * 10 * len(_TAILS) * 3
 
 
 @pytest.mark.xfail(
