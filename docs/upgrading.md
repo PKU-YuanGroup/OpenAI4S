@@ -2,9 +2,11 @@
 
 [中文说明](upgrading_zh.md)
 
-An install that is already on 1.0.2 reads "Upgrading to the release after
-1.0.2" before the first start of that release. An install that is already on
-1.0.1 reads "Upgrading to 1.0.2" before the first start of 1.0.2. An install that is already on 1.0.0 reads
+An install that is already on 1.0.2 reads "Upgrading to 1.0.3" before the
+first start of 1.0.3. An install that is already on 1.0.1 reads "Upgrading
+to 1.0.2" before the first start of 1.0.2; one that goes straight to 1.0.3
+reads that section and "Upgrading to 1.0.3", and its first open migrates
+schema 43 to 52. An install that is already on 1.0.0 reads
 "Upgrading to 1.0.1" before the first start of 1.0.1; one that goes straight
 to 1.0.2 reads that section and "Upgrading to 1.0.2", and its first open
 migrates schema 36 to 45. An install that is already on 0.3.1 reads "Upgrading to 1.0.0"
@@ -22,26 +24,29 @@ tested on one upgrade path before it is published; "How a release tests the
 upgrade" at the end of this page says which data and which channel that covers
 and how to roll back.
 
-## Upgrading to the release after 1.0.2 (schema 45 → 52)
+## Upgrading to 1.0.3 (schema 45 → 52)
 
 Stop the daemon (`openai4s stop`, then check `openai4s status`) and copy the
 whole data directory while nothing is running, including any
 `openai4s.db-wal` or `openai4s.db-journal` file:
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.2
+cp -a ~/.openai4s ~/.openai4s-before-1.0.3
 ```
 
 Where the data directory is, and what to back up for a container, is the same
 as in "Upgrading to 1.0.1" below.
 
-This release requires Python 3.11 or newer; 1.0.2 also ran on 3.10. pip on
+1.0.3 requires Python 3.11 or newer; 1.0.2 also ran on 3.10. pip on
 Python 3.10 does not install it, so a PyPI installation on 3.10 needs a new
-virtual environment, made with Python 3.11 or newer, to install this release
-into. On 3.10, `pip install --upgrade openai4s` does not install this
-release; it goes no further than the newest release that still supports 3.10.
-`openai4s --version` shows which release is installed. For a source checkout, run `./setup.sh` again: it rebuilds
-`.venv` on Python 3.11 or newer. The macOS app, the Linux and Windows packages
+virtual environment, made with Python 3.11 or newer, to install 1.0.3
+into. On 3.10, `pip install --upgrade openai4s` does not install 1.0.3; it
+goes no further than the newest release that still supports 3.10.
+`openai4s --version` shows which release is installed. For an existing PyPI
+installation on Python 3.11 or newer, activate its environment and run
+`python -m pip install --upgrade "openai4s[science]==1.0.3"`. For a source
+checkout, `git fetch --tags && git checkout v1.0.3 && git submodule update --init third_party/OpenMHS`,
+then run `./setup.sh` again: it rebuilds `.venv` on Python 3.11 or newer. The macOS app, the Linux and Windows packages
 and the container image bring their own Python (3.13, and 3.14 in the image),
 so this does not change anything for them.
 
@@ -64,7 +69,7 @@ rows 1.0.2 stored:
 
 As in every upgrade, the migration first copies the database to a file named
 for the schema it is leaving (`openai4s.db.v45.bak` for a 1.0.2 database). Up
-to 1.0.2 a successful upgrade deleted that copy; from this release on it is
+to 1.0.2 a successful upgrade deleted that copy; from 1.0.3 on it is
 kept. Once the upgrade succeeds, the copy is renamed
 `openai4s.db.pre-upgrade.bak`, beside `openai4s.db` in the data directory
 (`~/.openai4s/openai4s.db.pre-upgrade.bak` by default), and the next
@@ -86,13 +91,12 @@ because it rewrites stored `judge` rows that a copy would still hold (see
 "Upgrading to 0.3.1").
 
 Downgrade is unsupported: 1.0.2 refuses a schema 52 database with
-`future_schema` before it writes anything. To go back to 1.0.2, stop the new
-daemon, move the upgraded directory aside (keep it: it is the only copy of
+`future_schema` before it writes anything. To go back to 1.0.2, stop 1.0.3, move the upgraded directory aside (keep it: it is the only copy of
 anything created after the upgrade) and restore the copy you made:
 
 ```bash
 mv ~/.openai4s ~/.openai4s-after-upgrade
-cp -a ~/.openai4s-before-upgrade-from-1.0.2 ~/.openai4s
+cp -a ~/.openai4s-before-1.0.3 ~/.openai4s
 ```
 
 Install 1.0.2 again before anything opens the restored copy: for PyPI,
@@ -326,7 +330,7 @@ What an API client sees change:
   answer success and leave the Skill without that subdirectory's files,
   which stayed beside it in a hidden `.<name>.backup-<id>` directory. One
   left there by an earlier save may hold files a Skill lost, and the first
-  start of this release removes it once it is over a day old (see below):
+  start of 1.0.3 removes it once it is over a day old (see below):
   copy out anything you want to keep from such a directory before you
   upgrade.
 - `openai4s doctor --json` and `POST /diagnostics/checks` carry a
@@ -383,7 +387,7 @@ What changes with no route to show it:
   names such a proxy and neither `HTTP_PROXY` nor `HTTPS_PROXY` names one
   for the scheme, the `CONNECT` in the clear is new on every install: 1.0.2
   connected directly wherever it used the standard library, and `requests`
-  spoke TLS to that proxy. This is not fixed in this release.
+  spoke TLS to that proxy. This is not fixed in 1.0.3.
 - A proxy and the address check. Through a proxy, the address check is
   made on what this machine's resolver answers, and the proxy then looks
   the name up for itself. A name the two answer differently is fetched

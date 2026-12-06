@@ -47,7 +47,7 @@ fails on hardened and containerised hosts, and it would fail at *cell execution*
 time — long after the app looked like it had started successfully.
 ## Python versions
 
-The table describes `main` and the release after 1.0.2. 1.0.2 and every
+The table describes `main` and 1.0.3. 1.0.2 and every
 release before it declare `requires-python >=3.10`.
 
 | Version | `requires-python` | Classifier | CI offline suite | DMG build | Ships in the container |
@@ -76,7 +76,7 @@ written.
 
 **3.11 is the floor.** Python 3.10 reached end of life in October 2026, and its
 `ast.parse` has no depth guard: a deeply nested expression can take the
-interpreter down instead of raising `RecursionError`. The release after 1.0.2
+interpreter down instead of raising `RecursionError`. 1.0.3
 therefore requires 3.11. CI runs the floor (3.11), the `.dmg` interpreter
 (3.13), the container interpreter (3.14), and 3.12 with the optional science
 and chemistry extras. 1.0.2 and earlier still install on 3.10.

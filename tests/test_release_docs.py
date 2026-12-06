@@ -745,23 +745,23 @@ def test_the_102_section_matches_the_migrations_it_describes():
     assert "不支持降级" in chinese
 
 
-# -- upgrading to the release after 1.0.2 (schema 45 → 52) ---------------------
+# -- upgrading to 1.0.3 (schema 45 → 52) --------------------------------------
 
-#: Written as "the release after 1.0.2" until that release is numbered.
-TO_NEXT_EN = "## Upgrading to the release after 1.0.2 (schema 45 → 52)"
-TO_NEXT_ZH = "## 升级到 1.0.2 之后的版本（schema 45 → 52）"
+#: Written as "the release after 1.0.2" until that release was numbered.
+TO_103_EN = "## Upgrading to 1.0.3 (schema 45 → 52)"
+TO_103_ZH = "## 升级到 1.0.3（schema 45 → 52）"
 
 
-def test_the_next_section_matches_the_migrations_it_describes():
+def test_the_103_section_matches_the_migrations_it_describes():
     """Each claim is read from the code that makes it true: the step names in
     the table are the ones the Store registers, a successful upgrade keeps its
     copy as `openai4s.db.pre-upgrade.bak` (and one across schema 33 keeps
     none), and 1.0.2 refuses the upgraded database with `future_schema`. The
-    receipt route the section names is a declared route.
+    receipt route the section names is a declared route. The install pins
+    name the release the section is for and the one it rolls back to.
 
-    Until that release is numbered this section owns every migration after
-    45, so the rows run to the newest one the Store registers; freeze the
-    range when the section is renamed for its release."""
+    The section owns migrations 46 to 52, the range frozen when it was
+    renamed for 1.0.3; a later migration belongs to the next section."""
     from openai4s.server import kernel_routes
     from openai4s.storage.migrations import FutureSchemaError
 
@@ -773,32 +773,34 @@ def test_the_next_section_matches_the_migrations_it_describes():
             re.M,
         )
     }
-    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
-    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+    english = " ".join(_section(UPGRADING, TO_103_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_103_ZH).split())
     keeps = _migration_keeps_its_backup_on_success()
     deletes_across_33 = _migration_deletes_its_backup_on_success()
     routes = {spec.pattern for spec in kernel_routes.ROUTES}
     assert r"/frames/([^/]+)/kernel/admissions/([^/]+)" in routes
-    current = max(registered)
     for text in (english, chinese):
-        for number in range(46, current + 1):
+        for number in range(46, 53):
             assert f"| {number} | `{registered[number]}`" in text, number
         assert "`openai4s.db.v45.bak`" in text
         assert keeps == ("`openai4s.db.pre-upgrade.bak`" in text)
         assert f"`{FutureSchemaError.code}`" in text
-        assert "cp -a ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.2" in text
+        assert "cp -a ~/.openai4s ~/.openai4s-before-1.0.3" in text
+        assert "cp -a ~/.openai4s-before-1.0.3 ~/.openai4s" in text
+        assert 'python -m pip install --upgrade "openai4s[science]==1.0.3"' in text
+        assert "git checkout v1.0.3" in text
         assert 'python -m pip install "openai4s[science]==1.0.2"' in text
         assert "`GET /frames/{fid}/kernel/admissions/{client_request_id}`" in text
-    assert keeps == ("from this release on it is kept" in english)
-    assert keeps == ("从这个版本起会保留它" in chinese)
+    assert keeps == ("from 1.0.3 on it is kept" in english)
+    assert keeps == ("从 1.0.3 起会保留它" in chinese)
     assert keeps == ("deletes that copy once it succeeds" not in english)
     assert keeps == ("迁移成功后会删除这份副本" not in chinese)
     assert deletes_across_33 == ("keeps no copy and deletes the kept one" in english)
     assert deletes_across_33 == ("不保留副本，并会删除已保留的那份" in chinese)
     assert "Downgrade is unsupported" in english
     assert "不支持降级" in chinese
-    assert f"refuses a schema {current} database" in english
-    assert f"遇到 schema {current} 的数据库" in chinese
+    assert "refuses a schema 52 database" in english
+    assert "遇到 schema 52 的数据库" in chinese
 
 
 def _frozen_properties(route: str, *path: str) -> dict:
@@ -828,8 +830,8 @@ def test_the_next_section_tells_an_api_client_what_the_code_answers():
     from openai4s.server import attention, background_record, continuation
     from openai4s.storage import memories
 
-    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
-    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+    english = " ".join(_section(UPGRADING, TO_103_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_103_ZH).split())
 
     def named(*names: str) -> None:
         for name in names:
@@ -945,8 +947,8 @@ def test_the_next_section_says_what_a_session_package_leaves_out():
 
     from openai4s.server.share_projection import WITHHELD_MEMORY
 
-    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
-    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+    english = " ".join(_section(UPGRADING, TO_103_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_103_ZH).split())
     contract = json.loads(
         (ROOT / "docs" / "response-contract.json").read_text(encoding="utf-8")
     )["routes"]
@@ -969,8 +971,8 @@ def test_the_next_section_says_which_cited_dois_are_sent_back():
     and the wrap-up step spell it, and which cited DOIs are sent back."""
     from openai4s.server import cited_dois
 
-    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
-    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+    english = " ".join(_section(UPGRADING, TO_103_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_103_ZH).split())
     assert cited_dois.NOT_REGISTERED_KEY == "not_registered"
     assert "not_registered" in _string_literals(ROOT / "openai4s" / "host_dispatch.py")
     for text in (english, chinese):
@@ -991,8 +993,8 @@ def test_the_next_section_names_the_later_changes_as_the_code_does():
     from openai4s.llm import tooling
     from openai4s.server import attention, session_recovery
 
-    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
-    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+    english = " ".join(_section(UPGRADING, TO_103_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_103_ZH).split())
 
     def named(*names: str) -> None:
         for name in names:
@@ -1182,8 +1184,8 @@ def test_the_next_section_names_the_skill_and_depth_changes_as_the_code_does():
     from openai4s.server.skills import SKILL_FAILURE_STATUS
     from openai4s.skills_loader import loader
 
-    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
-    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+    english = " ".join(_section(UPGRADING, TO_103_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_103_ZH).split())
 
     def named(*names: str) -> None:
         for name in names:
@@ -1273,8 +1275,8 @@ def test_the_next_section_says_what_the_fetch_checks_refuse_as_the_code_does():
     from openai4s.security import egress_proxy
     from openai4s.share import fetch as share_fetch
 
-    english = " ".join(_section(UPGRADING, TO_NEXT_EN).split())
-    chinese = " ".join(_section(UPGRADING_ZH, TO_NEXT_ZH).split())
+    english = " ".join(_section(UPGRADING, TO_103_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_103_ZH).split())
     for text in (english, chinese):
         assert "OPENAI4S_ALLOW_PRIVATE_FETCH=1" in text
         assert "OPENAI4S_SHARE_ALLOW_INSECURE=1" in text
