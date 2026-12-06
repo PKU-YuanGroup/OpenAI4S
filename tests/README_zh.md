@@ -969,6 +969,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_prop_kernel_connectors.py`](test_prop_kernel_connectors.py) | 属性测试：GEO 链接、STRING 分数、NCBI 忽略的检索词。 |
 | [`test_prop_kernel_notebook.py`](test_prop_kernel_notebook.py) | 属性测试：Stale 标记只随真实读写变化。 |
 | [`test_prop_kernel_paths.py`](test_prop_kernel_paths.py) | 属性测试：指定路径只在其范围内提供，范围外一律同样拒绝。 |
+| [`test_hypothesis_gate_profile.py`](test_hypothesis_gate_profile.py) | 门禁用的 Hypothesis 配置下，一条性质看到的样例不随此前导入了哪些本地模块而变：Hypothesis 从代码库收集的字面量池保持为空，结论不会随 xdist 调度或无关改动漂移。 |
 
 ## 子目录
 

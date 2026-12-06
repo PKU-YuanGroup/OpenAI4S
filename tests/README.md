@@ -971,6 +971,7 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_prop_kernel_connectors.py`](test_prop_kernel_connectors.py) | Properties: GEO links, STRING scores, NCBI dropped terms. |
 | [`test_prop_kernel_notebook.py`](test_prop_kernel_notebook.py) | Properties: Stale flags follow only real reads and writes. |
 | [`test_prop_kernel_paths.py`](test_prop_kernel_paths.py) | Property: a named path is served only inside its scope and refused alike outside. |
+| [`test_hypothesis_gate_profile.py`](test_hypothesis_gate_profile.py) | The gate Hypothesis profile gives a property the same examples whatever local modules were imported first: the literal pool Hypothesis collects from the code base stays empty, so a verdict cannot move with xdist scheduling or an unrelated edit. |
 
 ## Subdirectories
 

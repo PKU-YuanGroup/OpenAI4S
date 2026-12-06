@@ -655,7 +655,30 @@ _hypothesis_settings.register_profile(
     print_blob=True,
     suppress_health_check=[HealthCheck.too_slow],
 )
-_hypothesis_settings.load_profile(os.environ.get("OPENAI4S_HYPOTHESIS_PROFILE", "gate"))
+_HYPOTHESIS_PROFILE = os.environ.get("OPENAI4S_HYPOTHESIS_PROFILE", "gate")
+_hypothesis_settings.load_profile(_HYPOTHESIS_PROFILE)
+
+if _HYPOTHESIS_PROFILE == "gate":
+    # `derandomize` fixes Hypothesis's own choices, but about one draw in twenty
+    # comes from a pool of literals it collects from every local module the
+    # process has imported so far. That pool grows with whatever test files an
+    # xdist worker ran first and with any literal added anywhere in the code
+    # base, so with it the examples a property sees are NOT a function of the
+    # test alone. The gate keeps the pool empty (which also stops Hypothesis
+    # caching what it collected under `.hypothesis/`); the explore profile
+    # keeps it. `tests/test_hypothesis_gate_profile.py` holds this in place.
+    from hypothesis.internal import constants_ast as _hypothesis_constants
+    from hypothesis.internal.conjecture import providers as _hypothesis_providers
+
+    if not callable(getattr(_hypothesis_providers, "_get_local_constants", None)):
+        raise RuntimeError(
+            "this Hypothesis no longer has providers._get_local_constants: find "
+            "where it collects literals from local modules and keep that pool "
+            "empty under the gate profile, or the gate's examples move with "
+            "test order (see tests/test_hypothesis_gate_profile.py)"
+        )
+    _NO_LOCAL_CONSTANTS = _hypothesis_constants.Constants()
+    _hypothesis_providers._get_local_constants = lambda: _NO_LOCAL_CONSTANTS
 
 
 # ---------------------------------------------------------------------------
