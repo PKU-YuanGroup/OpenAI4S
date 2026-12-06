@@ -584,7 +584,8 @@ const smiles = fc.stringMatching(/^[CNOSPFcno][CNOSPFcnoc1-9()=#@+\-[\]]{0,40}$/
 describe("structures drawn from SMILES and SD files", () => {
   /**
    * Rule: each SMILES line is drawn whole, however long, in file order (at
-   * most 24), and each SD record's molblock runs through its `M  END`.
+   * most 24), and each SD record's molblock runs from its title line, empty
+   * or not, through its `M  END`.
    * Generalises: cd130adcc, 95b637bc6
    */
   it("draws every structure whole and in order", () => {
@@ -611,10 +612,15 @@ describe("structures drawn from SMILES and SD files", () => {
     );
     fc.assert(
       fc.property(
-        fc.array(fc.record({ title: fc.stringMatching(/^[A-Za-z][A-Za-z0-9 ]{0,8}$/), atoms: fc.integer({ min: 1, max: 4 }), data: fc.boolean() }), {
-          minLength: 1,
-          maxLength: 6,
-        }),
+        fc.array(
+          fc.record({
+            // RDKit leaves an unnamed molecule's title line empty.
+            title: fc.oneof(fc.constant(""), fc.stringMatching(/^[A-Za-z][A-Za-z0-9 ]{0,8}$/)),
+            atoms: fc.integer({ min: 1, max: 4 }),
+            data: fc.boolean(),
+          }),
+          { minLength: 1, maxLength: 6 },
+        ),
         (records) => {
           const block = (r: { title: string; atoms: number }) =>
             [
@@ -635,10 +641,9 @@ describe("structures drawn from SMILES and SD files", () => {
   });
 
   // RDKit writes an unnamed molecule's title line empty. In the first
-  // record nothing precedes that line, and the separator-newline strip
-  // removes it: the molblock loses its first header line and the program
-  // line ("RDKit 2D") becomes the label.
-  it.fails("keeps an empty title line on the first SD record (open: the molblock starts at the program line)", () => {
+  // record nothing precedes that line, and it is kept: the molblock has its
+  // three header lines, and the program line ("RDKit 2D") is not the label.
+  it("keeps an empty title line on the first SD record", () => {
     const block = "\n     RDKit          2D\n\n  1  0  0  0  0  0  0  0  0  0999 V2000\n    0.0000    0.0000    0.0000 C   0  0  0  0  0  0  0  0  0  0  0  0\nM  END\n";
     const [first] = sdfRecords(block + "$$$$\n");
     expect(first).toEqual({ title: "", molblock: block });
