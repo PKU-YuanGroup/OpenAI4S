@@ -67,7 +67,9 @@ _METRICS = st.dictionaries(
     st.floats(-10, 10, allow_nan=False),
     min_size=1,
 )
-_PLACES = st.sampled_from(["absent", "top", "fields"])
+#: Weighted towards no claim, so a single claim alone is drawn often.
+_PLACES = st.sampled_from(["absent", "absent", "absent", "top", "fields"])
+_COUNT = st.sampled_from([0, 0, 0, 1, 2])
 
 
 def _call(arguments: dict) -> FinalizeAction:
@@ -90,14 +92,18 @@ def _accepted(arguments: dict, evidence: dict) -> bool:
 
 @given(
     bullets=st.lists(
-        st.one_of(_spelled(_EXECUTION_VERBS), _spelled(_REFLECTIVE_VERBS)),
+        st.one_of(
+            _spelled(_EXECUTION_VERBS),
+            _spelled(_REFLECTIVE_VERBS),
+            _spelled(_REFLECTIVE_VERBS),
+        ),
         min_size=1,
         max_size=4,
     ),
     artifacts=st.tuples(_PLACES, _ARTIFACTS),
     metrics=st.tuples(_PLACES, _METRICS),
-    cells=st.integers(0, 2),
-    tool_calls=st.integers(0, 2),
+    cells=_COUNT,
+    tool_calls=_COUNT,
 )
 @example(
     bullets=[("Re-ran the stats", "reran")],
