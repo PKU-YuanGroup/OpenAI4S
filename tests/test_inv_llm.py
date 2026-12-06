@@ -8,7 +8,7 @@ search (a search, never a proof), **C** a counterexample, pinned and marked
 
 | id  | class | domain (size) or counterexample |
 |-----|-------|---------------------------------|
-| L01 | C | ``parse_retry_after("9" * 309)`` raises ``OverflowError``; ``post_json`` lets it out as a raw ``OverflowError`` instead of a ``TransportError`` |
+| L01 | S + P | S: arbitrary header text parses to ``None`` or a finite delay in [0, ``MAX_RETRY_AFTER_S``] (was C: ``"9" * 309`` raised ``OverflowError``); P: deltas 0..10, the clamp +-1 and all-nines of 1..400 and 5,000 digits are exact or clamped; a 503 with a 309-digit ``Retry-After`` leaves ``post_json`` as a ``TransportError`` that the budget stops |
 | L02 | P | every failure script of 5 error kinds whose length is the send ceiling, x 3 retry ceilings x 3 budgets x 2 deadlines x jitter at both ends (9,300 runs) |
 | L03 | P | the same scripts, plus a one-shot compatibility loop on the shared state; ``max_attempts_for_retries`` on [-64, 64] and 12 non-int values |
 | L04 | P | every byte stream over {a, LF} of length <= 12 x 3 read sizes with the byte limits patched to 3/6/10 (24,573 runs) |
@@ -60,20 +60,49 @@ _EXTRA = max(0, int(os.environ.get("OPENAI4S_INV_DEPTH", "0") or 0))
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="L01: float(int(raw)) in llm/models.py:parse_retry_after overflows on 309+ digits",
-)
 @given(st.text())
 @example("9" * 309)
+@example("9" * 5000)
+@example("-" + "9" * 309)
+@example("Fri, 31 Dec 9999 23:59:59 GMT")
+@example("Mon, 01 Jan 0001 00:00:00 -0000")
 def test_l01_parse_retry_after_returns_none_or_a_finite_non_negative_delay(value):
-    """C. The header parser is total: ``None`` or a finite delay >= 0.
+    """S (a search, not a proof). The header parser is total: ``None`` or a
+    finite delay in [0, ``MAX_RETRY_AFTER_S``].
 
-    Searched over arbitrary text; the pinned example is the shortest
-    all-nines delta whose integer does not fit a float.
+    Searched over arbitrary text. Pinned: the shortest all-nines delta whose
+    integer does not fit a float (it used to raise ``OverflowError``), one
+    past ``int``'s 4,300-digit limit, its negative, and the two ends of the
+    HTTP-date range. The judgment TypeSafe client parses with the same
+    function, so the same holds there.
     """
+    from openai4s.judgment import typesafe
+    from openai4s.llm.models import MAX_RETRY_AFTER_S
+
+    assert typesafe._parse_retry_after is parse_retry_after
     result = parse_retry_after(value, now=1.7e9)
-    assert result is None or (math.isfinite(result) and result >= 0)
+    assert result is None or (
+        math.isfinite(result) and 0 <= result <= MAX_RETRY_AFTER_S
+    )
+
+
+def test_l01_a_delay_past_the_clamp_is_clamped_and_one_inside_is_exact():
+    """P. Domain: deltas 0..10 and the clamp +-1, a negative delta, and
+    all-nines deltas of 1..400 and 5,000 digits. A delta at or under
+    ``MAX_RETRY_AFTER_S`` comes back exactly; a longer one comes back as the
+    clamp, which is past every retry budget and total timeout (3,600 s at
+    most), so the budget still refuses it as it would the true value."""
+    from openai4s.llm.models import MAX_RETRY_AFTER_S
+
+    clamp = int(MAX_RETRY_AFTER_S)
+    assert MAX_RETRY_AFTER_S > 3600
+    for seconds in [*range(11), clamp - 1, clamp]:
+        assert parse_retry_after(str(seconds)) == float(seconds)
+    assert parse_retry_after(str(clamp + 1)) == MAX_RETRY_AFTER_S
+    assert parse_retry_after("-7") == 0.0
+    for digits in [*range(1, 401), 5000]:
+        expected = min(10**digits - 1, clamp)
+        assert parse_retry_after("9" * digits) == float(expected), digits
 
 
 class _RetryAfterHandler(http.server.BaseHTTPRequestHandler):
@@ -91,32 +120,38 @@ class _RetryAfterHandler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="L01: a 503 with a 309-digit Retry-After escapes post_json as OverflowError",
-)
-def test_l01_post_json_fails_only_with_a_typed_transport_error():
-    """C. Whatever a provider answers, ``post_json`` fails with an ``LLMError``.
+@pytest.mark.parametrize("max_attempts", [1, 3])
+def test_l01_post_json_fails_only_with_a_typed_transport_error(max_attempts):
+    """P. Whatever a provider answers, ``post_json`` fails with a
+    ``TransportError``, and the retry budget stays the bound on a long wait.
 
     A local server on an ephemeral loopback port answers 503 with a 309-digit
-    ``Retry-After``; one send, so no backoff is attempted.
+    ``Retry-After``. With one send nothing is retried; with three the budget
+    refuses the (clamped) wait, so the call gives up after one send without
+    sleeping.
     """
     server = http.server.HTTPServer(("127.0.0.1", 0), _RetryAfterHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    slept: list[float] = []
     try:
-        with pytest.raises(LLMError):
+        with pytest.raises(TransportError) as raised:
             transport.post_json(
                 f"http://127.0.0.1:{server.server_port}/v1",
                 {"x": 1},
                 {"Content-Type": "application/json"},
                 5,
                 provider="openai",
-                max_attempts=1,
+                max_attempts=max_attempts,
+                sleep=slept.append,
             )
     finally:
         server.shutdown()
         server.server_close()
+    assert raised.value.status == 503
+    assert slept == []
+    if max_attempts > 1:
+        assert raised.value.retry_stop == "budget"
 
 
 # ---------------------------------------------------------------------------

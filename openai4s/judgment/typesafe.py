@@ -9,7 +9,6 @@ module. The HTTP contract is the official System One endpoint, not the SDK.
 from __future__ import annotations
 
 import dataclasses
-import email.utils
 import json
 import logging
 import math
@@ -32,6 +31,7 @@ from openai4s.http_deadline import (
 from openai4s.judgment.port import BackendError
 from openai4s.judgment.types import BackendReply, Question
 from openai4s.judgment.validate import parse_response
+from openai4s.llm.models import parse_retry_after as _parse_retry_after
 from openai4s.mcp_protocol import redact_reflected_secret
 
 ENDPOINT = "https://api.typesafe.ai/v1/systemone"
@@ -102,26 +102,6 @@ def _configured_endpoint() -> tuple[str, bool]:
     if raw is None or not str(raw).strip():
         return ENDPOINT, False
     return _require_loopback_http_url(str(raw).strip()), True
-
-
-def _parse_retry_after(value: str | None, *, now: float | None = None) -> float | None:
-    if not value:
-        return None
-    raw = value.strip()
-    if not raw:
-        return None
-    try:
-        return max(0.0, float(int(raw)))
-    except ValueError:
-        pass
-    try:
-        when = email.utils.parsedate_to_datetime(raw)
-    except (TypeError, ValueError):
-        return None
-    if when is None:
-        return None
-    reference = now if now is not None else time.time()
-    return max(0.0, when.timestamp() - reference)
 
 
 def _redact(value: Any, secret: str) -> Any:
