@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from unittest import mock
@@ -283,14 +284,38 @@ _sources = st.sampled_from(
 )
 
 
+_ARCHIVES = (
+    ".whl",
+    ".zip",
+    ".tar",
+    ".tar.gz",
+    ".tgz",
+    ".tar.bz2",
+    ".tbz",
+    ".tar.xz",
+    ".txz",
+)
+
+
 def _names_a_registry_project(spec: str) -> bool:
-    """What `packaging` -- pip's own parser -- reads as an index project."""
+    """Whether pip would look ``spec`` up on the index and nowhere else.
+
+    pip reads a URL, a path or an archive name as a source before it asks
+    `packaging` (its requirement parser) anything; what `packaging` refuses,
+    pip refuses too, and fetches nothing.
+    """
     from packaging.requirements import InvalidRequirement, Requirement
 
+    if (
+        any(mark in spec for mark in "/\\:@;")
+        or spec.startswith(".")
+        or spec.lower().endswith(_ARCHIVES)
+    ):
+        return False
     try:
         requirement = Requirement(spec)
     except InvalidRequirement:
-        return True  # pip refuses it too: nothing is fetched
+        return True
     return requirement.url is None and requirement.marker is None
 
 
@@ -338,7 +363,6 @@ def test_an_agent_install_hands_pip_only_package_names_from_the_index(
             assert not any(ord(ch) < 32 or ord(ch) == 127 for ch in spec), spec
             if registry_only:
                 assert _names_a_registry_project(spec), spec
-                assert not spec.lower().endswith((".whl", ".zip", ".tar.gz")), spec
     wanted = [name.strip() for name in requested if name and name.strip()]
     if handed:
         assert handed == [wanted]
@@ -347,24 +371,12 @@ def test_an_agent_install_hands_pip_only_package_names_from_the_index(
 
 
 def _registry_shaped(spec: str) -> bool:
-    """Whether ``spec`` was built by `_registry_requirements` above."""
-    import re
-
+    """Whether ``spec`` is what `_registry_requirements` above builds."""
     project = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
     clause = r"(?:==|>=|<=|!=|~=|<|>)[0-9]{1,3}(?:\.[0-9]{1,3}){0,2}(?:\.\*)?"
     pattern = rf"{project}(?:\[{project}(?:,{project})*\])?(?:{clause}(?:,{clause})*)?"
     return re.fullmatch(pattern, spec) is not None and not spec.lower().endswith(
-        (
-            ".whl",
-            ".zip",
-            ".tar",
-            ".tar.gz",
-            ".tgz",
-            ".tar.bz2",
-            ".tbz",
-            ".tar.xz",
-            ".txz",
-        )
+        _ARCHIVES
     )
 
 
