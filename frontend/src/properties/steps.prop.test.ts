@@ -62,22 +62,32 @@ describe("step card titles and summaries in a Chinese UI", () => {
 const KINDS = ["cell", "code", "bash", "fetch", "search", "delegate", "read", "write", "plan", "skill", "env", "review", "question", "subagent-probe"];
 const stepArb = fc.record(
   {
-    kind: fc.oneof(fc.constantFrom(...KINDS), fc.string({ maxLength: 8 })),
+    kind: fc.oneof(
+      { weight: 3, arbitrary: fc.constantFrom("review", "question") },
+      { weight: 3, arbitrary: fc.constantFrom(...KINDS) },
+      { weight: 1, arbitrary: fc.string({ maxLength: 8 }) },
+    ),
     status: fc.constantFrom("cancelled", "error", "done", "failed", "running", undefined),
     output: fc.oneof(
-      fc.record(
-        {
-          reason: fc.constantFrom("daemon_restart", "turn_stopped", "user", undefined),
-          verdict: fc.constantFrom("unavailable", "fail", "pass", undefined),
-          answers: fc.oneof(fc.constant(undefined), fc.array(fc.string({ maxLength: 4 }), { maxLength: 2 })),
-          error: fc.constantFrom("The daemon restarted.", undefined),
-        },
-        { requiredKeys: [] },
-      ),
-      fc.constantFrom(null, "daemon_restart", 7),
+      {
+        weight: 6,
+        arbitrary: fc.record(
+          {
+            reason: fc.oneof(
+              { weight: 3, arbitrary: fc.constantFrom("daemon_restart", "turn_stopped") },
+              { weight: 1, arbitrary: fc.constantFrom("user", undefined) },
+            ),
+            verdict: fc.constantFrom("unavailable", "fail", "pass", undefined),
+            answers: fc.oneof(fc.constant(undefined), fc.array(fc.string({ maxLength: 4 }), { maxLength: 2 })),
+            error: fc.constantFrom("The daemon restarted.", undefined),
+          },
+          { requiredKeys: ["reason"] },
+        ),
+      },
+      { weight: 1, arbitrary: fc.constantFrom(null, "daemon_restart", 7) },
     ),
   },
-  { requiredKeys: [] },
+  { requiredKeys: ["output"] },
 );
 
 describe("a step a restart or a Stop closed", () => {
