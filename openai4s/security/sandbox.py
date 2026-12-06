@@ -385,6 +385,60 @@ def _instance_secret_entries(data_dir: Path) -> list[tuple[str, str]]:
     return entries
 
 
+def _instance_data_dirs() -> list[Path]:
+    """The data directories whose credentials a cell must never read.
+
+    The configured data dir *and* the well-known default ``~/.openai4s``
+    instance. Building the list from a single data dir left the default
+    instance's token/DB/bootstrap-secret readable to an enforced cell whenever
+    ``OPENAI4S_DATA_DIR`` was redirected (a CLI run with a custom data dir, a
+    benchmark, the test suite, or a second daemon) -- credentials equally
+    sensitive whichever instance owns them. Resolved so the two de-duplicate
+    when the configured dir *is* the default.
+    """
+
+    data_env = os.environ.get("OPENAI4S_DATA_DIR")
+    candidates: list[Path] = []
+    if data_env:
+        candidates.append(Path(data_env).expanduser())
+    candidates.append(Path.home() / ".openai4s")
+    seen_dirs: set[str] = set()
+    instance_dirs: list[Path] = []
+    for data_dir in candidates:
+        try:
+            key = str(data_dir.resolve())
+        except OSError:
+            key = str(data_dir)
+        if key not in seen_dirs:
+            seen_dirs.add(key)
+            instance_dirs.append(data_dir)
+    return instance_dirs
+
+
+def _credential_location_holding(workspace: str | os.PathLike[str]) -> str | None:
+    """The data-directory credential location that is or holds ``workspace``.
+
+    `_default_secret_read_denials` leaves such an entry out, so a workspace
+    there would lose the deny on every sibling (a kernel below
+    ``cluster-workspaces`` reading each other allocation's credential). The
+    sandbox refuses to wrap a local process for it instead.
+    """
+
+    try:
+        ws = str(Path(workspace).resolve())
+    except (OSError, RuntimeError):
+        ws = str(workspace)
+    for data_dir in _instance_data_dirs():
+        for _kind, raw in _instance_secret_entries(data_dir):
+            try:
+                path = str(Path(raw).resolve())
+            except (OSError, RuntimeError):
+                path = raw
+            if path == ws or ws.startswith(path + os.sep):
+                return path
+    return None
+
+
 def _default_secret_read_denials(
     workspace: str | os.PathLike[str],
 ) -> tuple[tuple[str, str], ...]:
@@ -397,28 +451,7 @@ def _default_secret_read_denials(
     """
 
     entries: list[tuple[str, str]] = []
-    # Deny the credential set for the configured data dir *and* the well-known
-    # default ``~/.openai4s`` instance. Building the list from a single data
-    # dir left the default instance's token/DB/bootstrap-secret readable to an
-    # enforced cell whenever ``OPENAI4S_DATA_DIR`` was redirected (a CLI run
-    # with a custom data dir, a benchmark, the test suite, or a second daemon)
-    # -- credentials equally sensitive whichever instance owns them. Resolve so
-    # the two passes de-duplicate when the configured dir *is* the default.
-    data_env = os.environ.get("OPENAI4S_DATA_DIR")
-    instance_dirs: list[Path] = []
-    if data_env:
-        instance_dirs.append(Path(data_env).expanduser())
-    default_dir = Path.home() / ".openai4s"
-    instance_dirs.append(default_dir)
-    seen_dirs: set[str] = set()
-    for data_dir in instance_dirs:
-        try:
-            key = str(data_dir.resolve())
-        except OSError:
-            key = str(data_dir)
-        if key in seen_dirs:
-            continue
-        seen_dirs.add(key)
+    for data_dir in _instance_data_dirs():
         entries.extend(_instance_secret_entries(data_dir))
     # The git-ignored daemon .env, discovered the same way config._load_dotenv
     # walks for it.
@@ -1153,9 +1186,14 @@ class KernelSandbox:
         read_isolation: KernelReadIsolation | None = None,
         egress_lease: Any = None,
         egress_bridge_socket: str | None = None,
+        credential_location: str | None = None,
     ) -> None:
         self.status = status
         self._executable = executable
+        # A data-directory credential location that is or holds the
+        # workspace: the deny list leaves it out, so no local process is
+        # wrapped here. A remote kernel's sandbox never wraps one.
+        self._credential_location = credential_location
         # G-76: this kernel's credential for the Host egress proxy, or None.
         # Only ever set with an enforced status whose probe reached the proxy
         # from inside the boundary; closed (token revoked) with the sandbox.
@@ -1199,6 +1237,12 @@ class KernelSandbox:
 
     def wrap_command(self, command: Sequence[str]) -> list[str]:
         argv = [str(part) for part in command]
+        if self._credential_location is not None:
+            raise SandboxConfigurationError(
+                f"kernel workspace {self.status.workspace} lies in the "
+                f"credential location {self._credential_location} of a data "
+                "directory; no local process is started there"
+            )
         if not self.status.enforced:
             return argv
         # Windows hardlinks cannot cross into a Linux filesystem workspace.
@@ -2612,6 +2656,7 @@ def create_kernel_sandbox(
         read_isolation=normalized_isolation,
         egress_lease=lease,
         egress_bridge_socket=bridge_socket,
+        credential_location=_credential_location_holding(workspace_path),
     )
 
 
