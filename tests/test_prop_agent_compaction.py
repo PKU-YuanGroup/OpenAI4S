@@ -139,7 +139,7 @@ _BUDGET = 20_000
     summary_tokens=st.sampled_from([50, 1_000, 3_500]),
 )
 @example(sizes=[2_400] * 30, handoff_tokens=0, summary_tokens=50).via("bc953323b")
-@example(sizes=[2_000] * 12, handoff_tokens=4_000, summary_tokens=3_500).via(
+@example(sizes=[2_400] * 40, handoff_tokens=4_000, summary_tokens=3_500).via(
     "89efe7e69"
 )
 def test_no_summary_request_outgrows_its_chunk_budget(
