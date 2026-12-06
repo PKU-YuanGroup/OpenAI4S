@@ -28,7 +28,7 @@ describe("step card titles and summaries in a Chinese UI", () => {
   // Rule: every count the host words with `_plural` -- in a title or a
   // summary, singular or plural, with or without thousands separators -- and
   // a paged read's line range read in Chinese on a Chinese page.
-  // Generalises: 946258ea5, 6a3bab755, 7755bc92b
+  // Generalises: 946258ea5, 6a3bab755, 7755bc92b, ba31053a6
   it("leaves no English in a counted title or summary, whatever the count", async () => {
     await setLang("zh");
     fc.assert(
