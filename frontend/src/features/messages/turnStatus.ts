@@ -473,6 +473,9 @@ function stop(): void {
   passing = null;
   resuming = "";
   localTurnStart = 0;
+  // The next turn's model phase starts from its own events: the answer this
+  // one streamed made the next row open on "Writing the answer".
+  textOrder = activityOrder = 0;
   retry = null;
   thought = null;
 }

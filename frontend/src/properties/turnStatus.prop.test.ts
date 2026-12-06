@@ -58,7 +58,7 @@ type Event =
   | { kind: "question" | "approval"; who: string | null }
   | { kind: "draft"; lines: number }
   | { kind: "wait"; ms: number }
-  | { kind: "turn" };
+  | { kind: "turn"; afterCell: boolean };
 
 const eventArb: fc.Arbitrary<Event> = fc.oneof(
   { weight: 3, arbitrary: fc.record({ kind: fc.constant("text" as const), text: fc.constantFrom("Here is", " the answer.", "  ") }) },
@@ -79,7 +79,7 @@ const eventArb: fc.Arbitrary<Event> = fc.oneof(
   { weight: 1, arbitrary: fc.record({ kind: fc.constantFrom("question" as const, "approval" as const), who: fc.constantFrom("f-1", "f-2", null) }) },
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("draft" as const), lines: fc.nat({ max: 3 }) }) },
   { weight: 3, arbitrary: fc.record({ kind: fc.constant("wait" as const), ms: fc.constantFrom(1_000, 5_000, 31_000) }) },
-  { weight: 1, arbitrary: fc.record({ kind: fc.constant("turn" as const) }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant("turn" as const), afterCell: fc.boolean() }) },
 );
 
 describe("the running turn's status row", () => {
@@ -89,8 +89,8 @@ describe("the running turn's status row", () => {
   // by the turn's latest model-side event: retrying ("attempt 2 of 3", and
   // why), the model thinking (its reasoning shown only on request), its
   // answer streaming, or waiting -- "request sent, no reply yet" after 30 s;
-  // and a turn that follows one ended after a cell starts from waiting, with
-  // nothing of the last turn's row left on it.
+  // and the next turn starts from waiting, whether the last one ended after a
+  // cell or on its answer, with nothing of the last turn's row left on it.
   // Generalises: 332ad54cc, 696a9bfc0, 743fe95ce, ba064b8f0, 6e4c0721b, 2869d07fc
   it("says what the turn is doing now, by its latest event", async () => {
     await fc.assert(
@@ -140,8 +140,8 @@ describe("the running turn's status row", () => {
             } else if (event.kind === "wait") {
               vi.advanceTimersByTime(event.ms);
             } else {
-              // The turn ends after a cell, and the next one starts.
-              _liveCell.value = { draft: true, status: "draft", source: "x = 1" };
+              // The turn ends (after a cell, or on whatever it did last), and the next one starts.
+              if (event.kind === "turn" && event.afterCell) _liveCell.value = { draft: true, status: "draft", source: "x = 1" };
               _liveCell.value = null;
               questionPendingFor.value = question = null;
               approvalPendingFor.value = approval = null;
@@ -193,10 +193,10 @@ describe("the running turn's status row", () => {
     );
   });
 
-  // Finding on today's code: the answer streamed in one turn still counts in
-  // the next, whose row opens on "Writing the answer" before the model wrote
-  // anything (`stop()` keeps `textOrder` and `activityOrder`).
-  it.fails("starts the next turn from waiting when the last one ended on its answer", async () => {
+  // Rule: a turn's status row starts from that turn's own events. The answer
+  // streamed in one turn does not count in the next, whose row opens on
+  // "Waiting for the model", not "Writing the answer", until the model writes.
+  it("starts the next turn from waiting when the last one ended on its answer", async () => {
     await openSession();
     try {
       startTurn();
