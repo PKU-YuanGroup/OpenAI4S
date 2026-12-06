@@ -12,6 +12,8 @@ or let a delayed probe decide a request.
 | A history holding images fails every turn on a text-only model, or sends it image bytes | `test_a_text_only_model_gets_any_image_history_as_text` | 8bc8cb07b, a1051675f |
 | Probe evidence depends on the order receipts arrive in | `test_the_adopted_receipt_is_the_latest_observation_in_any_arrival_order` | 5477a041b |
 | Carrying a session's effort re-resolves its key, endpoint or model from the environment | `test_carrying_the_effort_changes_nothing_but_the_effort` | 1c424a082 |
+| A keyless call to a local server is refused, or sent with an empty credential | `test_a_keyless_call_is_refused_only_off_the_local_network` | c4e10da7c |
+| Stop-and-resend stacks billed calls past the session's own accounting | `test_a_session_keeps_at_most_its_share_of_cancelled_calls_billing` | 5c5b1c6f9 |
 """
 
 from __future__ import annotations
@@ -27,11 +29,12 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from openai4s.agent.runtime import _sendable_messages
+from openai4s.agent.runtime import _DetachedCallBudget, _sendable_messages
 from openai4s.config import LLMConfig
 from openai4s.llm import capabilities as caps
 from openai4s.llm import client
 from openai4s.llm.images import IMAGE_PARTS_KEY, IMAGES_KEY, NOT_SHOWN_NOTE
+from openai4s.llm.models import MissingCredentialError
 from openai4s.llm.reasoning import normalize_effort
 from openai4s.llm.transport import CallState
 from openai4s.llm.usage import unanswered_sends
@@ -464,3 +467,179 @@ def test_carrying_the_effort_changes_nothing_but_the_effort(
     if chosen:
         expected["reasoning_effort"] = chosen
     assert dataclasses.asdict(carried) == expected
+
+
+# --- keyless local inference -------------------------------------------------
+
+#: Endpoints labelled by hand, not by the predicate under test. Local is
+#: loopback, private, link-local, ``localhost``, ``*.local`` and Docker's host
+#: alias; a public name that merely starts with one of those is not.
+_LOCAL_ENDPOINTS = [
+    "http://127.0.0.1:8000/v1",
+    "http://localhost:11434/v1",
+    "HTTP://LOCALHOST:8000/v1",
+    "http://[::1]:8080/v1",
+    "http://10.0.0.5:8000/v1",
+    "http://192.168.1.50:8000/v1",
+    "http://[fd00::5]:8000/v1",
+    "http://169.254.10.10/v1",
+    "http://gpu-box.local:8000/v1",
+    "http://host.docker.internal:1234/v1",
+]
+_REMOTE_ENDPOINTS = [
+    "",
+    "https://api.example.com/v1",
+    "http://8.8.8.8:8000/v1",
+    "https://localhost.example.com/v1",
+    "http://127.0.0.1.nip.io/v1",
+    "https://gpu.local.example.com/v1",
+]
+_CREDENTIAL_HEADERS = {"authorization", "x-api-key", "x-goog-api-key"}
+
+
+class _Written(Exception):
+    pass
+
+
+def _is_model_setting(name: str) -> bool:
+    return name.startswith("OPENAI4S_") and any(
+        part in name for part in ("KEY", "BASE_URL", "MODEL", "PROVIDER")
+    )
+
+
+@given(
+    provider=st.sampled_from(
+        ["ark", "stepfun", "chatgpt", "openai_responses", "claude", "gemini", "ollama"]
+    ),
+    endpoint=st.sampled_from(_LOCAL_ENDPOINTS + _REMOTE_ENDPOINTS),
+    api_key=st.sampled_from(["", "sk-session-own"]),
+)
+@example(provider="chatgpt", endpoint="http://127.0.0.1:8000/v1", api_key="").via(
+    "c4e10da7c"
+)
+@example(provider="openai_responses", endpoint="http://[::1]:8080/v1", api_key="").via(
+    "c4e10da7c"
+)
+def test_a_keyless_call_is_refused_only_off_the_local_network(
+    provider, endpoint, api_key
+):
+    """A call with no key is refused before anything is written exactly when
+    its endpoint is not on the local network; a call that is written carries a
+    credential only when the config has a key, and then that key alone; and a
+    keyed call to a remote endpoint always carries it.
+
+    Generalises: c4e10da7c
+    """
+
+    local = endpoint in _LOCAL_ENDPOINTS
+    written: dict[str, Any] = {}
+
+    def capture(url, payload, headers, *_args, **_kwargs):
+        written["headers"] = dict(headers)
+        raise _Written(url)
+
+    with patch.dict(os.environ):
+        for name in [n for n in os.environ if _is_model_setting(n)]:
+            del os.environ[name]
+        cfg = LLMConfig(provider=provider)
+        # As a configured session is: fields set after construction, so an
+        # empty key stays empty rather than being filled from anywhere.
+        cfg.api_key = api_key
+        cfg.base_url = endpoint
+        try:
+            client.chat(
+                [{"role": "user", "content": "hi"}],
+                cfg,
+                post_json=capture,
+                post_sse=capture,
+            )
+        except MissingCredentialError:
+            assert not api_key and not local, "refused a call it could make"
+            assert not written
+            return
+        except _Written:
+            pass
+
+    assert api_key or local, "sent a keyless call off the local network"
+    credentials = [
+        str(value).strip()
+        for name, value in written["headers"].items()
+        if name.lower() in _CREDENTIAL_HEADERS and str(value).strip()
+    ]
+    assert all(value in (api_key, f"Bearer {api_key}") for value in credentials)
+    if not api_key:
+        assert credentials == []
+    elif not local:
+        assert credentials, "a keyed call to a remote endpoint carried no key"
+
+
+# --- cancelled calls still billing -------------------------------------------
+
+_SCOPES = [None, "root-a", "root-b"]
+_BUDGET_OPS = st.one_of(
+    st.tuples(st.just("call"), st.sampled_from(_SCOPES)),
+    st.tuples(st.sampled_from(["detach", "settle"]), st.integers(0, 7)),
+)
+
+
+@given(
+    limit=st.integers(1, 6),
+    per_scope=st.integers(1, 4),
+    ops=st.lists(_BUDGET_OPS, max_size=40),
+)
+@example(
+    limit=6,
+    per_scope=1,
+    ops=[("call", "root-a"), ("detach", 0), ("call", "root-a")],
+).via("5c5b1c6f9")
+@example(
+    limit=6,
+    per_scope=1,
+    ops=[("call", "root-a"), ("detach", 0), ("call", "root-b"), ("call", None)],
+).via("5c5b1c6f9")
+def test_a_session_keeps_at_most_its_share_of_cancelled_calls_billing(
+    limit, per_scope, ops
+):
+    """A cancelled model call counts against the process and its session from
+    the moment it is detached until it is settled, once however often either
+    happens and never after it settled; and a new call is refused exactly when
+    the process or its own session is at its limit, whatever another session
+    holds.
+
+    Generalises: 5c5b1c6f9
+    """
+
+    budget = _DetachedCallBudget(limit, per_scope_limit=per_scope)
+    calls: list[list[Any]] = []  # [handle, scope, "live" | "counted" | "settled"]
+
+    def counted(scope: Any = ...) -> int:
+        return sum(
+            1
+            for _handle, own, state in calls
+            if state == "counted" and (scope is ... or own == scope)
+        )
+
+    for op, arg in ops:
+        if op == "call":
+            refuse = counted() >= limit or (
+                arg is not None and counted(arg) >= per_scope
+            )
+            try:
+                budget.admit(arg)
+            except RuntimeError:
+                assert refuse, "refused a call its session and process had room for"
+                continue
+            assert not refuse, "admitted a call past a limit"
+            calls.append([budget.track(arg), arg, "live"])
+        elif calls:
+            call = calls[arg % len(calls)]
+            if op == "detach":
+                call[0].detach()
+                if call[2] == "live":
+                    call[2] = "counted"
+            else:
+                call[0].settle()
+                call[2] = "settled"
+        assert budget.outstanding() == counted()
+        for scope in _SCOPES[1:]:
+            assert budget.outstanding(scope) == counted(scope)
