@@ -12,7 +12,7 @@ P bounds by ``n`` for a longer run than the gate's.
 | PERM-ALLOW-NEVER-WIDER | P | every pattern of length 1..3 over a 9-letter alphabet (819), kept as typed under 3 tools, x 88 hosts (216 216 resolutions) |
 | PERM-EDIT-ONE-ROW | P | every sequence of 3 `set_rule` calls over 27 (tool, text, decision) triples (20 439 calls) |
 | PERM-RULE-UNIQUE-KEY | P | the same sequences |
-| PERM-REQ-ONE-RESOLUTION | P | every sequence of 3 operations over 8 (512 sequences), for an open and an expired request |
+| PERM-REQ-ONE-RESOLUTION | P | every sequence of 4 operations over 8 (4 096 sequences), for an open and an expired request |
 | PERM-REQ-DIGEST | S | Hypothesis: actions with shuffled and repeated resource keys |
 | PERM-LITERAL-PATTERN | P | every non-empty text of length <= 3 over an 8-letter alphabet (584), x every text of that domain (~342 000 matches) |
 | PERM-INSTALL-NEVER-ALLOWED | P | grammar of install commands (6 125) x 5 standing allow rules, and the two install tools |
@@ -516,7 +516,7 @@ def _request_op(repository, op):
 
 @pytest.mark.parametrize("expires_at", [None, 1], ids=["open", "expired"])
 def test_perm_a_request_is_resolved_once_and_a_restart_grant_used_once(expires_at):
-    """PERM-REQ-ONE-RESOLUTION, P: every sequence of ``3 + DEPTH`` operations
+    """PERM-REQ-ONE-RESOLUTION, P: every sequence of ``4 + DEPTH`` operations
     of ``_REQUEST_OPS`` (resolve to each terminal state, resolve allowed after
     a restart, activate the continuation, consume it for the same action and
     for another), on one request that is open or already expired.
@@ -576,8 +576,8 @@ def test_perm_a_request_is_resolved_once_and_a_restart_grant_used_once(expires_a
                 assert now["continuation_consumed_at"] is not None, op
             explore(depth - 1, consumed or used)
 
-    explore(3 + DEPTH, False)
-    assert sequences == len(_REQUEST_OPS) ** (3 + DEPTH)
+    explore(4 + DEPTH, False)
+    assert sequences == len(_REQUEST_OPS) ** (4 + DEPTH)
 
 
 # ---------------------------------------------------------------------------
