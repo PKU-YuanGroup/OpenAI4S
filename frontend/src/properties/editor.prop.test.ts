@@ -93,6 +93,7 @@ describe("the artifact editor", () => {
           };
           let store!: ArtifactEditorStore;
           let checking = false;
+          const overReads: string[] = [];
           const saves: string[] = [];
           let lastWrite = "";
           let pending: "ok" | "conflict" | "lost" | null = null;
@@ -108,10 +109,14 @@ describe("the artifact editor", () => {
             },
             text: async (versionId, limit) => {
               const v = byId.get(versionId)!;
-              if (checking) expect(limit).toBeLessThanOrEqual(v.size);
-              else
-                expect(2 * limit + store.bytes).toBeLessThanOrEqual(
-                  EDITOR_MAX_BYTES,
+              // (b) recorded, not thrown: the editor catches what its reads throw.
+              if (
+                checking
+                  ? limit > v.size
+                  : 2 * limit + store.bytes > EDITOR_MAX_BYTES
+              )
+                overReads.push(
+                  `${checking ? "check" : "load"} of ${v.size} B with limit ${limit}`,
                 );
               if (v.size > limit) throw new Error("over the read limit");
               return v.text;
@@ -195,6 +200,7 @@ describe("the artifact editor", () => {
             for (const ed of store.drafts.values()) {
               if (!ed.baseline) expect(ed.problem).not.toBe("capacity");
             }
+            expect(overReads).toEqual([]);
             expect(store.bytes).toBeLessThanOrEqual(EDITOR_MAX_BYTES);
           }
         },
