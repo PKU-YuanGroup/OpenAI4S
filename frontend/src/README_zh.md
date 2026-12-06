@@ -38,3 +38,4 @@
 | [`stores/`](stores/) | F-05 的 signal 模块。后续车道只 import 这些文件，不改本体。 |
 | [`components/`](components/) | 视图容器。Action Timeline 不在这里：它是 `features/timeline/` 里的命令式孤岛。 |
 | [`islands/`](islands/) | F-18 命令式孤岛：3Dmol 懒注入、图片标注器、Ketcher、PDF/html-preview sandbox。 |
+| [`properties/`](properties/) | 属性测试（fast-check）：在生成的输入上陈述规则，泛化已修复的 bug；种子固定，门禁每次运行结论相同。 |

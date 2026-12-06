@@ -38,3 +38,4 @@ Source for the next workbench. F-03 mounts a Preact empty shell. Later F-series 
 | [`stores/`](stores/) | F-05 signal modules. Later lanes import these files; they do not edit them. |
 | [`components/`](components/) | View containers. The Action Timeline has no container here: it is the imperative island in `features/timeline/`. |
 | [`islands/`](islands/) | F-18 imperative islands: 3Dmol lazy inject, image annotator, Ketcher, PDF/html-preview sandbox. |
+| [`properties/`](properties/) | Property tests (fast-check): rules over generated inputs that generalise fixed bugs, with a fixed seed so the gate is the same on every run. |
