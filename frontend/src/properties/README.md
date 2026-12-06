@@ -18,10 +18,10 @@ Vitest property tests for the workbench, written with fast-check. Each one state
 | [`attention.prop.test.ts`](attention.prop.test.ts) | Home board: decisions once, above ended turns. |
 | [`autocomplete.prop.test.ts`](autocomplete.prop.test.ts) | / and @ pickers, message pins, trigger at the caret. |
 | [`timeline.prop.test.ts`](timeline.prop.test.ts) | Remote-task paging and revert-preview carry. |
-| [`turnStatus.prop.test.ts`](turnStatus.prop.test.ts) | The running turn's status row follows its latest event; one open counterexample is pinned as an expected failure. |
+| [`turnStatus.prop.test.ts`](turnStatus.prop.test.ts) | The running turn's status row follows its latest event. |
 | [`messages.prop.test.ts`](messages.prop.test.ts) | Step groups fold and add up; a failure's one way out. |
 | [`permission.prop.test.ts`](permission.prop.test.ts) | Approval card default scope and suggested rule. |
-| [`md.prop.test.ts`](md.prop.test.ts) | Markdown renderer: inline TeX vs prose dollars, intraword underscores, nesting bound, task lists, footnotes, link targets and the base path; four open counterexamples are pinned as expected failures. |
+| [`md.prop.test.ts`](md.prop.test.ts) | Markdown renderer: inline TeX vs prose dollars, intraword underscores, nesting bound, task lists, footnotes, link targets and the base path. |
 | [`artifacts.prop.test.ts`](artifacts.prop.test.ts) | Artifact viewers and the dock: text decoding, table cells and sorting, Files order and counts, version deep links, tab labels and order, igv popups, structures, relative pictures. |
 | [`csv.prop.test.ts`](csv.prop.test.ts) | Delimited and JSON tables read back cell for cell; the Files tile shape agrees. |
 | [`scrub.prop.test.ts`](scrub.prop.test.ts) | Provider key shapes are hidden; model ids are shown as written. |
