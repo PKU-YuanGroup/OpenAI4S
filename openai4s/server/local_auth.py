@@ -200,10 +200,20 @@ def matches(supplied: str | None, expected: str | None) -> bool:
 
     `==` on a secret leaks its prefix through timing. That is a weak channel
     over loopback and a real one over a tunnel, and the fix costs nothing.
+
+    Compared as bytes: `compare_digest` raises TypeError on a str holding
+    anything but ASCII, so one `é` in a header (decoded as latin-1) or a
+    query parameter was an HTTP 500 before authentication. Any value now
+    compares, and anything that is not the token is simply no match.
     """
     if not supplied or not expected:
         return False
-    return hmac.compare_digest(str(supplied), str(expected))
+    return hmac.compare_digest(_utf8(supplied), _utf8(expected))
+
+
+def _utf8(value: object) -> bytes:
+    """Every str encodes; a lone surrogate (only JSON can carry one) too."""
+    return str(value).encode("utf-8", "surrogatepass")
 
 
 __all__ = [
