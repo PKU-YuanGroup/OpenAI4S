@@ -2,7 +2,7 @@
 
 [中文说明](README_zh.md)
 
-Research experiments with separate source data, executable code, results and explicit reproduction scope. These are local research artifacts, outside the production import graph and the bundled Skill package.
+Research experiments with separate source data, executable code, results and explicit reproduction scope. These are local research artifacts, outside the production import graph and the bundled Skill package. Large generated data files that a rerun reproduces byte for byte are not tracked: each experiment's README gives the run command that regenerates them and the `generated-files.sha256` check.
 
 ## Contents
 

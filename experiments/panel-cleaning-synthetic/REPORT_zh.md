@@ -11,11 +11,13 @@
 
 ## 数据与预设设计
 
-[原始数据](inputs/raw.csv)有 **1,462 行、32 个实体**，ID 为字符串 `001`–`032`。
-[完整生成测量](inputs/truth.csv)有 32 × 48 = **1,536 行**，包含生成噪声。
+原始数据 `inputs/raw.csv` 有 **1,462 行、32 个实体**，ID 为字符串 `001`–`032`。
+完整生成测量 `inputs/truth.csv` 有 32 × 48 = **1,536 行**，包含生成噪声。
 32 行来自四个实体第 9 期前的结构性晚进入；其余七类场景独立随机删除了 42 行，
 删除概率预设为 2.5%。保留记录内共遮挡 **603 个数值单元格**。日历缺失、结构性
-缺失与单元格遮挡分别记录在 [generation.json](inputs/generation.json)。
+缺失与单元格遮挡分别记录在 `inputs/generation.json`。这些数据文件与本报告按路径
+引用的其他数据文件一样，由 `run_experiment.py` 生成，不再纳入版本库；重新生成与
+核对命令见 [README](README_zh.md)。
 
 | 场景／实体 | 预设变化 | activity 噪声 SD |
 | --- | --- | ---: |
@@ -35,7 +37,7 @@
 ## 清理、编码与误差
 
 真实 Skill 的 `profile_cleaning` 只读取第 1–16 期的 **465 行**。拟合行、变量
-角色、事前画像和决定保存在 [method_decisions.json](results/method_decisions.json)。
+角色、事前画像和决定保存在 `results/method_decisions.json`。
 数值统计、缩放与邻居限制在同一实体内；每个实体有 8–16 行拟合记录。
 类别与词汇映射使用跨实体的这份基线样本。后续记录与真值不参与学习。
 
@@ -65,8 +67,8 @@ KNN 使用 `signal_x` 和 `signal_z`、实体内基线缩放、五个邻居及�
 | 中位数 | 1.952750 | 2.543658 | 0.087503 |
 
 这符合这个特意生成了相关预测变量的样本，不说明 KNN 对所有数据更好。
-完整基线期／后续期／合并误差、遮挡与填补数见 [evaluation.json](results/evaluation.json)，
-逐单元格核对见 [imputation_errors.csv](results/imputation_errors.csv)。
+完整基线期／后续期／合并误差、遮挡与填补数见 `results/evaluation.json`，
+逐单元格核对见 `results/imputation_errors.csv`。
 
 编码生成 **28 列**：region 使用 one-hot；plan 按事先声明的 bronze／silver／gold
 顺序编码；channel 使用不含顺序意义的 label code；comment 使用事先分词的中英文
@@ -111,7 +113,7 @@ TF-IDF 词汇特征，保留原文。第 35 期起的新类别与新词用于检
 稳定、线性趋势、单点尖峰与晚进入为零。六个未匹配候选分别是四个季节波动和
 两个噪声变化，说明需要视觉复核，而不能将候选直接当作因果事件。
 “误报”在这里指未匹配生成器预设的持续水平事件；完整波动本身确实存在。
-全部候选保存在 [candidate_events.csv](results/main/candidate_events.csv)，
+全部候选保存在 `results/main/candidate_events.csv`，
 包括 Skill 内部相邻窗口压缩后返回的结果。
 
 ## 填补对照与可视化
