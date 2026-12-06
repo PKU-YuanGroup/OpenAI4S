@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { setLang } from "../i18n/runtime";
 import { refreshAttention } from "../features/attention/api";
+import { cardsFromItems, parseAttentionPage } from "../features/attention/parse";
 import { attentionCards, resetAttentionState } from "../features/attention/state";
 import { DOCKS } from "../features/attention/types";
 import { resetStoreFields } from "../stores/signal-field";
@@ -122,5 +123,61 @@ describe("the Home board's Needs attention cards", () => {
         }
       }),
     );
+  });
+});
+
+describe("a needs-you card's stuck line", () => {
+  // Rule: a card waiting on a person names the step it is stuck on -- an
+  // approval's tool and its target, a question's topic -- and only the app's
+  // own question carries the app's mark, through the page parse and the card
+  // parse alike.
+  // Generalises: 1e8b58250, 58fb9e04f, 20fd16761
+  it("names what an approval or a question waits on, and marks only the app's own question", async () => {
+    const now = 1_800_000_000_000;
+    const stepArb = fc.record(
+      {
+        tool: fc.constantFrom("web_fetch", "bash", "env_setup", "call_mcp_tool", "delegate_task", "my_tool.v2"),
+        target: fc.stringMatching(/^[a-z]{3,10}\.(?:org|gov|io)$/),
+        asked_by_app: fc.boolean(),
+      },
+      { requiredKeys: ["tool"] },
+    );
+    const card = (row: Record<string, unknown>) => cardsFromItems(parseAttentionPage({ items: [row] }).items, { now })[0];
+    // A language switch repaints the page's static text: give it a page to repaint.
+    const board = globalThis.document;
+    vi.stubGlobal("document", { ...board, querySelectorAll: () => [] });
+    try {
+      for (const lang of ["en", "zh"] as const) {
+        await setLang(lang);
+        fc.assert(
+          fc.property(
+            fc.constantFrom("approval", "question"),
+            fc.option(stepArb, { nil: undefined }),
+            fc.integer({ min: 0, max: 3 * 86_400_000 }),
+            (kind, step, waited) => {
+              const row = {
+                source_kind: kind,
+                source_id: "s-1",
+                state: kind,
+                severity: "high",
+                frame_id: "f-1",
+                title: "Session f-1",
+                updated_at: now - waited,
+                target: { surface: "session", dock: "conversation" },
+              };
+              const generic = card(row)!.stuckLabel;
+              const shown = card(step ? { ...row, step } : row)!;
+              expect(shown.stuckLabel).not.toBe("");
+              if (step?.target) expect(shown.stuckLabel).toContain(step.target);
+              if (step && (kind === "approval" || step.target)) expect(shown.stuckLabel).not.toBe(generic);
+              expect(!!shown.askedByApp).toBe(kind === "question" && step?.asked_by_app === true);
+            },
+          ),
+        );
+      }
+    } finally {
+      await setLang("en");
+      vi.stubGlobal("document", board);
+    }
   });
 });
