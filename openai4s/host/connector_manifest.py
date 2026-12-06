@@ -105,9 +105,6 @@ class ConnectorManifest:
     #: True for the sources the frozen decision names for live canaries.
     canary: bool = False
 
-    def required_labels(self) -> list[str]:
-        return [_label(p) for p in self.required]
-
     def check(self, upstream: Any) -> dict[str, list[str]]:
         """Which declared paths are missing from an upstream document.
 

@@ -145,10 +145,6 @@ class NetworkCapability:
             }
         }
 
-    @property
-    def grants_nothing(self) -> bool:
-        return True
-
 
 def unknown_capability(
     *, source: str = "missing", declaration: str = "unknown"
@@ -590,22 +586,5 @@ def compose_readiness(
         "blocked_on": blocked_on,
         "checked_locally": True,
         "probed": False,
-        "ready": ready,
-    }
-
-
-def catalog_fields(
-    network: NetworkCapability, readiness: Mapping[str, Any]
-) -> dict[str, Any]:
-    """Additive catalog projection shared by both catalog surfaces."""
-
-    ready = (
-        bool(readiness.get("ready"))
-        if "ready" in readiness
-        else (str(readiness.get("state") or "") == "ready")
-    )
-    return {
-        "capabilities": network.public_dict(),
-        "readiness": dict(readiness),
         "ready": ready,
     }

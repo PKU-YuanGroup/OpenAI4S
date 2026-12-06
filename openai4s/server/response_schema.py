@@ -29,11 +29,6 @@ from __future__ import annotations
 
 from typing import Any
 
-#: What a JSON value's shape is called here. `null` is tracked separately from
-#: a missing key: a field that is present-and-null is a different contract
-#: from one that may be absent, and clients break on the difference.
-_TYPES = ("null", "boolean", "integer", "number", "string", "array", "object")
-
 
 def type_of(value: Any) -> str:
     if value is None:

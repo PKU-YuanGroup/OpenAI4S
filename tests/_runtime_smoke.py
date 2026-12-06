@@ -18,10 +18,6 @@ import copy
 
 from scripts import release_receipts
 
-#: Matches `tests/test_release_pipeline.py::FAKE_HEAD`, the SHA the fake
-#: pipeline runner reports from `git rev-parse HEAD`.
-FAKE_SOURCE_SHA = "a" * 40
-
 
 def passing_report(*, artifact_sha256: str) -> dict:
     """A schema-3 runtime_smoke document in which every B.4 check passed."""

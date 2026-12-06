@@ -31,7 +31,7 @@ import re
 import zipfile
 from collections import Counter
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Mapping
 
 DIAGNOSIS_SCHEMA_VERSION = 1
 
@@ -1458,13 +1458,6 @@ def diagnose_package(path: str | Path) -> dict[str, Any]:
     return diagnose(read_package(path))
 
 
-def iter_problem_lines(diagnosis: Mapping[str, Any]) -> Iterable[str]:
-    """One line per finding, for terminals and logs."""
-
-    for finding in _list(diagnosis.get("findings")):
-        yield f"[{finding['severity']}] {finding['text']}"
-
-
 __all__ = [
     "DIAGNOSIS_SCHEMA_VERSION",
     "DOCUMENTS",
@@ -1472,7 +1465,6 @@ __all__ = [
     "bundle_tag",
     "diagnose",
     "diagnose_package",
-    "iter_problem_lines",
     "read_package",
     "render_markdown",
 ]

@@ -318,16 +318,6 @@ def safe_type_name(exc: BaseException) -> str:
     return UNKNOWN_TYPE_NAME
 
 
-def safe_protocol_value(value: Any, allowed: frozenset) -> str:
-    """A caller-supplied string, kept only if this repository named it."""
-    if type(value) is not str:
-        return UNKNOWN_TYPE_NAME
-    for known in allowed:
-        if value == known:
-            return str(known)
-    return UNKNOWN_TYPE_NAME
-
-
 def error_class(exc: BaseException) -> str:
     """A stable, content-free identity for a kind of failure.
 
@@ -546,7 +536,6 @@ __all__ = [
     "DIAGNOSTIC_DETAIL",
     "UNKNOWN_TYPE_NAME",
     "error_class",
-    "safe_protocol_value",
     "safe_type_name",
     "record_diagnostic",
 ]

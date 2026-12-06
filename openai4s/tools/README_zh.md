@@ -44,7 +44,6 @@ Agent 用来编排工作、申请权限的那批供应商原生 JSON 工具都�
 | [`env_create_task.py`](./env_create_task.py) | `env_create_task`（G-21）：按明确的 conda-forge 包清单（`--override-channels -c conda-forge`，不接受其他频道、路径或 URL）在数据目录里构建 `task-<name>` 环境，作为托管 generation，在指针出现之前先完成验证，然后把会话切换到它（下一个单元生效）。审批卡片列出软件包和目标环境；每次都询问（`ONCE_ONLY_TOOLS`），没人能回答卡片时在询问之前就直接拒绝（`unattended_refusal`）。 |
 | [`env_list.py`](./env_list.py) | 发现预构建好的环境，并可选地对比它们的依赖包覆盖情况。 |
 | [`env_use.py`](./env_use.py) | 排队切换到指定的 Python 或 R 环境，在下一个科学 Cell 生效。会话拒绝这次登记时，返回的是错误：它以前会被报成一次成功的切换、只在旁边附一句说明，而下一个 Cell 照旧跑在原来的环境里。 |
-| [`fs.py`](./fs.py) | 目录列表与文本文件读写工具的兼容 facade。 |
 | [`glob_files.py`](./glob_files.py) | 按 glob 在工作区里找文件，结果中会剔除形似 credential 的路径——文件名与 credential 目录一并剔除。生成器逐条消费，只经由 `BoundedSelection` 保留最小的那一批，于是回答一个「一千条」的问题，不必为一个百万文件的目录留住一百万条路径；遍历本身也受条目数和秒数两个预算约束，而不只是约束留下来的东西。`count` 就是实际返回的数量——它以前是切片**之前**的总数，却印在切片后的列表旁边，而且和同一族里 `content_search` 的 `count` 含义相左；原先那份信息现在由 `total_count`、`dropped` 和 `truncated` 承担。 |
 | [`list_directory.py`](./list_directory.py) | 列出一个工作区目录，且只限于这个目录之内——沿用 `glob_files` 的条目上限和同一套截断计数，于是两个工具在同一处截断、也用同一种方式说明。它原先根本没有上限，还要为每个条目付一次 `stat()` 和一个 dict。 |
 | [`literature.py`](./literature.py) | `verify_dois`（H-68/H-70）：一次核对至多 100 个 DOI，先查 Crossref，再查 DataCite，最后查 doi.org，给出每个 DOI 是否登记、标题、年份、期刊和撤稿 / 更正状态，以一张表呈现。它访问的是固定主机，不弹审批；在出网模式 `ask` 下若用户关掉了对应类别，则直接拒绝，不会去访问。 `web_fetch_many`（H-68/H-72）：一次调用按 `dois` 读至多 20 篇论文（经 `host/fulltext.py` 取开放获取全文，没有就取摘要），或按 `urls` 读网页（每个网址都是一次普通的 `web_fetch`，逐个经过 Host 信封），每篇一行，并给出 `find` 检索词的次数和引文；`summary=false` 时附上正文。 |
@@ -60,7 +59,6 @@ Agent 用来编排工作、申请权限的那批供应商原生 JSON 工具都�
 | [`remote_compute.py`](./remote_compute.py) | 供应商中立的远程任务生命周期控制：submit/status/result/cancel/close。原生控制面已经实现，但通用远程计算仍是 Prototype 子系统。 |
 | [`schema.py`](./schema.py) | 零依赖的 JSON Schema 子集，用于 definition 校验、参数强制、object schema 标准化和 provider-strict 检查。 |
 | [`science.py`](./science.py) | 对受支持的公共科学数据库做标准化的 catalog 与 search 访问。开启 Stage 10 连接器之后，同一次 `science_search` 还会把结果写进工作区并打上标记，交给 Gateway 的可信原生捕获转成 Artifact；因此它只在这个开关下才把自己声明成工作区写入——走 `base.py` 里那套运行时感知的声明，因为一次会生成 Artifact 的检索，不能按只读来调度和审计。 |
-| [`search.py`](./search.py) | glob 和内容搜索工具类、实例的兼容 facade。 |
 | [`session.py`](./session.py) | session 状态、创建不可变 checkpoint、从一个精确游标 fork 出只读分支、非修改性的 revert 预览，以及待审批项检查。应用 revert 不在这里暴露。 |
 | [`skills.py`](./skills.py) | 渐进式的 Skill 搜索与加载，外加 status/history，以及需要审批的版本 rollback。`list_skills` 是紧凑的控制面视图：精确总数、精选 Skill 的名字，以及每个内置合集一行 id/数量——合集只有在用 `collection` 显式点名时才展开，并按 `offset`/`next_offset` 分页；完整元数据仍留在 Cell 里的 `host.skills.list()`。输出预算是按内置文档的真实体量定的，不是继承来的：`load_skill` 的上限装得下最大的那份完整 `SKILL.md`；`search_skills` 则是把最长的几份 recipe 截短、各自附一个 `load_skill` 指针，而不是任由通用格式化器从 JSON 尾部把最后几条命中连名字一起删掉。 |
 | [`memory.py`](./memory.py) | G-126：`memory_search(query, limit?)`，只读、无需批准的原生工具：返回本会话（所在项目加上继承的全局层）中与查询任一词匹配的记忆，匹配词越多、越少见的排在越前（R1-MEM-13），最多 10 条。在委派能力里与 `remember` 同属 `memory`。H-45：每条结果带 `memory_id`，供 `memory_update(memory_id, content?, block?, reason?)` 和 `memory_forget(memory_id, reason?)` 使用：两者都是原生、会修改状态（`runtime_mutation`）、无需批准的工具，只能改本会话所在项目或（非团队模式下）全局层里已确认的记忆；每次改动都记审计，并在对话里显示，附带撤销。两者也属于 `memory` 能力。 |

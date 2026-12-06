@@ -52,8 +52,6 @@ DATAPRO_INDEX_DDL = (
        ON datapro_index_entries(batch_id, json_pointer)""",
 )
 
-DATAPRO_INDEX_SCHEMA = ";\n".join(DATAPRO_INDEX_DDL) + ";\n"
-
 # The HTTP transport rejects a response above 4 MiB, but a valid JSON array of
 # tiny objects can still contain hundreds of thousands of logical records.
 # Refuse such a derived-index explosion as one explicit failed batch; never
@@ -721,7 +719,6 @@ class DataProIndexRepository:
 
 __all__ = [
     "DATAPRO_INDEX_DDL",
-    "DATAPRO_INDEX_SCHEMA",
     "MAX_LOGICAL_ENTRIES",
     "MAX_INDEX_LEAVES",
     "MAX_SEARCH_DOCUMENT_CHARS",

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import threading
 import time
-from types import SimpleNamespace
 
 import pytest
 
@@ -216,10 +215,6 @@ def test_a_plan_turn_runs_ask_user_and_captures_anything_else():
     assert not _only_questions(NativeToolBatch((ask, other)))
     assert not _only_questions(None)
     assert "ask_user" in plan_draft_supplement("[Plan Mode] x\n\nTask: y")
-
-
-def _route_self(body):
-    return SimpleNamespace(_body=lambda: body, _json=lambda payload, *a: payload)
 
 
 def test_answers_are_editable_while_the_plan_is_a_draft(tmp_path):

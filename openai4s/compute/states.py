@@ -89,7 +89,6 @@ REASON_OUTPUTS_UNVERIFIED = "outputs_unverified"
 REASON_HANDLE_CLOSED = "handle_closed"
 REASON_SUBMIT_REJECTED = "submit_rejected"
 REASON_SUBMIT_INDETERMINATE = "submit_indeterminate"
-REASON_DEADLINE = "deadline_exceeded"
 REASON_USER_CANCELLED = "user_cancelled"
 
 # --- the transition table -------------------------------------------------
@@ -205,7 +204,6 @@ __all__ = [
     "LEGACY_STATUS_MAP",
     "LIVE_STATES",
     "QUEUED",
-    "REASON_DEADLINE",
     "REASON_HANDLE_CLOSED",
     "REASON_OUTPUTS_UNVERIFIED",
     "REASON_SUBMIT_INDETERMINATE",

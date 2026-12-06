@@ -87,10 +87,6 @@ def _block_of(row: dict) -> str:
     return str(row.get("block") or "general")
 
 
-#: G-125: who wrote a memory -- the person on the Memory page, the agent
-#: (`host.remember`), or the automatic capture after a turn.
-MEMORY_SOURCES = ("user", "agent", "auto")
-
 #: The source travels in the id's prefix rather than a new column: it is
 #: fixed at write time, needs no migration, and a row written before sources
 #: were recorded (``mem_<hex>``) honestly has none.
@@ -1100,7 +1096,6 @@ __all__ = [
     "ALL_PROJECTS",
     "GLOBAL_SCOPE",
     "MAX_SEARCH_RESULTS",
-    "MEMORY_SOURCES",
     "MemoryLimitError",
     "MemoryRepository",
     "source_of",

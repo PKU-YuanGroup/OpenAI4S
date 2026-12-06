@@ -62,9 +62,6 @@ EVIDENCE_UNKNOWN = "unknown"
 EFFECTIVE_SOURCE_CATALOG = "catalog"
 EFFECTIVE_SOURCE_OVERRIDE = "explicit_override"
 EFFECTIVE_SOURCE_PROBE = "probe"
-EFFECTIVE_SOURCES = frozenset(
-    {EFFECTIVE_SOURCE_CATALOG, EFFECTIVE_SOURCE_OVERRIDE, EFFECTIVE_SOURCE_PROBE}
-)
 
 #: The fields `explain_model_capabilities` reports (plan appendix B.3).
 #:

@@ -188,13 +188,6 @@ def _stream_replace(
     return matches
 
 
-def static_edit_precheck(arguments: Any) -> str | None:
-    """Compatibility wrapper for the former module-level precheck helper."""
-    if not isinstance(arguments, dict):
-        return None
-    return EditFileTool.native_precheck(arguments)
-
-
 if TYPE_CHECKING:
     edit_file: EditFileTool
 
@@ -208,4 +201,4 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(name)
 
 
-__all__ = ["EditFileTool", "edit_file", "static_edit_precheck"]
+__all__ = ["EditFileTool", "edit_file"]

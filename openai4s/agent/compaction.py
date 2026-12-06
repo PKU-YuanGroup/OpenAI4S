@@ -222,10 +222,6 @@ class CompactionArchiveMetadata:
             kernel_restarted=restarted,
         )
 
-    @property
-    def namespace_continuity_known(self) -> bool:
-        return self.active_kernel_generation is not None and not self.kernel_restarted
-
     def as_dict(self) -> dict[str, Any]:
         return _json_safe(asdict(self))
 

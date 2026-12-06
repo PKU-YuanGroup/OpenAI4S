@@ -160,14 +160,6 @@ class KernelReadIsolation:
             ),
         )
 
-    def with_roots(
-        self, roots: Sequence[str | os.PathLike[str]]
-    ) -> "KernelReadIsolation":
-        return KernelReadIsolation(
-            roots=(*self.roots, *roots),
-            allowed_roots=self.allowed_roots,
-        )
-
 
 def _parse_bool(value: str | None, *, name: str, default: bool = False) -> bool:
     if value is None or not str(value).strip():

@@ -29,7 +29,6 @@ MAX_VERIFIED_READ_FILE_BYTES = 8 * 1024 * 1024
 MAX_VERIFIED_READ_CELL_BYTES = 32 * 1024 * 1024
 _HASH_CHUNK = 1024 * 1024
 _SKIP_PREFIXES = ("http://", "https://", "s3://", "ftp://")
-NOTEBOOK_OWNERS = ("agent", "user_repl", "repair", "review_scratch")
 #: The Settings switch for manual Notebook cells, persisted in the store.
 #: Off unless someone turns it on; `OPENAI4S_NOTEBOOK_REPL` still forces it on.
 NOTEBOOK_REPL_SETTING = "notebook_repl_enabled"

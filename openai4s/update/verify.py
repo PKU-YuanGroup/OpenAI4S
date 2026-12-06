@@ -61,7 +61,6 @@ import os
 import re
 import stat
 import subprocess
-import sys
 import tarfile
 import tempfile
 import zipfile
@@ -146,7 +145,6 @@ WHEEL_REQUIRED: frozenset[str] = frozenset(
 #: default somewhere else is a ceiling nobody can find when it fires.
 MAX_JSON_BYTES = 4 * 1024 * 1024
 MAX_MANIFEST_BYTES = 1024 * 1024
-MAX_WHEEL_BYTES = 64 * 1024 * 1024
 MAX_BUNDLE_BYTES = 512 * 1024 * 1024
 #: Total *uncompressed* bytes an archive may claim. A compressed archive can
 #: describe far more than it carries, and the member walk below reads the
@@ -1041,17 +1039,11 @@ def probe_installation(
     }
 
 
-def running_interpreter() -> str:
-    """`sys.executable`, in one place so a test can see which one was used."""
-    return sys.executable
-
-
 __all__ = [
     "MAX_BUNDLE_BYTES",
     "MAX_JSON_BYTES",
     "MAX_MANIFEST_BYTES",
     "MAX_UNPACKED_BYTES",
-    "MAX_WHEEL_BYTES",
     "REFUSAL_CODES",
     "TRUST_AUTHORSHIP",
     "TRUST_INTEGRITY",
@@ -1071,7 +1063,6 @@ __all__ = [
     "probe_environment",
     "probe_installation",
     "rehash",
-    "running_interpreter",
     "validate_tar",
     "validate_zip",
     "wheel_structure",

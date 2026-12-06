@@ -724,7 +724,6 @@ def test_a_private_class_name_is_reported_as_its_base_family():
 SECRET_UNNAMED = "sk-live-" + "aa11bb22cc33dd44ee55ff66"
 PROMPT_CANARY = "unpublished-hypothesis-omega-prime-sequence"
 RESEARCH_CANARY = "embargoed-cohort-gamma-raw-counts"
-WEB_CANARIES = (SECRET_UNNAMED, FOREIGN_PATH, PROMPT_CANARY, RESEARCH_CANARY)
 
 
 def test_a_secret_under_an_unrecognised_env_name_never_reaches_the_bundle(

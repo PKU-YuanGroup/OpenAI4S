@@ -4520,9 +4520,6 @@ class Store:
     def continue_delegation_request(self, **fields: Any) -> dict:
         return self._delegations.continue_request(**fields)
 
-    def delegation_request_for_child(self, **fields: Any) -> dict | None:
-        return self._delegations.request_for_child(**fields)
-
     def delegation_tree(self, root_frame_id: str) -> dict:
         return self._delegations.project(root_frame_id)
 
@@ -5724,15 +5721,6 @@ class Store:
             )
             self._conn.commit()
 
-    def set_admission_state(self, reservation_id: str, state: str) -> None:
-        with self._lock:
-            self._conn.execute(
-                "UPDATE annotation_admissions SET state=?, updated_at=? "
-                "WHERE reservation_id=?",
-                (state, _now_ms(), reservation_id),
-            )
-            self._conn.commit()
-
     def get_admission(
         self, reservation_id: str, *, root_frame_id: str | None = None
     ) -> dict | None:
@@ -5873,9 +5861,6 @@ class Store:
             request_id=request_id,
             job_id=job_id,
         )
-
-    def annotation_is_reserved(self, annotation_id: str) -> bool:
-        return self._annotations.is_reserved(annotation_id)
 
     def delete_annotation(self, annotation_id: str) -> None:
         self._annotations.delete(annotation_id)

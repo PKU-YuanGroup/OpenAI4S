@@ -33,8 +33,6 @@ from openai4s.server.security_headers import (
     workbench_security_headers,
 )
 
-_WEBUI = None
-
 
 class _ScriptInventory(HTMLParser):
     def __init__(self) -> None:

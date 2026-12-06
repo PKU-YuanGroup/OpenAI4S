@@ -594,16 +594,6 @@ class SkillVersionService:
             "event_id": activation["event_id"],
         }
 
-    def install_directory(
-        self,
-        name: str,
-        root: Path,
-        **kwargs,
-    ) -> dict:
-        # The directory the caller names, wherever it is, and not one above it.
-        files = self.read_package(root, within=Path(root).parent)
-        return self.install(name, files, **kwargs)
-
     def upgrade(self, name: str, files: Mapping[str, bytes | str], **kwargs) -> dict:
         return self.install(name, files, event="upgraded", **kwargs)
 

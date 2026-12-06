@@ -311,17 +311,6 @@ def _default_verify(prefix: Path, name: str) -> tuple[str, list[str]]:
     return verify_standard_environment(prefix, name)
 
 
-def resolve_tool_on_path(provisioner: "Provisioner") -> tuple[str, str]:
-    """``(tool path, source)`` from ``PATH``, or :class:`ToolUnavailable`."""
-    del provisioner
-    tool = conda_tool_on_path()
-    if tool:
-        return tool, "path"
-    raise ToolUnavailable(
-        "no conda, mamba or micromamba was found on PATH", code=ERR_NO_TOOL
-    )
-
-
 def resolve_build_tool(provisioner: "Provisioner") -> tuple[str, str]:
     """The package manager a build uses, and where it came from (G-18).
 

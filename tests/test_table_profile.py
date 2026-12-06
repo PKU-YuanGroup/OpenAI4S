@@ -495,16 +495,6 @@ def test_a_row_the_csv_module_refuses_is_still_written_faithfully():
         assert buf.getvalue() == _excel_row(row), row
 
 
-@pytest.mark.skipif(
-    sys.version_info < (3, 11),
-    reason=(
-        "the NUL cell needs csv support this interpreter does not have: before "
-        "CPython 3.11 the module refuses a NUL in both directions. The export "
-        "path falls back to writing the row itself, so the product still works "
-        "on 3.10 -- but this case reads back with csv.reader, which has no "
-        "such fallback, so it would fail on the reader rather than the export."
-    ),
-)
 def test_export_spreadsheet_safe_mode_neutralizes_formulas_but_raw_is_faithful():
     columns = ["=header", " @hidden", "+2.5", "-3e-4"]
     rows = [

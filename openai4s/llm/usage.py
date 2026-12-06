@@ -21,7 +21,7 @@ import copy as _copy
 import logging
 from dataclasses import dataclass
 from dataclasses import replace as _replace
-from typing import Any, Mapping, Union
+from typing import Any, Mapping
 
 _LOG = logging.getLogger("openai4s.llm.usage")
 
@@ -163,10 +163,6 @@ class MeasuredUsage(_EvidenceCarrier):
 
     def __reduce__(self) -> tuple:
         return (MeasuredUsage, (dict(self), self.evidence))
-
-
-#: What a meter accepts. A bare ``Mapping`` is deliberately not in it.
-AttestedUsage = Union[UsageMetrics, RawUsage, MeasuredUsage]
 
 
 def copy_usage(value: Any, values: Mapping[str, Any] | None = None) -> UsageMetrics:

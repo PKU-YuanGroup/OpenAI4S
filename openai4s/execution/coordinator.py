@@ -210,11 +210,6 @@ class ExecutionTicket:
     def cancelled(self) -> bool:
         return self.cancellation.is_set() or self.state is TicketState.CANCELLED
 
-    def wait_finished(self, timeout: float | None = None) -> bool:
-        """Block until terminal state; return ``False`` on timeout."""
-
-        return self._finished.wait(timeout)
-
     def snapshot(self, *, queue_position: int | None = None) -> dict[str, Any]:
         """Return a JSON-serializable, internally consistent ticket view."""
 

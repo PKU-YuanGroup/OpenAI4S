@@ -44,12 +44,6 @@ class EnvironmentToolContext(Protocol):
     on_env_switch: Callable[[str], None] | None
 
 
-class ScienceArtifactToolContext(Protocol):
-    """Single-purpose Stage 10 result writer; no Store capability leaks in."""
-
-    def record_science_artifact(self, result: dict[str, Any]) -> dict[str, Any]: ...
-
-
 class ControlToolContext:
     """Live adapter supplied to every tool by ``HostDispatcher``.
 
@@ -229,6 +223,5 @@ class ControlToolContext:
 __all__ = [
     "WorkspaceToolContext",
     "EnvironmentToolContext",
-    "ScienceArtifactToolContext",
     "ControlToolContext",
 ]

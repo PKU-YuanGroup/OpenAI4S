@@ -201,13 +201,6 @@ def _resolve_checked(host: str) -> tuple[bool, tuple[str, ...]]:
     return addresses is None, addresses or ()
 
 
-def _host_is_private(host: str) -> bool:
-    """True if `host` resolves to a loopback / private / link-local (incl. cloud
-    metadata 169.254.169.254) / reserved address — anything an agent-controlled
-    URL should not be able to reach (SSRF guard)."""
-    return _resolve_checked(host)[0]
-
-
 def _ssrf_refusal(host: str) -> SSRFBlocked:
     return SSRFBlocked(
         f"refusing to fetch a private/loopback/metadata address: {host!r} "

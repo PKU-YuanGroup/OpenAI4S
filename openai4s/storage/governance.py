@@ -41,7 +41,6 @@ INVITE_TTL_S = 7 * 24 * 3600
 #: aggregators cannot drift on spelling.
 KIND_LLM_INPUT_TOKENS = "llm_input_tokens"
 KIND_LLM_OUTPUT_TOKENS = "llm_output_tokens"
-KIND_KERNEL_CPU_S = "kernel_cpu_s"
 KIND_SESSIONS_CREATED = "sessions_created"
 
 #: The kinds a *quota* may name. Deliberately narrower than what the ledger
@@ -114,16 +113,7 @@ def create_governance_schema(conn: sqlite3.Connection) -> None:
 PURPOSE_AGENT = "agent"
 PURPOSE_DELEGATION = "delegation"
 PURPOSE_REVIEW = "review"
-PURPOSE_REVIEW_RECHECK = "review_recheck"
-PURPOSE_REVIEW_FOLLOWUP = "review_followup"
-PURPOSE_MEMORY = "memory"
-PURPOSE_TITLE = "title"
-PURPOSE_SIDE_QUESTION = "side_question"
-PURPOSE_COMPACTION = "compaction"
 PURPOSE_SCREENING = "screening"
-PURPOSE_KERNEL_LLM = "kernel_llm"
-PURPOSE_CONTINUATION = "continuation"
-PURPOSE_REPRODUCTION = "reproduction"
 #: A call that reached the meter without saying what it was for.
 PURPOSE_OTHER = "other"
 #: An agent call recorded before calls carried a purpose.
@@ -294,20 +284,6 @@ class GovernanceRepository:
                 (project_id, user_id, project_id, user_id),
             ).fetchone()
         return row is not None
-
-    def participant_project_ids(self, user_id: str) -> set[str]:
-        """Every project id this user participates in (member or session
-        owner) — the filter for a non-admin's project list."""
-        if not user_id:
-            return set()
-        with self._lock:
-            rows = self._connection.execute(
-                "SELECT project_id FROM project_members WHERE user_id=?"
-                " UNION SELECT project_id FROM session_owners WHERE user_id=?"
-                " AND project_id IS NOT NULL",
-                (user_id, user_id),
-            ).fetchall()
-        return {str(r[0]) for r in rows if r[0]}
 
     # --- invites (M2-4) ---------------------------------------------------
 
@@ -969,25 +945,15 @@ __all__ = [
     "ENFORCED_QUOTA_KINDS",
     "GovernanceRepository",
     "INVITE_TTL_S",
-    "KIND_KERNEL_CPU_S",
     "KIND_LLM_INPUT_TOKENS",
     "KIND_LLM_OUTPUT_TOKENS",
     "KIND_SESSIONS_CREATED",
     "QuotaExceeded",
     "PURPOSE_AGENT",
-    "PURPOSE_COMPACTION",
-    "PURPOSE_CONTINUATION",
     "PURPOSE_DELEGATION",
-    "PURPOSE_KERNEL_LLM",
-    "PURPOSE_MEMORY",
     "PURPOSE_OTHER",
-    "PURPOSE_REPRODUCTION",
     "PURPOSE_REVIEW",
-    "PURPOSE_REVIEW_FOLLOWUP",
-    "PURPOSE_REVIEW_RECHECK",
     "PURPOSE_SCREENING",
-    "PURPOSE_SIDE_QUESTION",
-    "PURPOSE_TITLE",
     "PURPOSE_UNATTRIBUTED",
     "create_governance_schema",
     "create_usage_purpose_schema",

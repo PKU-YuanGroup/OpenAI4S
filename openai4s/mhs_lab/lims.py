@@ -85,8 +85,3 @@ def get_vial(vial_id: str) -> dict[str, Any] | None:
 def list_vials() -> list[dict[str, Any]]:
     with _locked() as data:
         return [dict(v) for v in data["vials"].values()]
-
-
-def next_vial_id() -> str:
-    with _locked() as data:
-        return f"V-{len(data['vials']) + 1:03d}"

@@ -200,15 +200,6 @@ def default_shell_assets(document: bytes) -> tuple[list[str], list[str]]:
     return list(dict.fromkeys(parser.scripts)), list(dict.fromkeys(parser.styles))
 
 
-def dmg_present(assets: Sequence[Path]) -> bool:
-    """Whether this release carries a macOS image at all.
-
-    An omitted DMG is a supported release shape, so the `macos` build receipt is
-    required only when there is an image to bind to a commit.
-    """
-    return any(Path(a).suffix == ".dmg" for a in assets)
-
-
 #: What names an asset as belonging to a receipt kind. Derived from the file, so
 #: adding a platform to the release means adding a row here and a receipt step
 #: to its build job -- rather than the previous arrangement, where a new
@@ -665,28 +656,6 @@ def build_provenance(assets: list[Path], *, version: str, source: dict) -> dict:
 
 #: Name of the receipt the quality job writes and staging verifies.
 QUALITY_RECEIPT_NAME = release_gates.RECEIPT_NAME
-
-
-def build_quality_receipt(
-    source_sha: str,
-    gates: list[dict],
-    checks: list[dict] | None = None,
-    *,
-    platform_checks: list[dict] | None = None,
-) -> dict:
-    """The document a quality run leaves behind.
-
-    Thin on purpose: the shape and every rule about it live in
-    `scripts/release_gates.py`, so the producer and the consumer cannot describe
-    two different gate lists. They previously did — the producer owned a `GATES`
-    tuple and the consumer compared nothing but exit codes.
-    """
-    return release_gates.build_receipt(
-        source_sha,
-        gates,
-        checks or [],
-        platform_checks=platform_checks or [],
-    )
 
 
 def verify_quality_receipt(path: Path, *, expected_sha: str) -> dict:

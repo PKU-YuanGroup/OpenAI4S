@@ -134,17 +134,6 @@ class AnnotationRepository:
             rows = self._connection.execute(sql, tuple(params)).fetchall()
         return [dict(row) for row in rows]
 
-    def is_reserved(self, annotation_id: str) -> bool:
-        """Is this pin held by an in-flight request?
-
-        The public PATCH/DELETE routes are outside the admission path, so
-        without this a client could move a `reserved` row to `open` or delete
-        it while the turn quoting it was still in flight -- breaking
-        exactly-once from a direction the admission code never sees.
-        """
-        row = self.get(annotation_id)
-        return bool(row and row.get("status") == "reserved")
-
     #: What a *public* caller may move a pin to, and from where.
     #:
     #: `reserved` is absent from every target on purpose: it is entered only by
