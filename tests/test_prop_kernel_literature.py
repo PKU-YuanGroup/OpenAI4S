@@ -8,7 +8,7 @@ fetched.
 
 | bug class | property | fixes |
 |-----------|----------|-------|
-| a real DOI copied with its wrapping reads as another, invented, DOI | `test_a_doi_reads_as_itself_however_it_was_wrapped` | 778bca87d |
+| a real DOI copied with its wrapping reads as another, invented, DOI | `test_a_doi_reads_as_itself_however_it_was_wrapped`, `test_a_doi_in_typographic_quotes_reads_as_itself` (typographic quotes, CJK brackets and punctuation) | 778bca87d |
 | a registry record with a part left null fails the whole batch | `test_a_crossref_record_with_any_part_null_or_missing_is_read` | d841513b2 |
 | a record's retraction status depends on order, or misreads a notice or a reinstatement | `test_a_records_status_is_its_strongest_standing_update` | 615bcc028, d49c31bc1 |
 | a reference is matched to a record by its spelling rather than the work | `test_a_reference_matches_the_record_it_was_copied_from_and_no_other` | 424aa3ec3 |
@@ -105,21 +105,60 @@ def test_a_doi_reads_as_itself_however_it_was_wrapped(doi, lead, tail, html):
     assert literature.normalize_doi(lead + written + tail) == doi
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="normalize_doi strips an ASCII closing quote but keeps a typographic "
-    "one (U+201D, U+2019), so a DOI quoted in formatted prose is checked as a "
-    "different, unregistered DOI",
-)
-@given(doi=_dois(), tail=st.sampled_from(["”", "’", "”.", ".”"]))
-@example(doi="10.1038/nature14539", tail="”")
+_RDQUO = "\N{RIGHT DOUBLE QUOTATION MARK}"
+_RSQUO = "\N{RIGHT SINGLE QUOTATION MARK}"
+_FW_CLOSE = "\N{FULLWIDTH RIGHT PARENTHESIS}"
+_FW_OPEN = "\N{FULLWIDTH LEFT PARENTHESIS}"
+_FULL_STOP = "\N{IDEOGRAPHIC FULL STOP}"
+_TYPOGRAPHIC_TAILS = [
+    _RDQUO,
+    _RSQUO,
+    _RDQUO + ".",
+    "." + _RDQUO,
+    _RSQUO + _RDQUO + ",",
+    "\N{RIGHT-POINTING DOUBLE ANGLE QUOTATION MARK}",
+    "\N{SINGLE RIGHT-POINTING ANGLE QUOTATION MARK}",
+    # German typesetting closes with the curly quote English opens with.
+    "\N{LEFT DOUBLE QUOTATION MARK}",
+    "\N{RIGHT CORNER BRACKET}",
+    "\N{RIGHT WHITE CORNER BRACKET}" + _FULL_STOP,
+    _FW_CLOSE,
+    _FW_CLOSE + _FULL_STOP,
+    _RDQUO + _FW_CLOSE + "\N{FULLWIDTH SEMICOLON}",
+    "\N{RIGHT BLACK LENTICULAR BRACKET}",
+    "\N{RIGHT DOUBLE ANGLE BRACKET}" + "\N{IDEOGRAPHIC COMMA}",
+    "\N{FULLWIDTH RIGHT SQUARE BRACKET}" + "\N{FULLWIDTH COMMA}",
+    _FULL_STOP,
+]
+
+
+@given(doi=_dois(), tail=st.sampled_from(_TYPOGRAPHIC_TAILS))
+@example(doi="10.1038/nature14539", tail=_RDQUO)
+@example(doi="10.1038/nature14539", tail=_FW_CLOSE + _FULL_STOP)
 def test_a_doi_in_typographic_quotes_reads_as_itself(doi, tail):
-    """The same rule for the closing quote formatted prose writes: a
-    typographic one is wrapping too.
+    """The same rule for what formatted and CJK prose closes around a DOI: a
+    typographic quote of any script, a fullwidth or CJK bracket the DOI never
+    opened, and an ideographic or fullwidth full stop, comma or semicolon
+    are wrapping too.
 
     Generalises: 778bca87d.
     """
     assert literature.normalize_doi(doi + tail) == doi
+
+
+@pytest.mark.parametrize(
+    "doi",
+    [
+        "10.1234/a" + _FW_OPEN + "b" + _FW_CLOSE,
+        "10.1234/" + "\N{LEFT CORNER BRACKET}" + "x" + "\N{RIGHT CORNER BRACKET}",
+    ],
+)
+def test_a_cjk_bracket_the_doi_opened_stays_part_of_it(doi):
+    """As with SICI's ASCII brackets, a fullwidth or CJK closing bracket the
+    DOI opened itself is part of it, whatever wraps it."""
+
+    assert literature.normalize_doi(doi) == doi
+    assert literature.normalize_doi(doi + _FW_CLOSE + _FULL_STOP) == doi
 
 
 # ---------------------------------------------------------------------------
