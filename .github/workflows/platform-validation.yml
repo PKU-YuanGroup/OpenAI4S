@@ -39,7 +39,10 @@ jobs:
       OPENAI4S_KERNEL_SANDBOX: enforce
       # Step 5 runs Notebook Cells: the switch Settings → General turns on.
       OPENAI4S_NOTEBOOK_REPL: '1'
-      WSLENV: OPENAI4S_SECRET_STORE:OPENAI4S_SECRET_ENV:OPENAI4S_SKIP_DOTENV:OPENAI4S_UPDATE_SOURCE:OPENAI4S_OPENMHS:OPENAI4S_KERNEL_SANDBOX:OPENAI4S_NOTEBOOK_REPL
+      # OPENAI4S_KERNEL_SANDBOX is not forwarded: the launcher starts its daemon
+      # with enforce itself, and step 6's smoke must run as the checklist runs it
+      # (it inherits the caller's environment).
+      WSLENV: OPENAI4S_SECRET_STORE:OPENAI4S_SECRET_ENV:OPENAI4S_SKIP_DOTENV:OPENAI4S_UPDATE_SOURCE:OPENAI4S_OPENMHS:OPENAI4S_NOTEBOOK_REPL
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -228,7 +231,7 @@ jobs:
         run: |
           $os = Get-CimInstance Win32_OperatingSystem
           $wsl = ((wsl --version | Out-String) -replace "`0", '' -split "`r?`n" | Where-Object { $_ -match '^(WSL|Kernel)' }) -join '; '
-          $distro = (wsl -d openai4s-release-check -- sh -c '. /etc/os-release && echo "$PRETTY_NAME"' | Out-String).Trim()
+          $distro = (wsl -d openai4s-release-check --exec sh -c '. /etc/os-release && echo "$PRETTY_NAME"' | Out-String).Trim()
           $bwrap = (wsl -d openai4s-release-check -- bwrap --version | Out-String).Trim()
           @{
             windows = "$($os.Caption) $($os.Version) (OS build $($os.BuildNumber)), GitHub-hosted windows-2025 runner"
