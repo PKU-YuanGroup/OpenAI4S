@@ -5,7 +5,7 @@ input, stated for all of them.
 
 | bug class | property | fixes |
 | --- | --- | --- |
-| a reward or cost dropped from, or doubled in, a training dataset | ``test_every_selected_reward_and_cost_lands_exactly_once`` | 7377b7624, 189869277, e324dd804, 3e0706a1e |
+| a reward or cost dropped from, or doubled in, a training dataset | ``test_every_selected_reward_and_cost_lands_exactly_once`` | 7377b7624, 189869277, e324dd804, 3e0706a1e, 494b169c1 |
 | a fact joined to a decision or segment that does not exist, dropped silently | ``test_a_dangling_join_is_refused_not_dropped`` | 3e0706a1e |
 | an export whose order depends on the order facts were recorded | ``test_an_export_does_not_depend_on_recording_order`` | 1c3483718 |
 | a trainer RPC line that kills the server or goes unanswered | ``test_every_rpc_line_gets_one_encodable_answer`` | 62f6448ab |
@@ -162,7 +162,7 @@ def test_every_selected_reward_and_cost_lands_exactly_once(
     or in ``episode_costs``. None is dropped, none appears twice, and a
     reward the verifier view does not select appears nowhere.
 
-    Generalises: 7377b7624, 189869277, e324dd804, 3e0706a1e.
+    Generalises: 7377b7624, 189869277, e324dd804, 3e0706a1e, 494b169c1.
     """
     dataset = _dataset(_trajectory(facts), view)
     header, *samples = [json.loads(line) for line in dataset.jsonl().splitlines()]
