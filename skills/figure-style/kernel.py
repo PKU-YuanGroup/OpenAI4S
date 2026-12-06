@@ -635,7 +635,9 @@ def _legends_over_data(fig, limit=20000):
                 for patch in ax.patches
             )
         if covered:
-            hits.append(ax.get_title() or f"axes {index + 1}")
+            # `apply_figure_style` puts titles on the left (`axes.titlelocation`).
+            title = ax.get_title() or ax.get_title("left") or ax.get_title("right")
+            hits.append(title or f"axes {index + 1}")
     return hits
 
 

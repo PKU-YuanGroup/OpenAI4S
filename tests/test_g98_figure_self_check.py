@@ -4,8 +4,10 @@ Whether a delivered figure got the figure-style rules depended on whether the
 model happened to think of them: one task loaded the skill and its figures
 were clean; another did not, and delivered fitted-curve panels whose
 annotation boxes covered data and whose legend covered the confidence-band
-text. The shared prompt now asks for the skill and its render-then-verify
-check on every delivered figure, capped at two re-renders.
+text. The shared prompt asked for the skill and its render-then-verify
+check on every delivered figure, capped at two re-renders. Its defaults are
+now applied as pyplot loads and the check runs after every Cell (G-99), so
+the prompt says so instead of asking for the skill.
 
 ``host.view_image`` shows an image to the user and, for a model that accepts
 images, attaches it to the cell's result; the prompt says which, so it is true
@@ -21,13 +23,21 @@ from openai4s.server.gateway import _GATEWAY_PROMPT_EXTRA
 
 
 def test_the_shared_prompt_makes_the_figure_check_a_default_step():
+    """The figure-style defaults are applied as pyplot loads, and every figure a
+    Cell leaves open is checked after it (G-99), so the rule no longer spends a
+    `load_skill` call (and 18 KB of checklist in every later prompt) on them."""
+
     web = SYSTEM_PROMPT + _GATEWAY_PROMPT_EXTRA
     for prompt in (SYSTEM_PROMPT, web):
-        assert "For a figure you deliver, load the `figure-style` skill" in prompt
-        assert "`layout_issues(fig, name)`" in prompt
+        assert "starts with the `figure-style` skill's defaults already" in prompt
+        assert "rcParams you set afterwards win" in prompt
+        assert "do not load the skill just for them" in prompt
+        assert "save it and leave it open at the end of the cell" in prompt
         assert "re-rendering at most twice per figure" in prompt
         assert "record what remains in `limitations`" in prompt
+        assert "load the `figure-style` skill before drawing" not in prompt
     assert web.count("For a figure you deliver") == 1
+    assert "rely on the figure check after the cell instead" in web
 
 
 def test_view_image_is_listed_true_for_both_kinds_of_model():

@@ -47,7 +47,10 @@ check can see.
 Builds happen in the background and only in a process that called
 :func:`enable_background_builds` -- the daemon does, from ``run_server``, which
 also calls :func:`shutdown_background_builds` as it stops, so a scan still
-running is killed rather than left behind the daemon. A one-shot CLI run or a
+running is killed rather than left behind the daemon. The daemon also starts
+one for its own interpreter as it boots (:func:`prewarm`), when kernels will
+be sandboxed and that list is missing or not current, so the first kernel
+finds it instead of scanning beside a build that began with it. A one-shot CLI run or a
 test only ever *reads* an existing cache, so neither starts a font scan it
 would abandon at exit. Everything here is best effort: a
 missing, stale, or unreadable cache means the kernel builds its own list, as it
@@ -602,9 +605,25 @@ def _seed(
         # something the host built -- whatever it contains.
         return False
 
-    def rebuild() -> None:
+    current = _current_fontlist(interpreter, data_dir)
+    if current is None or current[2]:
         request_build(interpreter, data_dir=data_dir, runner=runner)
+    if current is None:
+        return False
+    name, data, _aged = current
+    return _place_privately(str(temp_dir), Path(target).name, name, data)
 
+
+def _current_fontlist(
+    interpreter: str, data_dir: str | os.PathLike[str] | None
+) -> tuple[str, bytes, bool] | None:
+    """The stored list for ``interpreter`` while it is still the one to use.
+
+    ``(name, content, aged)``: ``aged`` past ``MAX_CACHE_AGE_S``, still
+    usable meanwhile. None when there is none, or it is no longer current.
+    """
+
+    cache = cache_directory(interpreter, data_dir)
     raw_manifest = _read_regular_file(cache / _MANIFEST_NAME, 64 * 1024)
     try:
         manifest = json.loads(raw_manifest) if raw_manifest is not None else None
@@ -627,20 +646,76 @@ def _seed(
         or installed != manifest.get("matplotlib_identity")
         or manifest.get("fingerprint") != font_directory_fingerprint()
     ):
-        rebuild()
-        return False
+        return None
     name = manifest["fontlist"]
     data = _read_regular_file(cache / name, MAX_FONTLIST_BYTES)
     if data is None or hashlib.sha256(data).hexdigest() != manifest.get("sha256"):
-        rebuild()
-        return False
+        return None
     built_at = manifest.get("built_at")
-    if (
+    aged = (
         not isinstance(built_at, (int, float))
         or time.time() - built_at > MAX_CACHE_AGE_S
-    ):
-        rebuild()
-    return _place_privately(str(temp_dir), Path(target).name, name, data)
+    )
+    return name, data, aged
+
+
+def _kernels_expect_a_sandbox(
+    platform_name: str | None = None,
+    which: Callable[[str], str | None] | None = None,
+) -> bool:
+    """Whether a new kernel here will most likely run in an enforced sandbox.
+
+    The same mode reading as ``security/sandbox.py`` and the same backend
+    lookup, without its self-test: a wrong guess only costs one background
+    scan, or the old one at the first plot. Only an enforced sandbox gives
+    a kernel the empty private ``MPLCONFIGDIR`` a seeded list saves.
+    """
+
+    if which is None:
+        import shutil
+
+        which = shutil.which
+    platform_name = sys.platform if platform_name is None else platform_name
+    mode = (os.environ.get("OPENAI4S_KERNEL_SANDBOX") or "auto").strip().lower()
+    if mode not in {"auto", "enforce"}:
+        return False
+    if platform_name == "darwin":
+        return which("sandbox-exec") is not None
+    if platform_name.startswith("linux"):
+        return which("bwrap") is not None
+    return False
+
+
+def prewarm(
+    interpreter: str | None = None,
+    *,
+    data_dir: str | os.PathLike[str] | None = None,
+    runner: Runner | None = None,
+) -> threading.Thread | None:
+    """Build ``interpreter``'s list now if the next sandboxed kernel would miss it.
+
+    The daemon calls this as it starts (``run_server``), for its own
+    interpreter, the ``base`` environment every session starts in. Without
+    it the first build began at the first kernel spawn, and that kernel --
+    usually the one about to draw the first plot -- scanned the fonts itself
+    while the build ran beside it (about 10 s on this Mac). Needs
+    :func:`enable_background_builds`; returns the build thread, or None when
+    nothing was started. Never raises.
+    """
+
+    try:
+        with _state_lock:
+            if _builds_data_dir[0] is None:
+                return None
+        if not _kernels_expect_a_sandbox():
+            return None
+        target = interpreter or sys.executable
+        current = _current_fontlist(target, data_dir)
+        if current is not None and not current[2]:
+            return None
+        return request_build(target, data_dir=data_dir, runner=runner)
+    except Exception:  # noqa: BLE001 - an optimisation, never a boot failure
+        return None
 
 
 __all__ = [
@@ -653,6 +728,7 @@ __all__ = [
     "disable_background_builds",
     "enable_background_builds",
     "font_directory_fingerprint",
+    "prewarm",
     "request_build",
     "seed_kernel_font_cache",
     "shutdown_background_builds",

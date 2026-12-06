@@ -139,6 +139,31 @@ def test_a_figure_the_cell_saved_is_checked_under_its_own_name(tmp_path):
     assert artifact["figure_check"]["legend_over_data"] == ["axes 1"]
 
 
+@pytest.mark.parametrize("loc", ["left", "center", "right"])
+def test_a_title_names_the_figure_wherever_it_sits(tmp_path, loc):
+    """The figure-style defaults, now applied as pyplot loads, put titles on
+    the left, where `ax.get_title()` (the centre one) reads nothing: every
+    auto-saved figure was named by a hash and a legend over data by
+    "axes 1" -- also whenever the model had loaded the Skill itself."""
+
+    _require_matplotlib()
+    harness = _Harness(tmp_path)
+    dispatcher = HostDispatcher(cfg=harness.cfg, frame_id=harness.frame_id)
+    with Kernel(dispatcher=dispatcher, cwd=str(harness.workspace)) as kernel:
+        _result, captured = harness.run(
+            kernel,
+            _PLOT + "fig, ax = plt.subplots()\n"
+            "ax.plot(range(10), range(10), label='rising')\n"
+            "ax.legend(loc='center')\n"
+            f"ax.set_title('Growth', loc={loc!r})\n",
+            7,
+        )
+
+    assert captured.figures == ["auto_figures/Growth.png"]
+    [check] = captured.figure_checks
+    assert check["legend_over_data"] == ["Growth"]
+
+
 def test_a_clean_figure_is_reported_clean(tmp_path):
     _require_matplotlib()
     harness = _Harness(tmp_path)

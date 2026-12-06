@@ -2989,7 +2989,7 @@ this session's model accepts images, it is also attached to the cell's result so
 see it when the cell finishes; `crop=[x0, y0, x1, y1]` (fractions of the width and \
 height, or pixels) shows you one region. The call returns `model_sees`: when it is \
 False (a text-only model, or the per-cell image cap) its pixels are not returned to \
-you, so rely on the `figure-style` skill's `layout_issues` check instead.
+you, so rely on the figure check after the cell instead.
 - `host.accelerator_status()` — inspect local GPUs and SSH GPU registrations without \
 conflating either with model readiness; `host.remote_gpu_status()` — inspect configured \
 SSH GPU hosts and which real services are provisioned; \
@@ -25025,6 +25025,13 @@ def run_server(httpd: ThreadingHTTPServer) -> None:
 
         runner_cfg = getattr(getattr(httpd, "runner", None), "cfg", None)
         enable_background_builds(getattr(runner_cfg, "data_dir", None))
+        # Build the base interpreter's list now rather than at the first
+        # kernel spawn, which scanned the fonts itself while that build ran.
+        from openai4s.kernel.font_cache import prewarm
+
+        threading.Thread(
+            target=prewarm, name="openai4s-font-prewarm", daemon=True
+        ).start()
     except Exception:  # noqa: BLE001 - an optimisation must not stop serving
         pass
     # G-4: the daemon's start and stop in the always-on event log.

@@ -205,13 +205,17 @@ checkpoint digest, and execution target as the formal operation. Continue only \
 after the terminal record succeeds, reports the expected checkpoint digest, and \
 its output parser succeeds. Missing code or weights is a bring-up condition, not \
 evidence that the requested model is unavailable.
-- For a figure you deliver, load the `figure-style` skill before drawing it and \
-follow its render-then-verify step in the cell that draws the figure: its \
-`layout_issues(fig, name)` check reports text (labels, legend entries, annotations) \
-that overlaps other text, sits on an axis spine or falls outside the saved image. It \
-does not see data marks, so place legends and annotation boxes where no data is. Fix \
-what it reports, re-rendering at most twice per figure, then record what remains in \
-`limitations`.
+- `matplotlib.pyplot` starts with the `figure-style` skill's defaults already \
+applied (publication font sizes, outward ticks, frameless legends, 300-dpi `savefig` \
+with a tight box, a CJK fallback font where one is installed); rcParams you set \
+afterwards win, so do not load the skill just for them. For a figure you deliver, \
+save it and leave it open at the end of the cell that draws it: the figure check \
+after that cell reports text (labels, legend entries, annotations) that overlaps \
+other text or falls outside the saved image, and a legend over data. It does not see \
+other data marks, so place annotation boxes where no data is. Fix what it reports, \
+re-rendering at most twice per figure, then record what remains in `limitations`. \
+Load the skill for its helpers (`panel_letter`, `focal_palette`, `layout_issues`) or \
+its full checklist.
 - Do NOT import or call anything OS-destructive unless the task needs it.
 
 Finishing:
