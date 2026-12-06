@@ -10,6 +10,7 @@ a longer run.
 | invariant | class | domain |
 |---|---|---|
 | FA-RESOLVE-CONFINED | P | paths of <= 3 tokens over 15 tokens (dirs, files, inside/outside/sibling/dangling/chained links, ``.``, ``..``, empty) under 3 prefixes: 10,845 |
+| FA-TOTAL | P | the same 10,845 strings: ``resolve`` returns or raises ``FileAreaError``, nothing else |
 | FA-PERSONAL-AREA | P | paths of <= 3 tokens over 9 tokens (819) x 2 readers x 3 operations |
 | FA-UPLOAD-NAME | P | 8 directories x 14 names x 2 owners over a writable and a read-only root: 224 |
 | STATIC-CONFINED | P | ``rel`` of <= 3 tokens over 13 tokens, relative and rooted: 4,758 |
@@ -121,7 +122,7 @@ _AREA_TOKENS = [
 
 
 def test_file_area_resolve_is_confined_and_exact(tmp_path, monkeypatch):
-    """FA-RESOLVE-CONFINED, proven on a finite domain.
+    """FA-RESOLVE-CONFINED, and FA-TOTAL with it, proven on a finite domain.
 
     Domain: every '/'-join of 1..3 tokens from `_AREA_TOKENS` (15 tokens:
     a directory, files, symlinks to inside / outside / a prefix-named sibling
