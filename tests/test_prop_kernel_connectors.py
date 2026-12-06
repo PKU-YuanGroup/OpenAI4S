@@ -9,18 +9,23 @@ record builders are driven with upstream rows directly; nothing is fetched.
 |-----------|----------|-------|
 | a link is judged by how its text begins, not by what a fetch will parse | `test_a_geo_files_link_is_kept_only_as_the_https_url_a_fetch_will_read` | 1fb531325, 1428b911c |
 | a value outside its domain is published, or missing evidence becomes zero | `test_a_string_confidence_is_published_as_given_in_zero_to_one_or_refused` | b59ed0769 |
+| a search NCBI ran without some of its terms reads as a search of them all | `test_an_ncbi_search_names_every_term_it_searched_without_each_time` | 06d93382f, 28cc2c517 |
+
+The last property answers the searches with a stub of NCBI's E-utilities.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import urllib.parse
 
+import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from openai4s.host import science_more
+from openai4s.host import science_more, stage10_science
 from openai4s.host.science import ScienceConnectorError, _string_score
 
 # ---------------------------------------------------------------------------
@@ -152,3 +157,69 @@ def test_a_string_confidence_is_published_as_given_in_zero_to_one_or_refused(val
         assert not isinstance(score, bool)
     else:
         assert refused, (value, score)
+
+
+# ---------------------------------------------------------------------------
+# an NCBI search names every term it searched without, every time it is asked
+# ---------------------------------------------------------------------------
+
+_term = st.from_regex(r"[a-z]{1,8}( [a-z]{1,8}){0,2}(\[[a-z]{2,4}\])?", fullmatch=True)
+_SEARCHES = {
+    "pubmed": stage10_science.search_pubmed,
+    "clinvar": stage10_science.search_clinvar,
+}
+_asked = itertools.count()
+
+
+class _Eutils:
+    """NCBI E-utilities as one search answers: its ids and what it dropped."""
+
+    def __init__(self, esearch):
+        self._esearch = esearch
+        self._responses = []
+        self.notes = []
+
+    def note(self, text):
+        self.notes.append(text)
+
+    def _json(self, url, timeout):
+        if "esearch.fcgi" in url:
+            return {"esearchresult": dict(self._esearch)}
+        return {"result": {}}
+
+
+@pytest.mark.stubbed_backend
+@given(
+    database=st.sampled_from(sorted(_SEARCHES)),
+    ids=st.lists(st.integers(1, 10**8).map(str), max_size=3, unique=True),
+    not_found=st.lists(_term, max_size=3),
+    ignored=st.lists(_term, max_size=2),
+    quoted=st.lists(_term, max_size=2),
+)
+@example(database="clinvar", ids=["1"], not_found=["brca"], ignored=[], quoted=[])
+@example(database="pubmed", ids=[], not_found=[], ignored=["the"], quoted=[])
+def test_an_ncbi_search_names_every_term_it_searched_without_each_time(
+    database, ids, not_found, ignored, quoted
+):
+    """A PubMed or ClinVar search names, in its notes, every term NCBI
+    reports it ignored, and -- when it found anything -- every term NCBI did
+    not recognise and searched without; and the same search asked again says
+    so again, rather than answering from a cache that kept the hits and lost
+    the note.
+
+    Generalises: 06d93382f, 28cc2c517.
+    """
+    esearch = {
+        "idlist": ids,
+        "count": str(len(ids)),
+        "errorlist": {"phrasesnotfound": not_found},
+        "warninglist": {"phrasesignored": ignored, "quotedphrasesnotfound": quoted},
+    }
+    query = f"prop kernel ncbi {next(_asked)}"
+    expected = ignored + quoted + (not_found if ids else [])
+    for _attempt in ("asked", "asked again"):
+        service = _Eutils(esearch)
+        _SEARCHES[database](service, query, 5, "", {}, 1.0)
+        said = " | ".join(service.notes)
+        unsaid = [term for term in expected if term not in said]
+        assert not unsaid, (_attempt, unsaid, service.notes)
