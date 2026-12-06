@@ -970,6 +970,19 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_prop_kernel_notebook.py`](test_prop_kernel_notebook.py) | 属性测试：Stale 标记只随真实读写变化。 |
 | [`test_prop_kernel_paths.py`](test_prop_kernel_paths.py) | 属性测试：指定路径只在其范围内提供，范围外一律同样拒绝。 |
 | [`test_hypothesis_gate_profile.py`](test_hypothesis_gate_profile.py) | 门禁用的 Hypothesis 配置下，一条性质看到的样例不随此前导入了哪些本地模块而变：Hypothesis 从代码库收集的字面量池保持为空，结论不会随 xdist 调度或无关改动漂移。 |
+| [`test_prop_server_inputs.py`](test_prop_server_inputs.py) | 上传、Ark CLI 回退、推断的响应结构。 |
+| [`test_prop_server_chat_text.py`](test_prop_server_chat_text.py) | 流式段落、记账行、引用预算、计划种子。 |
+| [`test_prop_server_workspace_links.py`](test_prop_server_workspace_links.py) | 守护进程读写不越出工作区。 |
+| [`test_prop_server_skill_files.py`](test_prop_server_skill_files.py) | 技能保存与删除保留 frontmatter 且不越出文件夹。 |
+| [`test_prop_server_refusals.py`](test_prop_server_refusals.py) | 被拒请求返回对应状态码且不改动任何状态。 |
+| [`test_prop_server_memory_capture.py`](test_prop_server_memory_capture.py) | 记忆捕获的调用、读取、存储与计数。 |
+| [`test_prop_server_previews.py`](test_prop_server_previews.py) | 表格与 Word 预览的大小上限。 |
+| [`test_prop_server_recovery.py`](test_prop_server_recovery.py) | 启动后没有恢复仍在运行或处于 active 状态。 |
+| [`test_prop_server_failure_text.py`](test_prop_server_failure_text.py) | 失败文本从不引用异常原文。 |
+| [`test_prop_server_execution.py`](test_prop_server_execution.py) | 未启动的票据单独释放。 |
+| [`test_prop_server_package_io.py`](test_prop_server_package_io.py) | 会话包证据的扣留与导入信任。 |
+| [`test_prop_server_url_token.py`](test_prop_server_url_token.py) | URL 令牌只在根页面登录。 |
+| [`test_prop_server_timeline.py`](test_prop_server_timeline.py) | 时间线不含工具结果或凭据。 |
 
 ## 子目录
 

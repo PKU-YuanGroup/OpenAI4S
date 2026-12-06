@@ -972,6 +972,19 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_prop_kernel_notebook.py`](test_prop_kernel_notebook.py) | Properties: Stale flags follow only real reads and writes. |
 | [`test_prop_kernel_paths.py`](test_prop_kernel_paths.py) | Property: a named path is served only inside its scope and refused alike outside. |
 | [`test_hypothesis_gate_profile.py`](test_hypothesis_gate_profile.py) | The gate Hypothesis profile gives a property the same examples whatever local modules were imported first: the literal pool Hypothesis collects from the code base stays empty, so a verdict cannot move with xdist scheduling or an unrelated edit. |
+| [`test_prop_server_inputs.py`](test_prop_server_inputs.py) | Uploads, the Ark CLI fallback, and inferred response shapes. |
+| [`test_prop_server_chat_text.py`](test_prop_server_chat_text.py) | Stream paragraphs, bookkeeping lines, reference budgets, plan seeds. |
+| [`test_prop_server_workspace_links.py`](test_prop_server_workspace_links.py) | Daemon reads and writes stay in the workspace over planted links. |
+| [`test_prop_server_skill_files.py`](test_prop_server_skill_files.py) | Skill save and delete keep frontmatter and stay in their folder. |
+| [`test_prop_server_refusals.py`](test_prop_server_refusals.py) | A refused request answers its status and changes nothing. |
+| [`test_prop_server_memory_capture.py`](test_prop_server_memory_capture.py) | What a memory capture spends, reads, stores and counts. |
+| [`test_prop_server_previews.py`](test_prop_server_previews.py) | Workbook and Word preview size bounds. |
+| [`test_prop_server_recovery.py`](test_prop_server_recovery.py) | A start leaves no recovery running or active. |
+| [`test_prop_server_failure_text.py`](test_prop_server_failure_text.py) | Failure text never quotes the exception. |
+| [`test_prop_server_execution.py`](test_prop_server_execution.py) | An unstarted ticket is released alone. |
+| [`test_prop_server_package_io.py`](test_prop_server_package_io.py) | Session package evidence withholding and import trust. |
+| [`test_prop_server_url_token.py`](test_prop_server_url_token.py) | A URL token signs in only on the root page. |
+| [`test_prop_server_timeline.py`](test_prop_server_timeline.py) | The timeline carries no tool result or credential. |
 
 ## Subdirectories
 
