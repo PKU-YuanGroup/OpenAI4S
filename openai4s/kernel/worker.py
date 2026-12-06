@@ -37,6 +37,7 @@ import json
 import linecache
 import math
 import os
+import re
 import resource
 import signal
 import sys
@@ -122,6 +123,11 @@ _MAX_CHUNK_CHARS = 64_000
 #: cannot disagree about what happened.
 _TRUNCATION_MARKER = f"\n...(truncated at {MAX_OUTPUT} characters)"
 _MAX_CACHED_CELLS = 128  # linecache retention, evicted by counter
+#: K03: a code point UTF-8 cannot carry. `os.listdir` hands back an
+#: undecodable file name byte as one (U+DCFF for 0xFF); the wire carries
+#: U+FFFD in its place, as the host's own decoders do for a byte they
+#: cannot read.
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 
 # --- protocol channel setup (dup2 swap + publish) ---------------------
 
@@ -470,7 +476,16 @@ def _readline_protocol() -> str:
 
 def _write_frame(obj: dict) -> None:
     line = json.dumps(obj, ensure_ascii=False) + "\n"
-    if len(line.encode("utf-8", "replace")) > _MAX_FRAME_BYTES:
+    try:
+        size = len(line.encode("utf-8"))
+    except UnicodeEncodeError:
+        # K03: the wire is strict UTF-8, so `print('\udcff')` -- a file name
+        # from `os.listdir`, say -- raised here, and out of the main loop for
+        # the response, which ended the worker. JSON syntax holds no
+        # surrogate, so only string contents change.
+        line = _LONE_SURROGATE.sub("\ufffd", line)
+        size = len(line.encode("utf-8"))
+    if size > _MAX_FRAME_BYTES:
         # Never put a frame on the wire that the host would have to
         # materialise whole. Replaced rather than truncated: a truncated JSON
         # line is not a frame at all, and the reader would desynchronise on it.
@@ -496,7 +511,10 @@ def _write_frame(obj: dict) -> None:
             }
         else:
             replacement = {"type": "log", "msg": note}
-        line = json.dumps(replacement, ensure_ascii=False) + "\n"
+        line = (
+            _LONE_SURROGATE.sub("\ufffd", json.dumps(replacement, ensure_ascii=False))
+            + "\n"
+        )
     # A frame is written and flushed as one thing, or the host reads a line
     # that is not a frame. `out.write(line)` fills a buffer and `out.flush()`
     # is what puts it on the wire, so a KeyboardInterrupt raised between them

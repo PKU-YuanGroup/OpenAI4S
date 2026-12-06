@@ -9,7 +9,7 @@ raises the bound of the depth-bounded proofs for a longer run.
 |-----|-------|-------------------------------|
 | K01 | P | `execute(A)` left early (its `on_chunk` raised, or one non-JSON line on the wire), then `execute(B)`: B gets its own response and A's is dropped, once; a response to a request never sent, or already dropped, is a `KernelProtocolError` |
 | K02 | S+P | JSON objects round-trip through `_readline` (S); 12 lines that are JSON of another type or not JSON at all (`1`, `x`, ...) each raise `KernelProtocolError` (P) |
-| K03 | S+C | `_write_frame` writes one decodable line for any surrogate-free text, weighted towards JSON escapes and line ends (S); `print('\\udcff')` kills the worker (C) |
+| K03 | S | `_write_frame` writes one decodable line for any surrogate-free text, weighted towards JSON escapes and line ends (S); for text holding lone surrogates the line is valid UTF-8 and decodes to the frame with each one as U+FFFD (S); a cell printing `'\\udcff'`, or raising with it, keeps its worker |
 | K04 | P+C | stream and capture agree for every write sequence of total length != cap, caps 1..4, totals 0..2*cap+1 (P); exactly `MAX_OUTPUT` characters disagree (C) |
 | K05 | P+C | JSON costs at most 6 bytes for every one of the 1,112,064 scalar values (P); a response at its documented field limits (256 x 1,024-char control-character paths in `files_read` and in `files_written`) is dropped (C) |
 | K06 | C | the C locale with UTF-8 mode off: the manager's pipe is ASCII, the worker's UTF-8; a frame holding a CJK character cannot be sent |
@@ -318,10 +318,10 @@ _K03_SPECIAL = st.sampled_from(list('\n\r\t"\\\x00\x1f\x7f\x85  \U0001f600')
 )
 def test_k03_a_frame_of_any_surrogate_free_text_is_one_decodable_line(text, kind):
     """S (a search, not a proof): the UTF-8 codec excludes lone surrogates,
-    the one class the strict writer refuses (see the C test below), and the
-    alphabet is weighted towards characters JSON escapes or that end a line.
-    For everything else ``_write_frame`` puts exactly one line on the wire
-    and that line decodes to the frame."""
+    the one class the strict wire cannot carry (see the tests below), and
+    the alphabet is weighted towards characters JSON escapes or that end a
+    line. For everything else ``_write_frame`` puts exactly one line on the
+    wire and that line decodes to the frame."""
 
     mp = pytest.MonkeyPatch()
     try:
@@ -335,27 +335,58 @@ def test_k03_a_frame_of_any_surrogate_free_text_is_one_decodable_line(text, kind
         mp.undo()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=UnicodeEncodeError,
-    reason="K03: the size check encodes with 'replace' but the wire is strict "
-    "UTF-8, so a lone surrogate raises inside _write_frame (worker.py:518)",
-)
 def test_k03_a_lone_surrogate_frame_is_written(monkeypatch):
     raw = _strict_utf8_wire(monkeypatch)
     worker_mod._write_frame({"type": "stdout_chunk", "id": "c1", "text": "\udcff"})
     assert raw.getvalue().endswith(b"\n")
+    assert json.loads(raw.getvalue().decode("utf-8"))["text"] == "\ufffd"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=KernelWorkerExited,
-    reason="K03: print('\\udcff') (an undecodable filename, say) raises in the "
-    "unguarded response write and the worker exits (worker.py:2099)",
+_K03_SURROGATE = st.integers(0xD800, 0xDFFF).map(chr)
+_K03_TEXT = st.characters(codec="utf-8") | _K03_SPECIAL
+
+
+@given(
+    text=st.tuples(
+        st.text(_K03_TEXT, max_size=24),
+        _K03_SURROGATE,
+        st.text(_K03_TEXT | _K03_SURROGATE, max_size=24),
+    ).map("".join),
+    kind=st.sampled_from(["stdout_chunk", "log", "response"]),
 )
+def test_k03_a_frame_of_text_with_lone_surrogates_is_one_line_of_valid_utf8(text, kind):
+    """S (a search, not a proof) over text holding at least one lone
+    surrogate (pairs of them included), the class the test above leaves
+    out: ``_write_frame`` puts exactly one line of valid UTF-8 on the strict
+    wire, and that line decodes to the frame with each surrogate read as
+    U+FFFD -- in a value, in the id, or in a key."""
+
+    mp = pytest.MonkeyPatch()
+    try:
+        raw = _strict_utf8_wire(mp)
+        frame = {"type": kind, "id": "c" + text[:3], "text": text, text[:2]: 1}
+        worker_mod._write_frame(frame)
+        data = raw.getvalue()
+        assert data.endswith(b"\n") and data.count(b"\n") == 1
+        expected = json.loads(
+            worker_mod._LONE_SURROGATE.sub(
+                "\ufffd", json.dumps(frame, ensure_ascii=False)
+            )
+        )
+        assert json.loads(data.decode("utf-8")) == expected
+    finally:
+        mp.undo()
+
+
 def test_k03_a_cell_printing_a_lone_surrogate_keeps_its_worker(tmp_path):
+    """The cell's output, error and the worker all survive an undecodable
+    file name: the host reads U+FFFD where the byte was."""
+
     with Kernel(dispatcher=_no_host, cwd=str(tmp_path)) as kernel:
-        kernel.execute("print('\\udcff')")
+        printed = kernel.execute("print('\\udcff')")
+        assert printed["stdout"] == "\ufffd\n" and printed["error"] is None
+        raised = kernel.execute("raise ValueError('bad name \\udcff')")
+        assert "bad name \ufffd" in raised["error"]
         assert kernel.execute("print(1)")["stdout"] == "1\n"
 
 
