@@ -774,6 +774,29 @@ def domain_of(target: str) -> str:
     return _norm(host)
 
 
+def backslash_in_authority(target: str) -> bool:
+    """Whether the authority :func:`domain_of` reads in ``target`` holds a ``\\``.
+
+    A WHATWG client (a browser, Node, an agent's own fetch) ends the
+    authority of an http(s) URL at a backslash, as at a slash, and this
+    module's reading does not: ``https://attacker.example\\.ncbi.nlm.nih.gov/``
+    was checked as a name below ncbi.nlm.nih.gov, which the catalog allows,
+    and is a request to ``attacker.example`` there. No host is written with
+    one, so a target with one is refused by every guard: written as ``\\``,
+    as ``%5C`` (a client decodes the authority), or as a character the host's
+    reading folds to one (the full-width backslash, U+FF3C).
+    """
+
+    text = (target or "").strip()
+    if "://" not in text:
+        text = "//" + text
+    try:
+        netloc = urllib.parse.urlsplit(text).netloc
+    except ValueError:
+        netloc = text
+    return "\\" in urllib.parse.unquote(netloc) or "\\" in domain_of(target)
+
+
 def reads_as(url: str, host: str) -> bool:
     """Whether a request to ``url`` is checked as ``host``, the host it dials.
 
@@ -2120,7 +2143,7 @@ def domain_in_allowlist(host_or_url: str, *, frame_id: str | None = None) -> boo
     """
 
     host = domain_of(host_or_url)
-    if not host:
+    if not host or backslash_in_authority(host_or_url):
         return False
     # The catalog answers first: a built-in host reads no session (R2-13).
     if _catalog_answers(host):
@@ -2261,11 +2284,15 @@ def domain_allowed(host_or_url: str) -> bool:
     and `permissions.py` turns that into a Guardian hard deny plus a durable
     audit row. A scheme-bearing target with no host (``file:///abs/path``) is
     not an egress decision at all, so answering it with a denial names a
-    policy that never issued."""
+    policy that never issued.
+
+    That target is a ``file:`` URL and nothing else: any other in which no
+    host is read is not allowed. ``http://:8760/api/sessions`` read no host
+    and was allowed, and a client dials an empty host as this machine."""
     if egress_mode() != "allowlist":
         return True
     if not domain_of(host_or_url):
-        return True
+        return (host_or_url or "").strip().lower().startswith("file://")
     return domain_in_allowlist(host_or_url)
 
 
@@ -2454,7 +2481,9 @@ def ask_refusal(host: str, reason: str | None = None) -> str:
 
 def blocked_message(domain: str) -> str:
     """The proxy-403-style soft error an agent sees for a blocked domain."""
-    d = domain or "the target host"
+    if not domain:
+        return NO_ONE_HOST
+    d = domain
     return (
         f"proxy 403: outbound network access to {d!r} is blocked by the egress "
         f"allowlist (OPENAI4S_EGRESS=allowlist). This domain is not on the "
@@ -2480,6 +2509,15 @@ def _skill_refusal(host: str) -> str:
         return undeclared_destination_reason_for_frame(host)
     except Exception:  # noqa: BLE001 - the wording must not decide the refusal
         return f"skill host_only manifest does not declare destination {host!r}"
+
+
+#: Why a URL in which the rules read no one host is not requested.
+NO_ONE_HOST = (
+    "proxy 403: this URL names no host the egress allowlist can check (its "
+    "host is empty, or its authority holds a backslash, which some clients "
+    "read as the end of the host). Write the URL with its host, as "
+    "https://host/path."
+)
 
 
 def check_url(url: str) -> None:
@@ -2518,7 +2556,13 @@ def check_url(url: str) -> None:
     if egress_mode() != "allowlist":
         return
     host = domain_of(url)
-    if host and not domain_allowed(host):
+    if backslash_in_authority(url):
+        # A backslash ends the authority for another client than the one
+        # this reading follows.
+        raise EgressBlocked(NO_ONE_HOST)
+    # An empty host is asked about too: it is no host the rules allow, and a
+    # client dials it as this machine.
+    if not domain_allowed(host):
         raise EgressBlocked(blocked_message(host))
 
 
@@ -2537,7 +2581,11 @@ def command_domains(command: str) -> list[str]:
     out: list[str] = []
     for m in _URL_RE.finditer(command or ""):
         host = domain_of(m.group(0))
-        if host and host not in out:
+        if backslash_in_authority(m.group(0)):
+            host = ""
+        # A URL the rules read no one host in is kept as "", which they
+        # refuse (``domain_allowed``); left out, it was never checked.
+        if host not in out:
             out.append(host)
     return out
 

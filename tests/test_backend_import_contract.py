@@ -223,6 +223,8 @@ FACADE_EXPORTS: dict[str, frozenset[str]] = {
             "numbers_for_an_address",
             # R10-REV-1: nor is a host longer than a name can be.
             "LONGEST_HOST_NAME",
+            # Nor one whose authority holds a backslash (every guard refuses it).
+            "backslash_in_authority",
             # G-88: the Network page's runtime settings.
             "attach_settings_store",
             "blocked_error",

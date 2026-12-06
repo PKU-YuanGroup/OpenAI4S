@@ -201,13 +201,17 @@ def test_an_unparseable_target_stays_fail_open_for_domain_allowed(monkeypatch):
     an egress decision at all, so denying it names a policy that never issued
     -- the false-denial class `_guardian_hard_deny`'s own comment exists to
     prevent. The catalog answer stays fail-closed; only this wrapper does not.
+
+    That target is a ``file:`` URL. Any other in which no host is read is a
+    request the allowlist refuses (``check_url``): ``http://:8760/`` read no
+    host, was allowed, and is dialled as this machine.
     """
 
     monkeypatch.setenv("OPENAI4S_EGRESS", "allowlist")
     assert egress.egress_mode() == "allowlist"
     for target in ("file:///home/me/notes.txt", "https://", "http://[::1", ""):
         assert egress.domain_of(target) == ""
-        assert egress.domain_allowed(target) is True
+        assert egress.domain_allowed(target) is target.startswith("file:")
         assert egress.domain_in_allowlist(target) is False
 
 

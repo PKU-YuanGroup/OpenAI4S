@@ -141,6 +141,7 @@ def _public_url(value: Any) -> str:
         or parts.username is not None
         or parts.password is not None
         or any(ord(ch) < 32 for ch in value)
+        or egress.backslash_in_authority(value)
         or port == 0
     ):
         raise OllamaWebError("Ollama web requires an HTTP(S) URL without credentials")

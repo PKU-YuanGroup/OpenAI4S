@@ -342,6 +342,14 @@ def _require_one_reading(url: str, host: str) -> None:
         )
     from openai4s import egress
 
+    if egress.backslash_in_authority(url):
+        # A WHATWG client ends the authority at a backslash, and urllib and
+        # the rules do not: ``https://a.example\.ncbi.nlm.nih.gov/`` is a
+        # name below ncbi.nlm.nih.gov here and a request to a.example there.
+        raise UnsupportedURL(
+            "this URL's host or user part holds a backslash, which some "
+            "clients read as the end of the host. Nothing was asked or sent"
+        )
     if len(host) > egress.LONGEST_HOST_NAME:
         # R10-REV-1: before the rules read it. No resolver answers for it,
         # and the codecs that spell a name take time that grows with the
