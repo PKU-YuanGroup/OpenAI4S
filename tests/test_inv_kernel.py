@@ -10,7 +10,7 @@ raises the bound of the depth-bounded proofs for a longer run.
 | K01 | P | `execute(A)` left early (its `on_chunk` raised, or one non-JSON line on the wire), then `execute(B)`: B gets its own response and A's is dropped, once; a response to a request never sent, or already dropped, is a `KernelProtocolError` |
 | K02 | S+P | JSON objects round-trip through `_readline` (S); 12 lines that are JSON of another type or not JSON at all (`1`, `x`, ...) each raise `KernelProtocolError` (P) |
 | K03 | S | `_write_frame` writes one decodable line for any surrogate-free text, weighted towards JSON escapes and line ends (S); for text holding lone surrogates the line is valid UTF-8 and decodes to the frame with each one as U+FFFD (S); a cell printing `'\\udcff'`, or raising with it, keeps its worker |
-| K04 | P+C | stream and capture agree for every write sequence of total length != cap, caps 1..4, totals 0..2*cap+1 (P); exactly `MAX_OUTPUT` characters disagree (C) |
+| K04 | P | stream and capture agree, marker included, for every write sequence with caps 1..4 and totals 0..2*cap+1, the cap itself included; the marker appears exactly when the total passed the cap |
 | K05 | P+C | JSON costs at most 6 bytes for every one of the 1,112,064 scalar values (P); a response at its documented field limits (256 x 1,024-char control-character paths in `files_read` and in `files_written`) is dropped (C) |
 | K06 | C | the C locale with UTF-8 mode off: the manager's pipe is ASCII, the worker's UTF-8; a frame holding a CJK character cannot be sent |
 | K07 | C | two threads in one Cell: both increments land before either id is formatted, so both calls carry `hc-T-2` |
@@ -430,38 +430,34 @@ def _stream_and_capture(sizes, monkeypatch, cap):
     return "".join(chunks), buffer.captured()
 
 
-def test_k04_stream_and_capture_agree_off_the_cap(monkeypatch):
+def test_k04_stream_and_capture_agree_for_every_write_sequence(monkeypatch):
     """P: for caps 1..4 and every split into writes of every total length
-    0..2*cap+1 except the cap itself (665 write sequences), the streamed
-    text equals the captured text, marker included. The cap is the one total
-    where they differ; the C test below pins it at the real cap."""
+    0..2*cap+1, the cap itself included (680 write sequences), the streamed
+    text equals the captured text, marker included, and the marker is there
+    exactly when the total passed the cap."""
 
     checked = 0
     for cap in range(1, 5):
         for total in range(0, 2 * cap + 2):
-            if total == cap:
-                continue
             for sizes in _compositions(total):
                 streamed, captured = _stream_and_capture(sizes, monkeypatch, cap)
                 assert streamed == captured, (cap, sizes, streamed, captured)
+                marked = captured.endswith(worker_mod._TRUNCATION_MARKER)
+                assert marked == (total > cap), (cap, sizes, captured)
                 checked += 1
-    assert checked == 665
+    assert checked == 680
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="K04: at exactly MAX_OUTPUT characters the stream emits the "
-    "truncation marker (streamed >= cap) but the capture does not (nothing "
-    "dropped) (worker.py:1216 vs 1179)",
-)
-def test_k04_stream_and_capture_agree_at_exactly_the_cap(monkeypatch):
+@pytest.mark.parametrize("over", [0, 1])
+def test_k04_stream_and_capture_agree_at_the_real_cap(monkeypatch, over):
+    """At ``MAX_OUTPUT`` characters nothing is dropped, so neither says so;
+    one more and both do."""
+
     streamed, captured = _stream_and_capture(
-        (worker_mod.MAX_OUTPUT,), monkeypatch, worker_mod.MAX_OUTPUT
+        (worker_mod.MAX_OUTPUT + over,), monkeypatch, worker_mod.MAX_OUTPUT
     )
-    assert streamed.endswith(worker_mod._TRUNCATION_MARKER) == captured.endswith(
-        worker_mod._TRUNCATION_MARKER
-    )
+    assert streamed == captured
+    assert captured.endswith(worker_mod._TRUNCATION_MARKER) == bool(over)
 
 
 # ---------------------------------------------------------------------------

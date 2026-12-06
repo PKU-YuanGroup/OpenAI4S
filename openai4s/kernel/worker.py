@@ -1231,8 +1231,11 @@ class _StreamingStdout(_BoundedBuffer):
             self._streamed += len(payload)
             for start in range(0, len(payload), _MAX_CHUNK_CHARS):
                 self._emit(payload[start : start + _MAX_CHUNK_CHARS])
-        if self._streamed >= MAX_OUTPUT and not self._marked:
-            # Exactly one marker per cell, matching the R worker's contract.
+        if self.truncated and not self._marked:
+            # Exactly one marker per cell, matching the R worker's contract,
+            # and on the base's word that something was dropped -- the one
+            # `captured()` goes by. At exactly MAX_OUTPUT characters nothing
+            # was, so neither the stream nor the capture says so (K04).
             self._marked = True
             self._emit(_TRUNCATION_MARKER)
 
