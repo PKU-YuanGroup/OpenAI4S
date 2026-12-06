@@ -12,7 +12,7 @@ raises the bound of the depth-bounded proofs for a longer run.
 | K03 | S | `_write_frame` writes one decodable line for any surrogate-free text, weighted towards JSON escapes and line ends (S); for text holding lone surrogates the line is valid UTF-8 and decodes to the frame with each one as U+FFFD (S); a cell printing `'\\udcff'`, or raising with it, keeps its worker |
 | K04 | P | stream and capture agree, marker included, for every write sequence with caps 1..4 and totals 0..2*cap+1, the cap itself included; the marker appears exactly when the total passed the cap |
 | K05 | P+C | JSON costs at most 6 bytes for every one of the 1,112,064 scalar values (P); a response at its documented field limits (256 x 1,024-char control-character paths in `files_read` and in `files_written`) is dropped (C) |
-| K06 | C | the C locale with UTF-8 mode off: the manager's pipe is ASCII, the worker's UTF-8; a frame holding a CJK character cannot be sent |
+| K06 | P | the C locale with UTF-8 mode off: the transport writes and reads UTF-8 like the worker, so a frame holding a CJK character round-trips, and a real kernel runs a cell that sends and prints one |
 | K07 | C | two threads in one Cell: both increments land before either id is formatted, so both calls carry `hc-T-2` |
 | K08 | P+C | a call preceded by k stale responses, k = 0..8, gets its own answer (P); k = 9 raises "protocol desync" (C) |
 | K09 | P | model of the frame readers (watchdog cell, direct cell, lifecycle restart, inspector), every interleaving; conformance tests tie each model step to the code |
@@ -553,7 +553,7 @@ echo = ("import sys; line = sys.stdin.buffer.readline(); "
         "sys.stdout.buffer.write(line); sys.stdout.buffer.flush()")
 transport = PipeTransport([sys.executable, "-c", echo], cwd=None,
                           env={"PATH": "/usr/bin:/bin"})
-frame = json.dumps({"type": "execute", "code": "x = '中'"},
+frame = json.dumps({"type": "execute", "code": "x = '\u4e2d'"},
                    ensure_ascii=False) + "\n"
 try:
     transport.write_line(frame)
@@ -565,10 +565,24 @@ finally:
 """
 
 
-def _k06_round_trip(**env_overrides) -> str:
+#: The whole path: a real Kernel and worker, a cell sending and printing CJK.
+_K06_KERNEL_CHILD = r"""
+import sys, tempfile
+from openai4s.kernel import Kernel
+with tempfile.TemporaryDirectory() as cwd:
+    try:
+        with Kernel(dispatcher=None, cwd=cwd) as kernel:
+            result = kernel.execute("print('\u4e2d' * 2)")
+        print("ok" if result["stdout"] == "\u4e2d\u4e2d\n" else ascii(result))
+    except Exception as error:
+        print(type(error).__name__, ascii(str(error))[:200])
+"""
+
+
+def _k06_round_trip(child: str = _K06_CHILD, **env_overrides) -> str:
     env = dict(os.environ, PYTHONCOERCECLOCALE="0", **env_overrides)
     done = subprocess.run(
-        [sys.executable, "-c", _K06_CHILD],
+        [sys.executable, "-c", child],
         env=env,
         capture_output=True,
         text=True,
@@ -579,21 +593,21 @@ def _k06_round_trip(**env_overrides) -> str:
 
 
 def test_k06_control_a_utf8_daemon_round_trips_a_cjk_frame():
-    """Control for the C test below: under UTF-8 mode the manager's pipe and
+    """Control for the tests below: under UTF-8 mode the manager's pipe and
     the worker agree, so the harness can see agreement."""
 
     assert _k06_round_trip(LC_ALL="C", PYTHONUTF8="1") == "ok"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="K06: PipeTransport opens its pipes text=True with no encoding, so "
-    "the manager encodes in the locale codec (ASCII under C) while the "
-    "worker reads strict UTF-8 (transport.py:189 vs worker.py:280)",
-)
 def test_k06_a_daemon_under_the_c_locale_can_send_a_cjk_frame():
+    """The C locale with UTF-8 mode off (a minimal container, a service
+    unit): the transport's pipes are UTF-8 whatever the locale's codec."""
+
     assert _k06_round_trip(LC_ALL="C", PYTHONUTF8="0") == "ok"
+
+
+def test_k06_a_kernel_under_the_c_locale_runs_a_cjk_cell():
+    assert _k06_round_trip(_K06_KERNEL_CHILD, LC_ALL="C", PYTHONUTF8="0") == "ok"
 
 
 # ---------------------------------------------------------------------------

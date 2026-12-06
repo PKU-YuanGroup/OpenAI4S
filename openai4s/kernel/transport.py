@@ -182,6 +182,10 @@ class PipeTransport:
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,
             "text": True,
+            # The protocol is UTF-8 whatever the daemon's locale: the worker
+            # reads and writes its pipes as UTF-8, so the locale's codec here
+            # (ASCII under LC_ALL=C) could not send a CJK cell (K06).
+            "encoding": "utf-8",
             "bufsize": 1,
             "cwd": cwd,
             "env": env,
