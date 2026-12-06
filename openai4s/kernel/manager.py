@@ -635,7 +635,14 @@ class Kernel:
         if not line:
             return {}
         try:
-            return json.loads(line)
+            frame = json.loads(line)
+        except ValueError as error:
+            # K02: not a frame at all. A protocol error, like a response to a
+            # request never sent, and not a JSONDecodeError for a caller to
+            # mistake for its own.
+            raise KernelProtocolError(
+                f"kernel protocol: the worker sent a line that is not JSON ({error})"
+            ) from None
         except RecursionError:
             # R4-DEEP-1: a worker on another interpreter (or one that raised
             # its recursion limit) encodes deeper than this one decodes. A
@@ -653,6 +660,14 @@ class Kernel:
                 {"type": "host_response", "id": call_id, "error": UNREADABLE_HOST_CALL}
             )
             return {}
+        if not isinstance(frame, dict):
+            # `1`, `"x"`, `[]`, `null`: JSON, but no frame has that shape, and
+            # every reader of this method calls `.get` on what it returns.
+            raise KernelProtocolError(
+                "kernel protocol: the worker sent a line that is not a JSON "
+                f"object (a {type(frame).__name__})"
+            )
+        return frame
 
     def _discard_stale_response(self, frame: dict, cell_id: str) -> None:
         """Drop the response to an abandoned request, or refuse the stream.

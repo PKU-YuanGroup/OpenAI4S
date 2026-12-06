@@ -8,7 +8,7 @@ raises the bound of the depth-bounded proofs for a longer run.
 | id  | class | domain, or the counterexample |
 |-----|-------|-------------------------------|
 | K01 | P | `execute(A)` left early (its `on_chunk` raised, or one non-JSON line on the wire), then `execute(B)`: B gets its own response and A's is dropped, once; a response to a request never sent, or already dropped, is a `KernelProtocolError` |
-| K02 | S+C | JSON objects round-trip through `_readline` (S); the line `1` comes back as an int and `x` raises `JSONDecodeError` (C) |
+| K02 | S+P | JSON objects round-trip through `_readline` (S); 12 lines that are JSON of another type or not JSON at all (`1`, `x`, ...) each raise `KernelProtocolError` (P) |
 | K03 | S+C | `_write_frame` writes one decodable line for any surrogate-free text, weighted towards JSON escapes and line ends (S); `print('\\udcff')` kills the worker (C) |
 | K04 | P+C | stream and capture agree for every write sequence of total length != cap, caps 1..4, totals 0..2*cap+1 (P); exactly `MAX_OUTPUT` characters disagree (C) |
 | K05 | P+C | JSON costs at most 6 bytes for every one of the 1,112,064 scalar values (P); a response at its documented field limits (256 x 1,024-char control-character paths in `files_read` and in `files_written`) is dropped (C) |
@@ -56,7 +56,11 @@ from openai4s.kernel import manager as manager_mod
 from openai4s.kernel import protocol as protocol_mod
 from openai4s.kernel import transport as transport_mod
 from openai4s.kernel import worker as worker_mod
-from openai4s.kernel.errors import KernelRestartFailed, KernelWorkerExited
+from openai4s.kernel.errors import (
+    KernelProtocolError,
+    KernelRestartFailed,
+    KernelWorkerExited,
+)
 from openai4s.kernel.supervisor import KernelSupervisor
 
 #: How far the depth-bounded proofs go. The gate uses the default; set the
@@ -176,7 +180,7 @@ def test_k01_execute_returns_the_response_of_the_cell_it_sent(tmp_path, early_ex
                     "print('from A')", cell_id="A", on_chunk=_leave_on_first_chunk
                 )
         else:
-            with pytest.raises(json.JSONDecodeError):
+            with pytest.raises(KernelProtocolError):
                 kernel.execute(
                     "import sys\n"
                     "sys._openai4s_protocol_stdout.write('not a frame\\n')\n"
@@ -213,7 +217,7 @@ def test_k01_only_an_abandoned_requests_response_is_discarded():
         assert kernel.execute("x", cell_id="B")["stdout"] == "B"
         assert list(kernel._unanswered_requests) == []
         kernel._transport.lines.extend([_response("A"), _response("C")])
-        with pytest.raises(manager_mod.KernelProtocolError, match="'A'"):
+        with pytest.raises(KernelProtocolError, match="'A'"):
             kernel.execute("x", cell_id="C")
     # C left without its answer: C is the one the next reader may drop.
     assert list(kernel._unanswered_requests) == ["C"]
@@ -254,32 +258,35 @@ def test_k02_a_json_object_line_comes_back_as_that_object(frame):
     assert kernel._readline() is None
 
 
-@pytest.mark.parametrize(
-    "line",
-    [
-        pytest.param(
-            "1\n",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=AssertionError,
-                reason="K02: a JSON value that is not an object is returned as "
-                "is; execute then calls .get on an int (manager.py:748)",
-            ),
-        ),
-        pytest.param(
-            "x\n",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=json.JSONDecodeError,
-                reason="K02: a non-JSON line raises JSONDecodeError out of "
-                "_readline (manager.py:628) instead of a protocol error",
-            ),
-        ),
-    ],
-)
+#: JSON values that are not objects, and lines that are not JSON. The integer
+#: and the bare word are the two the gate first found.
+_K02_NOT_OBJECTS = [
+    "1\n",
+    "1.5\n",
+    "NaN\n",
+    '"text"\n',
+    "[]\n",
+    '[{"type": "response"}]\n',
+    "null\n",
+    "true\n",
+    "x\n",
+    "{\n",
+    '{"type": "response"} trailing\n',
+    '{"type": "response", "id": "c1"\n',
+]
+
+
+@pytest.mark.parametrize("line", _K02_NOT_OBJECTS)
 def test_k02_a_line_that_is_not_an_object_is_never_returned(line):
-    frame = _bare_kernel([line])._readline()
-    assert frame is None or isinstance(frame, dict)
+    """P over 12 lines, JSON values of every other type and broken JSON: the
+    reader raises ``KernelProtocolError`` (a protocol error, like a response
+    to a request never sent), never a JSONDecodeError and never a value its
+    callers would call ``.get`` on; nothing is written back."""
+
+    kernel = _bare_kernel([line])
+    with pytest.raises(KernelProtocolError, match="kernel protocol"):
+        kernel._readline()
+    assert kernel._transport.written == []
 
 
 # ---------------------------------------------------------------------------
