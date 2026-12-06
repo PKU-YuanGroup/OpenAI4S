@@ -947,6 +947,19 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_prop_agent_delegation.py`](test_prop_agent_delegation.py) | 性质测试：子代理按自身请求被告知和命名；简报标题固定；子 Cell 保留读写文件。 |
 | [`test_prop_agent_rl.py`](test_prop_agent_rl.py) | 性质测试：数据集每条奖励与成本恰好一次；RPC 逐行应答；采样器参数槽位绑定。 |
 | [`test_prop_agent_tools.py`](test_prop_agent_tools.py) | 性质测试：网络请求只记住一个主机；URL 批次按单次抓取命名主机。 |
+| [`test_prop_storage_artifacts.py`](test_prop_storage_artifacts.py) | 性质：按名称、路径、时间查找产物，仅在作用域内且无歧义时命中。 |
+| [`test_prop_storage_audit.py`](test_prop_storage_audit.py) | 性质：每次 host 调用留一条可读审计行；judge 预览不含调用方文本；一个固定反例。 |
+| [`test_prop_storage_compute.py`](test_prop_storage_compute.py) | 计算作业的性质：属主隔离、终态只写一次、辅助环境精确、路径不越界。 |
+| [`test_prop_storage_config.py`](test_prop_storage_config.py) | 性质：API 密钥取来源链上第一个非占位值。 |
+| [`test_prop_storage_diagnostics.py`](test_prop_storage_diagnostics.py) | 性质：共享诊断不含调用方文本。 |
+| [`test_prop_storage_edits.py`](test_prop_storage_edits.py) | 性质：编辑仅在行存在时报告命中，且只改所指字段。 |
+| [`test_prop_storage_jobs.py`](test_prop_storage_jobs.py) | 本地作业的性质：带标记的日志尾部、唯一终态、按序清理、工作目录在根内。 |
+| [`test_prop_storage_memory.py`](test_prop_storage_memory.py) | 性质：记忆检索双向合并英美拼写，仅此而已。 |
+| [`test_prop_storage_query.py`](test_prop_storage_query.py) | 性质：智能体 SQL 只读可读之物且不改数据。 |
+| [`test_prop_storage_release.py`](test_prop_storage_release.py) | 性质：发布闸门精确匹配主机与版本。 |
+| [`test_prop_storage_skills.py`](test_prop_storage_skills.py) | 性质：Skill 旁挂闸门、异常条目发现、与顺序无关的检索。 |
+| [`test_prop_storage_store.py`](test_prop_storage_store.py) | 性质：会话删除、帧排序分页、列表读取与行一致。 |
+| [`test_prop_storage_team.py`](test_prop_storage_team.py) | 性质：折叠用户名只对应一个账户；最后一个启用的管理员保留。 |
 
 ## 子目录
 

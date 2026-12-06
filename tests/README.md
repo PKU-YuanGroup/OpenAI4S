@@ -949,6 +949,19 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_prop_agent_delegation.py`](test_prop_agent_delegation.py) | Properties: a child is told and named by its own ask; briefs keep fixed headings; child Cells keep their files. |
 | [`test_prop_agent_rl.py`](test_prop_agent_rl.py) | Properties: datasets carry each reward and cost once; RPC answers every line; sampler slot binding. |
 | [`test_prop_agent_tools.py`](test_prop_agent_tools.py) | Properties: a network request remembers one host; a URL batch keys hosts as a fetch does. |
+| [`test_prop_storage_artifacts.py`](test_prop_storage_artifacts.py) | Properties: artifact lookups by name, path and time resolve only in scope and unambiguously. |
+| [`test_prop_storage_audit.py`](test_prop_storage_audit.py) | Properties: each host call leaves one readable audit row; judge previews keep no caller text; one pinned counterexample. |
+| [`test_prop_storage_compute.py`](test_prop_storage_compute.py) | Properties of compute jobs: owner scoping, write-once terminal states, exact helper env, contained paths. |
+| [`test_prop_storage_config.py`](test_prop_storage_config.py) | Property: an API key is the first non-placeholder value along its chain. |
+| [`test_prop_storage_diagnostics.py`](test_prop_storage_diagnostics.py) | Property: a shared diagnostic carries no caller text. |
+| [`test_prop_storage_edits.py`](test_prop_storage_edits.py) | Property: an edit reports a match exactly when the row exists and changes only named fields. |
+| [`test_prop_storage_jobs.py`](test_prop_storage_jobs.py) | Properties of local jobs: marked log tail, one terminal state, ordered pruning, cwd inside root. |
+| [`test_prop_storage_memory.py`](test_prop_storage_memory.py) | Property: memory search joins British/American spellings both ways, only those. |
+| [`test_prop_storage_query.py`](test_prop_storage_query.py) | Property: agent SQL reads only what it may and changes nothing. |
+| [`test_prop_storage_release.py`](test_prop_storage_release.py) | Property: the release gate matches hosts and versions exactly. |
+| [`test_prop_storage_skills.py`](test_prop_storage_skills.py) | Properties: Skill sidecar gate, odd-entry discovery, order-independent search. |
+| [`test_prop_storage_store.py`](test_prop_storage_store.py) | Properties: session deletion, frame order and paging, list readers agree with rows. |
+| [`test_prop_storage_team.py`](test_prop_storage_team.py) | Properties: one account per folded username; the last enabled admin stays. |
 
 ## Subdirectories
 
