@@ -985,6 +985,15 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_prop_server_package_io.py`](test_prop_server_package_io.py) | Session package evidence withholding and import trust. |
 | [`test_prop_server_url_token.py`](test_prop_server_url_token.py) | A URL token signs in only on the root page. |
 | [`test_prop_server_timeline.py`](test_prop_server_timeline.py) | The timeline carries no tool result or credential. |
+| [`test_prop_agent_actions.py`](test_prop_agent_actions.py) | run_cell routing and the announced-cell note, for every reply (one open xfail). |
+| [`test_prop_agent_rl_rollout.py`](test_prop_agent_rl_rollout.py) | Rollout observation, prompt hash, terminal trace, reward joins, budget CAS (one open xfail). |
+| [`test_prop_agent_compaction.py`](test_prop_agent_compaction.py) | Compaction summary acceptance, chunk budget, archive read-back, breaker. |
+| [`test_prop_agent_history.py`](test_prop_agent_history.py) | Restored history and soft-budget reminders equal the live run's (one open xfail). |
+| [`test_prop_agent_prompts.py`](test_prop_agent_prompts.py) | The network a prompt describes and the Skills a request is pointed at. |
+| [`test_prop_agent_llm_calls.py`](test_prop_agent_llm_calls.py) | One model call's sends, images, receipts, effort, keyless endpoints, cancelled-call budget. |
+| [`test_prop_agent_tool_results.py`](test_prop_agent_tool_results.py) | A Skill search keeps its hits; a workspace write is all or nothing. |
+| [`test_prop_agent_evidence.py`](test_prop_agent_evidence.py) | Only calls that ran ok are evidence; every file claim is backed. |
+| [`test_prop_agent_catalog.py`](test_prop_agent_catalog.py) | The CLI model is offered and told of the same runnable tools. |
 
 ## Subdirectories
 

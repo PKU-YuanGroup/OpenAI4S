@@ -983,6 +983,15 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_prop_server_package_io.py`](test_prop_server_package_io.py) | 会话包证据的扣留与导入信任。 |
 | [`test_prop_server_url_token.py`](test_prop_server_url_token.py) | URL 令牌只在根页面登录。 |
 | [`test_prop_server_timeline.py`](test_prop_server_timeline.py) | 时间线不含工具结果或凭据。 |
+| [`test_prop_agent_actions.py`](test_prop_agent_actions.py) | 任意回复下 run_cell 的路由与已宣布 Cell 的提示（含一个未修复 xfail）。 |
+| [`test_prop_agent_rl_rollout.py`](test_prop_agent_rl_rollout.py) | rollout 观测、提示哈希、终态轨迹、奖励关联与预算 CAS（含一个未修复 xfail）。 |
+| [`test_prop_agent_compaction.py`](test_prop_agent_compaction.py) | 压缩摘要的接受、分块预算、归档回读与熔断。 |
+| [`test_prop_agent_history.py`](test_prop_agent_history.py) | 恢复出的历史与软预算提醒和实时运行一致（含一个未修复 xfail）。 |
+| [`test_prop_agent_prompts.py`](test_prop_agent_prompts.py) | 提示词描述的网络，以及请求被引向的 Skill。 |
+| [`test_prop_agent_llm_calls.py`](test_prop_agent_llm_calls.py) | 单次模型调用的发送、图片、回执、effort、无密钥本地端点与已取消调用预算。 |
+| [`test_prop_agent_tool_results.py`](test_prop_agent_tool_results.py) | Skill 搜索保留全部命中；工作区写入要么全成要么不变。 |
+| [`test_prop_agent_evidence.py`](test_prop_agent_evidence.py) | 只有成功执行的调用算证据；每个文件声明都有依据。 |
+| [`test_prop_agent_catalog.py`](test_prop_agent_catalog.py) | CLI 模型被提供的工具与被告知的可运行工具一致。 |
 
 ## 子目录
 
