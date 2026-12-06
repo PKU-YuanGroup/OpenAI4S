@@ -220,6 +220,8 @@ jobs:
           $afterCode = $LASTEXITCODE
           if ($running -eq 0 -and $stopped -eq 0 -and $afterCode -ne 0 -and $after -match 'not running') {
             Step passed 'status reported the daemon, stop stopped it, status then reported it not running'
+            # `status` of a stopped daemon exits non-zero by design; that is the pass.
+            $global:LASTEXITCODE = 0
           } else {
             Step failed "status $running, stop $stopped, status after $afterCode"
             throw 'status/stop'
