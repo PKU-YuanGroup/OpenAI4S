@@ -7,7 +7,7 @@ uses.
 
 | bug class | property | fixes |
 |---|---|---|
-| deleting a session left rows that named it, or took rows it did not own | `test_deleting_one_session_removes_its_rows_and_nothing_else` | 3c4f52311, 8961e0dc0, c402c8f31, 45baeea3c, 16ab78771, aa9fd481b |
+| deleting a session left rows that named it, or took rows it did not own | `test_deleting_one_session_removes_its_rows_and_nothing_else` | 3c4f52311, 8961e0dc0, c402c8f31, 45baeea3c, 16ab78771, aa9fd481b, c061c6ca3, 17b6c3eef |
 | same-millisecond rows came back in insertion order, and keyset pages skipped or repeated one | `test_children_and_session_pages_follow_one_total_order` | 76de0f496 |
 | the session list read a field from somewhere other than the frame it lists | `test_a_session_list_row_agrees_with_the_frame_it_lists` | c8410f38e |
 | the notebook list, cell detail and kernel monitor disagreed about one cell | `test_every_reader_of_a_cell_tells_the_same_story` | 10b9ef50e, 4d4f8992e |
@@ -65,6 +65,7 @@ _WRITERS = (
     "seen",
     "settings",
     "rl",
+    "admission",
 )
 
 
@@ -187,6 +188,24 @@ def _write(store: Store, tmp: str, writer: str, root: str, frame: str) -> list[s
         store.rl.runs.claim(request_id, request_fingerprint(request), "owner-1")
         store.rl.runs.claim_step(request_id, "owner-1", "step-0", 0, "fp-0")
         return [episode.episode_id, request_id]
+    elif writer == "admission":
+        # A follow-up's admission of a pin; written against a child frame
+        # only by rows older than the routes' guard, and swept all the same.
+        pin = store.add_annotation(
+            root_frame_id=root,
+            artifact_id=f"fig-{uuid.uuid4().hex[:10]}",
+            artifact_name="fig.png",
+            rel_x=0.5,
+            rel_y=0.5,
+            body="look here",
+        )
+        reservation = f"resv-{uuid.uuid4().hex[:24]}"
+        store.reserve_with_admission(
+            reservation_id=reservation,
+            root_frame_id=frame,
+            annotation_ids=[pin["annotation_id"]],
+        )
+        return [reservation]
     elif writer == "settings":
         model_options.patch_session(store, root, {"subagent_model": "model-b"})
         for name in ("review:auto", "review:followup", "delegation"):
@@ -250,7 +269,7 @@ def test_deleting_one_session_removes_its_rows_and_nothing_else(
     name it exactly as it was.
 
     Generalises: 3c4f52311, 8961e0dc0, c402c8f31, 45baeea3c, 16ab78771,
-    aa9fd481b.
+    aa9fd481b, c061c6ca3, 17b6c3eef.
     """
 
     victim %= len(sessions)
