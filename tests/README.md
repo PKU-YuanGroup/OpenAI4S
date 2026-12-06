@@ -962,6 +962,15 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_prop_storage_skills.py`](test_prop_storage_skills.py) | Properties: Skill sidecar gate, odd-entry discovery, order-independent search. |
 | [`test_prop_storage_store.py`](test_prop_storage_store.py) | Properties: session deletion, frame order and paging, list readers agree with rows. |
 | [`test_prop_storage_team.py`](test_prop_storage_team.py) | Properties: one account per folded username; the last enabled admin stays. |
+| [`test_prop_kernel_provenance.py`](test_prop_kernel_provenance.py) | Properties: lineage tags only owned objects, reads survive any host answer, logical names stay in the root. |
+| [`test_prop_kernel_frames.py`](test_prop_kernel_frames.py) | Properties: depth refusals, bounded frames, signal exits, handshake errors, cell stamps, dead-worker replies. |
+| [`test_prop_kernel_outputs.py`](test_prop_kernel_outputs.py) | Properties: bounded channels keep the head, step facts survive the Reviewer's copy, delegation tables, cut notes. |
+| [`test_prop_kernel_environment.py`](test_prop_kernel_environment.py) | Properties: worker environment, command resolution, agent installs, generation ids. |
+| [`test_prop_kernel_host_calls.py`](test_prop_kernel_host_calls.py) | Properties: LLM reservations, SDK answers, bash refusals, completion bullets, network requests, readiness probes, memory. |
+| [`test_prop_kernel_literature.py`](test_prop_kernel_literature.py) | Properties: DOI reading, Crossref records, retraction status, reference matching, registry failures; one pinned counterexample. |
+| [`test_prop_kernel_connectors.py`](test_prop_kernel_connectors.py) | Properties: GEO links, STRING scores, NCBI dropped terms. |
+| [`test_prop_kernel_notebook.py`](test_prop_kernel_notebook.py) | Properties: Stale flags follow only real reads and writes. |
+| [`test_prop_kernel_paths.py`](test_prop_kernel_paths.py) | Property: a named path is served only inside its scope and refused alike outside. |
 
 ## Subdirectories
 

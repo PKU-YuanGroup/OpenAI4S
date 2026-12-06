@@ -960,6 +960,15 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_prop_storage_skills.py`](test_prop_storage_skills.py) | 性质：Skill 旁挂闸门、异常条目发现、与顺序无关的检索。 |
 | [`test_prop_storage_store.py`](test_prop_storage_store.py) | 性质：会话删除、帧排序分页、列表读取与行一致。 |
 | [`test_prop_storage_team.py`](test_prop_storage_team.py) | 性质：折叠用户名只对应一个账户；最后一个启用的管理员保留。 |
+| [`test_prop_kernel_provenance.py`](test_prop_kernel_provenance.py) | 属性测试：血缘只标记自有对象、读取不受主机回答影响、逻辑名不越出根目录。 |
+| [`test_prop_kernel_frames.py`](test_prop_kernel_frames.py) | 属性测试：深度拒绝、帧有界、信号退出、握手错误、Cell 标记、向已退出的 worker 回复。 |
+| [`test_prop_kernel_outputs.py`](test_prop_kernel_outputs.py) | 属性测试：有界通道保留开头、步骤关键事实留在 Reviewer 副本中、委派表格、截断说明。 |
+| [`test_prop_kernel_environment.py`](test_prop_kernel_environment.py) | 属性测试：worker 环境、命令解析、智能体安装、环境代 ID。 |
+| [`test_prop_kernel_host_calls.py`](test_prop_kernel_host_calls.py) | 属性测试：LLM 预留、SDK 回答、bash 拒绝、完成要点、网络请求、就绪探测、记忆。 |
+| [`test_prop_kernel_literature.py`](test_prop_kernel_literature.py) | 属性测试：DOI 解析、Crossref 记录、撤稿状态、参考文献匹配、注册机构故障；一个固定反例。 |
+| [`test_prop_kernel_connectors.py`](test_prop_kernel_connectors.py) | 属性测试：GEO 链接、STRING 分数、NCBI 忽略的检索词。 |
+| [`test_prop_kernel_notebook.py`](test_prop_kernel_notebook.py) | 属性测试：Stale 标记只随真实读写变化。 |
+| [`test_prop_kernel_paths.py`](test_prop_kernel_paths.py) | 属性测试：指定路径只在其范围内提供，范围外一律同样拒绝。 |
 
 ## 子目录
 
