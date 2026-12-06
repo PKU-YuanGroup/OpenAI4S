@@ -283,9 +283,26 @@ def _optional_string(spec: Mapping[str, Any], key: str) -> str | None:
 
 
 def _bounded_limit(value: Any, *, default: int) -> int:
+    """A list limit in 1..100 from whatever JSON value the cell passed.
+
+    Anything ``int()`` accepts is truncated and clamped as before; a number
+    written as a float (``"10.0"``, ``1e3``) or an infinity is clamped too,
+    and a value that names no number (``NaN``, ``"abc"``, a list) is the
+    default rather than a failed host call.
+    """
     if value is None:
         return default
-    return max(1, min(100, int(value)))
+    try:
+        return max(1, min(100, int(value)))
+    except (TypeError, ValueError, OverflowError):
+        pass
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if number != number:  # NaN
+        return default
+    return max(1, min(100, int(max(-1.0, min(101.0, number)))))
 
 
 __all__ = ["SessionControlService", "SessionControlStore", "SessionDomain"]

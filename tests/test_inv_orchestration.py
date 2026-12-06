@@ -14,7 +14,7 @@ search (a search, never a proof), **C** a counterexample, pinned and marked
 | O05 | C | created, then observed ACTIVE, then observed PENDING: the workload moves from ACTIVE back to PENDING |
 | H01 | P | 273 mappings x budgets 0..30 where emptying the strings fits (8,463); 8 over-budget states (no string to shorten, a bare string, a list, escaped quotes) fit the 131,072-character budget; the fallback fits budgets 17..60 |
 | H02 | P + C | P: 355 written numbers x 21 measured values within half a unit (11,697); C: "3" accepts 2.05, "0.9" accepts 0.99, "93%" accepts 0.9399, "1.5" accepts 1.401, "1000" accepts 1004 |
-| H03 | P + C | P: 2,116 values ``int()`` accepts, and ``None``; C: ``"10.0"``, ``inf``, ``nan`` and ``"abc"`` raise |
+| H03 | P | 2,116 values ``int()`` accepts, and ``None``; 25 more JSON values (float strings and infinities clamp, NaN, words, lists and mappings are the default) |
 | H04 | P | runner depths -3..8, 6 delegate requests at depth 4, Agent depths 0..6, and 126 directory chains of depth <= 5 for the manifest |
 | R01 | P + C | P: every sequence of <= 3 ledger operations over integer amounts {0, 1, 2}, limits {1, 3}, probes 0..4 (7,232 runs); C: limit 0.3, 0.1 committed: ``remaining()`` is 0.19999999999999998 and ``reserve(0.2)`` is admitted |
 | R02 | P + C | P: every sequence of <= 3 operations over amounts {0, 0.1, 0.2, 0.7}, limits {0.3, 0.8} (8,738 runs); C: 0.1 and ``3 * 0.1`` committed under 0.5 admit another 0.1 (exactly 0.50000000000000004); C: a commit above its estimate passes the limit |
@@ -655,17 +655,48 @@ def test_h03_bounded_limit_is_an_int_in_range_for_every_int_like_value():
     assert len(values) == 2116
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="H03: session._bounded_limit calls int() on whatever the cell passed",
-)
 @pytest.mark.parametrize("value", ["10.0", math.inf, math.nan, "abc"])
 def test_h03_bounded_limit_is_total_over_json_values(value):
-    """C. A cell passing ``limit="10.0"`` (or Infinity, NaN, a word) gets a
-    host-call error instead of a clamped limit; ``"10"`` works."""
+    """P. A cell passing ``limit="10.0"`` (or Infinity, NaN, a word) used to
+    get a host-call error; it now gets a limit in 1..100."""
     from openai4s.host.session import _bounded_limit
 
     assert 1 <= _bounded_limit(value, default=50) <= 100
+
+
+def test_h03_bounded_limit_reads_every_json_value():
+    """P. Over every kind of JSON value, ``_bounded_limit`` is an ``int`` in
+    1..100: a number written as a float string or an infinity is clamped
+    like a number, and a value that names no number is the default.
+
+    Domain: 25 values (numbers, numeric and other strings, the
+    infinities, NaN, booleans, a list, a mapping) x defaults 20 and 50.
+    """
+    from openai4s.host.session import _bounded_limit
+
+    expected = {
+        "10.0": 10,
+        " 1e3 ": 100,
+        "-0.5": 1,
+        "42.9": 42,
+        "inf": 100,
+        "-Infinity": 1,
+        math.inf: 100,
+        -math.inf: 1,
+        1e300: 100,
+        -1e300: 1,
+        7.9: 7,
+        "7": 7,
+        3: 3,
+        True: 1,
+    }
+    for default in (20, 50):
+        for value, limit in expected.items():
+            assert _bounded_limit(value, default=default) == limit, value
+        for value in (math.nan, "nan", "abc", "", "0x10", [], [5], {}, {"n": 5}):
+            assert _bounded_limit(value, default=default) == default, value
+        assert _bounded_limit(None, default=default) == default
+        assert _bounded_limit(False, default=default) == 1
 
 
 # ---------------------------------------------------------------------------
