@@ -7,7 +7,7 @@ input, stated for all of them.
 | --- | --- | --- |
 | OpenAI stream reassembly of tool-call fragments | ``test_openai_stream_reassembles_what_the_blocking_reply_says`` | 9ce6c4638, cb5f8280f, 1cdde7e34 |
 | Anthropic stream reconstruction of content blocks | ``test_anthropic_stream_rebuilds_the_blocking_content`` | cb5f8280f, 1cdde7e34 |
-| (open, xfail) the same for a server-tool input streamed in fragments | ``test_anthropic_stream_rebuilds_a_streamed_server_tool_input`` | cb5f8280f |
+| the same for a server-run call (``server_tool_use``, ``mcp_tool_use``) whose input streams in fragments | ``test_anthropic_stream_rebuilds_a_streamed_server_tool_input`` | cb5f8280f |
 | tool arguments read the same on every wire, never crash | ``test_tool_arguments_parse_totally_and_agree_across_wires`` | 6a685409f, 9ce6c4638, cb5f8280f |
 | a stream failure is classified by where it happened | ``test_stream_failures_are_classified_by_where_they_happened`` | c8d9ae6f1, 4e3186f23 |
 """
@@ -309,8 +309,8 @@ def _anthropic_events(blocks: list[dict], data) -> list[dict]:
         if kind == "text":
             start = {"type": "text", "text": ""}
             deltas = [{"type": "text_delta", "text": p} for p in split(block["text"])]
-        elif kind in ("tool_use", "server_tool_use"):
-            # Both stream their input as input_json_delta fragments.
+        elif kind in ("tool_use", "server_tool_use", "mcp_tool_use"):
+            # All three stream their input as input_json_delta fragments.
             start = {**block, "input": {}}
             raw = (
                 json.dumps(block["input"], ensure_ascii=False) if block["input"] else ""
@@ -373,27 +373,26 @@ def test_anthropic_stream_rebuilds_the_blocking_content(blocks, data):
     _assert_anthropic_parity(blocks, data)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "open: a server_tool_use block streams its input as input_json_delta "
-        "like tool_use, but the stream keeps it as an unknown block, so the "
-        "rebuilt block has an empty `input` and a stray `input_json` list. "
-        "Latent: no request in the tree enables an Anthropic server tool."
-    ),
-)
+@pytest.mark.parametrize("kind", ["server_tool_use", "mcp_tool_use"])
 @given(blocks=_anthropic_reply(), data=st.data(), server_input=_SHALLOW_OBJECT)
 @example(blocks=[], data=None, server_input={"query": "x"})
+@example(blocks=[], data=None, server_input={})
 def test_anthropic_stream_rebuilds_a_streamed_server_tool_input(
-    blocks, data, server_input
+    kind, blocks, data, server_input
 ):
-    """The same rule for a server-tool call whose input streams in fragments.
+    """The same rule for a server-run call whose input streams in fragments.
+
+    A ``server_tool_use`` (or ``mcp_tool_use``) block streams its input as
+    ``input_json_delta`` like ``tool_use``; the stream used to keep it as an
+    unknown block, so the rebuilt block had an empty ``input`` and a stray
+    ``input_json`` list. It is the server's call: no normalized call is
+    added for it, as in the blocking reply.
 
     Generalises: cb5f8280f.
     """
 
     server = {
-        "type": "server_tool_use",
+        "type": kind,
         "id": "srvtoolu_9",
         "name": "web_search",
         "input": server_input,

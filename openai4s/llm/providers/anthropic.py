@@ -134,6 +134,21 @@ class _StreamStartError(Exception):
     """An endpoint explicitly refused streaming before semantic output."""
 
 
+def _streamed_input(raw_input: str) -> Any:
+    """A block's input rebuilt from its ``input_json_delta`` fragments.
+
+    ``{}`` for no fragments; ``None`` for text that never formed JSON or
+    nests too deep to walk.
+    """
+    try:
+        parsed = json.loads(raw_input) if raw_input else {}
+    except (ValueError, RecursionError):
+        return None
+    if nests_too_deep(parsed):
+        return None  # too deep to walk: refused like invalid JSON
+    return parsed
+
+
 def _chat_anthropic_stream(
     url,
     payload,
@@ -306,12 +321,7 @@ def _chat_anthropic_stream(
         kind = acc.get("type")
         if kind == "tool_use":
             raw_input = "".join(acc.pop("input_json", []))
-            try:
-                parsed = json.loads(raw_input) if raw_input else {}
-            except (ValueError, RecursionError):
-                parsed = None
-            if nests_too_deep(parsed):
-                parsed = None  # too deep to walk: refused like invalid JSON
+            parsed = _streamed_input(raw_input)
             # `input` is an object on this wire. Fragments that never formed
             # valid JSON still reach the normalized call — which carries a
             # `parse_error` field for exactly this — while the wire block keeps
@@ -331,6 +341,15 @@ def _chat_anthropic_stream(
             # lone half becomes U+FFFD. Thinking is left as it streamed:
             # its signature covers the text.
             acc["text"] = well_formed_text("".join(acc.get("text", [])))
+        elif "input_json" in acc:
+            # A server-run call (`server_tool_use`, `mcp_tool_use`) streams
+            # its input as `input_json_delta` like `tool_use`, and is replayed
+            # verbatim, so its input is rebuilt the same way. The server ran
+            # it: it is no call for this client to answer.
+            raw_input = "".join(acc.pop("input_json"))
+            if raw_input:
+                parsed = _streamed_input(raw_input)
+                acc["input"] = parsed if isinstance(parsed, dict) else {}
         blocks.append(acc)
 
     text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
