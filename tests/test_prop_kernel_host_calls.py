@@ -13,6 +13,7 @@ quota gate and the host channel are recorders here; nothing reaches a model.
 | a correct `host.submit_output` bullet is refused for how it is written | `test_a_completion_bullet_is_judged_by_its_verb_not_its_spelling` | 2e0c66c52, 7365de6b5, 12347377b, e2c99278a |
 | a request for network access saves a rule for every host, or for none | `test_a_network_request_is_asked_about_only_when_it_names_one_host` | 7a9267b5b |
 | a readiness probe raises, or dials past its guards, on a URL it cannot read | `test_a_readiness_probe_answers_ready_or_not_and_dials_only_its_own_port` | 0df953a0c, 031591a69 |
+| the agent's memory tools hand back, or save back, a memory out of effect | `test_the_agents_memory_never_hands_back_or_brings_back_what_is_out_of_effect` | a2a94ee43, 3f4893ab1 |
 """
 
 from __future__ import annotations
@@ -20,7 +21,10 @@ from __future__ import annotations
 import http.client
 import json
 import re
+import tempfile
+import time
 import urllib.error
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -471,3 +475,81 @@ def test_a_readiness_probe_answers_ready_or_not_and_dials_only_its_own_port(
         assert ready == (isinstance(answer, int) and 200 <= answer < 300)
     else:
         assert ready is False
+
+
+# ---------------------------------------------------------------------------
+# the agent's memory tools never hand back, or bring back, what is out of effect
+# ---------------------------------------------------------------------------
+
+_TOOLS = ["STAR", "hisat2", "bowtie2", "minimap2", "salmon"]
+
+
+def _aged(store, memory_id, ms):
+    with store._lock:
+        store._conn.execute(
+            "UPDATE memories SET created_at=?, updated_at=? WHERE memory_id=?",
+            (ms, ms, memory_id),
+        )
+        store._conn.commit()
+
+
+@given(
+    states=st.lists(
+        st.sampled_from(["in effect", "expired", "forgotten"]),
+        min_size=1,
+        max_size=len(_TOOLS),
+    ),
+    restated=st.sampled_from(["as saved", "lower case", "spaced"]),
+)
+@example(states=["expired", "in effect"], restated="as saved")
+@example(states=["forgotten"], restated="lower case")
+def test_the_agents_memory_never_hands_back_or_brings_back_what_is_out_of_effect(
+    states, restated
+):
+    """What the agent's ``memory_search`` finds is exactly the memories in
+    effect that match -- never one retention withholds from the prompt as
+    expired, nor one a person forgot -- and the agent's ``remember`` of a
+    memory a person forgot, however it is re-spelled, saves nothing.
+
+    Generalises: a2a94ee43, 3f4893ab1.
+    """
+    from openai4s import memory_budget
+    from openai4s.host import memory as memory_service
+    from openai4s.store import Store
+
+    with tempfile.TemporaryDirectory() as scratch:
+        store = Store(Path(scratch) / "memory.db")
+        try:
+            store.create_project(project_id="alpha", name="alpha")
+            frame = store.new_frame(kind="turn", project_id="alpha", status="done")
+            expired_at = (
+                int(time.time() * 1000) - memory_budget.RETENTION_MS - 86_400_000
+            )
+            saved = {}
+            for tool, state in zip(_TOOLS, states):
+                content = f"Align the reads of this project with {tool}"
+                row = store.add_memory(content=content, project_id="alpha")
+                if state == "expired":
+                    _aged(store, row["memory_id"], expired_at)
+                elif state == "forgotten":
+                    store.memories.forget(row["memory_id"], "alpha")
+                saved[row["memory_id"]] = (content, state)
+
+            found = memory_service.search(store, frame, "align reads project")
+            in_effect = {i for i, (_c, state) in saved.items() if state == "in effect"}
+            assert {row["memory_id"] for row in found["memories"]} == in_effect, found
+
+            for memory_id, (content, state) in saved.items():
+                if state != "forgotten":
+                    continue
+                again = {
+                    "as saved": content,
+                    "lower case": content.lower(),
+                    "spaced": "  " + content.replace(" ", "   ") + " ",
+                }[restated]
+                before = len(store.memories.candidates(["alpha"]))
+                answer = memory_service.remember(store, frame, again)
+                assert "error" in answer and memory_id in answer["error"], answer
+                assert len(store.memories.candidates(["alpha"])) == before
+        finally:
+            store.close()
