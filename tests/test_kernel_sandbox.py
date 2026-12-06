@@ -372,6 +372,55 @@ def test_bwrap_masks_every_private_root_and_ro_binds_only_exact_exceptions(tmp_p
     assert any(wrapped[index : index + 3] == temp_bind for index in range(len(wrapped)))
 
 
+def test_bwrap_masks_a_secret_below_a_protected_root_before_that_root_turns_read_only(
+    tmp_path,
+):
+    """A team boundary protects the daemon's data directory itself, and the
+    secret masks name files inside it. Below its fresh tmpfs a masked file is
+    not there, so bubblewrap creates the mount point, which it cannot do once
+    ``--remount-ro`` has made that tmpfs immutable. The masks came after the
+    remount, so with ``openai4s.db`` in the data directory every team kernel
+    on Linux failed its self-test with "Can't create file at …: Read-only file
+    system"."""
+    data_dir = (tmp_path / "daemon-data").resolve()
+    workspace = data_dir / "agent-workspaces" / "current"
+    private = data_dir / "kernel-temp" / "current"
+    workspace.mkdir(parents=True)
+    private.mkdir(parents=True)
+    (data_dir / "openai4s.db").write_bytes(b"")
+    (data_dir / "access-token").write_text("token\n", encoding="utf-8")
+    (data_dir / "shares").mkdir()
+
+    wrapped = wrap_bwrap_command(
+        ["/bin/true"],
+        executable="bwrap",
+        workspace=workspace,
+        temp_dir=private,
+        deny_read=(
+            ("prefix", str(data_dir / "openai4s.db")),
+            ("literal", str(data_dir / "access-token")),
+            ("subpath", str(data_dir / "shares")),
+        ),
+        read_isolation=KernelReadIsolation((data_dir,)),
+    )
+
+    def at(*option):
+        return next(
+            index
+            for index in range(len(wrapped))
+            if wrapped[index : index + len(option)] == list(option)
+        )
+
+    last_bind = max(at("--bind", str(path), str(path)) for path in (workspace, private))
+    remount = at("--remount-ro", str(data_dir))
+    for mask in (
+        ("--ro-bind", "/dev/null", str(data_dir / "openai4s.db")),
+        ("--ro-bind", "/dev/null", str(data_dir / "access-token")),
+        ("--tmpfs", str(data_dir / "shares")),
+    ):
+        assert last_bind < at(*mask) < remount, mask
+
+
 def _team_interrupt_sandbox(tmp_path):
     root = tmp_path / "daemon-data"
     workspace = root / "agent-workspaces" / "current"
