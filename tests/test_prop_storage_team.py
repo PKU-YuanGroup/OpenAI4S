@@ -17,7 +17,7 @@ import unittest.mock
 from pathlib import Path
 
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from openai4s.storage import team as team_mod
@@ -106,7 +106,7 @@ _OPS = st.lists(
         st.tuples(st.just("create"), st.sampled_from(("admin", "member", "guest"))),
         st.tuples(
             st.sampled_from(("disable", "enable", "login", "reset")),
-            st.integers(0, 5),
+            st.integers(0, 2),
         ),
     ),
     max_size=14,
@@ -114,6 +114,9 @@ _OPS = st.lists(
 
 
 @given(ops=_OPS)
+@example(
+    ops=[("create", "member"), ("login", 0), ("disable", 0), ("enable", 0)]
+)
 def test_the_instance_never_loses_its_last_enabled_admin(ops):
     """Once an enabled admin exists one always does: disabling the last is
     refused and changes nothing, while every other disable, enable or reset
