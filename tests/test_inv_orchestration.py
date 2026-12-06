@@ -16,8 +16,8 @@ search (a search, never a proof), **C** a counterexample, pinned and marked
 | H02 | P + C | P: 355 written numbers x 21 measured values within half a unit (11,697); C: "3" accepts 2.05, "0.9" accepts 0.99, "93%" accepts 0.9399, "1.5" accepts 1.401, "1000" accepts 1004 |
 | H03 | P | 2,116 values ``int()`` accepts, and ``None``; 25 more JSON values (float strings and infinities clamp, NaN, words, lists and mappings are the default) |
 | H04 | P | runner depths -3..8, 6 delegate requests at depth 4, Agent depths 0..6, and 126 directory chains of depth <= 5 for the manifest |
-| R01 | P + C | P: every sequence of <= 3 ledger operations over integer amounts {0, 1, 2}, limits {1, 3}, probes 0..4 (7,232 runs); C: limit 0.3, 0.1 committed: ``remaining()`` is 0.19999999999999998 and ``reserve(0.2)`` is admitted |
-| R02 | P + C | P: every sequence of <= 3 operations over amounts {0, 0.1, 0.2, 0.7}, limits {0.3, 0.8} (8,738 runs); C: 0.1 and ``3 * 0.1`` committed under 0.5 admit another 0.1 (exactly 0.50000000000000004); C: a commit above its estimate passes the limit |
+| R01 | P | every sequence of <= 3 ledger operations over integer amounts {0, 1, 2}, limits {1, 3}, probes 0..4 (7,232 runs); every sequence of <= 2 over amounts {0, 0.1, 0.2, 0.7, 3 * 0.1}, limits {0.3, 0.8, 1e10}, probed at the remainder and the float above it |
+| R02 | P + C | P: every sequence of <= 3 operations over amounts {0, 0.1, 0.2, 0.7}, limits {0.3, 0.8} (8,738 runs); 0.1 and ``3 * 0.1`` committed under 0.5 refuse another 0.1, also after a rebuild; C: a commit above its estimate passes the limit |
 """
 
 from __future__ import annotations
@@ -896,13 +896,10 @@ def test_r01_admission_agrees_with_the_reported_remainder_on_integers():
     assert runs >= 7232
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="R01: rl/budget.reserve admits in Decimal while BudgetState.remaining() subtracts floats",
-)
 def test_r01_admission_agrees_with_the_reported_remainder_on_decimals():
-    """C. Limit 0.3 with 0.1 committed: ``remaining()`` reports
-    0.19999999999999998, and ``reserve(0.2)`` is admitted."""
+    """P. Limit 0.3 with 0.1 committed: ``remaining()`` used to report
+    0.19999999999999998 while ``reserve(0.2)`` was admitted; both now use
+    the same exact decimals, and ``remaining()`` reports 0.2."""
     from openai4s.rl.budget import BudgetExceeded, BudgetLedger
 
     ledger = BudgetLedger({"usd": 0.3}, clock_ms=lambda: 0)
@@ -916,6 +913,44 @@ def test_r01_admission_agrees_with_the_reported_remainder_on_decimals():
     except BudgetExceeded:
         admitted = False
     assert admitted == (0.2 <= remaining), remaining
+    assert remaining == 0.2
+
+
+def test_r01_admission_agrees_with_the_reported_remainder_on_fractions():
+    """P. With fractional amounts, ``reserve(v)`` is admitted exactly when
+    ``v <= state().remaining()``, at the remainder itself and at the next
+    float above it.
+
+    Domain: every sequence of <= 2 operations (as R01's integer test) over
+    amounts {0, 0.1, 0.2, 0.7, 3 * 0.1} under limits {0.3, 0.8, 1e10}, each
+    final state probed with 0.1, 0.2, the remainder and the float after it
+    on a ledger rebuilt from the state, as a Store snapshot is.
+    """
+    from openai4s.rl.budget import BudgetExceeded, BudgetLedger
+
+    runs = 0
+    for limit in (0.3, 0.8, 1e10):
+        for operations in _ledger_sequences((0, 0.1, 0.2, 0.7, 3 * 0.1), 2 + _EXTRA):
+            runs += 1
+            ledger = BudgetLedger({"usd": limit}, clock_ms=lambda: 0)
+            _play(ledger, operations)
+            state = ledger.state()
+            remaining = state.remaining("usd")
+            for probe in (0.1, 0.2, remaining, math.nextafter(remaining, math.inf)):
+                copy_ = BudgetLedger.from_snapshot(
+                    {"usd": limit},
+                    used=state.used,
+                    reservations=state.reservations,
+                    clock_ms=lambda: 0,
+                )
+                assert copy_.state().remaining("usd") == remaining
+                try:
+                    copy_.reserve("probe", {"usd": probe})
+                    admitted = True
+                except BudgetExceeded:
+                    admitted = False
+                assert admitted == (probe <= remaining), (limit, operations, probe)
+    assert runs >= 3 * 307
 
 
 def _exact_spend(ledger) -> Decimal:
@@ -950,23 +985,32 @@ def test_r02_the_ledger_never_spends_past_its_limit():
     assert runs >= 8738
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="R02: rl/budget accumulates used in binary floats; 0.1 + 3*0.1 rounds to 0.4 and admits 4e-17 too much",
-)
 def test_r02_float_accumulation_never_admits_past_the_limit():
-    """C (found here, beyond the inventory). Limit 0.5; commits of 0.1 and of
-    a computed ``3 * 0.1`` (0.30000000000000004) sum to the float 0.4, so
-    another 0.1 is admitted: exactly 0.50000000000000004 is now spent."""
-    from openai4s.rl.budget import BudgetLedger
+    """P (found here, beyond the inventory). Limit 0.5; commits of 0.1 and
+    of a computed ``3 * 0.1`` (0.30000000000000004) used to sum to the float
+    0.4, so another 0.1 was admitted: exactly 0.50000000000000004 spent.
+    ``used`` is now accumulated in the same exact decimals admission reads,
+    so that 0.1 is refused, also by a ledger rebuilt from the state."""
+    from openai4s.rl.budget import BudgetExceeded, BudgetLedger
 
     ledger = BudgetLedger({"usd": 0.5}, clock_ms=lambda: 0)
     for allocation_id, cost in (("a", 0.1), ("b", 3 * 0.1)):
         ledger.reserve(allocation_id, {"usd": cost})
         ledger.bind_receipt(allocation_id, f"receipt-{allocation_id}")
         ledger.commit(allocation_id, {"usd": cost})
-    ledger.reserve("c", {"usd": 0.1})
-    assert _exact_spend(ledger) <= Decimal("0.5")
+    state = ledger.state()
+    rebuilt = BudgetLedger.from_snapshot(
+        {"usd": 0.5},
+        used=state.used,
+        reservations=state.reservations,
+        clock_ms=lambda: 0,
+    )
+    for candidate in (ledger, rebuilt):
+        with pytest.raises(BudgetExceeded):
+            candidate.reserve("c", {"usd": 0.1})
+        assert _exact_spend(candidate) <= Decimal("0.5")
+    # The stored float is still the nearest one: the format is unchanged.
+    assert state.used == {"usd": 0.4}
 
 
 @pytest.mark.xfail(

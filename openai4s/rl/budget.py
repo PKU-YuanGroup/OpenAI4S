@@ -18,8 +18,8 @@ import math
 import threading
 import time
 from dataclasses import dataclass, field
-from decimal import Decimal
-from typing import Any, Callable, Literal, Mapping
+from fractions import Fraction
+from typing import Any, Callable, Iterable, Literal, Mapping
 
 BudgetMode = Literal["hard", "soft"]
 BudgetReservationState = Literal["reserved", "committed", "released", "unknown"]
@@ -46,6 +46,64 @@ def _amounts(name: str, values: Mapping[str, Any]) -> dict[str, float]:
     result: dict[str, float] = {}
     for key, value in values.items():
         result[_text(f"{name} key", str(key))] = _amount(f"{name}[{key}]", value)
+    return result
+
+
+def _decimal(value: float) -> Fraction:
+    """An amount as the exact decimal its shortest repr writes (0.1 is 1/10).
+
+    The ledger's one arithmetic: admission, accumulated usage and the
+    reported remainder are all summed in these exact values. Binary float
+    sums drift (0.1 + 3 * 0.1 is the float 0.4, 4e-17 short), and so does a
+    ``Decimal`` context, which rounds a sum to 28 digits.
+    """
+    return Fraction(repr(float(value)))
+
+
+def _exact_totals(
+    used: Mapping[str, float],
+    reserved: Mapping[str, float],
+    reservations: Iterable[BudgetReservation],
+) -> tuple[dict[str, Fraction], dict[str, Fraction]]:
+    """Exact used and outstanding totals, summed from the ledger's records.
+
+    ``used`` and ``reserved`` are kept (and stored) as floats, each the
+    float nearest its exact sum; committed actuals and outstanding
+    estimates give back that exact sum. A stored total they do not account
+    for (usage loaded without its reservations) is taken as stored.
+    """
+    sums: tuple[dict[str, Fraction], dict[str, Fraction]] = ({}, {})
+    for item in reservations:
+        if item.state == "committed":
+            target, values = sums[0], item.actual
+        elif item.state in {"reserved", "unknown"}:
+            target, values = sums[1], item.estimated
+        else:
+            continue
+        for name, value in values.items():
+            target[name] = target.get(name, Fraction(0)) + _decimal(value)
+    exact: tuple[dict[str, Fraction], dict[str, Fraction]] = ({}, {})
+    for stored, summed, result in zip((used, reserved), sums, exact):
+        for name in set(stored) | set(summed):
+            total = summed.get(name, Fraction(0))
+            value = stored.get(name, 0.0)
+            result[name] = total if float(total) == value else _decimal(value)
+    return exact
+
+
+def _remaining(limit: float, used: Fraction, reserved: Fraction) -> float:
+    """The largest float ``reserve`` would admit against the exact remainder.
+
+    The nearest float can round up past the exact remainder; the float one
+    step below it is then under it, so ``v <= remaining`` agrees with
+    admission for every float ``v``.
+    """
+    exact = _decimal(limit) - used - reserved
+    if exact <= 0:
+        return 0.0
+    result = float(exact)
+    if _decimal(result) > exact:
+        result = math.nextafter(result, 0.0)
     return result
 
 
@@ -114,7 +172,10 @@ class BudgetState:
         limit = self.limits.get(name)
         if limit is None:
             return None
-        return max(0.0, limit - self.used.get(name, 0.0) - self.reserved.get(name, 0.0))
+        used, reserved = _exact_totals(self.used, self.reserved, self.reservations)
+        return _remaining(
+            limit, used.get(name, Fraction(0)), reserved.get(name, Fraction(0))
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -207,22 +268,20 @@ class BudgetLedger:
                         "allocation_id is already bound to another estimate"
                     )
                 return current
-            reserved = self._reserved_totals()
+            used, reserved = self._exact_totals()
             exceeded: dict[str, float] = {}
             for name, value in estimate.items():
                 limit = self._limits.get(name)
-                if (
-                    self._modes.get(name, "hard") != "hard"
-                    or limit is None
-                    or Decimal(str(self._used.get(name, 0.0)))
-                    + Decimal(str(reserved.get(name, 0.0)))
-                    + Decimal(str(value))
-                    <= Decimal(str(limit))
-                ):
+                if self._modes.get(name, "hard") != "hard" or limit is None:
                     continue
-                exceeded[name] = (
-                    self._used.get(name, 0.0) + reserved.get(name, 0.0) + value - limit
+                over = (
+                    used.get(name, Fraction(0))
+                    + reserved.get(name, Fraction(0))
+                    + _decimal(value)
+                    - _decimal(limit)
                 )
+                if over > 0:
+                    exceeded[name] = float(over)
             if exceeded:
                 raise BudgetExceeded(exceeded)
             result = BudgetReservation(allocation_id, estimate, now)
@@ -294,6 +353,7 @@ class BudgetLedger:
                 raise ValueError("only a reserved or unknown allocation can commit")
             if current.provider_receipt is None:
                 raise ValueError("actual usage requires a provider receipt")
+            used, _reserved = self._exact_totals()
             combined = dict(current.actual)
             combined.update(measured)
             missing = set(current.estimated).difference(combined)
@@ -304,7 +364,7 @@ class BudgetLedger:
             result = self._replace(current, state="committed", actual=combined)
             self._reservations[allocation_id] = result
             for name, value in combined.items():
-                self._used[name] = self._used.get(name, 0.0) + value
+                self._used[name] = float(used.get(name, Fraction(0)) + _decimal(value))
             return result
 
     def reconcile(
@@ -333,13 +393,18 @@ class BudgetLedger:
             return self._reservations.get(allocation_id)
 
     def _reserved_totals(self) -> dict[str, float]:
-        totals: dict[str, float] = {}
+        totals: dict[str, Fraction] = {}
         for item in self._reservations.values():
             if item.state not in {"reserved", "unknown"}:
                 continue
             for name, value in item.estimated.items():
-                totals[name] = totals.get(name, 0.0) + value
-        return totals
+                totals[name] = totals.get(name, Fraction(0)) + _decimal(value)
+        return {name: float(total) for name, total in totals.items()}
+
+    def _exact_totals(self) -> tuple[dict[str, Fraction], dict[str, Fraction]]:
+        return _exact_totals(
+            self._used, self._reserved_totals(), self._reservations.values()
+        )
 
     def _get(self, allocation_id: str) -> BudgetReservation:
         _text("allocation_id", allocation_id)
