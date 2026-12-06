@@ -1017,6 +1017,21 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_prop_storage_telemetry.py`](test_prop_storage_telemetry.py) | a payload goes out only under the identity it was sealed under |
 | [`test_prop_storage_update.py`](test_prop_storage_update.py) | the update probe accepts only what it staged |
 | [`test_sec_legacy_webui_text.py`](test_sec_legacy_webui_text.py) | Legacy web UI, run under node: a code span in a link target or alt text cannot end its attribute, and a key joined to a name by `_` is redacted. |
+| [`test_sec_bwrap_masks.py`](test_sec_bwrap_masks.py) | On Linux, a Cell cannot read credential folders created after it started. |
+| [`test_sec_compute_ssh_alias.py`](test_sec_compute_ssh_alias.py) | No part of an ssh alias starts with `-`. |
+| [`test_sec_storage_query_views.py`](test_sec_storage_query_views.py) | The scoped-view cache does not survive a rollback or a failed rebuild. |
+| [`test_sec_update_tar_links.py`](test_sec_update_tar_links.py) | An update archive with a hard link to a link member is refused. |
+| [`test_sec_sandbox_credential_tree.py`](test_sec_sandbox_credential_tree.py) | No local process starts inside a credential tree. |
+| [`test_sec_package_data_dir.py`](test_sec_package_data_dir.py) | A data dir after `:` or an option is relabelled in a session package. |
+| [`test_sec_snapshots_names.py`](test_sec_snapshots_names.py) | A backslash stays part of a snapshot file name. |
+| [`test_sec_snapshots_restore.py`](test_sec_snapshots_restore.py) | A restore never writes through a link. |
+| [`test_sec_delegation_outputs.py`](test_sec_delegation_outputs.py) | A child's outputs are copied without following links. |
+| [`test_sec_file_area.py`](test_sec_file_area.py) | The personal file area is decided by what the path reaches. |
+| [`test_sec_share_tunnel.py`](test_sec_share_tunnel.py) | Relay control frames are bounded and typed. |
+| [`test_sec_safe_archive.py`](test_sec_safe_archive.py) | An archive that cannot be extracted whole is refused. |
+| [`test_sec_token_compare.py`](test_sec_token_compare.py) | An access token is compared as bytes. |
+| [`test_sec_share_range.py`](test_sec_share_range.py) | A Range header of any digit count is read or refused cleanly. |
+| [`test_sec_share_expiry.py`](test_sec_share_expiry.py) | A share stops being served at its expiry. |
 
 ## Subdirectories
 

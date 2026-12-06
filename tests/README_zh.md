@@ -1015,6 +1015,21 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_prop_storage_telemetry.py`](test_prop_storage_telemetry.py) | 载荷只以封存时的身份发出 |
 | [`test_prop_storage_update.py`](test_prop_storage_update.py) | 更新探针只接受自己暂存的安装 |
 | [`test_sec_legacy_webui_text.py`](test_sec_legacy_webui_text.py) | 旧版 Web UI（在 node 下运行）：链接目标或替代文字里的代码片段不能截断所在属性；用 `_` 接在名称后的密钥会被打码。 |
+| [`test_sec_bwrap_masks.py`](test_sec_bwrap_masks.py) | Linux 上，Cell 读不到启动后才出现的凭据目录。 |
+| [`test_sec_compute_ssh_alias.py`](test_sec_compute_ssh_alias.py) | ssh 别名的任一部分都不得以 `-` 开头。 |
+| [`test_sec_storage_query_views.py`](test_sec_storage_query_views.py) | 受限视图缓存不跨回滚或失败的重建。 |
+| [`test_sec_update_tar_links.py`](test_sec_update_tar_links.py) | 拒绝含有指向链接成员的硬链接的更新归档。 |
+| [`test_sec_sandbox_credential_tree.py`](test_sec_sandbox_credential_tree.py) | 凭据目录内不启动本地进程。 |
+| [`test_sec_package_data_dir.py`](test_sec_package_data_dir.py) | 会话包中 `:` 或选项之后的数据目录同样被重标。 |
+| [`test_sec_snapshots_names.py`](test_sec_snapshots_names.py) | 反斜杠属于快照文件名的一部分。 |
+| [`test_sec_snapshots_restore.py`](test_sec_snapshots_restore.py) | 恢复不经链接写入。 |
+| [`test_sec_delegation_outputs.py`](test_sec_delegation_outputs.py) | 子任务输出复制时不跟随链接。 |
+| [`test_sec_file_area.py`](test_sec_file_area.py) | 个人文件区按路径实际指向判定。 |
+| [`test_sec_share_tunnel.py`](test_sec_share_tunnel.py) | 中继控制帧有界且有类型。 |
+| [`test_sec_safe_archive.py`](test_sec_safe_archive.py) | 拒绝无法完整解压的归档。 |
+| [`test_sec_token_compare.py`](test_sec_token_compare.py) | 访问令牌按字节比较。 |
+| [`test_sec_share_range.py`](test_sec_share_range.py) | 任意位数的 Range 头都被正确读取或拒绝。 |
+| [`test_sec_share_expiry.py`](test_sec_share_expiry.py) | 分享到期即停止服务。 |
 
 ## 子目录
 
