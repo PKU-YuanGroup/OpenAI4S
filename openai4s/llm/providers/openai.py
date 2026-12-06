@@ -7,7 +7,7 @@ import re
 from typing import Any
 
 from ..messages import _openai_messages
-from ..models import LLMError, TransportError, status_is_retryable
+from ..models import LLMError, TransportError, status_is_retryable, well_formed_text
 from ..reasoning import apply_chat, chat_effort
 from ..resolve import keyless_endpoint
 from ..tooling import _apply_chat_tools, _assistant_message, _normalized_tool_call
@@ -342,7 +342,9 @@ def _chat_openai_stream(
         error = LLMError("OpenAI stream ended before a terminal finish_reason")
         error.usage = RawUsage(state["usage"], final=False)
         raise error
-    content = "".join(parts)
+    # A surrogate pair split across two deltas is joined back here; a lone
+    # half becomes U+FFFD (``well_formed_text``), so the reply encodes.
+    content = well_formed_text("".join(parts))
     calls: list[dict] = []
     openai_calls: list[dict] = []
     for ordinal, index in enumerate(sorted(state["tool_calls"])):
@@ -375,7 +377,7 @@ def _chat_openai_stream(
     }
     return {
         "content": content,
-        "reasoning": "".join(reasoning) or None,
+        "reasoning": well_formed_text("".join(reasoning)) or None,
         "usage": RawUsage(state["usage"], final=state["usage_final"]),
         "finish_reason": "tool_calls" if calls else provider_finish,
         "provider_finish_reason": provider_finish,

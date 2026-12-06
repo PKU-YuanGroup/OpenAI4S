@@ -13,7 +13,7 @@ search (a search, never a proof), **C** a counterexample, pinned and marked
 | L03 | P | the same scripts, plus a one-shot compatibility loop on the shared state; ``max_attempts_for_retries`` on [-64, 64] and 12 non-int values |
 | L04 | P | every byte stream over {a, LF} of length <= 12 x 3 read sizes with the byte limits patched to 3/6/10 (24,573 runs) |
 | L05 | P | every script of <= 4 stream steps over 10 step kinds: event, comment, bad JSON, read timeout, reset, cancel, handler bug, handler stop, deadline, oversize line (11,111 runs) |
-| L06 | S + C | S: round trip and per-chunk bound for surrogate-free text; C: a lone surrogate (``"\\ud83d"``) makes ``TextBuffer.put`` raise ``UnicodeEncodeError`` |
+| L06 | S + P | S: round trip and per-chunk bound for surrogate-free text, and for every ``str`` the buffer carries each lone surrogate as U+FFFD (was C: ``"\\ud83d"`` made ``TextBuffer.put`` raise ``UnicodeEncodeError``); P: ``well_formed_text`` against a reference on 66,430 strings, and a pair split across two deltas is whole in the reply on the 3 streaming wires |
 | L07 | C | the same id-less call in two turns gets the same local id, so a replayed history names one ``tool_use`` id twice |
 | L08 | P + C | P: Anthropic/Gemini/Responses keep a batch contiguous when notes arrive after its first result (histories of <= 4 blocks over 7 kinds, 2,800); C: OpenAI Chat emits such a note between results, and all four emit a note recorded before the first result between call and result |
 | L09 | P | every snake_case identifier over {a, b, 2, _} of length <= 7 (segments start with a letter), plus every key literal and keyword in ``openai4s/sdk`` |
@@ -584,18 +584,181 @@ def test_l06_text_buffer_round_trips_and_bounds_every_chunk(text, limit):
     assert peak <= limit
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="L06: TextBuffer.put encodes with strict UTF-8; a lone surrogate raises",
+def _well_formed(text: str) -> str:
+    """Reference: each high surrogate followed by a low one is joined into
+    its character; every other surrogate becomes U+FFFD."""
+    out: list[str] = []
+    index = 0
+    while index < len(text):
+        code = ord(text[index])
+        low = ord(text[index + 1]) if index + 1 < len(text) else 0
+        if 0xD800 <= code <= 0xDBFF and 0xDC00 <= low <= 0xDFFF:
+            out.append(chr(0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)))
+            index += 2
+            continue
+        out.append("\ufffd" if 0xD800 <= code <= 0xDFFF else text[index])
+        index += 1
+    return "".join(out)
+
+
+@given(
+    text=st.text(st.characters(exclude_categories=()), max_size=16),
+    limit=st.integers(4, 16),
 )
-@given(text=st.text(st.characters(exclude_categories=()), max_size=16))
-@example(text="hi \ud83d")
-def test_l06_text_buffer_accepts_every_str_a_provider_can_decode(text):
-    """C. ``json.loads`` hands a provider adapter a lone surrogate when a
-    server splits a pair across two SSE events (``"\\ud83d"``); the buffer
-    should carry it like any other ``str``."""
-    got, _peak = _through_buffer(text, 1024)
-    assert "".join(got) == text
+@example(text="hi \ud83d", limit=1024)
+@example(text="\ud83d\ude00\udc00\ud83d", limit=4)
+def test_l06_text_buffer_accepts_every_str_a_provider_can_decode(text, limit):
+    """S (a search, not a proof). ``json.loads`` hands a provider adapter a
+    lone surrogate when a server splits a pair across two SSE events
+    (``"\\ud83d"``); ``TextBuffer.put`` used to raise ``UnicodeEncodeError``
+    on it. Over every ``str``, surrogates included, the buffer never raises,
+    the chunks read back are the input with each lone surrogate as U+FFFD
+    (a pair inside one put joined), and the byte bounds still hold."""
+    got, peak = _through_buffer(text, limit)
+    assert "".join(got) == _well_formed(text)
+    assert all(len(chunk.encode("utf-8")) <= limit for chunk in got)
+    assert peak <= limit
+
+
+def test_l06_well_formed_text_agrees_with_its_reference():
+    """P. Domain: every string of length <= 5 over {a, e-acute, U+1F600, and
+    the surrogates D800, DBFF, DC00, DFFF, D83D, DE00} (66,430 strings).
+    ``well_formed_text`` equals the reference, always encodes as UTF-8, is
+    idempotent, and returns surrogate-free text unchanged."""
+    from openai4s.llm.models import well_formed_text
+
+    alphabet = "a\u00e9\U0001f600\ud800\udbff\udc00\udfff\ud83d\ude00"
+    count = 0
+    for length in range(6 + _EXTRA):
+        for letters in itertools.product(alphabet, repeat=length):
+            text = "".join(letters)
+            count += 1
+            fixed = well_formed_text(text)
+            assert fixed == _well_formed(text), ascii(text)
+            fixed.encode("utf-8")
+            assert well_formed_text(fixed) == fixed
+            if not any(0xD800 <= ord(c) <= 0xDFFF for c in text):
+                assert fixed is text
+    assert count >= 66430
+
+
+def _sse_reply(wire: str, text_pieces: list[str], thought_pieces: list[str]):
+    """One streamed reply on ``wire``, its text and reasoning cut as given."""
+    from openai4s.config import LLMConfig
+    from openai4s.llm.providers.anthropic import _chat_anthropic
+    from openai4s.llm.providers.openai import _chat_openai
+    from openai4s.llm.providers.responses import _chat_responses
+
+    events: list[dict]
+    if wire == "openai":
+        provider, chat = "chatgpt", _chat_openai
+        events = [
+            *(
+                {"choices": [{"delta": {"reasoning_content": p}}]}
+                for p in thought_pieces
+            ),
+            *({"choices": [{"delta": {"content": p}}]} for p in text_pieces),
+            {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+        ]
+    elif wire == "anthropic":
+        provider, chat = "claude", _chat_anthropic
+        events = [
+            {"type": "message_start", "message": {"usage": {"input_tokens": 1}}},
+            {
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {"type": "thinking", "thinking": ""},
+            },
+            *(
+                {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": {"type": "thinking_delta", "thinking": p},
+                }
+                for p in thought_pieces
+            ),
+            {
+                "type": "content_block_start",
+                "index": 1,
+                "content_block": {"type": "text", "text": ""},
+            },
+            *(
+                {
+                    "type": "content_block_delta",
+                    "index": 1,
+                    "delta": {"type": "text_delta", "text": p},
+                }
+                for p in text_pieces
+            ),
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn"}},
+            {"type": "message_stop"},
+        ]
+    else:
+        provider, chat = "openai_responses", _chat_responses
+        events = [
+            *(
+                {"type": "response.reasoning_summary_text.delta", "delta": p}
+                for p in thought_pieces
+            ),
+            *({"type": "response.output_text.delta", "delta": p} for p in text_pieces),
+            {"type": "response.completed", "response": {"usage": {}}},
+        ]
+
+    def post_sse(url, payload, headers, timeout, on_event):
+        for event in events:
+            if on_event(event):
+                return
+
+    def no_blocking(*_args):
+        raise AssertionError("the stream opened")
+
+    cfg = LLMConfig(
+        provider=provider,
+        api_key="test-key",
+        base_url="https://provider.invalid/v1",
+        model="claude-sonnet-4-5" if wire == "anthropic" else "test-model",
+    )
+    deltas: list[str] = []
+    thought: list[str] = []
+    transports = {"post_sse": post_sse}
+    if wire != "responses":
+        transports["post_json"] = no_blocking
+    reply = chat(
+        [{"role": "user", "content": "go"}],
+        cfg,
+        cfg.base_url,
+        cfg.model,
+        None,
+        None,
+        None,
+        on_delta=deltas.append,
+        on_reasoning=thought.append,
+        **transports,
+    )
+    return reply, deltas, thought
+
+
+@pytest.mark.parametrize("wire", ["openai", "anthropic", "responses"])
+def test_l06_a_pair_split_across_stream_events_is_whole_in_the_reply(wire):
+    """P. Domain: the three streaming wires x every cut of ``"a" + U+1F600 +
+    "b" + lone low surrogate`` (as two UTF-16 halves) into two deltas (6 cuts).
+    The reply's text has the pair joined back and the lone half as U+FFFD,
+    as its blocking twin would (``json.loads`` of the whole string joins the
+    pair); every reasoning piece the listener sees encodes as UTF-8. The text
+    deltas themselves reach ``on_delta`` as they came: the turn's
+    ``TextBuffer`` makes them well formed (above)."""
+    raw = "a\ud83d\ude00b\udc00"
+    expected = "a\U0001f600b\ufffd"
+    for cut in range(len(raw) + 1):
+        pieces = [piece for piece in (raw[:cut], raw[cut:]) if piece]
+        reply, deltas, thought = _sse_reply(wire, pieces, pieces)
+        assert reply["content"] == expected, (wire, cut)
+        assert reply["assistant_message"]["content"] == expected, (wire, cut)
+        assert "".join(deltas) == raw, (wire, cut)
+        for piece in thought:
+            piece.encode("utf-8")
+        if wire == "openai":
+            assert reply["reasoning"] == expected, cut
 
 
 # ---------------------------------------------------------------------------

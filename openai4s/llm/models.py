@@ -407,6 +407,22 @@ def status_is_retryable(status: int | None) -> bool:
     return status in _RETRYABLE_STATUS
 
 
+def well_formed_text(text: str) -> str:
+    """``text`` with no surrogate code point left, so it encodes as UTF-8.
+
+    ``json.loads`` turns a ``"\\ud83d"`` escape into a lone surrogate, and a
+    server that splits a pair across two stream events sends one half per
+    event. No UTF-8 encoder accepts one (a WebSocket frame, a sqlite row, the
+    turn's text buffer all raise). A high surrogate followed by a low one is
+    joined into its character; any other surrogate becomes U+FFFD.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+    return text
+
+
 #: The longest delay ``parse_retry_after`` reports; a longer one is clamped to
 #: it. A day is past every wait a caller can afford (the retry budget and the
 #: total timeout both stop at 3,600 s), so the clamp changes no retry decision:

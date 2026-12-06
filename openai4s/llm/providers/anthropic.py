@@ -8,7 +8,7 @@ import re
 from typing import Any
 
 from ..messages import _anthropic_messages
-from ..models import LLMError, TransportError, status_is_retryable
+from ..models import LLMError, TransportError, status_is_retryable, well_formed_text
 from ..reasoning import apply_anthropic
 from ..tooling import (
     _apply_anthropic_tools,
@@ -314,7 +314,10 @@ def _chat_anthropic_stream(
             # the default text accumulator; drop the stray key rather than
             # replaying it as part of the block.
             acc.pop("input_json", None)
-            acc["text"] = "".join(acc.get("text", []))
+            # A surrogate pair split across two deltas is joined back; a
+            # lone half becomes U+FFFD. Thinking is left as it streamed:
+            # its signature covers the text.
+            acc["text"] = well_formed_text("".join(acc.get("text", [])))
         blocks.append(acc)
 
     text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
