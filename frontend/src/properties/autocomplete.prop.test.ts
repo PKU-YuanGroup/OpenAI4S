@@ -63,6 +63,9 @@ const queryArb = fc.constantFrom(
   "zzz",
 );
 
+/** Positions in the catalog of the skills used lately, most recent first. */
+const recentArb = fc.shuffledSubarray([0, 1, 2, 3, 4, 5, 6, 7], { maxLength: 5 });
+
 /** The query a collection's id is reached by: at least three of its letters, spelling aside. */
 function collectionNamed(query: string): string | null {
   const q = query.trim().toLowerCase().replace(/[\s_-]+/g, "");
@@ -79,7 +82,7 @@ describe("the / skill picker", () => {
   // Generalises: e38aa8a99, f70f67c19, d44b23741
   it("lists every match once, runnable and recent first, and reaches a collection by its name", () => {
     fc.assert(
-      fc.property(catalogArb, queryArb, fc.boolean(), fc.context(), (rows, query, showAll, ctx) => {
+      fc.property(catalogArb, queryArb, fc.boolean(), recentArb, (rows, query, showAll, recentAt) => {
         const items = rows.map((row) =>
           skillToAcItem({
             name: row.skill.name,
@@ -89,8 +92,8 @@ describe("the / skill picker", () => {
           }),
         );
         const names = rows.map((row) => row.skill.name);
-        const recent = names.filter((_, index) => index % 3 === 1).reverse();
-        ctx.log(`recent=${JSON.stringify(recent)}`);
+        // Used here lately, most recent first; may name a skill no longer in the catalog.
+        const recent = recentAt.map((index) => names[index] ?? "removed-skill");
         const factsOf = new Map(rows.map((row) => [row.skill.name, row]));
         const runs = (name: string) => !factsOf.get(name)!.needs;
 
