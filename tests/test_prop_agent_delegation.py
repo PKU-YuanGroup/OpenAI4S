@@ -8,7 +8,7 @@ then the per-child normalisation, exactly as ``host.delegate`` does.
 | bug class | property | fixes |
 | --- | --- | --- |
 | a child named by its specialist preamble or a shared brief, not by what it was asked | ``test_a_child_is_told_and_named_by_what_it_was_asked`` | 56d12d441, 323bb6eab |
-| (open, xfail) the same when the ask sits in ``task`` under a specialist | ``test_a_task_brief_is_named_by_its_task_not_its_persona`` | 56d12d441 |
+| the same when the ask sits in ``task`` under a specialist | ``test_a_task_brief_is_named_by_its_task_not_its_persona`` | 56d12d441, and the fix that strips the persona from ``task`` too |
 | a brief's sections missing, out of order, unshared or under the persona | ``test_a_brief_reaches_every_child_under_fixed_headings`` | 4a2ca3513 |
 | (open, xfail) a dict item spelled with ``prompt`` reaches its child as no task | ``test_an_item_spelled_with_prompt_reaches_its_child`` | 4a2ca3513 |
 | a child Cell's observed files dropped, swapped or unbounded | ``test_a_child_cell_keeps_the_files_it_read_and_wrote`` | 864fc31a8 |
@@ -130,8 +130,8 @@ def test_a_child_is_told_and_named_by_what_it_was_asked(
 ) -> None:
     """Each child is told its own ask and named by that ask's first sentence.
 
-    A request string, a ``{"request": ...}`` item, or (with no specialist) a
-    ``{"task": ...}`` item, alone or in a fan-out that may share a brief's
+    A request string, a ``{"request": ...}`` item, or a ``{"task": ...}``
+    item, alone or in a fan-out that may share a brief's
     ``task``: every child's task text holds its ask, holds the specialist's
     persona exactly when one was named, and its headline (the approval card's
     and frame's label) is the ask's first sentence, never the persona or the
@@ -147,7 +147,7 @@ def test_a_child_is_told_and_named_by_what_it_was_asked(
     else:
         count = data.draw(st.integers(1, 4)) if fan_out else 1
         asks = [data.draw(_ask()) for _ in range(count)]
-        kinds = ["str", "request"] + ([] if specialist else ["task"])
+        kinds = ["str", "request", "task"]
         shapes = [data.draw(st.sampled_from(kinds)) for _ in asks]
     items: list[Any] = []
     for (text, _), shape in zip(asks, shapes):
@@ -174,15 +174,6 @@ def test_a_child_is_told_and_named_by_what_it_was_asked(
         assert _task_headline(child) == headline
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "open: the Host service prepends a specialist's persona to `task` "
-        "(a task-only brief, or a {'task': ...} item), but `_task_headline` "
-        "skips `_persona_chars` only inside `request`, so the child's card "
-        "and frame read 'You are acting as the specialist **GENERAL**.'"
-    ),
-)
 @given(
     specialist=st.sampled_from(["GENERAL", "SCOUT", "REVIEWER", "bioinfo"]),
     door=st.sampled_from(["brief", "item", "fan-out"]),
@@ -193,6 +184,13 @@ def test_a_task_brief_is_named_by_its_task_not_its_persona(
     specialist: str, door: str, data: Any
 ) -> None:
     """A child whose ask is its ``task`` is named by it, under any specialist.
+
+    Whether the ask is a brief's ``task`` (no request), a ``{"task": ...}``
+    item, or such an item in a fan-out, under any builtin or saved
+    specialist, the child's headline (its card and frame label) is the ask's
+    first sentence and never the persona the Host service prepended to
+    ``task``. Before the fix the persona was skipped only inside ``request``,
+    so the child read "You are acting as the specialist **GENERAL**.".
 
     Generalises: 56d12d441.
     """

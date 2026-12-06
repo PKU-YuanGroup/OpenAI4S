@@ -3064,12 +3064,20 @@ def _task_headline(spec: Mapping[str, Any], limit: int = 120) -> str:
     request = spec.get("request")
     if isinstance(request, dict):
         request = request.get("request") or request.get("task") or request.get("prompt")
-    # A named specialist's persona is prepended to the request
-    # (`host.delegation._with_persona`); the user asked for what follows it.
+    ask = request or spec.get("task")
+    # A named specialist's persona is prepended to whichever field carries the
+    # ask (`host.delegation._with_persona`, or `task` for a brief or a
+    # `{"task": ...}` item); the user asked for what follows it. A shared
+    # brief's `task` beside a request is not decorated, hence the opener test.
     persona = spec.get("_persona_chars")
-    if isinstance(request, str) and type(persona) is int and 0 < persona < len(request):
-        request = request[persona:]
-    text = " ".join(str(request or spec.get("task") or "").split())
+    if (
+        isinstance(ask, str)
+        and type(persona) is int
+        and 0 < persona < len(ask)
+        and ask.startswith(PERSONA_OPENER)
+    ):
+        ask = ask[persona:]
+    text = " ".join(str(ask or "").split())
     if not text:
         return ""
     end = re.search(r"[.!?。！？](?:\s|$)", text)
