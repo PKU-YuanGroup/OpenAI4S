@@ -939,6 +939,14 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_inv_auth.py`](test_inv_auth.py) | 用真实代码穷举验证：令牌比较、两个铸造者所有调度下的并发铸造、一次性登录码、Python 与 `login.js` 的 `next` 规则、用户名键与个人目录、仅回环的服务身份、更新见证与摘要格式。 |
 | [`test_inv_file_boundaries.py`](test_inv_file_boundaries.py) | 以 `realpath` 和真实解压为参照，穷举证明文件区、静态文件与归档的路径约束。 |
 | [`test_inv_share.py`](test_inv_share.py) | 网页分享不变量：WebSocket 帧、隧道编解码、Range 解析、安全拼接、每帧一个活动分享、租约平衡。 |
+| [`test_prop_agent_llm_stream.py`](test_prop_agent_llm_stream.py) | 性质测试：流式回复重建出非流式回复；各协议工具参数解析一致；流失败按发生位置分类。 |
+| [`test_prop_agent_llm_wire.py`](test_prop_agent_llm_wire.py) | 性质测试：用量证据经复制不丢；评审与计费用量不漏调用；Gemini 可重放任一协议的调用。 |
+| [`test_prop_agent_finalize.py`](test_prop_agent_finalize.py) | 性质测试：零执行时任何写法的声明都被拒；主表按形状判定。 |
+| [`test_prop_agent_loop.py`](test_prop_agent_loop.py) | 性质测试：整段提取 Cell；重建的无进展熔断器与运行时一致；循环必止。 |
+| [`test_prop_agent_review_memory.py`](test_prop_agent_review_memory.py) | 性质测试：评审可见或计数每一步与每个 Cell；记忆上下文有界；记忆检索。 |
+| [`test_prop_agent_delegation.py`](test_prop_agent_delegation.py) | 性质测试：子代理按自身请求被告知和命名；简报标题固定；子 Cell 保留读写文件。 |
+| [`test_prop_agent_rl.py`](test_prop_agent_rl.py) | 性质测试：数据集每条奖励与成本恰好一次；RPC 逐行应答；采样器参数槽位绑定。 |
+| [`test_prop_agent_tools.py`](test_prop_agent_tools.py) | 性质测试：网络请求只记住一个主机；URL 批次按单次抓取命名主机。 |
 
 ## 子目录
 

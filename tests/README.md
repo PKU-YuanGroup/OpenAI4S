@@ -941,6 +941,14 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_inv_auth.py`](test_inv_auth.py) | Exhaustive invariants through real code: token comparison, concurrent minting under every two-minter schedule, single-use sign-in codes, the login `next` rule in Python and `login.js`, username keys vs personal dirs, loopback-only service identity, update witnesses and digest shape. |
 | [`test_inv_file_boundaries.py`](test_inv_file_boundaries.py) | File-area, static-file and archive confinement proven by enumeration against `realpath` and real extraction. |
 | [`test_inv_share.py`](test_inv_share.py) | Web-share invariants: WebSocket frames, tunnel codecs, Range parsing, safe joins, one active share per frame, lease balance. |
+| [`test_prop_agent_llm_stream.py`](test_prop_agent_llm_stream.py) | Properties: a streamed reply rebuilds the blocking one; tool arguments parse alike across wires; stream failures are classified by where they happened. |
+| [`test_prop_agent_llm_wire.py`](test_prop_agent_llm_wire.py) | Properties: usage evidence survives copies; Reviewer and metered usage keep every call; Gemini replays any wire's calls. |
+| [`test_prop_agent_finalize.py`](test_prop_agent_finalize.py) | Properties: zero-execution claims refused in any spelling; a main table judged by its shape. |
+| [`test_prop_agent_loop.py`](test_prop_agent_loop.py) | Properties: whole-cell extraction; the rebuilt no-progress circuit equals the live one; loops end. |
+| [`test_prop_agent_review_memory.py`](test_prop_agent_review_memory.py) | Properties: the Reviewer sees or counts every step and Cell; remembered context is bounded; memory search. |
+| [`test_prop_agent_delegation.py`](test_prop_agent_delegation.py) | Properties: a child is told and named by its own ask; briefs keep fixed headings; child Cells keep their files. |
+| [`test_prop_agent_rl.py`](test_prop_agent_rl.py) | Properties: datasets carry each reward and cost once; RPC answers every line; sampler slot binding. |
+| [`test_prop_agent_tools.py`](test_prop_agent_tools.py) | Properties: a network request remembers one host; a URL batch keys hosts as a fetch does. |
 
 ## Subdirectories
 
