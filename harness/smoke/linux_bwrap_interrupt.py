@@ -12,6 +12,12 @@ Each language starts with ``KernelReadIsolation``, which forces bubblewrap,
 parent/child validation, and persistent command pidfd adoption.  The worker
 must appear as PID 2, a long Cell must stop on SIGINT, and the same kernel and
 namespace must answer a subsequent Cell.
+
+The protected root is also the configured data directory, and it holds a
+database and an access token, as a team daemon's does, so the secret masks
+name files below the root's read-only tmpfs. A root holding neither never
+made bubblewrap mask a file there, and this smoke stayed green while every
+team kernel whose data directory held ``openai4s.db`` failed to start.
 """
 
 from __future__ import annotations
@@ -124,6 +130,15 @@ def _require_team_bwrap_identity(
         raise RuntimeError("team worker bypassed bubblewrap's required init/reaper")
     if "--unshare-net" in launcher_argv:
         raise RuntimeError("hosted-runner raw-network exception was not applied")
+    database = str(protected_root / "openai4s.db")
+    if not any(
+        launcher_argv[index : index + 3] == ["--ro-bind", "/dev/null", database]
+        for index in range(len(launcher_argv))
+    ):
+        raise RuntimeError(
+            "the database below the protected root was not masked, so this "
+            f"smoke did not cover the team data-directory layout: {launcher_argv!r}"
+        )
     if launcher_pid <= 0 or sandbox._bwrap_launcher_pid != launcher_pid:
         raise RuntimeError("bubblewrap namespace init was not bound to its launcher")
     worker_pidfd = sandbox._bwrap_worker_pidfd
@@ -319,6 +334,11 @@ def main() -> int:
 
     home = Path.home().resolve()
     root = Path(tempfile.mkdtemp(prefix="openai4s-bwrap-interrupt-", dir=home))
+    # A team daemon protects its own data directory, and the secret denials
+    # are read from this variable when each sandbox is built.
+    os.environ["OPENAI4S_DATA_DIR"] = str(root)
+    (root / "openai4s.db").write_bytes(b"SQLite format 3\x00")
+    (root / "access-token").write_text("smoke-token\n", encoding="utf-8")
     python_workspace = root / "agent-workspaces" / "python"
     r_workspace = root / "agent-workspaces" / "r"
     python_workspace.mkdir(parents=True)

@@ -785,6 +785,14 @@ def wrap_bwrap_command(
             continue
         wrapped.extend(["--ro-bind", root, root])
     wrapped.extend(["--bind", temp_s, temp_s])
+    # Mask secret paths after the workspace/temp binds (so a denial still wins
+    # when the workspace nests a secret) and before the read-only remounts
+    # below. A secret below a protected root is not in that root's fresh
+    # tmpfs, so bubblewrap creates its mount point there, which it cannot do
+    # once the tmpfs is immutable: after the remounts, a team kernel whose
+    # data directory held `openai4s.db` failed to start with "Can't create
+    # file at ...: Read-only file system".
+    wrapped.extend(_bwrap_read_masks(deny_read))
     for _, path in wsl_denials:
         if path not in wsl.WRITABLE_MASKS and os.path.isdir(path):
             wrapped.extend(["--remount-ro", path])
@@ -794,11 +802,9 @@ def wrap_bwrap_command(
         # the exact trusted exception binds stay read-only.
         for root in isolation_roots:
             wrapped.extend(["--remount-ro", root])
-    # Mask secret paths after the workspace/temp binds (so a denial still wins
-    # when the workspace nests a secret) and before --chdir/--.
-    wrapped.extend(_bwrap_read_masks(deny_read))
-    # ...and after `--proc /proc` above, which is what makes this reachable:
-    # the mount would otherwise replace whatever was bound over it.
+    # The daemon's environ mask goes after `--proc /proc` above, which is what
+    # makes it reachable: the mount would otherwise replace whatever was bound
+    # over it.
     if not isolation_roots and not wsl_host:
         wrapped.extend(_bwrap_daemon_environ_mask())
     wrapped.extend(
