@@ -5,7 +5,7 @@
 | a job log dropped output silently or misreported how much | `test_a_job_log_keeps_a_marked_tail_and_counts_every_byte` | 3e30c3e99, 198cc6780 |
 | a second writer replaced the terminal state the first one published | `test_a_job_ends_once_and_the_first_end_is_the_one_reported` | fe5e0d3ca, 6c182fa09 |
 | pruning forgot a running job or reordered the list | `test_pruning_forgets_only_the_oldest_finished_jobs` | 3e30c3e99 |
-| a job working directory escaped the jobs root | `test_a_job_cwd_is_inside_the_root_or_refused_without_side_effects` | b27f3835b, 1e5bf7ba6, f5e9b09fc |
+| a job working directory escaped the jobs root | `test_a_job_cwd_is_inside_the_root_or_refused_without_side_effects` | b27f3835b, 1e5bf7ba6, f5e9b09fc, 203dff665 |
 """
 
 from __future__ import annotations
@@ -194,7 +194,7 @@ def test_a_job_cwd_is_inside_the_root_or_refused_without_side_effects(parts, abs
     or the submit is refused and creates nothing anywhere; an accepted one
     creates nothing outside the root.
 
-    Generalises: b27f3835b, 1e5bf7ba6, f5e9b09fc.
+    Generalises: b27f3835b, 1e5bf7ba6, f5e9b09fc, 203dff665.
     """
 
     with tempfile.TemporaryDirectory() as tmp:
