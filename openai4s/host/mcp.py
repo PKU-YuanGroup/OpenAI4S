@@ -593,7 +593,10 @@ def _clip(value: Any, limit: int) -> str:
         text = json.dumps(value, ensure_ascii=False, default=str)
     except (TypeError, ValueError):
         text = str(value)
-    return text if len(text) <= limit else text[: limit - 1] + "…"
+    if len(text) <= limit:
+        return text
+    # A limit below one leaves no room even for the marker.
+    return text[: limit - 1] + "…" if limit >= 1 else ""
 
 
 __all__ = ["MCPService", "call_step_output", "call_step_request"]

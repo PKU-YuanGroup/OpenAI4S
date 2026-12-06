@@ -14,7 +14,7 @@ search (a search, never a proof), **C** a counterexample, pinned and marked
 | A05 | P + C | P: 11 lengths around the 12,000 budget x 3 contents x 2 streams; C: a lone surrogate is spilled as ``?``, so the file differs from the section |
 | A06 | P | every text over {a, b} of length <= 6 x limits -2..8 x every marker over {a, m} of length <= 3 (20,955) |
 | A07 | P | limits -3..9 x texts over {a, b, space, LF} of length <= 6 (below 3, as much of the marker as fits) |
-| A08 | P + C | P: limits 1..12 x 44 values (528); C: ``_clip("abc", 0)`` is ``'"abc…'``, five characters |
+| A08 | P | limits -3..12 x 44 values (704); below 1, ``""`` |
 | A09 | C | ``normalize_tool_error("[tool error] [tool error] boom")`` strips one prefix per pass |
 | A10 | P | every ``BaseException`` subclass loaded in the process, plus a cancel that is also a timeout; 9 non-mapping worker results and 11 x 11 mappings of ``interrupted`` x ``error`` |
 | A11 | P + C | P: stdout <= the budget, any stderr/error, including adversarial copies of the section; C: a budgeted stdout whose tail repeats the marker's own ending leaves 6 characters behind |
@@ -662,14 +662,20 @@ def test_a08_mcp_clip_is_bounded_for_positive_limits():
             assert len(_clip(value, limit)) <= limit, (value, limit)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="A08: host/mcp._clip keeps text[:limit-1] + '…' for limit <= 0"
-)
 def test_a08_mcp_clip_is_bounded_for_every_limit():
-    """C. ``_clip("abc", 0)`` is ``'"abc…'``. Callers pass positive constants."""
+    """P. A limit below one leaves no room even for the marker: ``_clip``
+    returns ``""`` (``_clip("abc", 0)`` used to be ``'"abc…'``). Callers
+    pass positive constants.
+
+    Domain: limits -3..0 x the 44 values of the test above.
+    """
     from openai4s.host.mcp import _clip
 
-    assert len(_clip("abc", 0)) <= 0
+    assert _clip("abc", 0) == ""
+    values = [*_words('aé"', 3), 0, 12345678901234, {"k": "v" * 20}, ["x"] * 9]
+    for limit in range(-3, 1):
+        for value in values:
+            assert len(_clip(value, limit)) <= max(limit, 0), (value, limit)
 
 
 # ---------------------------------------------------------------------------
