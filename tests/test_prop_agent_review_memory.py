@@ -133,7 +133,7 @@ def _session(draw: Any) -> tuple[list[dict], list[int]]:
 
     # A long session too, whose bare index lines overflow their half of the
     # budget, so the oldest uncited Cells are grouped into ranges.
-    total = draw(st.one_of(st.integers(0, 40), st.integers(380, 480)))
+    total = draw(st.one_of(st.integers(0, 40), st.integers(700, 900)))
     earlier = draw(st.integers(0, total))
     sizes = [0, 40, 2_000, 9_000] if total <= 40 else [0, 40]
     cells = []
