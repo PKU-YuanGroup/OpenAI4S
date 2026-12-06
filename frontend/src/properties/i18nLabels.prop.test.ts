@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { renderMd } from "../features/md";
 import { refreshThemeToggle } from "../features/theme/theme";
 import { applyStaticI18n, setLang, tOptional } from "../i18n/runtime";
 import { fc } from "./fc";
@@ -152,6 +153,44 @@ describe("translated labels", () => {
             expect(b.attrs["aria-label"]).toBe(expected);
             expect(b.title).not.toBe("theme.toggle");
           }
+        },
+      ),
+    );
+  });
+
+  /**
+   * Rule: every code block in rendered Markdown -- any language, any code,
+   * among any prose -- labels its Copy button with the dictionary's words,
+   * never with their keys.
+   * Generalises: 20879c05d
+   */
+  it("label every code block's Copy button in words", () => {
+    const block = fc
+      .tuple(
+        fc.constantFrom("", "python", "r", "bash", "json", "text"),
+        fc.array(
+          fc.constantFrom("x = 1", "print(x)", "<b>", "a & b", "# note", ""),
+          { maxLength: 4 },
+        ),
+      )
+      .map(([lang, lines]) => "```" + lang + "\n" + lines.join("\n") + "\n```");
+    const prose = fc.constantFrom(
+      "Here is the fit:",
+      "- a list item",
+      "**bold**",
+      "",
+    );
+    const copyWord = tOptional("msgAction.copy");
+    expect(copyWord).not.toBeNull();
+    fc.assert(
+      fc.property(
+        fc.array(fc.oneof(block, prose), { minLength: 1, maxLength: 5 }),
+        (parts) => {
+          const html = renderMd(parts.join("\n\n"));
+          expect(html).not.toContain("msgAction.copy");
+          expect(html).not.toContain("code.copy.title");
+          if (html.includes('class="cb-copy"'))
+            expect(html).toContain(String(copyWord));
         },
       ),
     );
