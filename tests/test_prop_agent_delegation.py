@@ -27,7 +27,6 @@ from hypothesis import strategies as st
 
 from openai4s.agent.cell_record import DelegatedCellRecorder
 from openai4s.agent.delegation import (
-    BRIEF_HEADINGS,
     DelegationRunner,
     _normalize_item,
     _spec_to_task,
@@ -217,6 +216,13 @@ def test_a_task_brief_is_named_by_its_task_not_its_persona(
 
 # --- a structured brief -----------------------------------------------------
 
+#: G-69's headings, in the order the child reads them (stated, not imported).
+_HEADINGS = (
+    ("context", "## Prior context"),
+    ("task", "## Current task"),
+    ("output_format", "## Output format"),
+    ("constraints", "## Constraints"),
+)
 _TEXT = st.lists(_WORD, min_size=1, max_size=12).map(" ".join)
 _SECTION = st.one_of(st.none(), _TEXT)
 
@@ -249,7 +255,7 @@ def test_a_brief_reaches_every_child_under_fixed_headings(
 
     Whether the task is the call's ``task``, its ``request``, or each item of
     a fan-out, every child's first message carries exactly the given sections
-    under ``BRIEF_HEADINGS`` in their order, the brief's context, output
+    under the four fixed headings in their order, the brief's context, output
     format and constraints shared by every item, each child's own task under
     "## Current task", and a named specialist's persona once, above the first
     heading and outside every section.
@@ -306,7 +312,7 @@ def test_a_brief_reaches_every_child_under_fixed_headings(
             assert persona == ""
         assert PERSONA_OPENER not in body
         expected = {**given_sections, "task": task}
-        present = [(key, heading) for key, heading in BRIEF_HEADINGS if expected[key]]
+        present = [(key, heading) for key, heading in _HEADINGS if expected[key]]
         positions = [body.find(f"{heading}\n") for _, heading in present]
         assert -1 not in positions and positions == sorted(positions), body
         assert body.count("## ") == len(present), body
