@@ -1040,6 +1040,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_sec_literal_pattern.py`](test_sec_literal_pattern.py) | 精确命令规则不会是匹配一切的空模式。 |
 | [`test_sec_network_deny_port.py`](test_sec_network_deny_port.py) | 通配端口或末尾带点的拒绝规则在任何工具名下都拒绝它所指的主机。 |
 | [`test_sec_network_card_rule.py`](test_sec_network_card_rule.py) | 网络审批卡片记住的正是它显示的主机。 |
+| [`test_sec_decision_not_found.py`](test_sec_decision_not_found.py) | 其他会话的审批决定与不存在的决定得到同一个回答。 |
 
 ## 子目录
 

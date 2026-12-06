@@ -1042,6 +1042,7 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_sec_literal_pattern.py`](test_sec_literal_pattern.py) | An exact-command pattern is never the empty match-all. |
 | [`test_sec_network_deny_port.py`](test_sec_network_deny_port.py) | A deny with a wildcard port or a trailing dot denies its hosts under any tool name. |
 | [`test_sec_network_card_rule.py`](test_sec_network_card_rule.py) | A network card remembers exactly the host it names. |
+| [`test_sec_decision_not_found.py`](test_sec_decision_not_found.py) | A decision of another conversation and one that never existed get the same answer. |
 
 ## Subdirectories
 

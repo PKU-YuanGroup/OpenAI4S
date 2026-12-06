@@ -644,6 +644,16 @@ class _Pending:
         self.resolution_result: dict | None = None
 
 
+#: The answer for a decision this caller cannot resolve. One that belongs to
+#: another conversation and one that never existed are the same answer, text
+#: and code alike: told apart, the refusal says which decision ids exist.
+_DECISION_NOT_FOUND = {
+    "ok": False,
+    "error": "unknown or expired decision",
+    "code": "decision_not_found",
+}
+
+
 class PermissionBroker:
     DEFAULT_TIMEOUT = (
         900.0  # 15 min — backstop so a never-answered prompt frees the turn
@@ -1810,11 +1820,7 @@ class PermissionBroker:
             if pend is not None:
                 pending_root = str(pend.payload.get("frame_id") or "")
                 if root_frame_id and pending_root != root_frame_id:
-                    return {
-                        "ok": False,
-                        "error": "decision does not belong to frame",
-                        "code": "decision_not_found",
-                    }
+                    return dict(_DECISION_NOT_FOUND)
                 if pend.event.is_set():
                     return {
                         "ok": False,
@@ -1893,11 +1899,7 @@ class PermissionBroker:
                     continue
                 request_root = str(request.get("root_frame_id") or "")
                 if root_frame_id and request_root != root_frame_id:
-                    return {
-                        "ok": False,
-                        "error": "decision does not belong to frame",
-                        "code": "decision_not_found",
-                    }
+                    return dict(_DECISION_NOT_FOUND)
                 if allow and installs_packages(
                     str(request.get("tool") or ""), str(request.get("target") or "")
                 ):
@@ -2084,7 +2086,7 @@ class PermissionBroker:
                 }
             except Exception:  # noqa: BLE001 — try another registered store
                 continue
-        return {"ok": False, "error": "unknown or expired decision"}
+        return dict(_DECISION_NOT_FOUND)
 
     def cancel_root(self, root_frame_id: str) -> None:
         """Deny every pending prompt for a conversation (on turn cancel)."""
