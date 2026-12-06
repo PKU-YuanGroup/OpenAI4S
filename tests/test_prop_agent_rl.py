@@ -429,6 +429,7 @@ _LINE = st.one_of(
 @example(lines=['{"id": 1, "method": "observe"}', "\ud800", "[" * 50_000]).via(
     "62f6448ab"
 )
+@example(lines=['{"id": "\\ud800", "method": "observe"}']).via("62f6448ab")
 def test_every_rpc_line_gets_one_encodable_answer(lines: list[str]) -> None:
     """Every non-blank line a trainer sends gets one UTF-8 JSON answer, in order.
 
