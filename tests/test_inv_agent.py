@@ -13,7 +13,7 @@ search (a search, never a proof), **C** a counterexample, pinned and marked
 | A04 | P | both keep-recent cuts land on segment boundaries, same 9,331 sequences of length <= 5 x every minimum x 6 budgets; and no cut keeps a result whose batch it drops, 9,331 sequences over a batch, its two results, a note mid-batch, plain text and a user message |
 | A05 | P + C | P: 11 lengths around the 12,000 budget x 3 contents x 2 streams; C: a lone surrogate is spilled as ``?``, so the file differs from the section |
 | A06 | P | every text over {a, b} of length <= 6 x limits -2..8 x every marker over {a, m} of length <= 3 (20,955) |
-| A07 | P + C | P: limits 3..9 x texts over {a, b, space, LF} of length <= 6; C: ``clip_text("abcd", 2) == "..."`` |
+| A07 | P | limits -3..9 x texts over {a, b, space, LF} of length <= 6 (below 3, as much of the marker as fits) |
 | A08 | P + C | P: limits 1..12 x 44 values (528); C: ``_clip("abc", 0)`` is ``'"abc…'``, five characters |
 | A09 | C | ``normalize_tool_error("[tool error] [tool error] boom")`` strips one prefix per pass |
 | A10 | P | every ``BaseException`` subclass loaded in the process, plus a cancel that is also a timeout; 9 non-mapping worker results and 11 x 11 mappings of ``interrupted`` x ``error`` |
@@ -629,14 +629,23 @@ def test_a07_clip_text_is_bounded_and_idempotent_for_caller_limits():
             assert len(once) <= limit and clip_text(once, limit) == once, (text, limit)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="A07: clip_text returns '...' (3 chars) for any limit < 3"
-)
 def test_a07_clip_text_is_bounded_for_every_limit():
-    """C. ``clip_text("abcd", 2) == "..."``. No caller passes a limit below 3."""
+    """P. Below 3 there is no room for a prefix: ``clip_text`` keeps as much
+    of the ``...`` marker as fits, so it is at most ``max(limit, 0)`` long
+    and idempotent (``clip_text("abcd", 2) == ".."``). No caller passes a
+    limit below 3.
+
+    Domain: every text over {a, b, space, LF} of length <= 6 (5,461) x
+    limits -3..2.
+    """
     from openai4s.judgment.templates.skills import clip_text
 
-    assert len(clip_text("abcd", 2)) <= 2
+    assert clip_text("abcd", 2) == ".."
+    for text in _words("ab \n", 6 + _EXTRA):
+        for limit in range(-3, 3):
+            once = clip_text(text, limit)
+            assert len(once) <= max(limit, 0), (text, limit)
+            assert clip_text(once, limit) == once, (text, limit)
 
 
 def test_a08_mcp_clip_is_bounded_for_positive_limits():
