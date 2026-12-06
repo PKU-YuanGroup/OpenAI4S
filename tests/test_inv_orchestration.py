@@ -12,7 +12,7 @@ search (a search, never a proof), **C** a counterexample, pinned and marked
 | O03 | P | the same 11,230 runs |
 | O04 | P | the same 11,230 runs |
 | O05 | C | created, then observed ACTIVE, then observed PENDING: the workload moves from ACTIVE back to PENDING |
-| H01 | P + C | P: 273 mappings x budgets 0..30 where emptying the strings fits (8,463); C: a mapping with no strings falls back to ``{"_truncated": ...}``, over the 131,072-character budget |
+| H01 | P | 273 mappings x budgets 0..30 where emptying the strings fits (8,463); 8 over-budget states (no string to shorten, a bare string, a list, escaped quotes) fit the 131,072-character budget; the fallback fits budgets 17..60 |
 | H02 | P + C | P: 355 written numbers x 21 measured values within half a unit (11,697); C: "3" accepts 2.05, "0.9" accepts 0.99, "93%" accepts 0.9399, "1.5" accepts 1.401, "1000" accepts 1004 |
 | H03 | P + C | P: 2,116 values ``int()`` accepts, and ``None``; C: ``"10.0"``, ``inf``, ``nan`` and ``"abc"`` raise |
 | H04 | P | runner depths -3..8, 6 delegate requests at depth 4, Agent depths 0..6, and 126 directory chains of depth <= 5 for the manifest |
@@ -507,14 +507,16 @@ def test_h01_truncated_mapping_fits_whenever_its_strings_can_absorb_it():
     assert cut > 1000
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="H01: judgment._truncate_mapping's fallback wraps text already cut to the budget in a new key, escaping its quotes",
-)
 def test_h01_truncated_state_fits_the_state_budget():
-    """C. A state with no string to shorten (a list of 30,000 numbers) is
-    cut to ``{"_truncated": <first 131,072 characters>}``, whose canonical
-    JSON is 131,091 characters: over the 131,072 budget."""
+    """P. Every over-budget state is cut to one whose canonical JSON fits the
+    131,072-character budget, and as close to it as the shape allows: a
+    mapping with no string to shorten (a list of 30,000 numbers used to be
+    cut to ``{"_truncated": <first 131,072 characters>}``, 131,091 long), a
+    bare string, a non-mapping value, and text whose quotes and backslashes
+    double when escaped.
+
+    Domain: 8 states, each over the budget.
+    """
     from openai4s.host.judgment import (
         CHARS_PER_TOKEN,
         STATE_TOKEN_BUDGET,
@@ -523,11 +525,43 @@ def test_h01_truncated_state_fits_the_state_budget():
     )
 
     budget = STATE_TOKEN_BUDGET * CHARS_PER_TOKEN
-    state = {"rows": list(range(30_000))}
-    assert len(_canonical(state)) > budget
-    out, truncated = _truncate_state(state)
-    assert truncated
-    assert len(_canonical(out)) <= budget
+    states = [
+        {"rows": list(range(30_000))},
+        {"rows": list(range(30_000)), "note": ""},
+        {"quotes": ['"'] * 40_000},
+        "x" * (budget + 1),
+        '"' * budget,
+        "\\" * budget,
+        list(range(30_000)),
+        ['"\\'] * 30_000,
+    ]
+    for state in states:
+        assert len(_canonical(state)) > budget
+        out, truncated = _truncate_state(state)
+        size = len(_canonical(out))
+        assert truncated and size <= budget, (str(state)[:40], size)
+        # Close to the budget: at most one escaped character short of it.
+        assert size >= budget - 2 or isinstance(out, dict), (str(state)[:40], size)
+
+
+def test_h01_fallback_fits_every_budget_the_wrapper_fits():
+    """P. Where no string is left to shorten, ``_truncate_mapping`` keeps
+    the longest prefix of the encoding that fits: the result fits every
+    budget at least as large as ``{"_truncated":""}`` (17 characters).
+
+    Domain: mappings over keys {a, b} with values a string over {x, "} of
+    length <= 3 or the list ``[7, '"']`` (one with no string to shorten),
+    every mapping holding the list, x budgets 17..60.
+    """
+    from openai4s.host.judgment import _canonical, _truncate_mapping
+
+    values = [*_strings('x"', 3 + _EXTRA), [7, '"']]
+    mappings = [{"a": [7, '"']}]
+    mappings += [{"a": [7, '"'], "b": v} for v in values]
+    for data in mappings:
+        for budget in range(17, 61):
+            out = _truncate_mapping(dict(data), budget)
+            assert len(_canonical(out)) <= budget, (data, budget, out)
 
 
 # ---------------------------------------------------------------------------
