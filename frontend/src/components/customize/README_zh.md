@@ -83,7 +83,6 @@ F-19 Customize 模态。十二个 tab、嵌套编辑层，以及 `vendors/` 卡�
 | [`icons.tsx`](icons.tsx) | `Icon`：只从共享的 `features/icons/paths.ts` 表取图形，自己不再保留任何图形。 |
 | [`icons.test.tsx`](icons.test.tsx) | 模态用到的每个图标名都能画出；共享表里有的名字取自共享表；未知名字不画任何东西。 |
 | [`hooks.ts`](hooks.ts) | `useTabRead`：tab 的读取，挂载时读一次，写入后经 `refreshCustTab` 原地重读；只有最新一次读取生效，第一次读取结算面板的加载状态。`useOptimistic` / `useOptimisticToggle`：绑定某项服务端设置的控件，在 tab 第一次读取落地前（`null`）保持禁用；点击后立即变化，同一时间只允许一次写入，写入失败时回到服务端确认过的值；调用方没有提供失败处理时会说明失败（`toast.failed`）。 |
-| [`index.ts`](index.ts) | 再导出 `Customize`。 |
 | [`ui.tsx`](ui.tsx) | 共用的 `Hdr` / `CustRow` / `Seg` / `Toggle`（`role="switch"` 并带 `aria-checked`）/ `Pill`，以及 `ActionStatus`：始终挂载的 live region，把操作结果显示在控件旁，而不是弹窗后面的会话状态行（SCI-04）。 |
 | [`usage.css`](usage.css) | G-128：用量页的时间范围切换、合计和表格；较宽的表只在自己的框里横向滚动，页面本身不会。 G-97：也包括许可页的用途选项组和受限技能列表。 |
 | [`UsageTab.tsx`](UsageTab.tsx) | G-128：设置 → 用量（`GET /usage`）：7 天 / 30 天切换、合计，以及按天、按会话（点会话名可打开仍存在的会话）、按模型各一张表，每张都有调用次数、新输入、缓存输入和输出。数据来自服务器已存的每次调用用量；团队模式下只含读者自己的会话。每个读者都能看到。`UsageBody` 为测试而导出。 G-130：合计中加入「来自缓存的输入」（`cacheShare`，缓存部分占全部输入的比例），并用脚注说明缓存输入如何计数和计费。 G-129：填了价格后，合计和每张表都增加「估算费用」（按所选货币），并注明这是估算、有多少次调用无法定价；没有价格时用一句话说明在哪里填写。 |

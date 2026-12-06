@@ -19,4 +19,3 @@ F-13 工作台外壳。冻结 id 对齐 `tests/webui-contract.md`（`#dashboard`
 | [`Shell.test.tsx`](Shell.test.tsx) | 路由前的首帧：会话或项目深链接隐藏 `#dashboard` 并显示 `#route-loading`；根路径显示仪表盘并隐藏加载指示。「新建项目」是主视觉区里唯一的主按钮（`solid-btn`），它和「导入」都在主视觉区而不在页眉。重绘不会改动会话标题。 |
 | [`copy.ts`](copy.ts) | `dashT`：主视觉区中英文案，不写进生成的 `i18n/en.ts` / `zh.ts`。 |
 | [`dashboard.css`](dashboard.css) | `#conn-banner`、菜单焦点、`#route-loading`（任一视图显示后由兄弟选择器规则自动隐藏）、主视觉区布局，以及本地项目文件夹选择器/浏览器。全局 token 归 F-21。 G-36：有会话后 `.dash-hero.compact` 收起大标题和介绍（屏幕阅读器仍可读到）；运行中卡片的标题只占一行。 |
-| [`index.ts`](index.ts) | `Shell`，以及给后续产物瓦片 / 关标签钮车道用的键盘激活辅助函数。 |

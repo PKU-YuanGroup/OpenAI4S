@@ -10,8 +10,6 @@ export const TABLE_CAPABILITY_NAMES = [
   "parquet",
 ] as const;
 
-export type TableCapabilityName = (typeof TABLE_CAPABILITY_NAMES)[number];
-
 /**
  * Honest table-renderer posture.
  *

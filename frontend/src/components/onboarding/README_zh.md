@@ -10,7 +10,6 @@ M-01 首次运行向导视图。四个决策步骤、skip，以及三态能力 b
 | --- | --- |
 | [`CapabilityBadges.tsx`](CapabilityBadges.tsx) | `true` / `false` / `unknown` 胶囊；unknown 原因原样展示。 |
 | [`ReadinessPanel.h52.test.tsx`](ReadinessPanel.h52.test.tsx) | H-52：找到同名环境却没有对应解释器时，经过清洗后仍保留独立的 `runtime_mismatch` 状态；卡片用自己的文案说明，不列缺包，也不提供重新构建。 |
-| [`index.ts`](index.ts) | 再导出 host、badge 与 readiness 面板。 |
 | [`onboarding.css`](onboarding.css) | 车道本地遮罩；≤900px 时触控目标 ≥40px。G-31：项目步骤里折叠的描述 / 项目指令区块。 |
 | [`ProvisionPanel.tsx`](ProvisionPanel.tsx) | G-16 / G-25：一键构建托管环境——珊瑚色按钮（失败后变为「重试」）、它做什么和装在哪里、每个环境的构建状态、失败命令的最后几行以及日志尾部。任务属于守护进程（`/environments/provision`），刷新页面后状态不变；团队成员看到的是「只有管理员可以构建」。出现在环境卡片里（首次设置和「设置 → 计算」），R 那一行只针对 `r`。R1-UIC-2：已结束或失败的任务（标题、各环境结果、失败的最后几行、日志）只在构建其中某个环境的那一栏里显示；正在运行的任务仍会在另一栏里写明自己。 |
 | [`ProvisionPanel.r1.test.tsx`](ProvisionPanel.r1.test.tsx) | R1-UIC-2：深度学习环境构建失败只在深度学习那一栏里说明，不出现在 Python 和 R 下面；Python 和 R 构建完成只在 Python 和 R 那一栏里说明，不出现在深度学习下面；正在运行的构建仍会在另一栏里写明自己。 |
