@@ -14,7 +14,7 @@ search (a search, never a proof), **C** a counterexample, pinned and marked
 | L04 | P | every byte stream over {a, LF} of length <= 12 x 3 read sizes with the byte limits patched to 3/6/10 (24,573 runs) |
 | L05 | P | every script of <= 4 stream steps over 10 step kinds: event, comment, bad JSON, read timeout, reset, cancel, handler bug, handler stop, deadline, oversize line (11,111 runs) |
 | L06 | S + P | S: round trip and per-chunk bound for surrogate-free text, and for every ``str`` the buffer carries each lone surrogate as U+FFFD (was C: ``"\\ud83d"`` made ``TextBuffer.put`` raise ``UnicodeEncodeError``); P: ``well_formed_text`` against a reference on 66,430 strings, and a pair split across two deltas is whole in the reply on the 3 streaming wires |
-| L07 | C | the same id-less call in two turns gets the same local id, so a replayed history names one ``tool_use`` id twice |
+| L07 | S | transcripts of 1-3 turns of 1-2 id-less calls through the real Gemini and OpenAI Chat adapters replay with one ``tool_use`` id per call, and a reply parsed twice for one request keeps its ids (was C: the same id-less call in two turns got the same local id) |
 | L08 | P + C | P: Anthropic/Gemini/Responses keep a batch contiguous when notes arrive after its first result (histories of <= 4 blocks over 7 kinds, 2,800); C: OpenAI Chat emits such a note between results, and all four emit a note recorded before the first result between call and result |
 | L09 | P | every snake_case identifier over {a, b, 2, _} of length <= 7 (segments start with a letter), plus every key literal and keyword in ``openai4s/sdk`` |
 | L10 | P | container chains of depth 0..300 in 3 shapes, with and without a sibling scalar; one 100,000-deep chain under the default recursion limit |
@@ -25,6 +25,7 @@ search (a search, never a proof), **C** a counterexample, pinned and marked
 
 from __future__ import annotations
 
+import copy
 import http.server
 import io
 import itertools
@@ -770,43 +771,105 @@ _CALL = st.tuples(
 )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="L07: an id-less call's id hashes (provider, ordinal, name, args); equal calls in two turns share it",
-)
-@given(turns=st.lists(st.lists(_CALL, min_size=1, max_size=2), min_size=1, max_size=3))
-@example(turns=[[("web_search", "p53")], [("web_search", "p53")]])
-def test_l07_tool_call_ids_are_unique_across_a_transcript(turns):
-    """C. Every call in a replayed history has its own id.
+def _idless_reply(wire: str, history: list[dict], turn) -> dict:
+    """The adapter's reply to ``history`` when the provider names its calls
+    ``turn`` and sends no wire id for any (Gemini often does not; some
+    OpenAI-compatible relays drop them)."""
+    from openai4s.config import LLMConfig
+    from openai4s.llm.providers.gemini import _chat_gemini
+    from openai4s.llm.providers.openai import _chat_openai
 
-    Each turn is one reply from a provider that sent no wire ids (Gemini
-    often does not). The pinned case is the same search in two turns.
+    if wire == "gemini":
+        parts = [
+            {"functionCall": {"name": name, "args": {"q": query}}}
+            for name, query in turn
+        ]
+        body: dict = {
+            "candidates": [
+                {"content": {"role": "model", "parts": parts}, "finishReason": "STOP"}
+            ]
+        }
+        provider, chat, extra = "gemini", _chat_gemini, {}
+    else:
+        calls = [
+            {
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps({"q": query})},
+            }
+            for name, query in turn
+        ]
+        message = {"role": "assistant", "content": "", "tool_calls": calls}
+        body = {"choices": [{"message": message, "finish_reason": "tool_calls"}]}
+        provider, chat = "chatgpt", _chat_openai
+        extra = {"post_sse": None}
+    cfg = LLMConfig(
+        provider=provider,
+        api_key="test-key",
+        base_url="https://provider.invalid/v1",
+        model="test-model",
+    )
+    return chat(
+        history,
+        cfg,
+        cfg.base_url,
+        cfg.model,
+        None,
+        None,
+        None,
+        post_json=lambda *_args: json.loads(json.dumps(body)),
+        **extra,
+    )
+
+
+@given(
+    turns=st.lists(st.lists(_CALL, min_size=1, max_size=2), min_size=1, max_size=3),
+    wire=st.sampled_from(["gemini", "openai"]),
+)
+@example(turns=[[("web_search", "p53")], [("web_search", "p53")]], wire="gemini")
+@example(turns=[[("web_search", "p53")], [("web_search", "p53")]], wire="openai")
+def test_l07_tool_call_ids_are_unique_across_a_transcript(turns, wire):
+    """S (a search, not a proof). Every call in a replayed history has its
+    own id, and one reply parsed twice for one request keeps its ids.
+
+    Each turn is one reply, through the real Gemini or OpenAI Chat adapter,
+    from a provider that sent no wire ids; the transcript grows as the
+    engine grows it (the reply's message, then one result per call) and is
+    replayed on the Anthropic wire, which refuses a repeated ``tool_use``
+    id. The pinned case is the same search in two turns: it used to get one
+    id, hashed from (provider, ordinal, name, arguments) alone.
     """
     from openai4s.llm.messages import _anthropic_messages
-    from openai4s.llm.tooling import _normalized_tool_call
 
     history: list[dict] = [{"role": "user", "content": "q"}]
     for turn in turns:
-        calls = [
-            _normalized_tool_call(
-                provider="gemini", ordinal=ordinal, name=name, arguments={"q": query}
-            )
-            for ordinal, (name, query) in enumerate(turn)
+        reply = _idless_reply(wire, history, turn)
+        again = _idless_reply(wire, copy.deepcopy(history), turn)
+        assert [c["id"] for c in again["tool_calls"]] == [
+            c["id"] for c in reply["tool_calls"]
         ]
-        history.append({"role": "assistant", "content": "", "tool_calls": calls})
+        assert all(c["wire_id"] is None for c in reply["tool_calls"])
+        history.append(reply["assistant_message"])
         history.extend(
-            {"role": "tool", "tool_call_id": call["id"], "content": "r"}
-            for call in calls
+            {"role": "tool", "tool_call_id": c["id"], "name": c["name"], "content": "r"}
+            for c in reply["tool_calls"]
         )
-    _system, wire = _anthropic_messages(history)
+    _system, wire_messages = _anthropic_messages(history)
     ids = [
         block["id"]
-        for message in wire
+        for message in wire_messages
         if message["role"] == "assistant"
         for block in message["content"]
         if block["type"] == "tool_use"
     ]
-    assert len(ids) == len(set(ids)), ids
+    results = [
+        block["tool_use_id"]
+        for message in wire_messages
+        if message["role"] == "user" and isinstance(message["content"], list)
+        for block in message["content"]
+        if block["type"] == "tool_result"
+    ]
+    assert len(ids) == len(set(ids)) == sum(len(turn) for turn in turns), ids
+    assert results == ids
 
 
 # ---------------------------------------------------------------------------

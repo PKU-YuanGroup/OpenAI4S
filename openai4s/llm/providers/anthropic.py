@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Callable
 from typing import Any
 
 from ..messages import _anthropic_messages
@@ -15,6 +16,7 @@ from ..tooling import (
     _assistant_message,
     _normalized_tool_call,
     nests_too_deep,
+    request_salt,
 )
 from ..transport import bind_call_context, emit_reasoning, streaming_refused
 from ..usage import RawUsage
@@ -64,6 +66,7 @@ def _chat_anthropic(
     want_stream = on_delta is not None and os.environ.get(
         "OPENAI4S_LLM_STREAM", "1"
     ) not in ("0", "false", "no", "off")
+    salt = request_salt(messages)
     if want_stream:
         try:
             return _chat_anthropic_stream(
@@ -74,6 +77,7 @@ def _chat_anthropic(
                 on_delta,
                 post_sse=post_sse,
                 on_reasoning=on_reasoning,
+                salt=salt,
             )
         except _StreamStartError:
             post_json = bind_call_context(post_json, max_attempts=1)
@@ -93,6 +97,7 @@ def _chat_anthropic(
                 arguments=block.get("input", {}),
                 wire_id=block.get("id"),
                 provider_meta={"block": block},
+                request=salt,
             )
         )
     provider_finish = body.get("stop_reason")
@@ -130,7 +135,15 @@ class _StreamStartError(Exception):
 
 
 def _chat_anthropic_stream(
-    url, payload, headers, cfg, on_delta, *, post_sse, on_reasoning=None
+    url,
+    payload,
+    headers,
+    cfg,
+    on_delta,
+    *,
+    post_sse,
+    on_reasoning=None,
+    salt: Callable[[], str] | None = None,
 ) -> dict:
     payload["stream"] = True
     headers = {**headers, "Accept": "text/event-stream"}
@@ -332,6 +345,7 @@ def _chat_anthropic_stream(
                 arguments=arguments,
                 wire_id=block.get("id"),
                 provider_meta={"block": block},
+                request=salt,
             )
         )
     # Parity with the OpenAI stream's `or "stop"`: a reply whose finish reason

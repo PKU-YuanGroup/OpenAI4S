@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from typing import Any
 
 from .models import LLMError
@@ -115,6 +116,33 @@ def _parse_tool_arguments(value: Any) -> tuple[str, dict | None, str | None]:
     return raw, decoded, None
 
 
+def request_salt(messages: Any) -> Callable[[], str]:
+    """A digest of the request a reply answers, computed once, on first use.
+
+    Folded into the id of a tool call a provider sent without one. Two turns
+    of one transcript never send the same history (each carries the calls
+    and results of the turns before it), so the same call made in two turns
+    gets two ids; one reply parsed twice for one request (a stream and its
+    blocking fallback, or a repeated parse) keeps its ids.
+    """
+    cached: list[str] = []
+
+    def salt() -> str:
+        if not cached:
+            try:
+                text = json.dumps(
+                    messages, sort_keys=True, ensure_ascii=True, default=repr
+                )
+            except (TypeError, ValueError, RecursionError):
+                # Keys of mixed types cannot be sorted; the length still
+                # tells the turns of one growing transcript apart.
+                text = f"len:{len(messages) if isinstance(messages, list) else 0}"
+            cached.append(hashlib.sha256(text.encode("ascii")).hexdigest()[:16])
+        return cached[0]
+
+    return salt
+
+
 def _normalized_tool_call(
     *,
     provider: str,
@@ -123,16 +151,21 @@ def _normalized_tool_call(
     arguments: Any,
     wire_id: Any = None,
     provider_meta: dict | None = None,
+    request: Callable[[], str] | None = None,
 ) -> dict:
     raw, parsed, parse_error = _parse_tool_arguments(arguments)
     wire = wire_id if isinstance(wire_id, str) and wire_id else None
     if wire:
         canonical_id = wire
     else:
-        identity = f"{provider}\0{ordinal}\0{name}\0{raw}".encode(
-            "utf-8", "surrogatepass"
-        )
-        canonical_id = f"local-{provider}-{hashlib.sha256(identity).hexdigest()[:16]}"
+        # ``request`` (see ``request_salt``) keeps the same call made in two
+        # turns from sharing an id, which a replayed history would then name
+        # twice: Anthropic refuses a repeated ``tool_use`` id.
+        identity = f"{provider}\0{ordinal}\0{name}\0{raw}"
+        if request is not None:
+            identity += f"\0{request()}"
+        digest = hashlib.sha256(identity.encode("utf-8", "surrogatepass")).hexdigest()
+        canonical_id = f"local-{provider}-{digest[:16]}"
     if not isinstance(name, str) or not name:
         parse_error = parse_error or "tool call is missing a non-empty name"
         name = ""
