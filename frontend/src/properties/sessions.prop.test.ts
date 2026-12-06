@@ -58,17 +58,26 @@ describe("the browser tab's title", () => {
   });
 });
 
+const idleMostly = fc.oneof({ weight: 3, arbitrary: fc.constant(false) }, { weight: 1, arbitrary: fc.boolean() });
+
 const sessionArb: fc.Arbitrary<SessionLike> = fc.record(
   {
     id: fc.constantFrom("f-1", "f-2", "f-3", "f-4", "f-5"),
     parent_frame_id: fc.constantFrom(undefined, null, "", "f-1"),
     project_id: fc.constantFrom("p-1", "p-2", undefined),
     name: fc.constantFrom("Fold change", "QC", ""),
-    status: fc.constantFrom("done", "failed", "cancelled", "blocked_by_guardian", "running", "", undefined),
-    status_reason: fc.constantFrom("daemon_restart", null, "error", undefined),
-    running: fc.boolean(),
-    awaiting_approval: fc.boolean(),
-    awaiting_answer: fc.boolean(),
+    // Weighted so that an idle session the restart cut short comes up often.
+    status: fc.oneof(
+      { weight: 3, arbitrary: fc.constant("failed") },
+      { weight: 4, arbitrary: fc.constantFrom("done", "cancelled", "blocked_by_guardian", "running", "", undefined) },
+    ),
+    status_reason: fc.oneof(
+      { weight: 2, arbitrary: fc.constant("daemon_restart") },
+      { weight: 3, arbitrary: fc.constantFrom(null, "error", undefined) },
+    ),
+    running: idleMostly,
+    awaiting_approval: idleMostly,
+    awaiting_answer: idleMostly,
     updated_at: fc.constantFrom("2026-12-06T09:00:00Z", "2026-11-01T09:00:00Z", undefined),
   },
   { requiredKeys: ["id", "status"] },
