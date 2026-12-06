@@ -54,7 +54,10 @@ def test_without_the_flag_nothing_is_set():
 
 
 def test_the_flag_reaches_the_gateway_through_its_variable(monkeypatch):
-    monkeypatch.delenv(base_path.ENV, raising=False)
+    # `delenv` of an absent name records nothing to undo, so the write below
+    # would outlive the test. Setting it first gives monkeypatch the variable.
+    monkeypatch.setenv(base_path.ENV, "")
+    monkeypatch.delenv(base_path.ENV)
     cfg = SimpleNamespace(host="127.0.0.1", port=8760)
     _cli()._apply_serve_overrides(_parse(["serve", "--base-path", "/bio/"]), cfg)
     assert os.environ[base_path.ENV] == "/bio"

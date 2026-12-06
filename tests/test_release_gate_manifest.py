@@ -1260,8 +1260,11 @@ def test_every_job_has_an_explicit_timeout(workflow):
     assert not missing, f"{workflow} jobs with no timeout-minutes: {missing}"
     for name, job in jobs.items():
         budget = job["timeout-minutes"]
+        # The release quality job runs the whole suite twice in a row; see
+        # test_the_quality_job_budget_fits_two_full_suite_runs.
+        ceiling = 180 if (workflow, name) == ("release.yml", "quality") else 120
         assert (
-            isinstance(budget, int) and 0 < budget <= 120
+            isinstance(budget, int) and 0 < budget <= ceiling
         ), f"{workflow}:{name} has an implausible timeout: {budget}"
 
 
@@ -1276,6 +1279,10 @@ def test_the_quality_job_budget_fits_two_full_suite_runs():
     out after most of the work, with no receipt and a failure that reads like a
     test failure. This pins a policy, not a measurement: the real check is the
     step time of the first dispatch.
+
+    That check came back at 1.0.3: 66 minutes for the serial suite and 22 for
+    the capture. The job was cancelled at 90 minutes with the capture at 99%,
+    so the serial floor is now 120.
     """
     from scripts import release_gates
 
@@ -1285,7 +1292,7 @@ def test_the_quality_job_budget_fits_two_full_suite_runs():
         part == "-n" or part.startswith("-n") or part.startswith("--numprocesses")
         for part in pytest_gate.command
     )
-    floor = 90 if serial else 45
+    floor = 120 if serial else 45
     assert quality["timeout-minutes"] >= floor, (
         f"the quality job runs a {'serial' if serial else 'parallel'} suite plus "
         f"the schema capture in {quality['timeout-minutes']} minutes; "
