@@ -7,11 +7,15 @@ input, stated for all of them.
 | --- | --- | --- |
 | a restored history that lacks the stop note the live one carries, or keeps a cancelled reply | ``test_the_restored_history_is_the_live_history`` | c0faf4e5d, b8aa9abca |
 | a compaction the restored history forgets, or restores without its framing | ``test_a_compacted_history_restores_as_it_ran`` | f0da38c85, 6beae6106 |
+| a long turn never asked whether it is done, or a resumed turn resends or forgets its soft-budget reminders | ``test_a_turn_is_reminded_of_its_soft_budget_once_per_level_live_or_restored`` | 27a27eebc |
+| (open, xfail) an unmeasured reply spends the soft budget live but not after a restart | ``test_an_unmeasured_reply_spends_the_same_soft_budget_live_or_restored`` | 27a27eebc |
 """
 
 from __future__ import annotations
 
 import dataclasses
+import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any, Iterator
@@ -24,11 +28,22 @@ from hypothesis import strategies as st
 import openai4s.agent.compaction as comp
 from openai4s.agent.actions import NO_CODE_NUDGE, CodeCell
 from openai4s.agent.engine import AgentEngine
-from openai4s.agent.ledger import RuntimeActionLedger, restore_action_history
+from openai4s.agent.ledger import (
+    RuntimeActionLedger,
+    restore_action_history,
+    restore_progress_circuit,
+)
 from openai4s.agent.models import ExecutionOutcome, RunState
+from openai4s.agent.progress_circuit import (
+    CONVERGENCE_CALLS_ENV,
+    CONVERGENCE_INPUT_TOKENS_ENV,
+    circuit_from_state,
+)
 from openai4s.agent.recovery import recovery_message
 from openai4s.agent.runtime import CompactionPolicy
 from openai4s.config import get_config
+from openai4s.llm.capabilities import normalize_usage
+from openai4s.llm.usage import RawUsage
 from openai4s.store import Store
 from tests.test_prop_agent_loop import _STEP, _reply, _ScriptedExecutor
 
@@ -210,3 +225,146 @@ def test_a_compacted_history_restores_as_it_ran(
     for note in (m for m in restored if m.get("compaction_handoff")):
         assert note["content"].startswith(comp.COMPACTION_NOTE_PREFIX)
         assert comp.COMPACTION_NOTE_PREFIX not in note["content"][1:]
+
+
+# --- the soft budget's reminders ---------------------------------------------
+
+_REMINDER = re.compile(r"soft budget, reminder (\d) of 2")
+#: Input tokens each scripted reply reports.
+_TOKENS_PER_CALL = 10
+
+
+class _MeteredModel(_Model):
+    """The scripted model, its usage normalised as ``chat()`` returns it.
+
+    ``final`` is whether the counters describe the finished generation (a
+    stream cut short reports counters that do not).
+    """
+
+    def __init__(self, steps: list[tuple], *, final: bool = True) -> None:
+        super().__init__(steps)
+        self.final = final
+
+    def complete(self, messages: Any, on_delta: Any, **offer: Any) -> dict:
+        reply = super().complete(messages, on_delta, **offer)
+        counters = {"prompt_tokens": _TOKENS_PER_CALL, "completion_tokens": 2}
+        reply["usage"] = normalize_usage(
+            RawUsage(counters, final=self.final), "chatgpt"
+        )
+        return reply
+
+
+def _soft_budget_run(
+    store: Store,
+    steps: list[tuple],
+    results: list[str],
+    calls_limit: int,
+    tokens_limit: int,
+    *,
+    final: bool = True,
+) -> tuple[RunState, int, Any, Any]:
+    thresholds = {
+        CONVERGENCE_CALLS_ENV: str(calls_limit),
+        CONVERGENCE_INPUT_TOKENS_ENV: str(tokens_limit),
+    }
+    with mock.patch.dict(os.environ, thresholds):
+        root, ledger, user = _session(store)
+        state = RunState([dict(_SYSTEM), user], max_turns=len(steps))
+        model = _MeteredModel(steps, final=final)
+        AgentEngine(model, _Executor(list(results)), event_sink=ledger).run(state)
+        live = circuit_from_state(state)
+        rebuilt = restore_progress_circuit(store, root)
+    assert live is not None and rebuilt is not None
+    return state, model.calls, live, rebuilt
+
+
+def _spent(circuit: Any) -> tuple[int, int, int]:
+    return (circuit.model_calls, circuit.input_tokens, circuit.convergence_notes)
+
+
+def _due(calls: int, calls_limit: int, tokens_limit: int) -> int:
+    """The reminder due after ``calls`` model calls; 0 switches a dimension off."""
+    return max(
+        (
+            level
+            for level in (1, 2)
+            if (calls_limit and calls >= level * calls_limit)
+            or (tokens_limit and calls * _TOKENS_PER_CALL >= level * tokens_limit)
+        ),
+        default=0,
+    )
+
+
+@given(
+    steps=st.lists(_STEP, min_size=1, max_size=10),
+    results=st.lists(st.sampled_from(["ok", "[Tool error] not found"]), max_size=10),
+    calls_limit=st.sampled_from([0, 1, 2, 3, 5]),
+    tokens_limit=st.sampled_from([0, 20, 45]),
+)
+@example(
+    steps=[("call", "list", "", 0), ("cell",), ("prose", "Thinking.")] * 2,
+    results=[],
+    calls_limit=2,
+    tokens_limit=0,
+).via("27a27eebc")
+def test_a_turn_is_reminded_of_its_soft_budget_once_per_level_live_or_restored(
+    ledger_store: Store,
+    steps: list[tuple],
+    results: list[str],
+    calls_limit: int,
+    tokens_limit: int,
+) -> None:
+    """Every reminder a turn's model calls or input tokens make due before
+    its last call rides on what the model reads next, each level at most once
+    and in order; and the circuit rebuilt from the Action Ledger counts the
+    same calls, tokens and reminders, so a resumed turn neither resends one
+    nor forgets what it spent.
+
+    Generalises: 27a27eebc.
+    """
+    state, calls, live, rebuilt = _soft_budget_run(
+        ledger_store, steps, results, calls_limit, tokens_limit
+    )
+    sent = [
+        int(level)
+        for message in state.messages
+        for level in _REMINDER.findall(str(message.get("content") or ""))
+    ]
+    assert sent == sorted(set(sent)), "a reminder level was sent twice"
+    assert live.convergence_notes == (sent[-1] if sent else 0)
+    assert live.model_calls == calls
+    assert (
+        _due(calls - 1, calls_limit, tokens_limit)
+        <= live.convergence_notes
+        <= _due(calls, calls_limit, tokens_limit)
+    )
+    assert _spent(rebuilt) == _spent(live)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "open: the live circuit counts a reply's display input tokens, while "
+        "the circuit rebuilt from the Action Ledger counts only measured "
+        "evidence, so a reply whose counters are not final (a stream cut "
+        "short) spends the soft budget live and nothing after a restart."
+    ),
+)
+@given(
+    steps=st.lists(_STEP, min_size=1, max_size=6),
+    tokens_limit=st.sampled_from([0, 20, 45]),
+)
+@example(steps=[("call", "list", "", 0)], tokens_limit=0)
+def test_an_unmeasured_reply_spends_the_same_soft_budget_live_or_restored(
+    ledger_store: Store, steps: list[tuple], tokens_limit: int
+) -> None:
+    """A reply whose counters do not describe the finished generation spends
+    the same soft budget in the live circuit as in the one rebuilt from the
+    Action Ledger.
+
+    Generalises: 27a27eebc.
+    """
+    _state, _calls, live, rebuilt = _soft_budget_run(
+        ledger_store, steps, [], 0, tokens_limit, final=False
+    )
+    assert _spent(rebuilt) == _spent(live)
