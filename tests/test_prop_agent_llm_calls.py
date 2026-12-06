@@ -11,12 +11,15 @@ or let a delayed probe decide a request.
 | A send abandoned unanswered is metered by two outcomes, or a failure that never left the process is billable | `test_every_unanswered_send_is_reported_once_and_an_unsent_failure_is_not_billable` | a86e0927e, a5af1353a |
 | A history holding images fails every turn on a text-only model, or sends it image bytes | `test_a_text_only_model_gets_any_image_history_as_text` | 8bc8cb07b, a1051675f |
 | Probe evidence depends on the order receipts arrive in | `test_the_adopted_receipt_is_the_latest_observation_in_any_arrival_order` | 5477a041b |
+| Carrying a session's effort re-resolves its key, endpoint or model from the environment | `test_carrying_the_effort_changes_nothing_but_the_effort` | 1c424a082 |
 """
 
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
+import os
 from typing import Any
 from unittest.mock import patch
 
@@ -29,8 +32,10 @@ from openai4s.config import LLMConfig
 from openai4s.llm import capabilities as caps
 from openai4s.llm import client
 from openai4s.llm.images import IMAGE_PARTS_KEY, IMAGES_KEY, NOT_SHOWN_NOTE
+from openai4s.llm.reasoning import normalize_effort
 from openai4s.llm.transport import CallState
 from openai4s.llm.usage import unanswered_sends
+from openai4s.server import model_options
 
 pytestmark = pytest.mark.stubbed_backend
 
@@ -381,3 +386,81 @@ def test_the_adopted_receipt_is_the_latest_observation_in_any_arrival_order(
     }
     assert adopted == expected
     assert restarted == expected
+
+
+# --- a session's effort carried onto its model config ------------------------
+
+_ENV_VALUES = {
+    "OPENAI4S_LLM_API_KEY": "sk-environment-generic",
+    "OPENAI4S_CHATGPT_API_KEY": "sk-environment-chatgpt",
+    "OPENAI4S_LLM_BASE_URL": "https://environment.invalid/v1",
+    "OPENAI4S_CHATGPT_BASE_URL": "https://chatgpt-environment.invalid/v1",
+    "OPENAI4S_LLM_MODEL": "environment-model",
+}
+_EFFORT_VALUES = [None, "", "low", " HIGH ", "medium", "extreme"]
+
+
+class _EffortStore:
+    def __init__(self, session: Any, default: Any) -> None:
+        self._session = session
+        self._default = default
+
+    def get_frame(self, frame_id: str) -> dict[str, Any]:
+        return {"id": frame_id, "effort": self._session}
+
+    def get_setting(self, key: str) -> Any:
+        assert key == model_options.DEFAULT_EFFORT_KEY
+        return self._default
+
+
+@given(
+    provider=st.sampled_from(["chatgpt", "ollama", "claude"]),
+    api_key=st.sampled_from(["", "sk-session-own"]),
+    base_url=st.sampled_from(["", "http://192.168.1.50:8000/v1"]),
+    model=st.sampled_from(["", "local-model"]),
+    env=st.sets(st.sampled_from(sorted(_ENV_VALUES))),
+    session=st.sampled_from(_EFFORT_VALUES),
+    default=st.sampled_from(_EFFORT_VALUES),
+    frame=st.sampled_from([None, "frame-1"]),
+)
+@example(
+    provider="ollama",
+    api_key="",
+    base_url="",
+    model="local-model",
+    env={"OPENAI4S_LLM_API_KEY", "OPENAI4S_LLM_BASE_URL"},
+    session=None,
+    default="high",
+    frame=None,
+).via("1c424a082")
+def test_carrying_the_effort_changes_nothing_but_the_effort(
+    provider, api_key, base_url, model, env, session, default, frame
+):
+    """The turn's config carrying the session's (or instance's) reasoning
+    effort differs from the session's config in that field alone, whatever
+    the environment holds: an empty key, endpoint or model stays empty, and
+    the session's own config is left as it was.
+
+    Generalises: 1c424a082
+    """
+
+    with patch.dict(os.environ, {name: _ENV_VALUES[name] for name in env}):
+        for name in set(_ENV_VALUES) - env:
+            os.environ.pop(name, None)
+        session_cfg = LLMConfig(provider=provider, api_key="k", base_url="u", model="m")
+        # As a pinned or keyed session config is: fields set after
+        # construction, so a keyless local endpoint stays keyless.
+        session_cfg.api_key = api_key
+        session_cfg.base_url = base_url
+        session_cfg.model = model
+        before = dataclasses.asdict(session_cfg)
+        carried = model_options.with_effort(
+            session_cfg, _EffortStore(session, default), frame
+        )
+
+    chosen = (normalize_effort(session) if frame else "") or normalize_effort(default)
+    assert dataclasses.asdict(session_cfg) == before
+    expected = dict(before)
+    if chosen:
+        expected["reasoning_effort"] = chosen
+    assert dataclasses.asdict(carried) == expected
