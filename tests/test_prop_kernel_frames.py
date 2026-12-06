@@ -8,7 +8,7 @@ transport.
 
 | bug class | property | fixes |
 |-----------|----------|-------|
-| a value nested too deep for a reader escapes as RecursionError | `test_every_reader_turns_a_value_too_deep_into_its_refusal` | e22cd488d, a1dbdbbab, fcfa0f172, c82c02d20 |
+| a value nested too deep for a reader escapes as RecursionError | `test_every_reader_turns_a_value_too_deep_into_its_refusal` | e22cd488d, a1dbdbbab, fcfa0f172, c82c02d20, 0958c15ec |
 | an outbound frame the host cannot take hangs or desynchronises it | `test_every_frame_the_worker_writes_is_one_bounded_line_that_keeps_its_answer` | 92501a47f, c6fb62468 |
 | an exit status means different things per sandbox backend | `test_a_worker_killed_by_a_signal_reads_the_same_on_every_backend` | 54beb124c |
 | a failed handshake does not say what came back | `test_a_failed_handshake_says_what_came_back` | ce5d2965e, b711f620b |
@@ -170,11 +170,71 @@ def _check_entry_point(depth: int) -> None:
     ), problems
 
 
+def _mcp_reply(depth: int) -> bytes:
+    return (
+        '{"jsonrpc":"2.0","id":1,"result":{"content":[],"deep":['
+        + "[" * depth
+        + "]" * depth
+        + "]}}"
+    ).encode()
+
+
+#: The depths `_DEPTHS` draws at or under which a whole MCP reply still nests
+#: within the 100 levels a reply is held to; every deeper one is past it.
+_MCP_SHALLOW = 40
+
+
+def _read_mcp_stdio(depth: int) -> None:
+    """The stdio connection's one reader thread, over a pipe holding one reply."""
+    import io
+    import queue
+
+    from openai4s import mcp_client
+
+    connection = mcp_client.MCPConnection.__new__(mcp_client.MCPConnection)
+    waiter: queue.Queue = queue.Queue()
+    connection._lock = threading.Lock()
+    connection._pending = {1: waiter}
+    connection._abandoned = {}
+    connection._closed = threading.Event()
+    connection._failure = None
+    connection._oversized_frames = 0
+    connection._oversized_at = 0.0
+    connection._proc = SimpleNamespace(
+        stdout=io.BytesIO(_mcp_reply(depth) + b"\n"), poll=lambda: 0
+    )
+    connection._read_loop()
+    answer = waiter.get_nowait()
+    assert "__closed__" not in answer, "the reply closed the connection"
+    refused = getattr(mcp_client, "_TOO_DEEP", "__too_deep__") in answer
+    assert refused is (depth > _MCP_SHALLOW), depth
+
+
+def _read_mcp_http(depth: int) -> None:
+    """The Streamable HTTP reply selector, for a JSON body and an event stream."""
+    from openai4s import mcp_http
+    from openai4s.mcp_protocol import MCPError
+
+    body = _mcp_reply(depth)
+    for content_type, payload in (
+        ("application/json", body),
+        ("text/event-stream", b"data: " + body + b"\n\n"),
+    ):
+        try:
+            message = mcp_http._select_response(payload, content_type, 1)
+        except MCPError as error:
+            assert depth > _MCP_SHALLOW and "nested deeper" in str(error), error
+        else:
+            assert depth <= _MCP_SHALLOW and message["id"] == 1, depth
+
+
 _READERS = {
     "kernel frame reader": _read_host_call,
     "delegation table": _print_delegation,
     "recorded sidecar": _compile_sidecar,
     "entry point check": _check_entry_point,
+    "mcp stdio reader": _read_mcp_stdio,
+    "mcp http reply": _read_mcp_http,
 }
 
 
@@ -183,14 +243,18 @@ _READERS = {
 @example(reader="delegation table", depth=30_000)
 @example(reader="recorded sidecar", depth=250_000)
 @example(reader="entry point check", depth=250_000)
+@example(reader="mcp stdio reader", depth=250_000)
+@example(reader="mcp stdio reader", depth=3_000)
+@example(reader="mcp http reply", depth=250_000)
 def test_every_reader_turns_a_value_too_deep_into_its_refusal(reader, depth):
     """A value nested deeper than the interpreter recurses -- a host call's
-    arguments, a child's output, a recorded sidecar, an entry point's source --
-    is answered by each reader with its own documented refusal (an error
-    response by id, a one-line note, "does not compile"), never a
-    RecursionError out of the reader.
+    arguments, a child's output, a recorded sidecar, an entry point's source,
+    an MCP server's reply on either transport -- is answered by each reader
+    with its own documented refusal (an error response by id, a one-line
+    note, "does not compile", an MCP reply refused past 100 levels for that
+    call alone), never a RecursionError out of the reader.
 
-    Generalises: e22cd488d, a1dbdbbab, fcfa0f172, c82c02d20.
+    Generalises: e22cd488d, a1dbdbbab, fcfa0f172, c82c02d20, 0958c15ec.
     """
     _READERS[reader](depth)
 
