@@ -415,6 +415,32 @@ def _instance_data_dirs() -> list[Path]:
     return instance_dirs
 
 
+def _hold_credential_folders(data_dir: Path) -> None:
+    """Create each missing credential folder of ``data_dir``, if it exists.
+
+    bubblewrap hides a folder with an empty ``--tmpfs``, which it can mount
+    only over a folder that exists when the Cell starts: under the read-only
+    root it cannot create the mount point, so `_bwrap_read_masks` skips a
+    missing one. ``shares`` and ``cluster-workspaces`` appear the first time a
+    daemon uses them, and a Linux Cell started before that read every share
+    token and allocation credential written there afterwards. An empty
+    owner-only folder is what the daemon creates anyway. Seatbelt needs none
+    of this: its subpath deny covers a folder created later.
+    """
+
+    if not data_dir.is_dir():
+        return
+    for kind, raw in _instance_secret_entries(data_dir):
+        if kind != "subpath":
+            continue
+        try:
+            os.mkdir(raw, 0o700)
+        except OSError:
+            # Already there (masked as it is), or a directory this uid cannot
+            # write -- where no same-uid daemon can create it either.
+            pass
+
+
 def _credential_location_holding(workspace: str | os.PathLike[str]) -> str | None:
     """The data-directory credential location that is or holds ``workspace``.
 
@@ -2530,6 +2556,9 @@ def create_kernel_sandbox(
             roots=tuple(str(root) for root in isolation[1]),
             allowed_roots=tuple(str(root) for root in isolation[2]),
         )
+    if backend == "bubblewrap":
+        for data_dir in _instance_data_dirs():
+            _hold_credential_folders(data_dir)
     deny_read = _default_secret_read_denials(workspace_path)
     proxy_state, proxy_detail = _egress_proxy_plan(
         requested=egress_proxy,
