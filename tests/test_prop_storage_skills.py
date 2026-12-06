@@ -2,8 +2,8 @@
 
 | bug class | property | fixes |
 |---|---|---|
-| the gate judged a kernel.py differently from the import it stands for | `test_the_sidecar_gate_answers_what_the_kernels_import_would` | 6d5f17b9f, 5af663099, 11a74d149, e1e4d9c7d, 02a1b55a4 |
-| one odd entry under user-skills cost the whole catalogue | `test_an_odd_skill_entry_costs_that_skill_only` | 2a0504c19, b01965bd9, 7f1cb1225 |
+| the gate judged a kernel.py differently from the import it stands for | `test_the_sidecar_gate_answers_what_the_kernels_import_would` | 6d5f17b9f, 11a74d149, e1e4d9c7d |
+| one odd entry under user-skills cost the whole catalogue | `test_an_odd_skill_entry_costs_that_skill_only` | 2a0504c19, b01965bd9 |
 | search ranking followed discovery order or the caller's allowlist | `test_search_ranks_the_same_whatever_order_discovery_walked` | 602b92d4a |
 """
 
@@ -74,7 +74,7 @@ def test_the_sidecar_gate_answers_what_the_kernels_import_would(sidecar, limit):
     larger than the import limit -- and the helper list never stops a Skill
     loading: empty when the gate refuses, every public helper named when not.
 
-    Generalises: 6d5f17b9f, 5af663099, 11a74d149, e1e4d9c7d, 02a1b55a4.
+    Generalises: 6d5f17b9f, 11a74d149, e1e4d9c7d.
     """
 
     payload, public = sidecar
@@ -135,7 +135,7 @@ def test_an_odd_skill_entry_costs_that_skill_only(entries):
     Skill is listed with a passing gate, and an odd one is either left out or
     listed with a gate that says it cannot be used.
 
-    Generalises: 2a0504c19, b01965bd9, 7f1cb1225.
+    Generalises: 2a0504c19, b01965bd9.
     """
 
     with tempfile.TemporaryDirectory() as tmp:
