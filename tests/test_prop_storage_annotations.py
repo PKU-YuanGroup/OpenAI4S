@@ -8,7 +8,7 @@ makes: ``reserve_with_admission``, ``finalize_annotations_sent``,
 
 | bug class | property | fixes |
 |-----------|----------|-------|
-| a pin is quoted into two messages, or one already sent re-enters a prompt, or a send consumes other pins than the ones it quoted | `test_a_pin_is_admitted_into_exactly_one_message` | 103a7e304, 17b6c3eef |
+| a pin is quoted into two messages or one already sent re-enters a prompt, a send consumes other pins than it quoted, or a later write rewrites what a turn did | `test_a_pin_is_admitted_into_exactly_one_message` | 103a7e304, 17b6c3eef |
 """
 
 from __future__ import annotations
@@ -45,6 +45,12 @@ _STEP = st.one_of(
         st.just(None),
     ),
     st.tuples(
+        st.just("advance"),
+        st.sampled_from(_RESERVATIONS),
+        st.sampled_from([0, 1]),
+        st.sampled_from(["pending", "reserved", "sent", "released"]),
+    ),
+    st.tuples(
         st.just("review"),
         st.integers(0, _PINS - 1),
         st.sampled_from(["open", "sent", "resolved", "dismissed"]),
@@ -79,12 +85,20 @@ def _pins(store, ids):
     ]
 )
 @example(steps=[("reserve", "r0", 0, [0, 0, 3])])
+@example(
+    steps=[
+        ("reserve", "r0", 0, [0]),
+        ("finalize", "r0", 0, "quoted"),
+        ("advance", "r0", 0, "pending"),
+    ]
+)
 def test_a_pin_is_admitted_into_exactly_one_message(config, steps):
     """Whatever the follow-up route and a review do to a session's pins, in
     any order: a reservation claims exactly the named pins of its own session
     that are open, each once, and no pin another reservation holds; a send
     consumes exactly the pins it quoted or none; a pin is ``reserved`` exactly
-    while a reservation holds it; and a pin once sent is never claimed again.
+    while a reservation holds it; a pin once sent is never claimed again; and
+    an admission recorded as sent or released stays so.
 
     Generalises: 103a7e304, 17b6c3eef.
     """
@@ -104,6 +118,7 @@ def test_a_pin_is_admitted_into_exactly_one_message(config, steps):
     tag = uuid.uuid4().hex[:10]
     quoted: dict[str, list[str]] = {}
     ever_sent: set[str] = set()
+    final: dict[str, str] = {}
 
     for kind, reservation, frame, detail in steps:
         reservation_id = f"{tag}-{reservation}"
@@ -164,10 +179,17 @@ def test_a_pin_is_admitted_into_exactly_one_message(config, steps):
         elif kind == "release":
             root = frames[frame] if frame is not None else None
             store.release_annotations(reservation_id, root_frame_id=root)
+        elif kind == "advance":
+            store.update_admission(
+                reservation_id, root_frame_id=frames[frame], state=detail
+            )
         else:
-            store.update_annotation(pins[reservation], status=frame)
-            if frame == "sent":
+            edited = store.update_annotation(pins[reservation], status=frame)
+            if edited is not None and frame == "sent":
                 ever_sent.add(pins[reservation])
+            elif edited is not None and frame == "open":
+                # The user put it back in the composer: it may go out again.
+                ever_sent.discard(pins[reservation])
 
         after = _pins(store, pins)
         for pin, row in after.items():
@@ -183,3 +205,12 @@ def test_a_pin_is_admitted_into_exactly_one_message(config, steps):
                 assert pin in named, (pin, ledger)
             if pin in ever_sent:
                 assert row["status"] != "reserved", f"a sent pin was claimed: {pin}"
+        # What a turn did is final: a sent or released admission stays so.
+        for name in _RESERVATIONS:
+            ledger = store.get_admission(f"{tag}-{name}")
+            if ledger is None:
+                continue
+            if name in final:
+                assert ledger["state"] == final[name], (name, ledger["state"])
+            elif ledger["state"] in ("sent", "released"):
+                final[name] = ledger["state"]
