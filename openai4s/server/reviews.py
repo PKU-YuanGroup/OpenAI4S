@@ -1490,7 +1490,7 @@ class ReviewService:
 
         The turn ends with its answer; the card goes on to its verdict. The
         next turn's Stop is about the next turn and does not reach it -- only
-        :meth:`cancel_background` (the session is closed) does. Two of a
+        :meth:`cancel_background_locked` (the session is closed) does. Two of a
         session's reviews run one after the other, never failing on each
         other. ``on_done`` gets the review (None when it produced none) unless
         it was cancelled. Until it returns, :meth:`call_inflight` is True.

@@ -141,10 +141,10 @@ def test_a_figure_the_cell_saved_is_checked_under_its_own_name(tmp_path):
 
 @pytest.mark.parametrize("loc", ["left", "center", "right"])
 def test_a_title_names_the_figure_wherever_it_sits(tmp_path, loc):
-    """The figure-style defaults, now applied as pyplot loads, put titles on
-    the left, where `ax.get_title()` (the centre one) reads nothing: every
+    """The figure-style Skill's `apply_figure_style()` puts titles on the
+    left, where `ax.get_title()` (the centre one) reads nothing: every
     auto-saved figure was named by a hash and a legend over data by
-    "axes 1" -- also whenever the model had loaded the Skill itself."""
+    "axes 1" whenever a Cell had applied the Skill's style."""
 
     _require_matplotlib()
     harness = _Harness(tmp_path)

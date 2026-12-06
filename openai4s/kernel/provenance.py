@@ -956,15 +956,24 @@ def _figure_style_module() -> Any:
     return module
 
 
+#: What ``apply_figure_style()`` sets that pyplot does not load with. Its left
+#: title: ``ax.set_title`` places a title by ``axes.titlelocation`` but
+#: ``ax.get_title()`` reads the centre one whatever it says, so code reading a
+#: title back got "" -- ``ax.set_title(ax.get_title())`` erased the title. A
+#: Cell that calls ``apply_figure_style()`` itself still gets it.
+_NOT_FIGURE_DEFAULTS = frozenset({"axes.titlelocation"})
+
+
 def _apply_figure_defaults() -> None:
     """``apply_figure_style()`` with its defaults, as pyplot first loads.
 
     Publication font sizes, outward ticks, frameless legends, 300-dpi
     ``savefig`` with a tight box and, where one is installed, a CJK fallback
-    family. A key the loaded ``matplotlibrc`` names (one in the working
-    directory, say), or a value already moved off matplotlib's default before
-    this (a style, an ``rcParams`` assignment), keeps its value; one set
-    afterwards wins by coming later.
+    family; titles stay where matplotlib puts them (``_NOT_FIGURE_DEFAULTS``).
+    A key the loaded ``matplotlibrc`` names (one in the working directory,
+    say), or a value already moved off matplotlib's default before this (a
+    style, an ``rcParams`` assignment), keeps its value; one set afterwards
+    wins by coming later.
     """
 
     module = _figure_style_module()
@@ -983,7 +992,7 @@ def _apply_figure_defaults() -> None:
     for key, value in before.items():
         if after.get(key) == value or key not in defaults:
             continue
-        if key in chosen or value != defaults[key]:
+        if key in chosen or value != defaults[key] or key in _NOT_FIGURE_DEFAULTS:
             mpl.rcParams[key] = value
 
 

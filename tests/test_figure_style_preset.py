@@ -34,6 +34,7 @@ _KEYS = (
     "axes.spines.top",
     "xtick.direction",
     "pdf.fonttype",
+    "axes.titlelocation",
 )
 
 #: Run in a fresh interpreter: the defaults change the process's own rcParams.
@@ -88,6 +89,9 @@ def test_pyplot_loads_with_the_figure_style_defaults(tmp_path):
         "axes.spines.top": False,
         "xtick.direction": "out",
         "pdf.fonttype": 42,
+        # Not the Skill's "left": `ax.get_title()` reads the centre title, so
+        # code reading a title back got "" (H-24's no-op `set_title` erased it).
+        "axes.titlelocation": "center",
     }
     # Set after pyplot loaded: the Cell's own choice wins.
     assert seen["after"] == 150.0
