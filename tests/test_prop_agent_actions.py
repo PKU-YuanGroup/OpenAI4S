@@ -7,7 +7,7 @@ input, stated for all of them.
 | --- | --- | --- |
 | a ``run_cell`` reply that ran nothing, ran half a batch, or lost its title | ``test_a_run_cell_reply_runs_one_cell_or_nothing`` | 9c90cdfec, 38cd01731, 12b4cd637 |
 | a promise of code missed, or a later step of a plan read as one | ``test_a_cell_is_promised_by_a_clause_about_now_and_only_then`` | e65d86cf6, fc7bda88f, a47563dbd, 4de7a6ec5 |
-| (open, xfail) the same for a later step spelled with 使用 or 编写 | ``test_a_later_step_spelled_with_a_two_character_verb_is_no_promise`` | fc7bda88f |
+| the same for a later step spelled with a two-character verb (使用, 利用, 编写, 重写) | ``test_a_later_step_spelled_with_a_two_character_verb_is_no_promise`` | fc7bda88f, and the fix that reads the verb from its first character |
 """
 
 from __future__ import annotations
@@ -429,30 +429,34 @@ def test_a_cell_is_promised_by_a_clause_about_now_and_only_then(
     assert unexecuted_cell_note(with_cell, action) != ""
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "open: the 用 of 使用 and the 写 of 编写 are matched on their own, and "
-        "the later-step / done lookbehind then sees 使 or 编, so '然后使用 "
-        "Python 画图' or '之后编写代码' still draws the no-code note"
-    ),
-)
 @given(
     marker=st.sampled_from(_NOT_NOW),
     clause=st.sampled_from(
-        ["使用 Python 画图", "使用代码检查数据", "编写代码检查数据"]
+        [
+            "使用 Python 画图",
+            "使用代码检查数据",
+            "编写代码检查数据",
+            "利用 Python 画图",
+            "调用 R 做检验",
+            "采用代码检查数据",
+            "使用一个单元跑完整流程",
+            "重写代码检查数据",
+            "改写一段代码",
+        ]
     ),
 )
 @example(marker="然后", clause="使用 Python 画图").via("fc7bda88f")
 @example(marker="之后", clause="编写代码检查数据").via("fc7bda88f")
 def test_a_later_step_spelled_with_a_two_character_verb_is_no_promise(marker, clause):
-    """A later step or done work spelled with 使用 or 编写 promises nothing.
+    """A later step or done work spelled with a two-character verb promises nothing.
 
     The rule of fc7bda88f, for the two-character verbs the pattern also
-    accepts: "先检索文献，然后使用 Python 画图" promises a search now.
+    accepts: "先检索文献，然后使用 Python 画图" promises a search now. The same
+    clause said for now is still a promise.
 
     Generalises: fc7bda88f.
     """
 
     content = "先检索文献，" + marker + clause
     assert announced_cell_note(content, _batch("web_search")) == ""
+    assert announced_cell_note("现在" + clause, _batch("web_search")) != ""
