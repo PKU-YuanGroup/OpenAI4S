@@ -298,3 +298,332 @@ def test_deleting_one_session_removes_its_rows_and_nothing_else(
             assert memory_id in stored
             assert json.loads(stored[memory_id]["evidence"]) == left
         store.close()
+
+
+# ---------------------------------------------------------------------------
+# ordering under timestamp ties
+# ---------------------------------------------------------------------------
+
+
+def _tick_clock(store: Store, stamps: list[int]) -> None:
+    """Make the frames repository read its clock from ``stamps`` in turn."""
+
+    queue = list(stamps)
+    last = [stamps[-1] if stamps else 0]
+
+    def clock() -> int:
+        if queue:
+            last[0] = queue.pop(0)
+        return last[0]
+
+    store._frames._clock_ms = clock
+
+
+@given(
+    stamps=st.lists(st.integers(0, 3), min_size=1, max_size=8),
+    page=st.integers(1, 4),
+)
+def test_children_and_session_pages_follow_one_total_order(stamps, page):
+    """Same-millisecond siblings and sessions come back in one total order,
+    (created_at, frame_id), whatever order they were inserted in; paging the
+    session list by its keyset cursor visits every root exactly once.
+
+    Generalises: 76de0f496.
+    """
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = _fresh_store(tmp)
+        _tick_clock(store, [0])
+        parent = store.new_frame(project_id=PROJECT)
+        _tick_clock(store, stamps)
+        children = [
+            store.new_frame(project_id=PROJECT, parent_id=parent, kind="delegate")
+            for _ in stamps
+        ]
+        _tick_clock(store, stamps)
+        roots = [store.new_frame(project_id=PROJECT) for _ in stamps]
+
+        created = {
+            fid: (store.get_frame(fid) or {})["created_at"]
+            for fid in [parent, *children, *roots]
+        }
+        detail = store.frame_detail(parent)
+        assert detail is not None
+        listed = [child["frame_id"] for child in detail["children"]]
+        assert listed == sorted(children, key=lambda fid: (created[fid], fid))
+
+        walked: list[str] = []
+        cursor = None
+        while True:
+            rows = store.browse_frames(project_id=PROJECT, limit=page, before=cursor)
+            if not rows:
+                break
+            walked.extend(row["frame_id"] for row in rows)
+            cursor = (rows[-1]["created_at"], rows[-1]["frame_id"])
+        expected = sorted(
+            [parent, *roots], key=lambda fid: (created[fid], fid), reverse=True
+        )
+        assert walked == expected
+        store.close()
+
+
+# ---------------------------------------------------------------------------
+# two readers of one row agree
+# ---------------------------------------------------------------------------
+
+#: The fields a session-list row is read for (the sidebar groups by folder,
+#: titles by name/summary, badges by status and model).
+_LIST_FIELDS = (
+    "frame_id",
+    "parent_id",
+    "root_frame_id",
+    "project_id",
+    "folder_id",
+    "kind",
+    "name",
+    "task_summary",
+    "model",
+    "model_profile_id",
+    "status",
+    "depth",
+    "created_at",
+    "updated_at",
+)
+
+_maybe_text = st.one_of(st.none(), st.text(max_size=6))
+
+
+@given(
+    frames=st.lists(
+        st.fixed_dictionaries(
+            {
+                "name": _maybe_text,
+                "summary": _maybe_text,
+                "status": st.sampled_from(["processing", "done", "failed"]),
+                "folder": st.one_of(st.none(), st.integers(0, 1)),
+                "model": _maybe_text,
+            }
+        ),
+        min_size=1,
+        max_size=5,
+    )
+)
+def test_a_session_list_row_agrees_with_the_frame_it_lists(frames):
+    """Every field a session-list row is read for equals the frame's own row
+    and the detail read of it.
+
+    Generalises: c8410f38e.
+    """
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = _fresh_store(tmp)
+        folders = [
+            store.create_folder(project_id=PROJECT, name=f"folder {i}")["folder_id"]
+            for i in range(2)
+        ]
+        for shape in frames:
+            fid = store.new_frame(
+                project_id=PROJECT, name=shape["name"], model=shape["model"]
+            )
+            store.update_frame(
+                fid, task_summary=shape["summary"], status=shape["status"]
+            )
+            if shape["folder"] is not None:
+                store.set_frame_folder(fid, folders[shape["folder"]])
+        for row in store.browse_frames(project_id=PROJECT, limit=50):
+            own = store.get_frame(row["frame_id"])
+            detail = store.frame_detail(row["frame_id"])
+            assert own is not None and detail is not None
+            for field in _LIST_FIELDS:
+                assert row.get(field) == own.get(field), field
+                assert detail["frame"].get(field) == own.get(field), field
+        store.close()
+
+
+_cell_st = st.fixed_dictionaries(
+    {
+        "interrupted": st.booleans(),
+        "error": st.one_of(st.none(), st.just("Boom")),
+        "pin": st.booleans(),
+        "visibility": st.sampled_from(["scientific", "scratch", "recovery"]),
+        # Where the kernel generation was recorded: the log row (an agent
+        # Cell), the attempt row (a Web Cell), both, or neither.
+        "generation": st.sampled_from(["log", "attempt", "both", "none"]),
+        "gen": st.integers(0, 1),
+    }
+)
+
+
+@given(cells=st.lists(_cell_st, min_size=1, max_size=6))
+def test_every_reader_of_a_cell_tells_the_same_story(cells):
+    """The notebook list, the cell detail and the kernel monitor's summary
+    read one Cell the same way: interrupted, status, pin and the kernel
+    generation (the attempt's, else the log row's).
+
+    Generalises: 10b9ef50e, 4d4f8992e.
+    """
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = _fresh_store(tmp)
+        root = store.new_frame(project_id=PROJECT)
+        generations = ["gen-a", "gen-b"]
+        expected_gen = {}
+        for index, shape in enumerate(cells):
+            gen = generations[shape["gen"]]
+            on_log = shape["generation"] in ("log", "both")
+            on_attempt = shape["generation"] in ("attempt", "both")
+            logged = ("old-" + gen if on_attempt else gen) if on_log else None
+            cell_id = store.log_cell(
+                frame_id=root,
+                root_frame_id=root,
+                project_id=PROJECT,
+                code=f"x = {index}",
+                result={
+                    "stdout": "",
+                    "interrupted": shape["interrupted"],
+                    "error": shape["error"],
+                },
+                pin=shape["pin"],
+                visibility=shape["visibility"],
+                generation_id=logged,
+            )
+            if on_attempt:
+                with store._lock:
+                    store._conn.execute(
+                        "INSERT INTO execution_attempts(attempt_id,group_id,"
+                        "producing_cell_id,attempt_ordinal,generation_id,"
+                        "allocated_at) VALUES(?,?,?,?,?,?)",
+                        (f"xa-{index}", f"g-{index}", cell_id, 0, gen, 1),
+                    )
+                    store._conn.commit()
+            expected_gen[cell_id] = gen if (on_log or on_attempt) else None
+
+        listed = store.list_cells(root)
+        assert {cell["producing_cell_id"] for cell in listed} == set(expected_gen)
+        for cell in listed:
+            detail = store.cell_detail(cell["producing_cell_id"])
+            assert detail is not None
+            for field, value in cell.items():
+                if field in ("started_at", "finished_at"):
+                    continue
+                other = detail.get(field)
+                if field == "interrupted":
+                    value, other = bool(value), bool(other)
+                assert value == other, field
+            assert cell["generation_id"] == expected_gen[cell["producing_cell_id"]]
+            assert (cell["status"] == "interrupted") == cell["interrupted"]
+        for gen in generations:
+            summary = store.kernel_cell_summary(root, gen)
+            assert summary["cells_run"] == sum(
+                1
+                for cell in listed
+                if cell["generation_id"] == gen and cell["visibility"] == "scientific"
+            )
+        store.close()
+
+
+@given(
+    messages=st.lists(
+        st.tuples(
+            st.sampled_from(["user", "assistant", "tool"]),
+            st.booleans(),  # on a second branch
+            st.one_of(
+                st.none(),
+                st.dictionaries(st.sampled_from(["interrupted", "k"]), st.integers()),
+            ),
+        ),
+        max_size=6,
+    ),
+    page=st.integers(1, 3),
+)
+def test_the_newest_message_head_is_the_newest_message(messages, page):
+    """The session list's one-row read of a session's newest message names the
+    message the full listing ends with, on any branch; walking the listing
+    newest-first by its keyset cursor visits every message once.
+
+    Generalises: 1c8229579.
+    """
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = _fresh_store(tmp)
+        root = store.new_frame(project_id=PROJECT)
+        for role, other_branch, metadata in messages:
+            store.add_message(
+                root_frame_id=root,
+                branch_id=f"{root}-b" if other_branch else None,
+                role=role,
+                content="text",
+                metadata=metadata,
+            )
+        head = store.newest_message_head(root)
+        newest = store._frames.list_messages(root, limit=1, newest_first=True)
+        if not messages:
+            assert head is None and newest == []
+        else:
+            assert head == {
+                "role": newest[0]["role"],
+                "metadata": newest[0]["metadata"],
+            }
+        walked: list[int] = []
+        before = None
+        while True:
+            rows = store._frames.list_messages(
+                root, limit=page, newest_first=True, before_seq=before
+            )
+            if not rows:
+                break
+            walked.extend(row["seq"] for row in rows)
+            before = rows[-1]["seq"]
+        assert walked == list(range(len(messages) - 1, -1, -1))
+        store.close()
+
+
+@given(
+    sessions=st.lists(
+        st.fixed_dictionaries(
+            {
+                "name": st.one_of(st.none(), st.sampled_from(["", " ", "Run"])),
+                "summary": st.one_of(st.none(), st.sampled_from(["", "sum"])),
+                "message": st.booleans(),
+                "cell": st.booleans(),
+                "artifact": st.booleans(),
+            }
+        ),
+        max_size=5,
+    )
+)
+def test_a_project_card_counts_the_sessions_its_list_shows(sessions):
+    """A project's conversation_count is the number of its sessions the
+    session list shows (a session the list hides as unused is not counted).
+
+    Generalises: 9695039a4.
+    """
+
+    from openai4s.server.gateway import _frame_json, _session_is_unused
+
+    with tempfile.TemporaryDirectory() as tmp:
+        store = _fresh_store(tmp)
+        for shape in sessions:
+            root = store.new_frame(project_id=PROJECT, name=shape["name"])
+            if shape["summary"] is not None:
+                store.update_frame(root, task_summary=shape["summary"])
+            if shape["message"]:
+                store.add_message(root_frame_id=root, role="user", content="hi")
+            if shape["cell"]:
+                store.log_cell(
+                    frame_id=root,
+                    root_frame_id=root,
+                    project_id=PROJECT,
+                    code="x = 1",
+                    result={"stdout": ""},
+                )
+            if shape["artifact"]:
+                _write(store, tmp, "artifact", root, root)
+        shown = [
+            row
+            for row in store.browse_frames(project_id=PROJECT, limit=50)
+            if not _session_is_unused(store, _frame_json(row, store))
+        ]
+        (card,) = [p for p in store.list_projects() if p["project_id"] == PROJECT]
+        assert card["conversation_count"] == len(shown)
+        store.close()
