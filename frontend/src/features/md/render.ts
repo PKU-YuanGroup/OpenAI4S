@@ -144,12 +144,15 @@ function isAccessor(before: string, after: string): boolean {
 
 /**
  * Whether the `$` that ends `tex` closes it, by what comes `after`. Never
- * before a digit (Pandoc). Before an ASCII letter only when `tex` is plainly
- * TeX or the letters are an ordinal: a unit or an element set straight after
- * a formula is how a scientist writes, two shell variables in a row are not.
+ * before a digit (Pandoc), and never before `_`, `^` or `\`: that `$` opens a
+ * formula written straight onto a symbol (`H$_2$O`, `37$^\circ$C`), so a
+ * price earlier in the line does not pair with it. Before an ASCII letter
+ * only when `tex` is plainly TeX or the letters are an ordinal: a unit or an
+ * element set straight after a formula is how a scientist writes, two shell
+ * variables in a row are not.
  */
 function closesMath(tex: string, after: string): boolean {
-  if (/^[0-9]/.test(after)) return false;
+  if (/^[0-9_^\\]/.test(after)) return false;
   if (!/^[A-Za-z]/.test(after)) return true;
   return TEX_MARK.test(tex) || ORDINAL.test(after);
 }

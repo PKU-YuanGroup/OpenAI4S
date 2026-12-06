@@ -63,24 +63,21 @@ const prosePiece = fc.oneof(
   word.map((text): Piece => ({ text, tex: null })),
   cjkWord.map((text): Piece => ({ text, tex: null })),
 );
-const wordPiece = fc.oneof(word, cjkWord).map((text): Piece => ({ text, tex: null }));
 
 describe("inline TeX in conversation prose", () => {
   /**
    * Rule: prices, shell variables and R's `$` stay text with every dollar
-   * kept, while a formula with TeX of its own renders even when a unit, an
+   * kept and never pair with a formula's `$`, while a formula with TeX of its
+   * own renders even when it is written straight onto a symbol or a unit, an
    * element or an ordinal is written straight after it.
    * Generalises: 4dbe4f851, 1557b473c
    */
   it("renders exactly the formulas, and keeps every prose dollar", () => {
     fc.assert(
       fc.property(
-        fc.oneof(
-          fc.array(fc.oneof(prosePiece, formula), { minLength: 1, maxLength: 10 }),
-          // Attached formulas beside plain words; with a price before them in
-          // the same paragraph they are the open bug below.
-          fc.array(fc.oneof(wordPiece, attachedFormula, formula), { minLength: 1, maxLength: 10 }),
-        ),
+        // Formulas, also written straight onto a symbol, beside prices, shell
+        // variables and R's `$` in one paragraph.
+        fc.array(fc.oneof(prosePiece, formula, attachedFormula), { minLength: 1, maxLength: 10 }),
         fc.constantFrom(" ", ", ", "; "),
         (pieces, sep) => {
           const text = pieces.map((p) => p.text).join(sep);
@@ -96,11 +93,11 @@ describe("inline TeX in conversation prose", () => {
     );
   });
 
-  // A price's `$` scans on to the next `$`; when that one is a formula's
-  // opener written straight onto a symbol (`H$_2$O`), a non-space precedes it
-  // and `_` follows it, so it closes the price: "5 kit measures H" becomes
-  // the formula and `_2` is left as text.
-  it.fails("keeps a price out of an attached formula later in the line (open: $5 … H$_2$O pairs the price)", () => {
+  // A price's `$` scans on to the next `$`. When that one is a formula's
+  // opener written straight onto a symbol (`H$_2$O`), a non-space precedes it,
+  // but the `_`, `^` or `\` after it starts TeX: it never closes the price, so
+  // the price stays text and the formula renders.
+  it("keeps a price out of an attached formula later in the line ($5 … H$_2$O)", () => {
     const html = renderMd("The $5 kit measures H$_2$O hardness.");
     expect([...html.matchAll(/<span class="md-math" data-display="0">(.*?)<\/span>/g)].map((m) => m[1])).toEqual(["_2"]);
     expect(count(html, "$")).toBe(1);
