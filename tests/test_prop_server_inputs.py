@@ -200,57 +200,78 @@ _OTHER_FAILURES = (
 _NOISE = ("", "Flag --format has been deprecated\n", "update available: 0.9.1\n")
 
 
-@st.composite
-def _apikey_failure(draw: st.DrawFn) -> tuple[str, str, bool]:
-    """stdout, stderr, and whether they say the subcommand is unknown."""
+#: Three Ark CLIs: one that lists keys with ``profile apikey`` and no longer
+#: knows ``profile keys``, an older one that knows only ``profile keys``, and
+#: one whose ``profile apikey`` fails for some other reason.
+_CURRENT, _OLDER, _FAILING = "current", "older", "failing"
 
-    unsupported = draw(st.booleans())
+
+@st.composite
+def _cli(draw: st.DrawFn) -> tuple[str, str, str]:
+    """Which CLI, and the stdout and stderr of its ``profile apikey`` failure."""
+
+    version = draw(st.sampled_from((_CURRENT, _OLDER, _FAILING)))
+    if version == _CURRENT:
+        return version, "", ""
     message = (
         _refusal(draw, "apikey")
-        if unsupported
+        if version == _OLDER
         else draw(st.sampled_from(_OTHER_FAILURES))
     )
     noise = draw(st.sampled_from(_NOISE))
-    on_stdout = draw(st.booleans())
-    if on_stdout:
-        return message, noise, unsupported
-    return noise, message, unsupported
+    if draw(st.booleans()):
+        return version, message, noise
+    return version, noise, message
 
 
-@given(_apikey_failure())
+def _ok(payload: object) -> CommandResult:
+    return CommandResult(returncode=0, stdout=json.dumps(payload), stderr="")
+
+
+@given(_cli())
 @example(
-    (json.dumps({"error": 'unknown command "apikey" for "arkcli profile"'}), "", True)
+    (
+        _OLDER,
+        json.dumps({"error": 'unknown command "apikey" for "arkcli profile"'}),
+        "",
+    )
 )
-@example(("", "Usage:\n\nunknown command 'apikey' for 'arkcli profile'\n", True))
-@example(("", 'unknown command "apikeys" for "arkcli profile"', False))
+@example((_OLDER, "", "Usage:\n\nunknown command 'apikey' for 'arkcli profile'\n"))
+@example((_FAILING, "", 'unknown command "apikeys" for "arkcli profile"'))
+@example((_CURRENT, "", ""))
 def test_a_cli_that_does_not_know_a_subcommand_falls_back_and_no_other_failure_does(
-    failure: tuple[str, str, bool],
+    cli: tuple[str, str, str],
 ) -> None:
-    """An Ark CLI that refuses ``profile apikey`` as an unknown command -- on
-    either stream, after other lines, as a JSON string with its quotes escaped,
-    in any case -- has its keys listed through ``profile keys``; any other
-    failure of ``profile apikey`` is reported as that failure, and the
-    fallback is never tried for it.
+    """A profile's keys are listed with ``profile apikey``; an Ark CLI that
+    refuses it as an unknown command -- on either stream, after other lines,
+    as a JSON string with its quotes escaped, in any case -- has them listed
+    through ``profile keys`` instead; any other failure of ``profile apikey``
+    is reported as that failure, and the fallback is never tried for it.
 
     Generalises: bf460fea9, d812e895e
     """
-    stdout, stderr, unsupported = failure
+    version, stdout, stderr = cli
     calls: list[tuple[str, ...]] = []
 
     def runner(argv: Sequence[str], timeout_s: float, cancel: Any) -> CommandResult:
         args = tuple(argv[1:])
         calls.append(args)
         if args[:2] == ("profile", "apikey"):
+            if version == _CURRENT:
+                return _ok({"default_api_key": _MASK})
             return CommandResult(returncode=1, stdout=stdout, stderr=stderr)
         if args[:2] == ("profile", "keys"):
-            return CommandResult(
-                returncode=0, stdout=json.dumps({"default_api_key": _MASK}), stderr=""
-            )
+            if version == _CURRENT:
+                return CommandResult(
+                    returncode=1,
+                    stdout="",
+                    stderr='Error: unknown command "keys" for "arkcli profile"',
+                )
+            return _ok({"default_api_key": _MASK})
         if args[:2] == ("api", "apikey.list"):
-            listed = {
-                "items": [{"id": 7, "key": _MASK, "name": "k", "status": "active"}]
-            }
-            return CommandResult(returncode=0, stdout=json.dumps(listed), stderr="")
+            return _ok(
+                {"items": [{"id": 7, "key": _MASK, "name": "k", "status": "active"}]}
+            )
         return CommandResult(returncode=1, stdout="", stderr="unexpected")
 
     bridge = ArkCliBridge(
@@ -258,15 +279,16 @@ def test_a_cli_that_does_not_know_a_subcommand_falls_back_and_no_other_failure_d
         which=lambda name: "/opt/prop/arkcli",
         runner=runner,
     )
-    if unsupported:
-        inventory = bridge.api_key_inventory("default")
-        assert [item["id"] for item in inventory] == [7]
-        assert any(args[:2] == ("profile", "keys") for args in calls)
+    if version == _FAILING:
+        with pytest.raises(ArkCliError) as failed:
+            bridge.api_key_inventory("default")
+        assert failed.value.code == "arkcli_failed"
+        assert not any(args[:2] == ("profile", "keys") for args in calls)
         return
-    with pytest.raises(ArkCliError) as failed:
-        bridge.api_key_inventory("default")
-    assert failed.value.code == "arkcli_failed"
-    assert not any(args[:2] == ("profile", "keys") for args in calls)
+    inventory = bridge.api_key_inventory("default")
+    assert [item["id"] for item in inventory] == [7]
+    fell_back = any(args[:2] == ("profile", "keys") for args in calls)
+    assert fell_back is (version == _OLDER)
 
 
 # ---------------------------------------------------------------------------
