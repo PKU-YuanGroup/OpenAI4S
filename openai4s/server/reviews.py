@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, MutableMapping, Protocol
 
 from openai4s.endpoint_identity import normalize_endpoint
+from openai4s.llm.reasoning import with_least_thinking
 from openai4s.server.review_reader import (
     ReviewReader,
     open_for_review,
@@ -38,6 +39,12 @@ REVIEW_TIMEOUT_S = 120.0
 #: H-15: the light re-review after a follow-up reads with at most this many
 #: tool steps (the full review's cap is `OPENAI4S_REVIEW_MAX_STEPS`).
 RECHECK_MAX_STEPS = 3
+#: How long a review finished after its turn waits for the session's previous
+#: one (its tool reading is bounded at 180 s by default, each request at
+#: ``REVIEW_TIMEOUT_S``) before its card says the reviewer was busy.
+BACKGROUND_WAIT_S = 600.0
+#: The cards background reviews hold open, ``{step_id: root_frame_id}``.
+BACKGROUND_REVIEWS_SETTING = "review:background"
 
 
 class ReviewStore(Protocol):
@@ -627,6 +634,76 @@ def settle_after_restart(store: Any, step: Mapping[str, Any], language: str) -> 
     return False
 
 
+def _pending_background(raw: Any) -> dict[str, str]:
+    try:
+        value = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(value, dict):
+        return {}
+    return {str(step): str(root) for step, root in value.items() if step and root}
+
+
+def settle_background_reviews(store: Any, language_of: Callable[[str], str]) -> int:
+    """Settle the review cards a dead daemon was finishing after their turns.
+
+    The restart sweep reads sessions still marked working. A review finished
+    in the background belongs to a turn that already ended, in a session
+    marked done, so only the record :meth:`ReviewService.start_background`
+    keeps names it. Every review card of such a session is settled as
+    :func:`settle_after_restart` settles one; returns how many changed.
+    """
+
+    try:
+        pending = _pending_background(store.get_setting(BACKGROUND_REVIEWS_SETTING))
+    except Exception:  # noqa: BLE001 - an unreadable record settles nothing
+        return 0
+    settled = 0
+    for root_frame_id in sorted(set(pending.values())):
+        try:
+            language = language_of(root_frame_id)
+            start = 0
+            while True:
+                steps = store.list_steps(root_frame_id, start=start)
+                for step in steps:
+                    if step.get("kind") == "review":
+                        settled += settle_after_restart(store, step, language)
+                if len(steps) < 800:
+                    break
+                start += len(steps)
+        except Exception:  # noqa: BLE001 - one bad session must not stop the rest
+            continue
+    try:
+        store.set_setting(BACKGROUND_REVIEWS_SETTING, "{}")
+    except Exception:  # noqa: BLE001 - the next start reads it again
+        pass
+    return settled
+
+
+@dataclass
+class PreparedReview:
+    """A Reviewer card opened in its turn, with everything it will read."""
+
+    root_frame_id: str
+    step_id: str
+    emit: EventSink
+    mode: str
+    config: Any
+    step_input: dict[str, Any]
+    evidence: dict[str, Any]
+    execution: list[dict[str, Any]]
+    artifacts: list[dict]
+    changed: list[dict[str, Any]]
+    workspace: Path | None
+
+
+@dataclass(eq=False)
+class _BackgroundReview:
+    step_id: str
+    cancel: threading.Event
+    done: threading.Event
+
+
 class ReviewService:
     """Build evidence, run constrained reviews, and coordinate manual jobs."""
 
@@ -648,6 +725,9 @@ class ReviewService:
         self.ports = ports
         self.operations: dict[str, threading.Event] = {}
         self.provider_calls: dict[str, threading.Event] = {}
+        # Reviews finishing after their turn, oldest first, per session.
+        self.background: dict[str, list[_BackgroundReview]] = {}
+        self._background_record_lock = threading.Lock()
 
     @property
     def store(self) -> ReviewStore:
@@ -881,18 +961,59 @@ class ReviewService:
         mode: str = "auto",
         recheck: list[dict[str, Any]] | None = None,
     ) -> dict | None:
-        """Persist and stream one constrained Reviewer step.
+        """Persist and stream one constrained Reviewer step, and wait for it.
 
         H-15: ``recheck`` (the findings a follow-up was given, each with the
         agent's reported outcome) makes it the light re-review: only those
         findings are checked, with at most ``RECHECK_MAX_STEPS`` tool steps.
+        The session's Stop (``state.cancel``) cancels it.
+        """
+        prepared = self.prepare(
+            state,
+            emit,
+            user_text=user_text,
+            assistant_text=assistant_text,
+            artifact_versions_before=artifact_versions_before,
+            cell_count_before=cell_count_before,
+            step_count_before=step_count_before,
+            mode=mode,
+            recheck=recheck,
+        )
+        if prepared is None:
+            return None
+        return self.complete(prepared, cancel=state.cancel)
+
+    def prepare(
+        self,
+        state: ReviewState,
+        emit: EventSink,
+        *,
+        user_text: str,
+        assistant_text: str,
+        artifact_versions_before: dict[str, str | None],
+        cell_count_before: int,
+        step_count_before: int = 0,
+        mode: str = "auto",
+        recheck: list[dict[str, Any]] | None = None,
+    ) -> PreparedReview | None:
+        """Open the Reviewer card and gather what it will read, now.
+
+        A review finished after its turn ended reads only what is gathered
+        here: by then the next turn may have added Cells, steps or a new
+        submitted output. None when there is nothing left to finish -- the
+        session was stopped first, or the evidence could not be read -- and
+        the card already says which.
         """
         root_frame_id = state.root_frame_id
         if recheck:
             mode = "recheck"
         step_id = f"review-{uuid.uuid4().hex[:12]}"
         config_provider = self.ports.review_config_for or self.llm_config
-        config = config_provider(state)
+        # A verdict is a bounded JSON answer. With the model's default thinking
+        # a reasoning model spent its whole 1 800-token budget reasoning (1 471
+        # of 1 515 tokens on doubao-seed-evolving) and every review ended "no
+        # valid JSON object", 59-87 s after the answer.
+        config = with_least_thinking(config_provider(state))
         step_input: dict[str, Any] = {
             "mode": mode,
             "model": config.model or None,
@@ -925,6 +1046,7 @@ class ReviewService:
             }
         )
         try:
+            workspace = _local_workspace(state)
             artifacts = self.store.list_artifacts({"root_frame_id": root_frame_id})
             changed = []
             changed_total = 0
@@ -969,7 +1091,7 @@ class ReviewService:
                     # workspace path, where a Cell may have planted a link;
                     # R1-ART-14: the reader decides on the file it opened.
                     (self.ports.artifact_excerpt or self.artifact_excerpt)(
-                        artifact_with_path, workspace=_local_workspace(state)
+                        artifact_with_path, workspace=workspace
                     )
                     if len(changed) < 12
                     else None
@@ -1068,58 +1190,61 @@ class ReviewService:
             }
             if recheck:
                 evidence["recheck"] = [dict(item) for item in recheck]
-            if state.cancel.is_set():
-                output = {
-                    "verdict": "cancelled",
-                    "provider_call": "not_started",
-                }
-                self.store.update_step(
-                    step_id,
-                    status="cancelled",
-                    output=output,
-                    summary="Review cancelled",
-                )
-                emit(
-                    {
-                        "type": "step_update",
-                        "frame_id": root_frame_id,
-                        "step_id": step_id,
-                        "status": "cancelled",
-                        "output": output,
-                        "summary": "Review cancelled",
-                    }
-                )
-                return None
+        except Exception as error:  # noqa: BLE001 - review never fails main work
+            self._settle_unavailable(root_frame_id, step_id, emit, error)
+            return None
+        prepared = PreparedReview(
+            root_frame_id=root_frame_id,
+            step_id=step_id,
+            emit=emit,
+            mode=mode,
+            config=config,
+            step_input=step_input,
+            evidence=evidence,
+            execution=execution,
+            artifacts=artifacts,
+            changed=changed,
+            workspace=workspace,
+        )
+        if state.cancel.is_set():
+            self.abandon(prepared)
+            return None
+        return prepared
 
+    def complete(
+        self,
+        prepared: PreparedReview,
+        *,
+        cancel: threading.Event,
+        wait_s: float = 0.0,
+    ) -> dict | None:
+        """Ask the Reviewer about ``prepared`` and settle its card.
+
+        ``cancel`` ends the wait; the provider request itself finishes on its
+        own thread and is still accounted for. With ``wait_s`` a review that
+        finds another of the session's reviews in flight, or one a person
+        asked for, waits up to that long for it instead of failing at once.
+        """
+        root_frame_id = prepared.root_frame_id
+        step_id = prepared.step_id
+        emit = prepared.emit
+        mode = prepared.mode
+        changed = prepared.changed
+        execution = prepared.execution
+        evidence = dict(prepared.evidence)
+        try:
+            if cancel.is_set():
+                self.abandon(prepared)
+                return None
             review_done = self._event()
             review_cancelled = self._event()
             review_box: dict = {}
-            # H-7: read-only tools over this session's record, handed to the
-            # reviewer through the evidence it already receives.
-            max_steps, deadline_s = review_tool_budget()
-            if recheck:
-                max_steps = min(max_steps, RECHECK_MAX_STEPS)
-            if max_steps:
-                evidence["reader"] = ReviewReader(
-                    cells=execution,
-                    artifacts=artifacts,
-                    resolve_artifact_path=self.store.resolve_artifact_path,
-                    workspace=_local_workspace(state),
-                    max_steps=max_steps,
-                    deadline_s=deadline_s,
-                    should_stop=review_cancelled.is_set,
-                )
-            with self.lock:
-                previous = self.provider_calls.get(root_frame_id)
-                if previous is not None and not previous.is_set():
-                    raise RuntimeError("a previous review call is still finishing")
-                self.provider_calls[root_frame_id] = review_done
 
             def invoke_review() -> None:
                 try:
                     review_box["result"] = self.ports.review_evidence(
                         evidence,
-                        config,
+                        prepared.config,
                         root_frame_id,
                     )
                 except Exception as review_error:  # noqa: BLE001
@@ -1171,70 +1296,60 @@ class ReviewService:
                         except Exception:  # noqa: BLE001 - same contract
                             pass
                     review_done.set()
-                    with self.lock:
-                        if self.provider_calls.get(root_frame_id) is review_done:
-                            self.provider_calls.pop(root_frame_id, None)
+                    self._release_provider_call(root_frame_id, review_done)
                     if review_cancelled.is_set():
-                        finished_output = {
-                            "verdict": "cancelled",
-                            "provider_call": "finished",
-                        }
                         try:
-                            self.store.update_step(
-                                step_id,
-                                status="cancelled",
-                                output=finished_output,
-                                summary="Review cancelled",
-                            )
-                            emit(
-                                {
-                                    "type": "step_update",
-                                    "frame_id": root_frame_id,
-                                    "step_id": step_id,
-                                    "status": "cancelled",
-                                    "output": finished_output,
-                                    "summary": "Review cancelled",
-                                }
-                            )
+                            self._settle_cancelled(prepared, "finished")
                         except Exception:  # noqa: BLE001 - best-effort cleanup
                             pass
 
-            self._thread(
-                target=invoke_review,
-                name=f"openai4s-review-call-{root_frame_id}",
-                daemon=True,
-            ).start()
-            while not review_done.wait(0.2):
-                if state.cancel.is_set():
-                    review_cancelled.set()
-                    output = {
-                        "verdict": "cancelled",
-                        "provider_call": "finishing",
-                    }
-                    self.store.update_step(
-                        step_id,
-                        status="cancelled",
-                        output=output,
-                        summary=("Review cancelled · provider request finishing"),
+            if not self._claim_provider_call(
+                root_frame_id, review_done, cancel, wait_s
+            ):
+                self.abandon(prepared)
+                return None
+            try:
+                # H-7: read-only tools over this session's record, handed to
+                # the reviewer through the evidence it already receives. Built
+                # once the call may start: its deadline counts from here.
+                max_steps, deadline_s = review_tool_budget()
+                if mode == "recheck":
+                    max_steps = min(max_steps, RECHECK_MAX_STEPS)
+                if max_steps:
+                    evidence["reader"] = ReviewReader(
+                        cells=execution,
+                        artifacts=prepared.artifacts,
+                        resolve_artifact_path=self.store.resolve_artifact_path,
+                        workspace=prepared.workspace,
+                        max_steps=max_steps,
+                        deadline_s=deadline_s,
+                        should_stop=review_cancelled.is_set,
                     )
-                    emit(
-                        {
-                            "type": "step_update",
-                            "frame_id": root_frame_id,
-                            "step_id": step_id,
-                            "status": "cancelled",
-                            "output": output,
-                            "summary": (
-                                "Review cancelled · provider request finishing"
-                            ),
-                        }
+                self._thread(
+                    target=invoke_review,
+                    name=f"openai4s-review-call-{root_frame_id}",
+                    daemon=True,
+                ).start()
+            except BaseException:
+                # Nothing will finish the claimed call: free it, or every
+                # later review of the session reads "still finishing".
+                review_done.set()
+                self._release_provider_call(root_frame_id, review_done)
+                raise
+            while not review_done.wait(0.2):
+                if cancel.is_set():
+                    review_cancelled.set()
+                    self._settle_cancelled(
+                        prepared,
+                        "finishing",
+                        summary="Review cancelled · provider request finishing",
                     )
                     return None
 
             if review_box.get("error") is not None:
                 raise review_box["error"]
             result = review_box["result"]
-            result["reviewer"] = dict(step_input["reviewer"])
+            result["reviewer"] = dict(prepared.step_input["reviewer"])
             result["reviewed_artifacts"] = [
                 artifact["artifact_id"] for artifact in changed
             ]
@@ -1269,29 +1384,207 @@ class ReviewService:
             # G-103: the caller can settle this card after a follow-up turn.
             return {**result, "step_id": step_id}
         except Exception as error:  # noqa: BLE001 - review never fails main work
-            output = {
-                "error": str(error)[:500],
-                "verdict": "unavailable",
-                # M-75: why, as a code the card explains in the UI language.
-                "reason": failure_reason(error),
-            }
-            self.store.update_step(
-                step_id,
-                status="error",
-                output=output,
-                summary="Review unavailable",
-            )
-            emit(
-                {
-                    "type": "step_update",
-                    "frame_id": root_frame_id,
-                    "step_id": step_id,
-                    "status": "error",
-                    "output": output,
-                    "summary": "Review unavailable",
-                }
-            )
+            self._settle_unavailable(root_frame_id, step_id, emit, error)
             return None
+
+    def abandon(self, prepared: PreparedReview) -> None:
+        """Close a prepared card that will not be asked: the session stopped."""
+
+        self._settle_cancelled(prepared, "not_started")
+
+    def _settle_cancelled(
+        self,
+        prepared: PreparedReview,
+        provider_call: str,
+        *,
+        summary: str = "Review cancelled",
+    ) -> None:
+        output = {"verdict": "cancelled", "provider_call": provider_call}
+        self.store.update_step(
+            prepared.step_id,
+            status="cancelled",
+            output=output,
+            summary=summary,
+        )
+        prepared.emit(
+            {
+                "type": "step_update",
+                "frame_id": prepared.root_frame_id,
+                "step_id": prepared.step_id,
+                "status": "cancelled",
+                "output": output,
+                "summary": summary,
+            }
+        )
+
+    def _settle_unavailable(
+        self,
+        root_frame_id: str,
+        step_id: str,
+        emit: EventSink,
+        error: BaseException,
+    ) -> None:
+        output = {
+            "error": str(error)[:500],
+            "verdict": "unavailable",
+            # M-75: why, as a code the card explains in the UI language.
+            "reason": failure_reason(error),
+        }
+        self.store.update_step(
+            step_id,
+            status="error",
+            output=output,
+            summary="Review unavailable",
+        )
+        emit(
+            {
+                "type": "step_update",
+                "frame_id": root_frame_id,
+                "step_id": step_id,
+                "status": "error",
+                "output": output,
+                "summary": "Review unavailable",
+            }
+        )
+
+    def _claim_provider_call(
+        self,
+        root_frame_id: str,
+        done: threading.Event,
+        cancel: threading.Event,
+        wait_s: float,
+    ) -> bool:
+        """Make ``done`` the session's one provider call; False if cancelled.
+
+        Without ``wait_s`` a call still in flight -- one a Stop released while
+        its request finishes -- is refused at once. Waiting, a review also
+        lets one a person asked for (a pending manual job) go first.
+        """
+
+        deadline = time.monotonic() + max(0.0, wait_s)
+        while True:
+            with self.lock:
+                previous = self.provider_calls.get(root_frame_id)
+                busy = previous is not None and not previous.is_set()
+                if not busy and (wait_s <= 0 or root_frame_id not in self.operations):
+                    self.provider_calls[root_frame_id] = done
+                    return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("a previous review call is still finishing")
+            if cancel.wait(min(remaining, 0.2)):
+                return False
+
+    def _release_provider_call(self, root_frame_id: str, done: threading.Event) -> None:
+        with self.lock:
+            if self.provider_calls.get(root_frame_id) is done:
+                self.provider_calls.pop(root_frame_id, None)
+
+    def start_background(
+        self,
+        prepared: PreparedReview,
+        *,
+        on_done: Callable[[dict | None], None] | None = None,
+    ) -> None:
+        """Finish ``prepared`` after its turn, on a thread of its own.
+
+        The turn ends with its answer; the card goes on to its verdict. The
+        next turn's Stop is about the next turn and does not reach it -- only
+        :meth:`cancel_background_locked` (the session is closed) does. Two of a
+        session's reviews run one after the other, never failing on each
+        other. ``on_done`` gets the review (None when it produced none) unless
+        it was cancelled. Until it returns, :meth:`call_inflight` is True.
+        """
+
+        root_frame_id = prepared.root_frame_id
+        entry = _BackgroundReview(
+            step_id=prepared.step_id, cancel=self._event(), done=self._event()
+        )
+        with self.lock:
+            queue = self.background.setdefault(root_frame_id, [])
+            previous = queue[-1] if queue else None
+            queue.append(entry)
+        self._note_background(prepared.step_id, root_frame_id)
+
+        def finish() -> None:
+            try:
+                if previous is not None:
+                    previous.done.wait(BACKGROUND_WAIT_S)
+                review = self.complete(
+                    prepared, cancel=entry.cancel, wait_s=BACKGROUND_WAIT_S
+                )
+                if on_done is not None and not entry.cancel.is_set():
+                    on_done(review)
+            finally:
+                self._end_background(entry, root_frame_id)
+
+        try:
+            self._thread(
+                target=finish,
+                name=f"openai4s-review-after-turn-{root_frame_id}",
+                daemon=True,
+            ).start()
+        except Exception as error:  # noqa: BLE001 - review never fails main work
+            self._end_background(entry, root_frame_id)
+            self._settle_unavailable(
+                root_frame_id, prepared.step_id, prepared.emit, error
+            )
+
+    def _end_background(self, entry: _BackgroundReview, root_frame_id: str) -> None:
+        self._note_background(entry.step_id, None)
+        with self.lock:
+            queue = self.background.get(root_frame_id) or []
+            if entry in queue:
+                queue.remove(entry)
+            if not queue:
+                self.background.pop(root_frame_id, None)
+        entry.done.set()
+
+    def _note_background(self, step_id: str, root_frame_id: str | None) -> None:
+        """Record (or, with None, forget) a card a background review holds open.
+
+        A daemon that dies first leaves the card ``running`` in a session
+        marked done, which the restart sweep of working sessions never reads;
+        :func:`settle_background_reviews` reads this record instead.
+        """
+
+        try:
+            with self._background_record_lock:
+                pending = _pending_background(
+                    self.store.get_setting(BACKGROUND_REVIEWS_SETTING)
+                )
+                if root_frame_id is None:
+                    if pending.pop(step_id, None) is None:
+                        return
+                else:
+                    pending[step_id] = root_frame_id
+                self.store.set_setting(
+                    BACKGROUND_REVIEWS_SETTING, json.dumps(pending, sort_keys=True)
+                )
+        except Exception:  # noqa: BLE001 - only restart recovery reads it
+            pass
+
+    def cancel_background_locked(self, root_frame_id: str) -> bool:
+        """Cancel the session's background reviews; True if there were any."""
+
+        queue = self.background.get(root_frame_id) or []
+        for entry in queue:
+            entry.cancel.set()
+        return bool(queue)
+
+    def join_background(self, root_frame_id: str, timeout: float = 30.0) -> bool:
+        """Wait for the session's background reviews; True once none is left."""
+
+        deadline = time.monotonic() + timeout
+        while True:
+            with self.lock:
+                queue = list(self.background.get(root_frame_id) or [])
+            if not queue:
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            queue[-1].done.wait(remaining)
 
     def cancel(self, root_frame_id: str) -> None:
         """Reserve cancellation even before the session state is available."""
@@ -1307,7 +1600,7 @@ class ReviewService:
     def call_inflight(self, root_frame_id: str) -> bool:
         """Return whether an operation or uncancellable provider call remains."""
         with self.lock:
-            if root_frame_id in self.operations:
+            if root_frame_id in self.operations or self.background.get(root_frame_id):
                 return True
             provider_call = self.provider_calls.get(root_frame_id)
             return bool(provider_call is not None and not provider_call.is_set())
@@ -1351,8 +1644,10 @@ class ReviewService:
         operation_cancel = self._event()
         with self.lock:
             provider_call = self.provider_calls.get(root_frame_id)
-            if root_frame_id in self.operations or (
-                provider_call is not None and not provider_call.is_set()
+            if (
+                root_frame_id in self.operations
+                or self.background.get(root_frame_id)
+                or (provider_call is not None and not provider_call.is_set())
             ):
                 raise self.ports.busy_error(
                     409,
@@ -1482,9 +1777,12 @@ class ReviewService:
 __all__ = [
     "AUTO_REVIEW_DEFAULT_ENV",
     "AUTO_REVIEW_NOTICE_SETTING",
+    "BACKGROUND_REVIEWS_SETTING",
+    "PreparedReview",
     "ReviewPorts",
     "ReviewService",
     "auto_review_default",
     "auto_review_setting",
     "legacy_auto_mode_selection",
+    "settle_background_reviews",
 ]

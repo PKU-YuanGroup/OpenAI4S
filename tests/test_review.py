@@ -55,6 +55,26 @@ def _review_context(tmp_path: Path):
     return cfg, hub, runner, store, fid, st
 
 
+def _review_cards(store, fid: str) -> list[dict]:
+    return [step for step in store.list_steps(fid) if step.get("kind") == "review"]
+
+
+def _hold_turn_end(monkeypatch, runner, released: threading.Event) -> None:
+    """Keep each turn from ending until ``released`` (at most 20 s).
+
+    A turn's review finishes on its own thread after the turn; a follow-up it
+    hands back waits in the queue only while the turn still holds the session.
+    """
+
+    finalize = runner._finalize_turn_auto_run
+
+    def held(*args, **kwargs):
+        released.wait(20)
+        return finalize(*args, **kwargs)
+
+    monkeypatch.setattr(runner, "_finalize_turn_auto_run", held)
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
@@ -848,19 +868,19 @@ def test_run_message_auto_review_hook_runs_only_for_completed_non_plan_turns(
     monkeypatch.setattr(runner, "_loop", finish_loop)
     calls: list[dict] = []
 
-    def fake_reviewer(_st, emit, **kwargs):
-        calls.append(kwargs)
-        emit({"type": "step", "kind": "review", "status": "running"})
-        return {"verdict": "pass"}
+    def fake_review_evidence(evidence, _cfg):
+        calls.append(evidence)
+        return {"verdict": "pass", "issues": []}
 
-    monkeypatch.setattr(runner, "_run_reviewer", fake_reviewer)
+    monkeypatch.setattr(gateway_mod, "review_evidence", fake_review_evidence)
     result = runner.run_message(fid, "default", "Do the research", plan=plan)
 
     assert result["status"] == "completed"
+    assert runner.reviews.join_background(fid)
     assert len(calls) == expected_calls
     if expected_calls:
-        assert calls[0]["user_text"] == "Do the research"
-        assert calls[0]["assistant_text"] == "Evidence-backed final answer"
+        assert calls[0]["user_request"] == "Do the research"
+        assert calls[0]["final_answer"] == "Evidence-backed final answer"
         review_index = next(
             i for i, event in enumerate(hub.events) if event.get("kind") == "review"
         )

@@ -959,3 +959,126 @@ def test_a_sandboxed_kernel_uses_the_seeded_list_instead_of_scanning(
 
     assert result["error"] is None
     assert result["stdout"].strip() == "0"
+
+
+def test_the_daemon_builds_its_list_before_the_first_kernel_needs_it(
+    tmp_path, monkeypatch
+):
+    """`prewarm`: the build starts as the daemon boots, not at the first spawn.
+
+    The first build used to begin when the first sandboxed kernel spawned and
+    found no list, and that kernel -- usually the one about to draw -- scanned
+    the fonts itself (about 10 s on this Mac) while the build ran beside it.
+    """
+
+    monkeypatch.setattr(font_cache, "_kernels_expect_a_sandbox", lambda: True)
+    data_dir = tmp_path / "data"
+    calls: list = []
+    font_cache.enable_background_builds(data_dir)
+    thread = font_cache.prewarm(INTERPRETER, runner=_builder_runner(calls=calls))
+    assert thread is not None
+    thread.join(10)
+    assert [command for command, _ in calls] == [
+        [INTERPRETER, "-c", font_cache._BUILDER]
+    ]
+
+    # The first kernel is seeded instead of scanning...
+    sandbox = _enforced_sandbox(tmp_path)
+    try:
+        assert font_cache.seed_kernel_font_cache(sandbox, interpreter=INTERPRETER)
+    finally:
+        sandbox.close()
+    # ...and a later boot, the list still current, builds nothing.
+    assert font_cache.prewarm(INTERPRETER, runner=_builder_runner(calls=calls)) is None
+    assert len(calls) == 1
+
+
+def test_prewarm_refreshes_a_list_past_its_age(tmp_path, monkeypatch):
+    monkeypatch.setattr(font_cache, "_kernels_expect_a_sandbox", lambda: True)
+    data_dir = tmp_path / "data"
+    built = font_cache.build_font_cache(
+        INTERPRETER, data_dir=data_dir, runner=_builder_runner()
+    )
+    assert built is not None
+    manifest_path = built.parent / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["built_at"] = time.time() - font_cache.MAX_CACHE_AGE_S - 60
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    font_cache.enable_background_builds(data_dir)
+    calls: list = []
+    thread = font_cache.prewarm(INTERPRETER, runner=_builder_runner(calls=calls))
+    assert thread is not None
+    thread.join(10)
+    assert len(calls) == 1
+
+
+def test_prewarm_starts_nothing_where_it_would_save_nothing(tmp_path, monkeypatch):
+    calls: list = []
+    runner = _builder_runner(calls=calls)
+    monkeypatch.setattr(font_cache, "_kernels_expect_a_sandbox", lambda: True)
+    # A CLI one-shot or a test: builds are not enabled here.
+    assert font_cache.prewarm(INTERPRETER, runner=runner) is None
+    font_cache.enable_background_builds(tmp_path / "data")
+    # Kernels without an enforced sandbox keep matplotlib's shared cache.
+    monkeypatch.setattr(font_cache, "_kernels_expect_a_sandbox", lambda: False)
+    assert font_cache.prewarm(INTERPRETER, runner=runner) is None
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "platform_name", "installed", "expected"),
+    [
+        ("auto", "darwin", "sandbox-exec", True),
+        ("", "darwin", "sandbox-exec", True),
+        ("enforce", "linux", "bwrap", True),
+        ("off", "darwin", "sandbox-exec", False),
+        ("off", "linux", "bwrap", False),
+        ("auto", "linux", None, False),
+        ("auto", "darwin", None, False),
+        ("auto", "win32", None, False),
+        ("treu", "darwin", "sandbox-exec", False),
+    ],
+)
+def test_prewarm_reads_the_kernel_sandbox_setting(
+    monkeypatch, mode, platform_name, installed, expected
+):
+    monkeypatch.setenv("OPENAI4S_KERNEL_SANDBOX", mode)
+
+    def which(name: str) -> str | None:
+        return f"/usr/bin/{name}" if name == installed else None
+
+    assert font_cache._kernels_expect_a_sandbox(platform_name, which) is expected
+
+
+def test_the_serving_daemon_prewarms_its_own_interpreter(tmp_path, monkeypatch):
+    """Driven through the real ``run_server``: the request happens at boot."""
+
+    from openai4s.server import gateway
+
+    requested: list = []
+    asked = threading.Event()
+
+    def record(interpreter=None, **kwargs):
+        requested.append((interpreter, kwargs))
+        asked.set()
+        return None
+
+    monkeypatch.setattr(font_cache, "prewarm", record)
+
+    class _Daemon:
+        runner = SimpleNamespace(cfg=SimpleNamespace(data_dir=tmp_path / "data"))
+
+        def serve_forever(self) -> None:
+            assert asked.wait(5), "the daemon never asked for its font list"
+            raise KeyboardInterrupt
+
+        def shutdown(self) -> None:
+            pass
+
+        def server_close(self) -> None:
+            pass
+
+    gateway.run_server(_Daemon())
+    # No argument: the daemon's own interpreter, the base environment's.
+    assert requested == [(None, {})]

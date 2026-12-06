@@ -920,6 +920,107 @@ def _mark_figure_saves(figure: type) -> None:
         pass
 
 
+#: matplotlib's state-machine interface, which this module never imports. As
+#: it first loads, the figure-style Skill's defaults are applied
+#: (`_apply_figure_defaults`), so a figure is drawn with them whether or not
+#: the Skill was loaded.
+_MATPLOTLIB_PYPLOT = "matplotlib.pyplot"
+#: The name the G-99 after-cell check (`server/artifacts.py`) caches the
+#: bundled figure-style Skill's kernel module under: one copy per kernel,
+#: whichever of the two loads it first.
+_FIGURE_STYLE_MODULE = "_openai4s_figure_check"
+
+
+def _figure_style_module() -> Any:
+    """The bundled figure-style Skill's kernel module, or None without one.
+
+    Found where the G-99 check looks: ``skills/figure-style/kernel.py`` next
+    to the ``openai4s`` package.
+    """
+
+    loaded = sys.modules.get(_FIGURE_STYLE_MODULE)
+    if loaded is not None:
+        return loaded
+    import importlib.util
+
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    path = os.path.join(root, "skills", "figure-style", "kernel.py")
+    if not os.path.isfile(path):
+        return None
+    spec = importlib.util.spec_from_file_location(_FIGURE_STYLE_MODULE, path)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    sys.modules[_FIGURE_STYLE_MODULE] = module
+    return module
+
+
+#: What ``apply_figure_style()`` sets that pyplot does not load with. Its left
+#: title: ``ax.set_title`` places a title by ``axes.titlelocation`` but
+#: ``ax.get_title()`` reads the centre one whatever it says, so code reading a
+#: title back got "" -- ``ax.set_title(ax.get_title())`` erased the title. A
+#: Cell that calls ``apply_figure_style()`` itself still gets it.
+_NOT_FIGURE_DEFAULTS = frozenset({"axes.titlelocation"})
+
+
+def _apply_figure_defaults() -> None:
+    """``apply_figure_style()`` with its defaults, as pyplot first loads.
+
+    Publication font sizes, outward ticks, frameless legends, 300-dpi
+    ``savefig`` with a tight box and, where one is installed, a CJK fallback
+    family; titles stay where matplotlib puts them (``_NOT_FIGURE_DEFAULTS``).
+    A key the loaded ``matplotlibrc`` names (one in the working directory,
+    say), or a value already moved off matplotlib's default before this (a
+    style, an ``rcParams`` assignment), keeps its value; one set afterwards
+    wins by coming later.
+    """
+
+    module = _figure_style_module()
+    apply = getattr(module, "apply_figure_style", None)
+    if not callable(apply):
+        return
+    import matplotlib as mpl
+
+    # The stored values, read without `RcParams.__getitem__`'s deprecation
+    # warnings for retired keys.
+    before = dict.copy(mpl.rcParams)
+    defaults = dict.copy(mpl.rcParamsDefault)
+    chosen = _matplotlibrc_keys(mpl)
+    apply()
+    after = dict.copy(mpl.rcParams)
+    for key, value in before.items():
+        if after.get(key) == value or key not in defaults:
+            continue
+        if key in chosen or value != defaults[key] or key in _NOT_FIGURE_DEFAULTS:
+            mpl.rcParams[key] = value
+
+
+def _matplotlibrc_keys(mpl: Any) -> set[str]:
+    """The keys the ``matplotlibrc`` matplotlib loaded names, if not its own.
+
+    Even one set to matplotlib's default value (``axes.spines.top: True``)
+    was chosen, and an rcParams comparison cannot tell it from an unset one.
+    """
+
+    import warnings
+
+    try:
+        used = os.path.abspath(mpl.matplotlib_fname())
+        bundled = os.path.abspath(os.path.join(mpl.get_data_path(), "matplotlibrc"))
+        if used == bundled:
+            return set()
+        with warnings.catch_warnings():
+            # Already parsed, and warned about, when matplotlib imported.
+            warnings.simplefilter("ignore")
+            listed = mpl.rc_params_from_file(
+                used, fail_on_error=False, use_default_template=False
+            )
+        return {str(key) for key in dict.keys(listed)}
+    except Exception:  # noqa: BLE001 - then only values off the default count
+        return set()
+
+
 class _WrapAfterExecLoader:
     """Runs one module's real loader, then wraps its writers.
 
@@ -943,7 +1044,10 @@ class _WrapAfterExecLoader:
             spec.loader = self._loader
         self._loader.exec_module(module)
         try:
-            _wrap_matplotlib_figure(module)
+            if getattr(module, "__name__", None) == _MATPLOTLIB_PYPLOT:
+                _apply_figure_defaults()
+            else:
+                _wrap_matplotlib_figure(module)
         except Exception:  # noqa: BLE001 - provenance must never break an import
             pass
 
@@ -958,13 +1062,15 @@ class _MatplotlibFigureImportHook:
     is: import, plot and save in one go. The hook resolves the spec through the
     finders behind it, exactly as the import system would, and only swaps the
     loader, so a module it cannot wrap still imports normally -- untracked,
-    which is the safe direction for provenance.
+    which is the safe direction for provenance. `matplotlib.pyplot` passes
+    through it for the same reason: its figure-style defaults are in place
+    before the Cell that imports it draws anything.
     """
 
     _openai4s_provenance_hook = True
 
     def find_spec(self, fullname: str, path: Any = None, target: Any = None) -> Any:
-        if fullname != _MATPLOTLIB_FIGURE:
+        if fullname not in (_MATPLOTLIB_FIGURE, _MATPLOTLIB_PYPLOT):
             return None
         finders = list(sys.meta_path)
         start = finders.index(self) + 1 if self in finders else 0

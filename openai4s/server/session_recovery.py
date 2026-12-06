@@ -420,11 +420,16 @@ class SessionRecoveryService:
         from openai4s.host.questions import AWAITING_USER_RESPONSE
         from openai4s.host.questions import settle_after_restart as settle_question
         from openai4s.server.reviews import settle_after_restart as settle_review
+        from openai4s.server.reviews import settle_background_reviews
 
+        # A review finished after its turn holds its card open in a session
+        # marked done, which the sweep below never reads.
+        settled = settle_background_reviews(
+            self.store, lambda frame_id: session_language(self.store, frame_id)
+        )
         browse = getattr(self.store, "browse_frames", None)
         if not callable(browse):
-            return 0
-        settled = 0
+            return settled
         for status in ("processing", AWAITING_USER_RESPONSE):
             before = None
             while True:

@@ -120,6 +120,69 @@ def test_each_wire_maps_the_choice_to_its_own_parameter(monkeypatch):
     assert three["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "high"}
 
 
+@pytest.mark.parametrize(
+    "model", ["doubao-seed-evolving", "doubao-seed-2.1-pro", "kimi-k3.1-pro"]
+)
+def test_ark_medium_is_a_reasoning_effort_never_thinking_auto(monkeypatch, model):
+    """Both Doubao Seed plan models answer `thinking.type = auto` with HTTP 400
+    ("Unsupported thinking type for the current model: auto"), so a session
+    set to Medium failed every call; `reasoning_effort = medium` is accepted
+    by all eleven plan models (measured 2026-12-06)."""
+    monkeypatch.delenv("OPENAI4S_LLM_REASONING_EFFORT", raising=False)
+    sent = _sent_openai(_cfg("ark", "medium"), model)
+    assert sent["reasoning_effort"] == "medium"
+    assert "thinking" not in sent
+
+
+@pytest.mark.parametrize("model", ["glm-5.3", "glm-5.3-flash", "GLM-5.3"])
+def test_ark_low_never_sends_thinking_disabled_to_glm(monkeypatch, model):
+    """GLM 5.3 and GLM 5.3 Flash refuse `thinking.type = disabled` (HTTP 400)
+    and GLM 5.3 refuses `reasoning_effort = minimal`; `low` is the least they
+    take, so Low (and every lowered auxiliary call) still reaches them."""
+    monkeypatch.delenv("OPENAI4S_LLM_REASONING_EFFORT", raising=False)
+    sent = _sent_openai(_cfg("ark", "low"), model)
+    assert sent["reasoning_effort"] == "low"
+    assert "thinking" not in sent
+    high = _sent_openai(_cfg("ark", "high"), model)
+    assert high["thinking"] == {"type": "enabled"}
+    assert "reasoning_effort" not in high
+
+
+def test_ark_effort_fields_cover_every_choice_and_nothing_else():
+    assert reasoning.ark_effort_fields("low", "doubao-seed-evolving") == {
+        "thinking": {"type": "disabled"}
+    }
+    assert reasoning.ark_effort_fields("low", "glm-5.3") == {"reasoning_effort": "low"}
+    assert reasoning.ark_effort_fields("medium", "glm-5.3") == {
+        "reasoning_effort": "medium"
+    }
+    assert reasoning.ark_effort_fields("high", "deepseek-v4-pro") == {
+        "thinking": {"type": "enabled"}
+    }
+    assert reasoning.ark_effort_fields("", "doubao-seed-evolving") == {}
+    assert reasoning.ark_effort_fields("auto", "doubao-seed-evolving") == {}
+
+
+def test_least_thinking_copies_the_config_and_never_raises_a_budget():
+    ark = LLMConfig(provider="ark", api_key="k", model="doubao-seed-evolving")
+    lowered = reasoning.with_least_thinking(ark)
+    assert lowered is not ark
+    assert lowered.reasoning_effort == "low"
+    assert (lowered.model, lowered.api_key) == ("doubao-seed-evolving", "k")
+    # The caller's own config is untouched.
+    assert ark.reasoning_effort == ""
+    # An older Claude takes a fixed thinking budget: "low" would turn thinking
+    # ON for a model that does not think by default, so nothing changes.
+    older = LLMConfig(provider="claude", api_key="k", model="claude-sonnet-4-5")
+    assert reasoning.with_least_thinking(older) is older
+    # A local server is not adjustable at all.
+    local = LLMConfig(provider="ollama", api_key="k", model="llama3")
+    assert reasoning.with_least_thinking(local) is local
+    # Not a dataclass (a test double): returned as it is.
+    stub = object()
+    assert reasoning.with_least_thinking(stub) is stub
+
+
 def test_no_choice_sends_nothing_new_and_the_environment_still_works(monkeypatch):
     monkeypatch.delenv("OPENAI4S_LLM_REASONING_EFFORT", raising=False)
     assert "reasoning_effort" not in _sent_openai(_cfg("chatgpt"), "gpt-5")

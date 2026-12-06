@@ -102,12 +102,13 @@ def test_a_completed_turn_is_reviewed_with_nothing_set(
     monkeypatch.setattr(runner, "_loop", finish_loop)
     calls: list[dict] = []
     monkeypatch.setattr(
-        runner,
-        "_run_reviewer",
-        lambda _st, _emit, **kwargs: calls.append(kwargs) or {"verdict": "pass"},
+        gateway_mod,
+        "review_evidence",
+        lambda evidence, _cfg: calls.append(evidence) or {"verdict": "pass"},
     )
     result = runner.run_message(fid, "default", "Do the research")
     assert result["status"] == "completed"
+    assert runner.reviews.join_background(fid)
     assert len(calls) == 1
 
 

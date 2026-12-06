@@ -25,6 +25,8 @@ import { jsonResponse } from "../artifacts/http-stub";
 import { viewerVersionState } from "../artifacts/state";
 import type { ArtifactRow } from "../artifacts/types";
 import { startStream } from "../messages/stream";
+import { hint } from "../sessions/chrome";
+import { sendCopy } from "./copy";
 import { reviewFailureText, reviewRefusalText } from "./review-copy";
 import { addLiveStep, buildStepCard, relabelStepCards, renderStoredStep, updateLiveStep } from "./step";
 
@@ -382,6 +384,35 @@ describe("opening a session whose turn is still running", () => {
     addLiveStep({ step_id: "s-old", kind: "code", status: "running" });
     expect(messages.querySelectorAll(".step")).toHaveLength(1);
     expect(messages.querySelector(".step")).not.toBe(gone);
+  });
+});
+
+describe("a review that reaches its verdict after its turn", () => {
+  it("puts away the composer's reviewing line, and only that line", () => {
+    startStream();
+    addLiveStep({ step_id: "r-1", kind: "review", status: "running", input: { mode: "auto" } });
+    expect(hintBox.textContent.trim()).toBe(sendCopy("reviewing"));
+    updateLiveStep({ step_id: "r-1", status: "done", output: { verdict: "pass" }, summary: "No issues found" });
+    expect(hintBox.textContent.trim()).toBe("");
+
+    addLiveStep({ step_id: "r-2", kind: "review", status: "running", input: { mode: "auto" } });
+    // The turn ended and the composer now says something of its own.
+    hint("Your next message is queued");
+    updateLiveStep({ step_id: "r-2", status: "done", output: { verdict: "pass" }, summary: "No issues found" });
+    expect(hintBox.textContent.trim()).toBe("Your next message is queued");
+  });
+
+  it("its end is not the next turn's activity", () => {
+    startStream();
+    addLiveStep({ step_id: "r-3", kind: "review", status: "running", input: { mode: "auto" } });
+    addLiveStep({ step_id: "c-3", kind: "code", status: "running", input: { code: "fit()" } });
+    updateLiveStep({ step_id: "r-3", status: "done", output: { verdict: "pass" } });
+    updateLiveStep({ step_id: "c-3", status: "done", output: { stdout: "ok" } });
+    const cards = messages.querySelectorAll(".step");
+    const review = cards.find((card) => card.classes.has("step-review"))!;
+    const code = cards.find((card) => card.classes.has("step-code"))!;
+    expect(review.dataset.endedAt).toBeUndefined();
+    expect(Number(code.dataset.endedAt)).toBeGreaterThan(0);
   });
 });
 

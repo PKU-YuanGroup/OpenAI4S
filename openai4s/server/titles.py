@@ -46,26 +46,15 @@ _EDGE_NOISE = " \t,，、:：-—*#>`\"'“”‘’"
 #: H-34: the lowest reasoning effort, which turns Ark's thinking off and asks
 #: the other reasoning wires for their least.
 TITLE_REASONING_EFFORT = "low"
-#: The one mapping where "low" would switch thinking ON for a model that
-#: does not think by default (an older Claude's fixed budget): left alone.
-_RAISES_THINKING = frozenset({"thinking.budget_tokens"})
 
 
 def _thinking_can_be_lowered(llm_cfg: Any, model: str = "") -> bool:
     """Whether the title call can ask this model to think less (H-34)."""
     try:
-        from openai4s.llm.reasoning import effort_support
-
-        support = effort_support(
-            str(getattr(llm_cfg, "provider", "") or ""),
-            model or str(getattr(llm_cfg, "model", "") or ""),
-            str(getattr(llm_cfg, "base_url", "") or ""),
-        )
+        from openai4s.llm.reasoning import can_lower_thinking
     except Exception:  # noqa: BLE001 - a title never refuses on capabilities
         return False
-    return bool(support.get("supported")) and (
-        support.get("parameter") not in _RAISES_THINKING
-    )
+    return can_lower_thinking(llm_cfg, model)
 
 
 def _discard_delta(*_args: Any, **_kwargs: Any) -> None:

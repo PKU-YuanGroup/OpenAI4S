@@ -9,7 +9,7 @@ table says the model reasons and the wire has a parameter for it:
 wire / provider           parameter                                    levels
 ========================  ===========================================  ======
 OpenAI-compatible Chat    ``reasoning_effort``                         as is
-Volcengine Ark            ``thinking.type``                            disabled / auto / enabled
+Volcengine Ark            ``thinking.type`` / ``reasoning_effort``     see below
 OpenAI Responses          ``reasoning.effort``                         as is
 Anthropic, Claude 4.6+    ``output_config.effort`` (also Opus 4.5)     as is
 Anthropic, older Claude   ``thinking`` with ``budget_tokens``          2k / 8k / 16k
@@ -22,6 +22,17 @@ reasoning, a Claude or Gemini id this module cannot place) is reported as not
 adjustable with a reason, and nothing is sent. ``OPENAI4S_LLM_REASONING_EFFORT``
 keeps its old meaning as the lowest-priority default on the two wires it
 always reached (Chat ``reasoning_effort`` and Responses ``reasoning.effort``).
+
+Ark (the Agent Plan gateway) takes two switches, and no single value of either
+works on every model it serves. Measured on 2026-12-06 against all eleven plan
+models: ``thinking.type = auto`` is refused (HTTP 400) by both Doubao Seed
+models, so ``medium`` mapped to it failed every call; ``thinking.type =
+disabled`` is refused by GLM 5.3 and GLM 5.3 Flash, and ``reasoning_effort =
+minimal`` by GLM 5.3. ``reasoning_effort`` ``low`` / ``medium`` / ``high`` and
+``thinking.type = enabled`` are accepted by all of them. So ``low`` turns
+thinking off (``reasoning_effort = low`` for a GLM id, the least it takes),
+``medium`` is ``reasoning_effort = medium``, and ``high`` is ``thinking.type =
+enabled``.
 """
 
 from __future__ import annotations
@@ -32,8 +43,15 @@ from typing import Any
 
 EFFORTS = ("low", "medium", "high")
 
-#: Ark's switch for the thinking phase (``thinking.type``).
-_ARK_THINKING = {"low": "disabled", "medium": "auto", "high": "enabled"}
+#: Ark model ids that refuse ``thinking.type = disabled`` (HTTP 400); their
+#: least thinking is ``reasoning_effort = low``.
+_ARK_NO_THINKING_OFF = re.compile(r"^glm-", re.IGNORECASE)
+#: The lowest effort, which turns thinking off where a wire allows and asks the
+#: other reasoning wires for their least (H-34). Used for auxiliary calls.
+LEAST_EFFORT = "low"
+#: The one mapping where "low" would switch thinking ON for a model that does
+#: not think by default (an older Claude's fixed budget): left alone.
+_RAISES_THINKING = frozenset({"thinking.budget_tokens"})
 #: Anthropic ``budget_tokens`` for models that take a fixed thinking budget.
 _ANTHROPIC_BUDGET = {"low": 2048, "medium": 8192, "high": 16384}
 _GEMINI3_LEVEL = {"low": "low", "medium": "high", "high": "high"}
@@ -158,10 +176,74 @@ def apply_chat(payload: dict, cfg: Any, effort: str) -> None:
 
     chosen = chosen_effort(cfg)
     if chosen and getattr(cfg, "provider", "") == "ark":
-        payload["thinking"] = {"type": _ARK_THINKING[chosen]}
+        model = str(payload.get("model") or getattr(cfg, "model", "") or "")
+        payload.update(ark_effort_fields(chosen, model))
         return
     if effort:
         payload["reasoning_effort"] = effort
+
+
+def ark_effort_fields(chosen: str, model: str = "") -> dict[str, Any]:
+    """The Ark request fields for one effort choice (see the module docstring)."""
+
+    if chosen == "low":
+        if _ARK_NO_THINKING_OFF.match(str(model or "").strip()):
+            return {"reasoning_effort": "low"}
+        return {"thinking": {"type": "disabled"}}
+    if chosen == "medium":
+        return {"reasoning_effort": "medium"}
+    if chosen == "high":
+        return {"thinking": {"type": "enabled"}}
+    return {}
+
+
+def can_lower_thinking(cfg: Any, model: str = "") -> bool:
+    """Whether a call may ask this model to think less (H-34).
+
+    True where the capability table says the model reasons and the wire has a
+    parameter for it -- except a fixed thinking budget, where asking for the
+    least would switch thinking on for a model that does not think by default.
+    """
+
+    try:
+        support = effort_support(
+            str(getattr(cfg, "provider", "") or ""),
+            model or str(getattr(cfg, "model", "") or ""),
+            str(getattr(cfg, "base_url", "") or ""),
+        )
+    except Exception:  # noqa: BLE001 - an auxiliary call never refuses on this
+        return False
+    return bool(support.get("supported")) and (
+        support.get("parameter") not in _RAISES_THINKING
+    )
+
+
+def with_least_thinking(cfg: Any, model: str = "") -> Any:
+    """``cfg`` asking for the least thinking, for an auxiliary model call.
+
+    A Reviewer verdict, a memory proposal or a context summary is a bounded
+    answer, and a reasoning model spent minutes thinking over each one: a
+    review's 1 800-token budget was used up by its reasoning before any JSON
+    came out, and a memory capture capped at 600 tokens produced 4 914. The
+    session's own config is never changed: a copy is returned, or ``cfg``
+    itself where nothing can be lowered (or it is not a dataclass).
+    """
+
+    import dataclasses
+
+    if not dataclasses.is_dataclass(cfg) or isinstance(cfg, type):
+        return cfg
+    if not can_lower_thinking(cfg, model):
+        return cfg
+    try:
+        lowered = dataclasses.replace(cfg, reasoning_effort=LEAST_EFFORT)
+    except Exception:  # noqa: BLE001 - keep the caller's config
+        return cfg
+    # `__post_init__` refills an empty key from the environment; the
+    # destination is unchanged, so the caller's own key is the right one.
+    if hasattr(cfg, "api_key"):
+        lowered.api_key = getattr(cfg, "api_key", "")
+    return lowered
 
 
 def chat_effort(cfg: Any) -> str:

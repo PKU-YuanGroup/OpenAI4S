@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from openai4s.server import gateway as gateway_mod
 from openai4s.server.review_policy import turn_did_work
 from tests.test_review import _review_context
 
@@ -70,11 +71,12 @@ def test_the_auto_review_runs_only_after_work(
     monkeypatch.setattr(runner, "_loop", loop)
     reviews: list[str] = []
 
-    def reviewer(st, emit, **kwargs):
-        reviews.append(kwargs["user_text"])
-        return {"verdict": "pass", "summary": "ok", "issues": [], "step_id": "r-1"}
+    def reviewer(evidence, _cfg):
+        reviews.append(evidence["user_request"])
+        return {"verdict": "pass", "summary": "ok", "issues": []}
 
-    monkeypatch.setattr(runner, "_run_reviewer", reviewer)
+    monkeypatch.setattr(gateway_mod, "review_evidence", reviewer)
     runner.submit_message(fid, "default", "What is mass-energy equivalence?")
     assert _wait(lambda: turns and not runner.is_running(fid)), turns
+    assert runner.reviews.join_background(fid)
     assert bool(reviews) is reviewed

@@ -113,8 +113,10 @@ failure is shown as `failed` with `terminal_reason=safety_boundary`, never as
 Reviewer unavailability or Verified.
 
 The existing optional evidence Reviewer is a constrained single LLM call that
-runs after the final answer and persists an ordinary review step. It is not a
-completion gate and its historical `auto_review` name is not the new Auto Mode.
+runs after the final answer and persists an ordinary review step. The turn does
+not wait for it: the step opens in the turn, with its evidence gathered there,
+and reaches its verdict on its own thread. It is not a completion gate and its
+historical `auto_review` name is not the new Auto Mode.
 
 #### Stage 3 Scientific Reviewer shadow
 

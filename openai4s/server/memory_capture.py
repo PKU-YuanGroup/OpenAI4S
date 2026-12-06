@@ -1121,8 +1121,13 @@ class MemoryAutoCapture:
         )
 
     def _ask(self, source: str, llm_cfg: Any, root_frame_id: str) -> str:
+        from openai4s.llm.reasoning import with_least_thinking
         from openai4s.llm.usage import charge_call
 
+        # A few labelled lines: with the model's default thinking, Ark ignored
+        # the 600-token cap for the reasoning phase and one capture produced
+        # 4 914 tokens (4 656 of them reasoning) over 94 s, after every turn.
+        llm_cfg = with_least_thinking(llm_cfg)
         chat = self._chat_call
         if chat is None:
             from openai4s.llm import chat as default_chat
