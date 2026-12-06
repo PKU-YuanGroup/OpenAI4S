@@ -6,7 +6,7 @@ named in its docstring.
 
 | Bug class | Property | Fixes |
 |---|---|---|
-| the rules are asked about one host and the client dials another | `test_the_rules_are_asked_about_the_host_the_client_dials` | a760aadf1, a3863bfb0, 89032e262, daaa52001, a04c04f2b, 51bdfa11c, 1eae987a8, 934e4529f, c43523881, 5bcda0270, f53880ccf |
+| the rules are asked about one host and the client dials another | `test_the_rules_are_asked_about_the_host_the_client_dials` | a760aadf1 |
 | a URL is sent with characters a request line cannot carry | `test_a_url_is_sent_in_ascii_the_client_accepts` | e2d1020c3, 58f31457b |
 | a contact address is asked for a request whose headers the client refuses | `test_a_request_goes_out_only_with_headers_the_client_sends` | dbe85fb46 |
 | an opener built here answers a URL that is not http(s) | `test_an_opener_opens_http_and_nothing_else` | 0098616fe |
@@ -152,8 +152,7 @@ def test_the_rules_are_asked_about_the_host_the_client_dials(url: str) -> None:
     HTTP client then connects to, whatever escapes, user names, ports,
     stops or international letters it is written with.
 
-    Generalises: a760aadf1, a3863bfb0, 89032e262, daaa52001, a04c04f2b,
-    51bdfa11c, 1eae987a8, 934e4529f, c43523881, 5bcda0270, f53880ccf.
+    Generalises: a760aadf1.
     """
     with mock.patch.object(socket, "getaddrinfo", _no_dns):
         if not _written(url):
@@ -297,6 +296,7 @@ def test_a_proxy_is_the_one_the_environment_names_or_refused_by_name(
         if chosen is None:
             assert not hasattr(handler, f"{scheme}_open"), proxies
             return
+        assert hasattr(handler, f"{scheme}_open"), proxies  # a proxy is chosen
         if chosen.split("://", 1)[0] in ("http", "https"):
             getattr(handler, f"{scheme}_open")(request)
             assert (

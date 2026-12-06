@@ -6,17 +6,17 @@ named in its docstring.
 
 | Bug class | Property | Fixes |
 |---|---|---|
-| a network rule stored once is stored differently the second time | `test_a_network_rule_is_stored_as_it_would_be_stored_again` | 1f4259340, bae346599, d1f2db843 |
-| a rule typed as a host is stored as another host, or as `*` | `test_an_allow_typed_as_a_host_is_that_host_or_refused` | 298e2e78f, 70cb49e63, f0d4b57ac, 9c07b8c17, 97651ea0c, cccb56f73, a7f253738, 333176bc5, 134256e4b, 3ceb91f95, 9466f5adc |
-| a deny or an ask typed in one spelling misses another spelling of its host | `test_a_deny_or_an_ask_answers_for_every_spelling_of_its_host` | 298e2e78f, 70cb49e63, f0d4b57ac, 9c07b8c17, 97651ea0c, d1f2db843, e26d350e3, cccb56f73, cb6fdf3bf, dea0384de, 102046768, 35d9eca9e, a7f253738 |
+| a network rule stored once is stored differently the second time | `test_a_network_rule_is_stored_as_it_would_be_stored_again` | 1f4259340, bae346599 |
+| a rule typed as a host is stored as another host, or as `*` | `test_an_allow_typed_as_a_host_is_that_host_or_refused` | 298e2e78f, 70cb49e63, a7f253738, 134256e4b, 9466f5adc |
+| a deny or an ask typed in one spelling misses another spelling of its host | `test_a_deny_or_an_ask_answers_for_every_spelling_of_its_host` | 298e2e78f, 70cb49e63, a7f253738, 97651ea0c, d1f2db843, 3ceb91f95, cb6fdf3bf, dea0384de, 102046768, 35d9eca9e |
 | a rule kept as typed under a tool glob reads otherwise than the card's own | `test_a_rule_under_a_tool_glob_answers_as_the_cards_own_rule_does` | 85033e821 |
 | lower case widens an allow's character class | `test_an_allow_glob_opens_no_host_its_text_does_not_name` | 35d9eca9e |
-| a rule stored as a glob, or as `*`, that was typed with no wildcard | `test_a_rule_is_a_glob_only_where_a_wildcard_was_typed` | 333176bc5, 134256e4b, 97651ea0c |
-| the Network page hides a rule that opens a host, or lists one that opens none | `test_the_network_page_lists_an_allow_exactly_where_it_can_open_a_host` | 18c9fff4a, bf387ccb7, e4aef6017, 15f4da653 |
+| a rule stored as a glob, or as `*`, that was typed with no wildcard | `test_a_rule_is_a_glob_only_where_a_wildcard_was_typed` | 333176bc5 |
+| the Network page hides a rule that opens a host, or lists one that opens none | `test_the_network_page_lists_an_allow_exactly_where_it_can_open_a_host` | 18c9fff4a |
 | a wildcard rule is narrowed for a chain of commands where it should not be | `test_chaining_a_bash_command_never_loosens_its_answer` | 18bc95cfe |
 | the install detector backtracks on a crafted command | `test_installs_packages_answers_as_its_old_pattern_did_in_linear_time` | b83b270c2 |
-| migration 52 rewrites a rule so that a request is answered more loosely | `test_migration_52_answers_no_request_more_loosely` | 284a931ac, 6ff920800, 8959d56fa, 0e40865f9, 3341f0ebc |
-| migration 52's report keeps what a rule's text should not | `test_migration_52_report_keeps_no_secret_and_no_scope_id` | 7f91f1ba4, 67a157828, c8633d0f3 |
+| migration 52 rewrites a rule so that a request is answered more loosely | `test_migration_52_answers_no_request_more_loosely` | 0e40865f9 |
+| migration 52's report keeps what a rule's text should not | `test_migration_52_report_keeps_no_secret_and_no_scope_id` | 7f91f1ba4, 67a157828, c8633d0f3, 3341f0ebc |
 | a deny for a fetch misses a URL of its host written another way | `test_a_deny_for_a_fetch_answers_for_every_url_of_its_host` | 10126ad83, 28f716406 |
 | an allow remembered from a fetch card answers other targets | `test_an_allow_remembered_from_a_fetch_card_answers_that_target_alone` | fdfd0823e, eaec61b12 |
 | an overlong host is kept in the cache of spellings | `test_an_overlong_host_is_never_kept_in_the_cache_of_spellings` | 5a9373b46, 58f31457b |
@@ -472,7 +472,7 @@ def rule_texts(draw) -> str:
 def test_a_network_rule_is_stored_as_it_would_be_stored_again(typed: str) -> None:
     """What a network rule is stored as is stored as itself when typed again.
 
-    Generalises: 1f4259340, bae346599, d1f2db843.
+    Generalises: 1f4259340, bae346599.
     """
     for decision in ("allow", "deny", "ask"):
         stored = perms.network_rule_text(typed, decision)
@@ -508,8 +508,7 @@ def test_an_allow_typed_as_a_host_is_that_host_or_refused(
     text names no host is refused -- never stored as another host or as
     ``*``.
 
-    Generalises: 298e2e78f, 70cb49e63, f0d4b57ac, 9c07b8c17, 97651ea0c,
-    cccb56f73, a7f253738, 333176bc5, 134256e4b, 3ceb91f95, 9466f5adc.
+    Generalises: 298e2e78f, 70cb49e63, a7f253738, 134256e4b, 9466f5adc.
     """
     typed, host, spelled = case
     refused = perms.network_rule_refusal(typed, "allow") is not None
@@ -537,9 +536,8 @@ def test_a_deny_or_an_ask_answers_for_every_spelling_of_its_host(
     the ways a person writes one, is refused, or answers for that host in
     every name a client dials for it -- beside an allow for every request.
 
-    Generalises: 298e2e78f, 70cb49e63, f0d4b57ac, 9c07b8c17, 97651ea0c,
-    d1f2db843, e26d350e3, cccb56f73, cb6fdf3bf, dea0384de, 102046768,
-    35d9eca9e, a7f253738.
+    Generalises: 298e2e78f, 70cb49e63, a7f253738, 97651ea0c, d1f2db843,
+    3ceb91f95, cb6fdf3bf, dea0384de, 102046768, 35d9eca9e.
     """
     typed, requested = case
     answered = _decide(NET, typed, decision, requested)
@@ -614,7 +612,7 @@ def test_a_rule_is_a_glob_only_where_a_wildcard_was_typed(typed: str) -> None:
     matches every host -- only where a wildcard was typed, and as ``*``
     only where a star alone or nothing was typed.
 
-    Generalises: 333176bc5, 134256e4b, 97651ea0c.
+    Generalises: 333176bc5.
     """
     shown = _shown(typed)
     for decision in ("allow", "deny"):
@@ -665,7 +663,7 @@ def test_the_network_page_lists_an_allow_exactly_where_it_can_open_a_host(
     host a request can name; and one with no wildcard is listed only where
     it opens the host it spells.
 
-    Generalises: 18c9fff4a, bf387ccb7, e4aef6017, 15f4da653.
+    Generalises: 18c9fff4a.
     """
     text, requested = case
     conn, repo = repository()
@@ -850,7 +848,7 @@ def test_migration_52_answers_no_request_more_loosely(
     rows it rewrote did -- except where an allow that did not match the host
     as typed now matches it, and names some part of a host's name.
 
-    Generalises: 284a931ac, 6ff920800, 8959d56fa, 0e40865f9, 3341f0ebc.
+    Generalises: 0e40865f9.
     """
     rows, asked = case
     conn, repo = repository()
@@ -949,7 +947,7 @@ def test_migration_52_report_keeps_no_secret_and_no_scope_id(rows: list[tuple]) 
     """Migration 52's report keeps a global rule's host and port alone, and
     of a project's or a session's rule neither its text nor the scope's id.
 
-    Generalises: 7f91f1ba4, 67a157828, c8633d0f3.
+    Generalises: 7f91f1ba4, 67a157828, c8633d0f3, 3341f0ebc.
     """
     conn, _repo = repository()
     _insert(conn, rows)

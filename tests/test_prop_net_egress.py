@@ -6,8 +6,8 @@ named in its docstring.
 
 | Bug class | Property | Fixes |
 |---|---|---|
-| a grant reaches other hosts, other sessions, or outlives its revoke or a deny | `test_a_grant_opens_the_names_its_card_named_for_its_session_alone` | 4f9f4227e, e400a5047, d46adae6c, 3f47a050d, ec8ccbf9a, 9cf48e6c4, b3cd6ac59, 198b1f715, d21dc0fa6 |
-| a saved allow opens a host no allow names, or one a deny matches | `test_a_saved_allow_opens_only_a_host_an_allow_names` | e10c71a05, 3f47a050d, b3cd6ac59 |
+| a grant reaches other hosts, other sessions, or outlives its revoke or a deny | `test_a_grant_opens_the_names_its_card_named_for_its_session_alone` | 4f9f4227e, d46adae6c, 3f47a050d, ec8ccbf9a, 9cf48e6c4, b3cd6ac59, 198b1f715, d21dc0fa6 |
+| a saved allow opens a host no allow names, or one a deny matches | `test_a_saved_allow_opens_only_a_host_an_allow_names` | e10c71a05, 3f47a050d |
 
 Offline and hermetic: the network policy reads a stand-in for the Store
 (frames, and rules held in an in-memory SQLite table per example); nothing
@@ -211,8 +211,8 @@ def test_a_grant_opens_the_names_its_card_named_for_its_session_alone(
     name between still closes it, and a host listed as closed by a deny is
     not opened.
 
-    Generalises: 4f9f4227e, e400a5047, d46adae6c, 3f47a050d, ec8ccbf9a,
-    9cf48e6c4, b3cd6ac59, 198b1f715, d21dc0fa6.
+    Generalises: 4f9f4227e, d46adae6c, 3f47a050d, ec8ccbf9a, 9cf48e6c4,
+    b3cd6ac59, 198b1f715, d21dc0fa6.
     """
     host, spellings = granted
     asked = _around(host)
@@ -282,7 +282,7 @@ def test_a_saved_allow_opens_only_a_host_an_allow_names(
     shared suffix and no top label, and no deny matches the host: a
     wildcard rule alone opens nothing.
 
-    Generalises: e10c71a05, 3f47a050d, b3cd6ac59.
+    Generalises: e10c71a05, 3f47a050d.
     """
     host, _spellings = granted
     asked = _around(host)
