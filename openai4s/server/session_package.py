@@ -2092,7 +2092,18 @@ class SessionPackageService:
             entries = []
             skipped = list(tree.get("skipped") or [])
             for entry in tree.get("entries") or []:
-                relative = _safe_relative(str(entry.get("path") or ""))
+                try:
+                    relative = _safe_relative(str(entry.get("path") or ""))
+                except SessionPackageError:
+                    # A POSIX name with a backslash is a valid workspace file
+                    # but not a portable package path: leave it out, say so.
+                    skipped.append(
+                        {
+                            "path": str(entry.get("path") or ""),
+                            "reason": "session_package_not_portable",
+                        }
+                    )
+                    continue
                 data = self.cas.get_blob(str(entry.get("blob") or ""))
                 if _is_secret_path(relative) or self._contains_secret_bytes(data):
                     skipped.append(

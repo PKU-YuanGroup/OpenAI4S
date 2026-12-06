@@ -164,16 +164,19 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _safe_relative(value: str) -> str:
+def _safe_relative(value: str, *, foreign: bool = False) -> str:
     """Return a normalized portable relative path or raise.
 
     Tree manifests are data that may later be imported.  They are therefore
-    treated as untrusted even when loaded from the local CAS.
+    treated as untrusted even when loaded from the local CAS.  A backslash
+    is an ordinary character of a POSIX file name, so a captured name and a
+    manifest this CAS stored keep it; only a manifest imported from
+    elsewhere (``foreign``) has it read as a Windows separator.
     """
 
     if not isinstance(value, str) or not value or "\x00" in value:
         raise ValueError("snapshot path must be a non-empty string")
-    path = PurePosixPath(value.replace("\\", "/"))
+    path = PurePosixPath(value.replace("\\", "/") if foreign else value)
     if path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
         raise ValueError(f"unsafe snapshot path: {value!r}")
     return path.as_posix()
@@ -303,7 +306,7 @@ class WorkspaceCAS:
                 )
         entries.sort(key=lambda item: item["path"])
         skipped.sort(key=lambda item: (item["path"], item["reason"]))
-        return self.put_tree(entries, skipped=skipped)
+        return self.put_tree(entries, skipped=skipped, foreign=False)
 
     def release_trees(
         self,
@@ -417,20 +420,24 @@ class WorkspaceCAS:
         entries: Iterable[Mapping[str, Any]],
         *,
         skipped: Iterable[Mapping[str, Any]] = (),
+        foreign: bool = True,
     ) -> WorkspaceTree:
+        """Store a manifest; ``foreign`` (the default) is one made elsewhere."""
+
         with self._lock:
-            return self._put_tree_locked(entries, skipped=skipped)
+            return self._put_tree_locked(entries, skipped=skipped, foreign=foreign)
 
     def _put_tree_locked(
         self,
         entries: Iterable[Mapping[str, Any]],
         *,
         skipped: Iterable[Mapping[str, Any]] = (),
+        foreign: bool = True,
     ) -> WorkspaceTree:
         normalized: list[TreeEntry] = []
         seen: set[str] = set()
         for raw in entries:
-            path = _safe_relative(str(raw.get("path") or ""))
+            path = _safe_relative(str(raw.get("path") or ""), foreign=foreign)
             if path in seen:
                 raise ValueError(f"duplicate snapshot path: {path}")
             seen.add(path)
@@ -492,8 +499,9 @@ class WorkspaceCAS:
             raise ValueError(f"invalid snapshot tree: {tree_id}") from error
         if not isinstance(raw, dict) or raw.get("version") != 1:
             raise ValueError(f"unsupported snapshot tree: {tree_id}")
+        # A manifest this CAS stored: its names are kept as written.
         rebuilt = self.put_tree(
-            raw.get("entries") or [], skipped=raw.get("skipped") or []
+            raw.get("entries") or [], skipped=raw.get("skipped") or [], foreign=False
         )
         if rebuilt["tree_id"] != tree_id:
             raise ValueError(f"snapshot tree checksum mismatch: {tree_id}")
