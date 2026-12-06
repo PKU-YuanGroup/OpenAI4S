@@ -17,7 +17,7 @@ const ALL_SCOPES = ["once", "conversation", "project", "global"];
 const WORDS = ["python3", "-c", "print(1)", "Rscript", "analysis.R", "which", "ls", "-la"];
 
 /** A request as the server words it: the command or target, and the rules it suggests. */
-const requestArb = fc
+const anyRequestArb = fc
   .record({
     tool: fc.constantFrom("bash", "bash", "read_file", "fetch", "env_setup", "env_create_task", "mcp"),
     words: fc.array(fc.constantFrom(...WORDS), { minLength: 1, maxLength: 4 }),
@@ -35,6 +35,21 @@ const requestArb = fc
     const suggested = [...new Set(r.pick.map((i) => offered[i % offered.length]!))];
     return { tool: r.tool, target, suggested_patterns: suggested, ...(r.scopes ? { scopes: r.scopes } : {}) };
   });
+
+/** A program and its one argument (`Rscript analysis.R`), with the server's rules in any order. */
+const twoWordArb = fc
+  .tuple(fc.constantFrom("Rscript", "which", "python3"), fc.constantFrom("analysis.R", "python3", "-la"))
+  .chain(([program, argument]) => {
+    const target = `${program} ${argument}`;
+    return fc
+      .shuffledSubarray(["*", target, `${target} *`, `${program} *`], { minLength: 1 })
+      .map((suggested) => ({ tool: "bash", target, suggested_patterns: suggested }));
+  });
+
+const requestArb = fc.oneof(
+  { weight: 3, arbitrary: anyRequestArb },
+  { weight: 1, arbitrary: twoWordArb as fc.Arbitrary<{ tool: string; target: string; suggested_patterns: string[]; scopes?: string[] }> },
+);
 
 describe("an approval card's remember choice", () => {
   // Rule: an approval card starts at "once" and saves nothing; widened, it
