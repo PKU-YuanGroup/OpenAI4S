@@ -17,7 +17,7 @@ search (a search, never a proof), **C** a counterexample, pinned and marked
 | A08 | P | limits -3..12 x 44 values (704); below 1, ``""`` |
 | A09 | P + S | P: every concatenation of <= 3 of 14 error pieces (2,955) is a fixed point after one pass; S: the same over <= 8 pieces |
 | A10 | P | every ``BaseException`` subclass loaded in the process, plus a cancel that is also a timeout; 9 non-mapping worker results and 11 x 11 mappings of ``interrupted`` x ``error`` |
-| A11 | P + C | P: stdout <= the budget, any stderr/error, including adversarial copies of the section; C: a budgeted stdout whose tail repeats the marker's own ending leaves 6 characters behind |
+| A11 | P | stdout <= the budget, any stderr/error, including adversarial copies of the section; and a budgeted stdout whose tail repeats a marker's ending, saved or not, with or without a copy in stderr (16) |
 | A12 | P | 39 batches of 1-3 uniquely named calls, and 252 batches of 2-3 calls whose ids repeat (every assignment from {a, b}), live transcript == restored (two calls sharing one id used to restore as the second result twice) |
 | B01 | P + C | P: every batch of <= 3 calls over 4 behaviours x 3 schedulings x 2 limits (3,769 runs); C: a ``KeyboardInterrupt`` from one call of a parallel wave leaves the batch without results |
 | B02 | P + C | P: symmetry/reflexivity/wildcards over 17 keys, overlap over canonical paths of depth <= 3; C: ``workspace:a`` vs ``workspace:a/`` do not conflict |
@@ -567,20 +567,33 @@ def test_a11_trace_removes_exactly_the_stdout_section(tmp_path):
             assert _without_printed_stdout(observation, out) == expected, result
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="A11: runtime._without_printed_stdout finds the tail inside the marker's own ending",
-)
 def test_a11_trace_removes_a_budgeted_stdout_section_entirely(tmp_path):
-    """C (found here, beyond the inventory). A stdout over the budget whose
-    last 4,000 characters repeat the marker's ending (`` it.\\n\\n``) is
-    matched 6 characters early, so ``\\n\\n it.`` of the section survives."""
+    """P (found here, beyond the inventory). A stdout over the budget whose
+    last 4,000 characters repeat the marker's ending (`` it.\\n\\n``) used
+    to be matched 6 characters early, so ``\\n\\n it.`` of the section
+    survived. The marker is now rebuilt where it must start and the tail
+    must follow it exactly, whether the spill file was saved or not.
+
+    Domain: 4 tails that repeat the endings of the two marker forms or
+    the start of the tail itself x saved or not (no workspace) x stderr
+    none or a copy of the whole stdout: 16 observations.
+    """
     from openai4s.agent.runtime import _without_printed_stdout, format_observation
 
-    out = "x" * 9000 + (" it.\n\n" * 700)[:4000]
-    observation = format_observation({"stdout": out, "cwd": str(tmp_path)})
-    trimmed = _without_printed_stdout(observation, out)
-    assert trimmed == "[Observation]\nstdout: (shown above as the cell ran)"
+    placeholder = "stdout: (shown above as the cell ran)"
+    tails = (" it.\n\n", " gap.\n\n", "\n\n[... ", "ab")
+    for piece in tails:
+        out = "x" * 9000 + (piece * 4000)[:4000]
+        for workspace in (str(tmp_path), None):
+            for err in ("", out):
+                result = {"stdout": out, "stderr": err, "cwd": workspace}
+                observation = format_observation(result)
+                expected = "[Observation]\n" + placeholder
+                if err:
+                    rest = format_observation({"stderr": err, "cwd": workspace})
+                    expected += "\n" + rest.removeprefix("[Observation]\n")
+                trimmed = _without_printed_stdout(observation, out)
+                assert trimmed == expected, (piece, workspace, bool(err))
 
 
 # ---------------------------------------------------------------------------

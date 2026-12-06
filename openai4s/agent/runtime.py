@@ -1355,16 +1355,40 @@ def _without_printed_stdout(observation: str, printed: str) -> str:
     else:
         head = "stdout:\n" + out[:_PREVIEW_HEAD]
         start = observation.find(head)
-        tail = out[-_PREVIEW_TAIL:]
-        tail_at = observation.find(tail, start + len(head)) if start >= 0 else -1
-        if tail_at < 0:
+        if start < 0:
             return observation
-        end = tail_at + len(tail)
+        # The marker follows the head and the tail follows the marker, each
+        # exactly: a search for the tail could match inside the marker's own
+        # ending, a few characters early, and leave the rest behind.
+        marker_at = start + len(head)
+        marker = _budget_marker_at(observation, marker_at, len(out))
+        tail = out[-_PREVIEW_TAIL:]
+        if marker is None or not observation.startswith(tail, marker_at + len(marker)):
+            return observation
+        end = marker_at + len(marker) + len(tail)
     return (
         observation[:start]
         + "stdout: (shown above as the cell ran)"
         + observation[end:]
     )
+
+
+def _budget_marker_at(observation: str, at: int, length: int) -> str | None:
+    """The marker ``_budgeted`` wrote at ``at`` for a ``length`` section.
+
+    Rebuilt rather than searched for: the marker names its spill file, or
+    says the file could not be saved, and nothing else varies.
+    """
+    ref_at = observation.find("content ref=", at, at + 200)
+    ref = None
+    if ref_at >= 0:
+        ref_at += len("content ref=")
+        ref = observation[ref_at : ref_at + 200].split(" ", 1)[0]
+    for candidate in (ref, None):
+        marker = _budget_marker(length, candidate)
+        if observation.startswith(marker, at):
+            return marker
+    return None
 
 
 def _kernel_exited_result(cell_id: str, exc: BaseException, printed: str) -> dict:
@@ -2255,13 +2279,19 @@ def _budgeted(text: str, kind: str, workspace: str | None) -> str:
     if len(text) <= OBSERVATION_SECTION_BUDGET:
         return text
     ref = _spill_observation(text, kind, workspace)
-    omitted = len(text) - _PREVIEW_HEAD - _PREVIEW_TAIL
+    marker = _budget_marker(len(text), ref)
+    return text[:_PREVIEW_HEAD] + marker + text[-_PREVIEW_TAIL:]
+
+
+def _budget_marker(length: int, ref: str | None) -> str:
+    """The marker between a budgeted section's head and tail."""
+    omitted = length - _PREVIEW_HEAD - _PREVIEW_TAIL
     where = (
-        f"full {len(text):,} chars at content ref={ref}"
+        f"full {length:,} chars at content ref={ref}"
         if ref
-        else f"full {len(text):,} chars could not be saved"
+        else f"full {length:,} chars could not be saved"
     )
-    marker = (
+    return (
         f"\n\n[... {omitted:,} characters omitted — {where} ...]\n"
         f"[system] This is a preview, not the output. Do not infer what is in "
         f"the gap"
@@ -2271,7 +2301,6 @@ def _budgeted(text: str, kind: str, workspace: str | None) -> str:
             else ".\n\n"
         )
     )
-    return text[:_PREVIEW_HEAD] + marker + text[-_PREVIEW_TAIL:]
 
 
 def evidence_cell_id(dispatcher: Any, cell_id: Any) -> str | None:
