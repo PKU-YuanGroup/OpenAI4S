@@ -373,12 +373,21 @@ def bash_command_is_simple(command: str) -> bool:
     command substitution (backtick or ``$(``) outside single quotes, or an
     unbalanced quote makes it not simple. A backslash escapes the next
     character, as the shell reads it.
+
+    Three spellings quote text in a way this reading does not follow: each
+    let it take as quoted a separator the shell runs, so none is simple.
+    ANSI-C quoting (``$'...'``, where ``\\'`` is a quote inside the string)
+    and its ``$"..."`` sibling; a comment (an unquoted ``#`` that begins a
+    word), in which a quote is text and a newline ends it; and a quote or a
+    backslash inside ``${...}`` within double quotes, where bash and dash
+    read ``'`` as a quote of its own (``"${x#'"'}"``).
     """
 
     text = command or ""
     if not text.strip():
         return False
     quote = ""
+    braces = 0  # how deep in ``${`` within double quotes
     index = 0
     while index < len(text):
         char = text[index]
@@ -387,14 +396,26 @@ def bash_command_is_simple(command: str) -> bool:
                 quote = ""
             index += 1
             continue
+        if braces and char in "'\"\\":
+            return False
         if char == "\\":
             index += 2
             continue
-        if char == "`" or (char == "$" and text[index + 1 : index + 2] == "("):
+        following = text[index + 1 : index + 2]
+        if char == "`" or (char == "$" and following == "("):
             return False
         if quote == '"':
-            if char == '"':
+            if char == "$" and following == "{":
+                braces += 1
+                index += 1
+            elif braces and char == "}":
+                braces -= 1
+            elif char == '"':
                 quote = ""
+        elif char == "$" and following in ("'", '"'):
+            return False
+        elif char == "#" and (index == 0 or text[index - 1].isspace()):
+            return False
         elif char in ("'", '"'):
             quote = char
         elif char in _SHELL_CONTROL:
