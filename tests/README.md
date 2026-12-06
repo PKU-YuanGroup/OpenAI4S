@@ -1032,6 +1032,16 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_sec_token_compare.py`](test_sec_token_compare.py) | An access token is compared as bytes. |
 | [`test_sec_share_range.py`](test_sec_share_range.py) | A Range header of any digit count is read or refused cleanly. |
 | [`test_sec_share_expiry.py`](test_sec_share_expiry.py) | A share stops being served at its expiry. |
+| [`test_sec_bash_simple.py`](test_sec_bash_simple.py) | A bash prefix allow answers one simple command, whatever the quoting or comments. |
+| [`test_sec_install_verb.py`](test_sec_install_verb.py) | A package install is detected after the shell's quote removal. |
+| [`test_sec_egress_host.py`](test_sec_egress_host.py) | Egress guards refuse a URL with no host or a backslash in its host. |
+| [`test_sec_redaction.py`](test_sec_redaction.py) | Redaction leaves no secret, whatever text surrounds it. |
+| [`test_sec_domain_norm.py`](test_sec_domain_norm.py) | A network grant is revoked under the host it was listed as. |
+| [`test_sec_proxy_authority.py`](test_sec_proxy_authority.py) | The egress proxy refuses control characters in a request head. |
+| [`test_sec_proxy_address.py`](test_sec_proxy_address.py) | IPv4 inside the compatible and translated IPv6 forms is judged as IPv4. |
+| [`test_sec_literal_pattern.py`](test_sec_literal_pattern.py) | An exact-command pattern is never the empty match-all. |
+| [`test_sec_network_deny_port.py`](test_sec_network_deny_port.py) | A deny with a wildcard port or a trailing dot denies its hosts under any tool name. |
+| [`test_sec_network_card_rule.py`](test_sec_network_card_rule.py) | A network card remembers exactly the host it names. |
 
 ## Subdirectories
 
