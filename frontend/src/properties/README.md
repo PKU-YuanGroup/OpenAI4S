@@ -47,3 +47,5 @@ Vitest property tests for the workbench, written with fast-check. Each one state
 | [`sendQuestionCard.prop.test.ts`](sendQuestionCard.prop.test.ts) | A question card sends one answer at a time. |
 | [`sessionsShare.prop.test.ts`](sessionsShare.prop.test.ts) | A share link's expiry reads as its instant; counts show only when sent. |
 | [`timelineEvidence.prop.test.ts`](timelineEvidence.prop.test.ts) | Provenance claims only what it recorded: checksum, package count, tool time. |
+| [`mdAttr.prop.test.ts`](mdAttr.prop.test.ts) | A link target or alt text written with a code span, a formula or a footnote stays text: every tag is well formed. |
+| [`scrubJoined.prop.test.ts`](scrubJoined.prop.test.ts) | A key joined to a name by an underscore is hidden; a word that only ends in a key prefix is shown. |

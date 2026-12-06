@@ -1016,6 +1016,7 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_prop_storage_skill_search.py`](test_prop_storage_skill_search.py) | Chinese queries match on two pairs; compound fragments earn no boost |
 | [`test_prop_storage_telemetry.py`](test_prop_storage_telemetry.py) | a payload goes out only under the identity it was sealed under |
 | [`test_prop_storage_update.py`](test_prop_storage_update.py) | the update probe accepts only what it staged |
+| [`test_sec_legacy_webui_text.py`](test_sec_legacy_webui_text.py) | Legacy web UI, run under node: a code span in a link target or alt text cannot end its attribute, and a key joined to a name by `_` is redacted. |
 
 ## Subdirectories
 

@@ -1014,6 +1014,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_prop_storage_skill_search.py`](test_prop_storage_skill_search.py) | 中文查询需共享两个字对；复合词短片段不加权 |
 | [`test_prop_storage_telemetry.py`](test_prop_storage_telemetry.py) | 载荷只以封存时的身份发出 |
 | [`test_prop_storage_update.py`](test_prop_storage_update.py) | 更新探针只接受自己暂存的安装 |
+| [`test_sec_legacy_webui_text.py`](test_sec_legacy_webui_text.py) | 旧版 Web UI（在 node 下运行）：链接目标或替代文字里的代码片段不能截断所在属性；用 `_` 接在名称后的密钥会被打码。 |
 
 ## 子目录
 

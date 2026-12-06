@@ -2644,7 +2644,9 @@ function publicText(value, limit = 180) {
   let out = String(value == null ? "" : value);
   out = out
     .replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [redacted]")
-    .replace(/\b(?:sk|ark|api[_-]?key|access[_-]?token|refresh[_-]?token)[-_][A-Za-z0-9._-]{8,}\b/gi, "[redacted]")
+    // A key starts where no letter or digit comes before it, so `KEY_sk-…` is
+    // one (`\b` let it through: `_` is a word character) and `task-…` is not.
+    .replace(/(^|[^A-Za-z0-9])(?:sk|ark|api[_-]?key|access[_-]?token|refresh[_-]?token)[-_][A-Za-z0-9._-]{8,}\b/gi, "$1[redacted]")
     .replace(/([?&](?:key|token|api_key)=)[^&#\s]+/gi, "$1[redacted]");
   return out.length > limit ? out.slice(0, Math.max(0, limit - 1)) + "…" : out;
 }
@@ -13084,7 +13086,10 @@ function mdInline(t) {
   t = t.replace(/(^|[^*])\*([^*\n]+?)\*/g, "$1<em>$2</em>");
   t = t.replace(/(^|[^\w_])_([^_\n]+?)_(?!\w)/g, "$1<em>$2</em>");
   t = t.replace(/~~([^~]+?)~~/g, "<del>$1</del>");
-  t = t.replace(_mdCodeRestore, function (m, k) { return "<code>" + esc(codes[+k]) + "</code>"; });
+  // A code span can sit inside a link target or an image's alt text, where it
+  // is restored inside a double-quoted attribute: its quotes are escaped so
+  // the span cannot end that attribute and add its own.
+  t = t.replace(_mdCodeRestore, function (m, k) { return "<code>" + escQuote(esc(codes[+k])) + "</code>"; });
   return t;
 }
 function mdBuildList(items, cur) {

@@ -84,6 +84,8 @@ const mdNoteRestore = new RegExp(MDF0 + "(\\d+)" + MDF1, "g");
 const MDA0 = String.fromCharCode(0xe006);
 const MDA1 = String.fromCharCode(0xe007);
 const mdAttrRestore = new RegExp(MDA0 + "(\\d+)" + MDA1, "g");
+/** The marker characters of the code, math and footnote placeholders, which are restored after the attributes. */
+const MD_LATE_MARKERS = /[\ue000-\ue005]/g;
 /** H-105: a footnote reference, `[^label]`. */
 const FOOTNOTE_REF = /\[\^([^\]\s]+)\]/g;
 
@@ -122,7 +124,8 @@ function mathOn(options: MdRenderOptions): boolean {
   return options.math ?? options.resources !== "none";
 }
 
-type MdMath = { tex: string; display: boolean };
+/** One formula: its TeX, whether it is display math, and the text as written (delimiters included). */
+type MdMath = { tex: string; display: boolean; raw: string };
 
 /** How far an inline `$` looks for its closing `$`: bounds the scan on long `$` runs. */
 const INLINE_MATH_WINDOW = 1000;
@@ -188,8 +191,8 @@ function tokenizeMath(t: string, out: MdMath[]): string {
   let noDisplayClose = false;
   let noParenClose = false;
   let noBracketClose = false;
-  const push = (tex: string, display: boolean): string => {
-    out.push({ tex, display });
+  const push = (tex: string, display: boolean, raw: string): string => {
+    out.push({ tex, display, raw });
     return MDM0 + (out.length - 1) + MDM1;
   };
   let i = 0;
@@ -210,7 +213,7 @@ function tokenizeMath(t: string, out: MdMath[]): string {
         if (display) noBracketClose = true;
         else noParenClose = true;
       } else if (end > i + 2) {
-        result += push(t.slice(i + 2, end), display);
+        result += push(t.slice(i + 2, end), display, t.slice(i, end + 2));
         i = end + 2;
         continue;
       }
@@ -219,7 +222,7 @@ function tokenizeMath(t: string, out: MdMath[]): string {
       const end = noDisplayClose ? -1 : t.indexOf("$$", i + 2);
       if (end < 0) noDisplayClose = true;
       else if (end > i + 2) {
-        result += push(t.slice(i + 2, end), true);
+        result += push(t.slice(i + 2, end), true, t.slice(i, end + 2));
         i = end + 2;
         continue;
       }
@@ -244,7 +247,7 @@ function tokenizeMath(t: string, out: MdMath[]): string {
         }
       }
       if (close > i + 1) {
-        result += push(t.slice(i + 1, close), false);
+        result += push(t.slice(i + 1, close), false, t.slice(i, close + 1));
         i = close + 1;
         continue;
       }
@@ -280,22 +283,36 @@ export function mdInline(t: string | null | undefined, options: MdRenderOptions 
   const maths: MdMath[] = [];
   if (mathOn(options)) t = tokenizeMath(t, maths);
   const notes: string[] = [];
+  const noteSources: string[] = [];
   const footnotes = (options as MdInternalOptions).footnotes;
   if (footnotes) {
     t = t.replace(FOOTNOTE_REF, (m: string, label: string) => {
       const ref = footnoteRef(footnotes, label, options.resources !== "none");
       if (ref == null) return m;
       notes.push(ref);
+      noteSources.push(m);
       return MDF0 + (notes.length - 1) + MDF1;
     });
   }
   t = esc(t);
+  // What is set aside is text as written. A code span, a formula or a
+  // footnote reference inside a link target or an alt text goes back to its
+  // source here, not to the element drawn for it later: that element's own
+  // quotes ended the attribute it was restored into. A marker of those three
+  // kinds that names nothing is dropped, so no later pass rewrites a value
+  // set aside.
+  const asWritten = (value: string): string =>
+    value
+      .replace(mdCodeRestore, (_m, k: string) => (codes[+k] == null ? "" : "`" + esc(codes[+k]) + "`"))
+      .replace(mdMathRestore, (_m, k: string) => esc(maths[+k]?.raw))
+      .replace(mdNoteRestore, (_m, k: string) => esc(noteSources[+k]))
+      .replace(MD_LATE_MARKERS, "");
   // A link's or an image's attributes, and a link target shown as text, are
   // set aside until emphasis has run: `_draft_` in a URL became <em> inside
   // the href, and `_see [a](…) now_` opened emphasis inside `target="_blank"`.
   const attrs: string[] = [];
   const keep = (value: string): string => {
-    attrs.push(value);
+    attrs.push(asWritten(value));
     return MDA0 + (attrs.length - 1) + MDA1;
   };
   // esc() now also escapes quotes (F-08). Capture groups interpolated into a
