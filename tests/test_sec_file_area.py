@@ -348,3 +348,66 @@ def test_the_route_answers_a_refusal_with_its_status(tmp_path):
         object(),
     )
     assert [status for _, status in sent] == [400, 404]
+
+
+# --- B14: every unresolvable path is the area's own refusal -------------------
+
+_LOOP_TOKENS = ["loop", "ab", "ba", "f", "x", "..", "", "~nosuchuser-openai4s"]
+
+
+def test_a_symlink_loop_or_unknown_home_is_a_refusal_not_a_500(tmp_path):
+    """Sweep: every '/'-join of 1..3 tokens over a self-loop, a two-link
+    cycle, a file, a missing name, ``..``, the empty segment and a ``~user``
+    with no home directory, rooted and relative: 2 x 584 strings through
+    resolve, download, listing and upload. Each returns or raises
+    FileAreaError 400/403/404 -- on Python 3.11/3.12 ``Path.resolve`` raises
+    RuntimeError on a loop, and ``expanduser`` does on every version."""
+    root = (tmp_path / "area").resolve()
+    root.mkdir()
+    os.symlink("loop", root / "loop")
+    os.symlink("ba", root / "ab")
+    os.symlink("ab", root / "ba")
+    (root / "f").write_text("f")
+    area = FileArea([root])
+    strings = [
+        "/".join(combo)
+        for n in (1, 2, 3)
+        for combo in itertools.product(_LOOP_TOKENS, repeat=n)
+    ]
+    assert len(strings) == 584
+    refused_home = 0
+    for tail in strings:
+        for text in (f"{root}/{tail}", tail):
+            for op in ("resolve", "resolve_download", "list_dir"):
+                try:
+                    getattr(area, op)(text, reader="bob")
+                except FileAreaError as exc:
+                    assert exc.status in (400, 404), (op, text, exc.status)
+                    if text.startswith("~") and op == "resolve":
+                        assert exc.status == 400, text
+                        refused_home += 1
+            try:
+                area.resolve_upload_target(text, "n.txt", owner="bob")
+            except FileAreaError as exc:
+                assert exc.status in (400, 403, 404), (text, exc.status)
+    assert refused_home == sum(1 for t in strings if t.startswith("~"))
+
+
+def test_the_route_answers_a_loop_with_a_status(tmp_path):
+    root = (tmp_path / "area").resolve()
+    root.mkdir()
+    os.symlink("loop", root / "loop")
+    area = FileArea([root])
+    sent: list[int] = []
+
+    class _Handler:
+        _team_identity = None
+
+        def _json(self, payload, status=200):
+            sent.append(status)
+
+    for raw in (str(root / "loop" / "x"), "~nosuchuser-openai4s/x"):
+        for sub in ("/files/download", "/files"):
+            file_routes.handle(_Handler(), "GET", sub, {"path": [raw]}, area, None)
+    assert len(sent) == 4 and all(status in (400, 404) for status in sent), sent
+    assert sent[-2:] == [400, 400]

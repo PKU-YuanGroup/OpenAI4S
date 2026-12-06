@@ -211,8 +211,10 @@ class FileArea:
             raise FileAreaError(400, "path is required", "path_required")
         try:
             candidate = Path(text).expanduser().resolve()
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             # ValueError: an embedded NUL, which no file system path holds.
+            # RuntimeError: a symlink loop (Python 3.11/3.12 resolve) or a
+            # `~name` whose home directory cannot be determined.
             raise FileAreaError(400, f"unresolvable path: {exc}") from exc
         root = self.root_of(candidate)
         if root is None:
