@@ -1,0 +1,10 @@
+{
+  "format": "openai4s-windows-candidate",
+  "schema_version": 1,
+  "version": "1.0.2",
+  "source_sha": "4acec59e2e13b3fdb22a576e8588f0fbc2abfeae",
+  "workflow_run_id": "45981306143",
+  "zip": "OpenAI4S-1.0.2-windows-x86_64.zip",
+  "zip_sha256": "0c01abf628c68efee56e3e8bc7db14068571988d5c23255a144006dcc79aaaeb",
+  "staged_on_draft": true
+}
