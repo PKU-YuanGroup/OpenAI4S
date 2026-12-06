@@ -11,6 +11,7 @@ container recovery paths. A script still gets JSON.
 from __future__ import annotations
 
 import json
+import socket
 import subprocess
 import sys
 import time
@@ -215,6 +216,15 @@ def test_health_is_still_open(unauthenticated):
 # --------------------------------------------------------------------------
 
 
+def _free_port() -> int:
+    sock = socket.socket()
+    try:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+    finally:
+        sock.close()
+
+
 @pytest.mark.slow
 def test_the_url_the_cli_prints_actually_opens(tmp_path):
     """The whole claim, on the wire. Everything above could pass while the two
@@ -223,6 +233,9 @@ def test_the_url_the_cli_prints_actually_opens(tmp_path):
     import os
 
     token = "tok-03-" + uuid.uuid4().hex
+    # A free port, not a fixed one: two suites on one host (a worktree's and a
+    # capture's) both started a daemon on 8791, and the second saw a false red.
+    port = _free_port()
     (tmp_path / "access-token").write_text(token, encoding="utf-8")
     stdout_path = tmp_path / "serve-stdout.txt"
     stderr_path = tmp_path / "serve-stderr.txt"
@@ -230,7 +243,7 @@ def test_the_url_the_cli_prints_actually_opens(tmp_path):
     env.update(
         OPENAI4S_DATA_DIR=str(tmp_path),
         OPENAI4S_SECRET_STORE="plaintext",
-        OPENAI4S_PORT="8791",
+        OPENAI4S_PORT=str(port),
         OPENAI4S_NO_OPEN="1",
         PYTHONUNBUFFERED="1",
     )
@@ -244,7 +257,7 @@ def test_the_url_the_cli_prints_actually_opens(tmp_path):
     )
     ready = False
     try:
-        base = "http://127.0.0.1:8791"
+        base = f"http://127.0.0.1:{port}"
         for _ in range(60):
             try:
                 urllib.request.urlopen(base + "/health", timeout=2)

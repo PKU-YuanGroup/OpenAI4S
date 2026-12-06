@@ -1,6 +1,6 @@
 """Each gate is its own job, so each can fail on its own.
 
-`CLAUDE.md` lists the gates and says each "fails independently". Four of them
+Each gate in `ci.yml` is meant to fail independently of the others. Four of them
 were steps inside another job: `check_directory_readmes` came after
 `pre-commit` in `lint`, and the harness tier plus both response captures came
 after `pytest` in `test`. A GitHub Actions step only runs when every step before
@@ -147,20 +147,33 @@ def test_no_gate_sits_behind_another_command_that_can_fail_it(gate):
     )
 
 
-def test_the_gate_list_matches_what_the_repository_documents():
-    """The list above is the contract, so it must not drift from CLAUDE.md.
+def test_every_gate_the_release_receipt_runs_is_an_independent_ci_job():
+    """The list above is the contract, so it must not drift from the gates a
+    release receipt runs (`scripts/release_gates.LOCAL_GATES`, which
+    `scripts/run_quality_gates.py` executes locally).
 
     A gate quietly dropped from `ci.yml` *and* from this dict would leave every
-    assertion here green while the gate stopped existing. CLAUDE.md is the third
-    copy and the one a person reads.
+    assertion here green while the gate stopped existing. The typed release list
+    is the third copy; it used to be prose in CLAUDE.md, which no check reads.
     """
-    claude_md = (Path(__file__).resolve().parents[1] / "CLAUDE.md").read_text("utf-8")
-    for gate, (command, _excluded) in GATES.items():
-        needle = command.split(" --")[0].split(" run ")[-1].strip()
-        assert needle in claude_md, (
-            f"the {gate} gate ({needle}) is not named in CLAUDE.md; either it is "
-            "no longer a gate or the documentation stopped saying so"
-        )
+    import sys
+
+    root = Path(__file__).resolve().parents[1]
+    sys.path.insert(0, str(root))
+    try:
+        from scripts import release_gates
+    finally:
+        sys.path.remove(str(root))
+    needles = [command for command, _excluded in GATES.values()]
+    unmatched = [
+        gate.name
+        for gate in release_gates.LOCAL_GATES
+        if not any(needle in " ".join(gate.command) for needle in needles)
+    ]
+    assert not unmatched, (
+        f"{unmatched} run in the release receipt but are not an independent CI "
+        "gate in GATES; either add the gate or drop it from the receipt"
+    )
 
 
 def test_every_job_has_a_timeout():

@@ -43,6 +43,15 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      # The bilingual directory-README gate at commit time, not only in CI:
+      # 65 follow-up commits did nothing but add the README rows a new test
+      # file or directory needed, after the change had landed without them.
+      - id: directory-readmes
+        name: every maintained directory has a bilingual README pair listing its files
+        entry: uv run python scripts/check_directory_readmes.py
+        language: system
+        pass_filenames: false
+        always_run: true
       - id: css-tokens
         name: CSS custom-property references must be defined
         entry: uv run python scripts/check_css_tokens.py

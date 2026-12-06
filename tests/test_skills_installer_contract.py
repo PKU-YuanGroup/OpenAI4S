@@ -98,11 +98,6 @@ COUNT_SITES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("README_zh.md", r"# (\d+) 个精选 Skill", ("curated",)),
     ("README_zh.md", r"# (\d+) 个固定版生信配方", ("collection",)),
     ("README_zh.md", r"那 (\d+) 个你已经全有了", ("total",)),
-    (
-        "CLAUDE.md",
-        r"(\d+) bundled Skills: (\d+) curated OpenAI4S directories plus the pinned (\d+)-recipe",
-        ("total", "curated", "collection"),
-    ),
     ("docs/skills.md", r"## Bundled Skills \((\d+)\)", ("total",)),
     (
         "docs/skills.md",
@@ -164,7 +159,7 @@ def test_every_prose_count_matches_the_tree():
     """The number `package.json` is held to is stated in thirty other places.
 
     The count gate above pins one JSON field; the same 604, 43 and 561 sit in
-    the root README (the PyPI long_description), `CLAUDE.md`, the Skills doc,
+    the root README (the PyPI long_description), the Skills doc,
     the `skills/` index, the installer README and the TODO — where the next
     Skill directory would leave them wrong with `package.json` green. Each site
     is matched by a sentence-specific pattern so a sentence that stops stating
