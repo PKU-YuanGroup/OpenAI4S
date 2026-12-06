@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from openai4s.artifact_restore import backfill_version_snapshot
+from openai4s.security.fsprobe import write_file_nofollow
 from openai4s.storage.snapshots import WorkspaceCAS
 
 _TRUE = frozenset(("1", "true", "yes", "on"))
@@ -272,13 +273,16 @@ def materialize_outputs_into_parent(
         ):
             missing.append(relative)
             continue
-        destination = (base / relative).resolve()
-        if base not in destination.parents and destination != base:
+        destination = base / relative
+        resolved = destination.resolve()
+        if base not in resolved.parents and resolved != base:
             raise ValueError(f"materialize escaped workspace: {relative}")
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        tmp = destination.with_name(f".{destination.name}.materialize")
-        tmp.write_bytes(data)
-        os.replace(tmp, destination)
+        # The resolved path is only the guard. A Cell owns this workspace, so
+        # the write goes by the output's own name through folders held and
+        # opened without following a link (as checkpoint restore does).
+        write_file_nofollow(
+            base, destination.relative_to(base).parts, data, create_folders=True
+        )
         written.append(relative)
     return {
         "written": written,
