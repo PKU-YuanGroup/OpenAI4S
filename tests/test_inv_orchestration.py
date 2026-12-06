@@ -179,6 +179,7 @@ class _ModelStore:
         if old is not None and old.phase.value in _TERMINAL:
             if allocation.phase is not old.phase:
                 self.violations.append(("O02", old.phase, allocation.phase))
+        self._check_fence_holds(old, allocation)
         self.allocations[allocation.id] = copy.copy(allocation)
         self.log.append(("allocation", allocation.id, allocation.phase))
 
@@ -189,12 +190,19 @@ class _ModelStore:
                 self.violations.append(("O02", old.phase, workload.phase))
         if old is not None and workload.execution_epoch < old.execution_epoch:
             self.violations.append(("O02", "epoch went back"))
+        self._check_fence_holds(old, workload)
         if workload.phase.value == "CANCELLED" and (
             old is None or old.phase.value != "CANCELLED"
         ):
             self._check_cancel_conclusion(workload.id)
         self.workloads[workload.id] = copy.copy(workload)
         self.log.append(("workload", workload.id, workload.phase))
+
+    def _check_fence_holds(self, old, new):
+        """O04: once fenced (RELEASING), the next phase is a terminal one."""
+        if old is not None and old.phase.value == "RELEASING":
+            if new.phase.value not in _TERMINAL | {"RELEASING"}:
+                self.violations.append(("O04", "un-fenced", new.phase))
 
     def _last(self, kind, key) -> int:
         for index in range(len(self.log) - 1, -1, -1):
@@ -371,11 +379,11 @@ def reconciler_runs():
 
 def _assert_settled(reconciler_runs, invariant: str, *reached: str):
     runs, violations, events = reconciler_runs
-    assert runs >= 11_230
     assert violations.get(invariant, []) == []
     assert violations.get("error", []) == []
     for event in reached:
         assert events[event] > 0, event
+    assert runs == 11_230 or _EXTRA
 
 
 def test_o01_a_workload_never_has_two_live_allocations(reconciler_runs):
@@ -425,7 +433,8 @@ def test_o03_an_unknown_submission_is_asked_about_before_a_resubmit(
 
 def test_o04_the_cancel_barrier_keeps_its_order(reconciler_runs):
     """P. The backend is asked to cancel only after the workload is fenced
-    (RELEASING) and the allocation released (RELEASING) durably; a workload
+    (RELEASING) and the allocation released (RELEASING) durably; a fenced
+    workload or allocation moves only to a terminal phase; a workload
     is marked CANCELLED only when every allocation it has is terminal, each
     one with a handle observed terminal after its cancel, each handle-less
     one answered "none" by ``find_by_token``. Domain: as O01."""
