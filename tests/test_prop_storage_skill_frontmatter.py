@@ -9,7 +9,7 @@ import hint is compiled and read back as Python.
 |-----------|----------|-------|
 | a folded, literal or quoted description read as its marker, or a nested key overrode a top-level one | `test_a_description_reads_as_written_in_every_scalar_style` | 24675a399 |
 | a Skill's import hint was not Python, or named another module | `test_a_skills_import_hint_is_python_that_imports_its_own_sidecar` | 24675a399 |
-| the same, for a directory named like a Python keyword (open) | `test_a_keyword_directorys_import_hint_is_python_too` | rule of 24675a399 |
+| the same, for a directory named like a Python keyword | `test_a_keyword_directorys_import_hint_is_python_too` | rule of 24675a399 |
 """
 
 from __future__ import annotations
@@ -160,20 +160,13 @@ def test_a_skills_import_hint_is_python_that_imports_its_own_sidecar(directory):
     assert _imported_module(hint) == f"{directory}.kernel", hint
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "open: a Skill directory named like a Python keyword (`lambda`, "
-        "`import`, `class`) is an identifier, so the hint is "
-        "`from lambda.kernel import *`, a SyntaxError"
-    ),
-)
 @given(directory=st.sampled_from(sorted(keyword.kwlist)))
 @example(directory="lambda")
 def test_a_keyword_directorys_import_hint_is_python_too(directory):
-    """The same rule for a directory whose name is a Python keyword.
+    """The same rule for a directory whose name is a Python keyword: it is
+    an identifier, and `from lambda.kernel import *` is a SyntaxError.
 
-    Open on today's code; the rule of 24675a399.
+    Generalises: 24675a399.
     """
     hint = _hint(directory)
     assert hint is not None
