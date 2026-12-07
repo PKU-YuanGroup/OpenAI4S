@@ -13,6 +13,7 @@ generated input against today's code.
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import sys
@@ -133,8 +134,11 @@ def test_a_pipeline_script_counts_as_run_only_when_a_cell_that_did_not_fail_runs
 # A Cell too deep to read
 # ---------------------------------------------------------------------------
 
-#: An attribute chain no supported interpreter builds: ``ast.parse`` raises
-#: RecursionError on 3.11 to 3.14 (measured), in about 25 ms.
+#: An attribute chain most supported interpreters refuse to build:
+#: ``ast.parse`` raises RecursionError in about 25 ms, from about 3,000 links
+#: on 3.11 and 10,000 on 3.12 and 3.13. On 3.14 it differs by platform: 3.14.7
+#: on macOS refuses from about 95,000 links, and 3.14.4 on CI's Linux runner
+#: reads all 200,000.
 _DEEP = "a" + ".b" * 200_000
 _DEEP_PLACES = [
     "x = {deep}",
@@ -175,9 +179,18 @@ def test_a_cell_too_deep_to_read_is_unparsed_to_every_daemon_reader(
     product of three small lists that 15 derandomized draws already spread
     over.
 
+    Skipped where this interpreter reads the Cell, which is then not too deep
+    for it; the test parses the Cell once itself to learn which.
+
     Generalises: 9ba04de78
     """
     code = "\n".join(part for part in (before, place.format(deep=_DEEP), after) if part)
+    try:
+        ast.parse(code)
+    except RecursionError:
+        pass
+    else:
+        pytest.skip("this interpreter reads a 200,000-link attribute chain")
 
     assert is_completion_only_cell(code) is False
     assert script_run_target(code, "python") is None
