@@ -1823,6 +1823,64 @@ def test_kernel_children_start_with_default_sigint_even_when_spawner_ignores_it(
         signal.signal(signal.SIGQUIT, old_quit)
 
 
+_FORK_PROBE = """
+import os, signal, sys
+from openai4s.kernel.transport import PipeTransport
+
+forks = []
+os.register_at_fork(before=lambda: forks.append(1))
+
+
+def spawn():
+    command = [sys.executable, "-c", "print('up')"]
+    transport = PipeTransport(command, cwd=None, env=dict(os.environ))
+    try:
+        line = transport.read_line().strip()
+        transport.process.wait(timeout=30)
+    finally:
+        transport.close(graceful=False)
+    return "%s forks=%d" % (line, len(forks))
+
+
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+print(spawn())
+signal.signal(signal.SIGQUIT, signal.SIG_IGN)
+print(spawn())
+"""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX spawn path")
+def test_a_kernel_spawn_forks_its_spawner_only_to_undo_an_ignored_interrupt():
+    """The SIG_IGN reset above is not paid for by a spawner that ignores nothing.
+
+    The reset runs as a Popen `preexec_fn`, and a preexec_fn makes CPython
+    `fork()` the spawning process instead of taking its vfork path. That fork
+    copies the daemon's (or an xdist worker's) mappings, and under Linux's
+    default overcommit heuristic one writable private mapping larger than RAM
+    plus swap fails it with ENOMEM: CI's py3.14 row lost every test in
+    `test_h24_figure_capture_by_content` to it. A handler does not survive
+    exec anyway, so with neither signal ignored the hook changes nothing and
+    is left off.
+
+    The probe counts `os.register_at_fork(before=...)` calls in a fresh
+    interpreter: CPython runs them for a subprocess spawn exactly when a
+    preexec_fn is set. Its second spawn, under SIG_IGN, shows the count does
+    move when the reset is needed.
+    """
+    import subprocess
+
+    result = subprocess.run(
+        [sys.executable, "-c", _FORK_PROBE],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["up forks=0", "up forks=1"]
+
+
 def test_a_chunk_from_another_cell_is_not_this_cell_s_output(monkeypatch):
     """`on_chunk` and the assembled stdout belong to the cell that was asked
     for. A frame stamped with a different cell id used to satisfy both — so a

@@ -118,6 +118,43 @@ def _reset_inherited_signal_dispositions() -> None:
     signal.signal(signal.SIGQUIT, signal.SIG_DFL)
 
 
+_INTERRUPT_SIGNALS = (signal.SIGINT, signal.SIGQUIT)
+
+
+def _spawn_needs_signal_reset() -> bool:
+    """Whether a child of this process would be born with SIGINT or SIGQUIT
+    ignored, so the spawn must run `_reset_inherited_signal_dispositions`.
+
+    Only SIG_IGN survives exec; a handler, Python's own included, comes back
+    as SIG_DFL in the new program. So the reset changes something only for a
+    daemon that was itself started with one of them ignored. Everywhere else
+    it is pure cost: a `preexec_fn` rules out CPython's vfork path, and the
+    `fork()` it gets instead copies the caller's mappings, charging each
+    writable private one to commit accounting. Under Linux's default
+    heuristic (vm.overcommit_memory=0) one mapping larger than RAM plus swap
+    fails the fork with ENOMEM; a vfork shares the caller's memory and is
+    charged nothing. CI's py3.14 row lost `test_h24_figure_capture_by_content`
+    this way; in a replay of that row the xdist worker held one 34 GB mapping
+    of merged thread stacks (see `_Client.close` in tests/test_inv_events.py).
+
+    Linux reports the dispositions themselves in /proc. Elsewhere the
+    interpreter's record is the best available; a handler it did not install
+    (None) is treated as ignored, so an unknown disposition still gets the
+    reset rather than an uninterruptible R kernel.
+    """
+    try:
+        with open("/proc/self/status", encoding="ascii") as status:
+            for line in status:
+                if line.startswith("SigIgn:"):
+                    ignored = int(line.split()[1], 16)
+                    return any((ignored >> (sig - 1)) & 1 for sig in _INTERRUPT_SIGNALS)
+    except (OSError, ValueError, IndexError):
+        pass
+    return any(
+        signal.getsignal(sig) in (None, signal.SIG_IGN) for sig in _INTERRUPT_SIGNALS
+    )
+
+
 # Linux's parent-death signal follows the creating thread. A request/job thread
 # ends after one Cell, so spawning bubblewrap there silently kills a persistent
 # kernel as soon as the request finishes. These daemon-lived threads own process
@@ -229,7 +266,10 @@ class PipeTransport:
             # SIGINT survives exec and R honours it, so without this reset a
             # backgrounded daemon's R kernels silently drop every interrupt.
             # See `_reset_inherited_signal_dispositions` for the full chain.
-            options["preexec_fn"] = _reset_inherited_signal_dispositions
+            # Only when something is ignored: the hook forces a full fork of
+            # this process (`_spawn_needs_signal_reset` says what that cost).
+            if _spawn_needs_signal_reset():
+                options["preexec_fn"] = _reset_inherited_signal_dispositions
         self._proc = _spawn_process(command, options)
         # Read at spawn, from the pid, not later from `os.getpgid`: once the
         # leader is reaped the lookup fails, which is exactly when a surviving
