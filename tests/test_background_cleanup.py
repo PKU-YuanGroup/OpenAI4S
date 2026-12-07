@@ -2473,6 +2473,91 @@ def test_the_dispatcher_ties_agent_background_launches_to_the_current_turn(
     store.close()
 
 
+class _StopReadingChunks(Exception):
+    pass
+
+
+def _leave_on_first_chunk(text):  # noqa: ARG001
+    raise _StopReadingChunks("the caller stopped reading")
+
+
+_CELL_THAT_LAUNCHES_LATE = """
+import sys, time
+worker = next(m for m in list(sys.modules.values())
+              if hasattr(m, "_HOST_CALL_WIRE_CAP") and hasattr(m, "host_call"))
+print("started", flush=True)
+time.sleep(0.3)
+worker.host_call("exec_background", [{"code": "loop()", "origin": "user"}])
+"""
+
+
+def test_a_launch_of_an_agent_cell_left_early_still_stops_with_its_turn(tmp_path):
+    """An agent Cell's reader leaves on the first chunk; the Cell then asks
+    for a background launch. The frame is read when the next Cell starts, a
+    Notebook Cell the host bound as the user's. The launch is still the
+    agent's and the turn's: Stop reaches it, where a launch read under the
+    Notebook Cell's origin would have been left running."""
+    from openai4s.kernel import Kernel
+
+    cfg, store = _cfg_store(tmp_path)
+    root = _root(store)
+    background: list[_InterruptibleKernel] = []
+
+    def factory():
+        background.append(_InterruptibleKernel())
+        return background[-1]
+
+    dispatcher = _dispatcher(cfg, root, "instance-a", factory)
+    dispatcher.set_task_evidence_scope(turn_id="turn-1")
+    launched: list[dict] = []
+
+    class _OnlyLaunches:
+        """The kernel's view of the host: the real origin binding, and the
+        real launch behind the one method the Cell calls."""
+
+        bind_cell_origin = staticmethod(dispatcher.bind_cell_origin)
+        bound_cell_origin = staticmethod(dispatcher.bound_cell_origin)
+
+        def __call__(self, method, args):
+            assert method == "exec_background", method
+            launched.append(dispatcher._m_exec_background(*args))
+            return launched[-1]
+
+    try:
+        with Kernel(dispatcher=_OnlyLaunches(), cwd=str(tmp_path)) as kernel:
+            with pytest.raises(_StopReadingChunks):
+                with dispatcher.bind_cell_origin("agent"):
+                    kernel.execute(
+                        _CELL_THAT_LAUNCHES_LATE,
+                        origin="agent",
+                        cell_id="agent-cell",
+                        on_chunk=_leave_on_first_chunk,
+                    )
+            answered: list[dict] = []
+
+            def notebook_cell():
+                with dispatcher.bind_cell_origin("user"):
+                    answered.append(
+                        kernel.execute("print('mine')", origin="user", cell_id="nb")
+                    )
+
+            runner = threading.Thread(target=notebook_cell, daemon=True)
+            runner.start()
+            runner.join(30)
+            assert not runner.is_alive(), "the Notebook Cell was never answered"
+            assert answered[0]["stdout"] == "mine\n"
+
+        assert len(launched) == 1 and background[0].entered.wait(1)
+        exec_id = launched[0]["exec_id"]
+        assert dispatcher.stop_turn_background() == [exec_id]
+        _join(dispatcher, exec_id)
+        assert dispatcher._m_exec_peek(exec_id)["status"] == "interrupted"
+    finally:
+        if dispatcher._bg_executor is not None:
+            dispatcher._bg_executor.shutdown(timeout_per_job=0.5)
+        store.close()
+
+
 def test_stopping_an_agent_execution_stops_its_turn_background_cells(tmp_path):
     """The Stop path (`SessionRunner._after_execution_cancel`) reaches the
     session dispatcher, and the cancel result names what it stopped."""

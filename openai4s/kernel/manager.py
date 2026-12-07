@@ -399,6 +399,8 @@ class Kernel:
         require_supported()
         # A new worker owes no answer to a request the previous one was sent.
         self._unanswered_requests: deque[str] = deque(maxlen=_MAX_UNANSWERED_REQUESTS)
+        # The origin the dispatcher had bound for each of them (None: none).
+        self._unanswered_origins: dict[str, str | None] = {}
         is_python_worker = self.argv is None
         if is_python_worker:
             self._skill_sidecar_attestation_key = os.urandom(32)
@@ -680,6 +682,9 @@ class Kernel:
         stale_id = frame.get("id")
         if pending is not None and isinstance(stale_id, str) and stale_id in pending:
             pending.remove(stale_id)
+            origins = getattr(self, "_unanswered_origins", None)
+            if origins is not None:
+                origins.pop(stale_id, None)
             self._stale_responses = getattr(self, "_stale_responses", 0) + 1
             return
         raise KernelProtocolError(
@@ -696,8 +701,9 @@ class Kernel:
         next request is written only once the worker is back at reading
         requests; written earlier, it was dropped and both sides waited.
         What the abandoned Cell still asks of the host is answered here,
-        under no Cell and no action context, and what it still prints is
-        dropped.
+        under no Cell id, no action context and the origin its own
+        ``execute`` ran under -- never the origin the caller bound for the
+        Cell being started. What it still prints is dropped.
         """
         pending = getattr(self, "_unanswered_requests", None)
         if not pending:
@@ -719,7 +725,10 @@ class Kernel:
                 if ftype == "response":
                     self._discard_stale_response(frame, "")
                 elif ftype == "host_call":
-                    self._service_host_call(frame)
+                    # The worker runs one request at a time: the call is the
+                    # oldest unanswered request's.
+                    with self._serving_abandoned_cell(pending[0]):
+                        self._service_host_call(frame)
                 elif ftype == "stdout_chunk":
                     self._stale_stdout_chunks += 1
                 elif ftype == "log":
@@ -731,6 +740,41 @@ class Kernel:
                 del self._active_action_context
             else:
                 self._active_action_context = active
+
+    def _remember_abandoned_origin(self, request_id: str, pending: deque[str]) -> None:
+        """Keep the origin the dispatcher has bound for a request being left.
+
+        Read from the dispatcher, on the thread that is leaving: the caller
+        bound it around this ``execute``, and it is what the Cell's Host calls
+        were served under. ``execute``'s own ``origin`` argument is not that:
+        a caller that binds nothing may still pass one.
+        """
+        origins = getattr(self, "_unanswered_origins", None)
+        if origins is None:
+            return
+        read = getattr(self.dispatcher, "bound_cell_origin", None)
+        bound = read() if callable(read) else None
+        origins[request_id] = bound if isinstance(bound, str) and bound else None
+        for stale in [key for key in origins if key not in pending]:
+            del origins[stale]
+
+    @contextmanager
+    def _serving_abandoned_cell(self, request_id: str):
+        """Serve a Host call as the abandoned Cell that made it.
+
+        The thread reading it is starting another Cell, and its caller bound
+        that Cell's origin on the dispatcher. Served under it, an abandoned
+        agent Cell's ``host.exec_background`` read while a Notebook Cell
+        starts would be the user's launch, which a turn's Stop leaves alone.
+        A request with no origin on record is served under none.
+        """
+        bind = getattr(self.dispatcher, "bind_cell_origin", None)
+        if not callable(bind):
+            yield
+            return
+        origins = getattr(self, "_unanswered_origins", None) or {}
+        with bind(origins.get(request_id)):
+            yield
 
     def execute(
         self,
@@ -945,6 +989,7 @@ class Kernel:
                     pending = getattr(self, "_unanswered_requests", None)
                     if pending is not None:
                         pending.append(unanswered)
+                        self._remember_abandoned_origin(unanswered, pending)
                 # No execute is in flight on the way out, including a refusal
                 # that never chose an id. A later host call must not reuse it.
                 self._inflight_execute_cell_id = None

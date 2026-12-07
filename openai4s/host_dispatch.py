@@ -2026,6 +2026,17 @@ class HostDispatcher:
         value = getattr(local, "value", None) if local is not None else None
         return str(value) if value else None
 
+    def bound_cell_origin(self) -> str | None:
+        """The origin bound on this thread, for a reader that must keep it.
+
+        The kernel reads it when a Cell's reader leaves before the response,
+        and binds it again around what that Cell still asks of the host: the
+        next Cell's ``execute`` reads those frames under its own origin, and
+        they are not the next Cell's.
+        """
+
+        return self._current_cell_origin()
+
     @contextmanager
     def bind_rl_context(self, context: Mapping[str, Any] | None) -> Iterator[None]:
         """Bind an RL episode/decision/segment to nested Host RPCs."""

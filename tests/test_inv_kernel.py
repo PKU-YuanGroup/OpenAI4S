@@ -7,7 +7,7 @@ raises the bound of the depth-bounded proofs for a longer run.
 
 | id  | class | domain, or the counterexample |
 |-----|-------|-------------------------------|
-| K01 | P | `execute(A)` left early (its `on_chunk` raised, or one non-JSON line on the wire), then `execute(B)`: B gets its own response and A's is dropped, once; a response to a request never sent, or already dropped, is a `KernelProtocolError`; a Cell left while it still calls the host does not swallow the next request (the call is answered between Cells, under no Cell) |
+| K01 | P | `execute(A)` left early (its `on_chunk` raised, or one non-JSON line on the wire), then `execute(B)`: B gets its own response and A's is dropped, once; a response to a request never sent, or already dropped, is a `KernelProtocolError`; a Cell left while it still calls the host does not swallow the next request (the call is answered between Cells, under no Cell id and under the origin the host bound for the Cell that made it, not the next Cell's) |
 | K02 | S+P | JSON objects round-trip through `_readline` (S); 12 lines that are JSON of another type or not JSON at all (`1`, `x`, ...) each raise `KernelProtocolError` (P) |
 | K03 | S | `_write_frame` writes one decodable line for any surrogate-free text, weighted towards JSON escapes and line ends (S); for text holding lone surrogates the line is valid UTF-8 and decodes to the frame with each one as U+FFFD (S); a cell printing `'\\udcff'`, or raising with it, keeps its worker |
 | K04 | P | stream and capture agree, marker included, for every write sequence with caps 1..4 and totals 0..2*cap+1, the cap itself included; the marker appears exactly when the total passed the cap |
@@ -44,7 +44,7 @@ import sys
 import threading
 import time
 from collections import deque
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -244,6 +244,97 @@ def test_k01_a_cell_left_while_it_calls_the_host_does_not_swallow_the_next(tmp_p
         # Answered once, between Cells: no Cell was running on the host.
         assert pings == [None]
         assert kernel._stale_responses == 1
+
+
+class _OriginBindingDispatcher:
+    """Binds a Cell's origin per thread, as ``HostDispatcher.bind_cell_origin``
+    and ``bound_cell_origin`` do, and records the origin each ``ping`` was
+    served under."""
+
+    def __init__(self) -> None:
+        self._local = threading.local()
+        self.served: list[str | None] = []
+
+    @contextmanager
+    def bind_cell_origin(self, origin):
+        marker = object()
+        previous = getattr(self._local, "value", marker)
+        self._local.value = origin
+        try:
+            yield
+        finally:
+            if previous is marker:
+                del self._local.value
+            else:
+                self._local.value = previous
+
+    def bound_cell_origin(self):
+        return getattr(self._local, "value", None)
+
+    def __call__(self, method, args):  # noqa: ARG002
+        if method == "ping":
+            self.served.append(self.bound_cell_origin())
+        return None
+
+
+_K01_CELL_THAT_CALLS_THE_HOST = """
+import sys
+worker = next(m for m in list(sys.modules.values())
+              if hasattr(m, "_HOST_CALL_WIRE_CAP") and hasattr(m, "host_call"))
+worker.host_call("ping", [])
+print("from B")
+"""
+
+
+@pytest.mark.parametrize(
+    ("left_origin", "next_origin"),
+    [("agent", "user"), ("user", "agent"), (None, "user")],
+)
+def test_k01_a_late_host_call_is_served_under_its_own_cells_origin(
+    tmp_path, left_origin, next_origin
+):
+    """The host binds a Cell's origin around its ``execute`` on the thread
+    that reads its frames. A Cell left on its first chunk calls the host
+    later, and the frame is read while the next Cell starts, inside that
+    Cell's binding. It is served under the origin of the Cell that made it
+    (none, when its caller bound none): an agent Cell's
+    ``host.exec_background`` does not become a Notebook launch because a
+    Notebook Cell came next. The next Cell's own call is served under its
+    own."""
+
+    dispatcher = _OriginBindingDispatcher()
+
+    def bound(origin):
+        return dispatcher.bind_cell_origin(origin) if origin else nullcontext()
+
+    with Kernel(dispatcher=dispatcher, cwd=str(tmp_path)) as kernel:
+        with pytest.raises(_StopReading), bound(left_origin):
+            kernel.execute(
+                _K01_CELL_THAT_CALLS_THE_HOST_LATE,
+                origin=left_origin or "agent",
+                cell_id="A",
+                on_chunk=_leave_on_first_chunk,
+            )
+        answered: list[dict] = []
+
+        def run_next():
+            with bound(next_origin):
+                answered.append(
+                    kernel.execute(
+                        _K01_CELL_THAT_CALLS_THE_HOST,
+                        origin=next_origin,
+                        cell_id="B",
+                    )
+                )
+
+        runner = threading.Thread(target=run_next, daemon=True)
+        runner.start()
+        runner.join(30)
+        assert not runner.is_alive(), "the next Cell was never answered"
+        assert answered[0]["id"] == "B"
+        assert dispatcher.served == [left_origin, next_origin]
+        # Nothing is kept for a request once it was answered.
+        assert kernel._unanswered_origins == {}
 
 
 def _response(call_id: str) -> str:
