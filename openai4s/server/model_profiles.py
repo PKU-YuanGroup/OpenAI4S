@@ -1499,6 +1499,27 @@ class ModelProfileService:
             )
         return protocol
 
+    @staticmethod
+    def _endpoint(value: Any) -> str:
+        """A profile's base URL as it is stored: empty, or absolute http(s).
+
+        `normalize_endpoint` leaves a text it cannot parse as typed, so a
+        mistyped URL was stored, and sealed into a revision, with everything
+        that was in it. Empty stays empty: the provider's own endpoint is used.
+        """
+        text = str(value or "").strip()
+        if not text:
+            return ""
+        refusal = "base URL must be an absolute http(s) URL"
+        try:
+            parts = urlsplit(text)
+            host, _port = parts.hostname, parts.port
+        except ValueError:
+            raise ModelProfileError(refusal) from None
+        if parts.scheme.lower() not in {"http", "https"} or not host:
+            raise ModelProfileError(refusal)
+        return normalize_endpoint(text)
+
     def create(self, body: Mapping[str, Any]) -> dict[str, Any]:
         name = str(body.get("name") or "").strip()
         if not name:
@@ -1513,7 +1534,7 @@ class ModelProfileService:
             # revision with whatever userinfo or query the user typed in it --
             # 7.2's "secrets do not enter the snapshot", violated through the
             # endpoint rather than the key.
-            "base_url": normalize_endpoint(body.get("base_url")),
+            "base_url": self._endpoint(body.get("base_url")),
             "model": str(body.get("model") or "").strip(),
             # The blob records a reference; the key itself goes to the broker.
             "api_key": self._store_key(profile_id, clean_api_key(body.get("api_key"))),
@@ -1568,6 +1589,13 @@ class ModelProfileService:
         self, profile_id: str, body: Mapping[str, Any]
     ) -> tuple[dict[str, Any], str | None]:
         protocol = self._protocol(body["provider"]) if "provider" in body else None
+        # Judged before the stored row is touched, so a refused edit changes
+        # nothing.
+        endpoint = (
+            self._endpoint(body["base_url"])
+            if body.get("base_url") is not None
+            else None
+        )
         # Whether this edit sealed a new revision; receipt validity cannot change
         # otherwise (a rename or a key rotation keeps the same revision).
         revision_moved: list[bool] = []
@@ -1585,13 +1613,11 @@ class ModelProfileService:
             replacement_key = (
                 clean_api_key(body.get("api_key")) if body.get("api_key") else ""
             )
-            for field in ("name", "base_url", "model"):
+            for field in ("name", "model"):
                 if field in body and body[field] is not None:
-                    profile[field] = (
-                        normalize_endpoint(body[field])
-                        if field == "base_url"
-                        else str(body[field]).strip()
-                    )
+                    profile[field] = str(body[field]).strip()
+            if endpoint is not None:
+                profile["base_url"] = endpoint
             if protocol is not None:
                 profile["provider"] = protocol
             if "fallback_profile_id" in body:

@@ -1046,6 +1046,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_sec_skill_allowlist_doors.py`](test_sec_skill_allowlist_doors.py) | SkillService 中每个接收 Skill 名称的方法（含版本历史与回滚）对调用方允许列表之外的名称一律回答 no such skill |
 | [`test_sec_skill_freeze_search.py`](test_sec_skill_freeze_search.py) | search_skills 仅在 load_skill 允许时才交出 Skill 配方：加载准入拒绝的 Skill 只列出名称，不含配方和导入行 |
 | [`test_sec_package_depth.py`](test_sec_package_depth.py) | 会话包中提及被拒文件（.env、*.pem 等）的记录，无论嵌套多深、字符串多长，导出时都不带其内容 |
+| [`test_sec_model_profile_endpoint.py`](test_sec_model_profile_endpoint.py) | 模型配置只存储绝对 http(s) 端点，否则拒绝：写错的 base URL 在创建与编辑时被拒绝且不改动任何内容，被接受的则不带 userinfo、查询、片段与路径参数。 |
 
 ## 子目录
 

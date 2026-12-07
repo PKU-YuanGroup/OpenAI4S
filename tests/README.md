@@ -1048,6 +1048,7 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_sec_skill_allowlist_doors.py`](test_sec_skill_allowlist_doors.py) | Every SkillService method that takes a Skill name, version history and rollback included, answers a name outside the caller's allowlist with no such skill |
 | [`test_sec_skill_freeze_search.py`](test_sec_skill_freeze_search.py) | search_skills hands a Skill's recipe over exactly when load_skill does: a Skill whose load admission refuses is listed without its recipe or import line |
 | [`test_sec_package_depth.py`](test_sec_package_depth.py) | A Session-package record that names a refused file (.env, *.pem ...) is exported without its payload at any nesting depth and any string length |
+| [`test_sec_model_profile_endpoint.py`](test_sec_model_profile_endpoint.py) | A model profile stores an absolute http(s) endpoint or refuses the text: a mistyped base URL is refused at create and edit with nothing changed, and an accepted one is stored without its userinfo, query, fragment or path parameters. |
 
 ## Subdirectories
 
