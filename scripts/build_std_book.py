@@ -1680,8 +1680,9 @@ UI = {
         ),
         "untranslated": "This item has no Chinese text yet. The English text is shown.",
         "generated": (
-            "Generated from OpenAI4S {version} at commit {commit} on {date} by "
-            "<code>scripts/build_std_book.py</code>."
+            "Generated from OpenAI4S {version} on {date} by "
+            "<code>scripts/build_std_book.py</code>. Source links point at "
+            "commit {commit}."
         ),
         "license": "MIT licensed.",
         "items": "{count} items",
@@ -1784,7 +1785,7 @@ UI = {
         "untranslated": "这一条还没有中文说明，下面显示的是英文原文。",
         "generated": (
             "由 <code>scripts/build_std_book.py</code> 于 {date} 从 OpenAI4S "
-            "{version}（提交 {commit}）生成。"
+            "{version} 生成，源码链接指向提交 {commit}。"
         ),
         "license": "MIT 许可。",
         "items": "{count} 项",
@@ -2121,6 +2122,20 @@ class Site:
         )
 
     # -- page shell --------------------------------------------------------
+    def _pinned_commit(self) -> str:
+        """The commit the source links use, linked when GitHub has it.
+
+        A build from an unpushed branch has a HEAD nobody else can open, so
+        the footer names the published commit the links point into instead.
+        """
+        ref = self.links.ref
+        if not ref:
+            return f"<code>{esc(self.commit[:7])}</code>"
+        return (
+            f'<a href="{REPOSITORY}/commit/{esc(ref)}" rel="noopener">'
+            f"<code>{esc(ref[:7])}</code></a>"
+        )
+
     def shell(
         self,
         *,
@@ -2199,7 +2214,7 @@ class Site:
 <main id="main" class="content">
 {body}
 <footer class="foot">
-  <p>{t('generated', version=esc(self.surface.version), commit=f'<a href="{REPOSITORY}/commit/{esc(self.commit)}" rel="noopener"><code>{esc(self.commit[:7])}</code></a>', date=esc(self.date))} {t('license')}</p>
+  <p>{t('generated', version=esc(self.surface.version), commit=self._pinned_commit(), date=esc(self.date))} {t('license')}</p>
 </footer>
 </main>
 {toc_html}
