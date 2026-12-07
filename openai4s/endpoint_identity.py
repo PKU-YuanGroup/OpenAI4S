@@ -9,7 +9,8 @@ profile writer could reach:
   configuration.
 * *May this string be shown?* `doctor._sanitize_endpoint` drops userinfo and
   query -- its docstring says so in as many words -- and it had exactly one call
-  site, in the diagnostics report. A profile's `base_url` was stored verbatim,
+  site, in the diagnostics report (it now asks `display_endpoint`, below).
+  A profile's `base_url` was stored verbatim,
   published verbatim by `GET /model-profiles`, and frozen verbatim into an
   immutable revision. Measured: `https://user:s3cr3t@api.internal.corp/v1?key=abc`
   came back from the public projection with the password in it, and the sealed
@@ -29,17 +30,27 @@ from __future__ import annotations
 import hashlib
 import urllib.parse
 
-__all__ = ["endpoint_sha256", "normalize_endpoint"]
+__all__ = [
+    "UNPARSEABLE_ENDPOINT",
+    "display_endpoint",
+    "endpoint_sha256",
+    "normalize_endpoint",
+]
+
+#: What is shown in place of an endpoint that is not an absolute http(s) URL
+#: this module can take apart. Fixed text on purpose: anything derived from
+#: such an input can still hold the credential the parser did not find.
+UNPARSEABLE_ENDPOINT = "<unparseable endpoint>"
 
 
 def normalize_endpoint(url: str | None) -> str:
     """The canonical, credential-free spelling of an endpoint.
 
-    Scheme, host, port and path are the routing detail; userinfo and query are
-    not, and both are places a credential is put. A trailing slash is dropped so
-    two spellings of one endpoint compare equal -- which is what makes an
-    immutable revision mean "the same configuration" rather than "the same
-    string".
+    Scheme, host, port and path are the routing detail; userinfo, query and
+    path parameters (`;key=...`) are not, and all three are places a
+    credential is put. A trailing slash is dropped so two spellings of one
+    endpoint compare equal -- which is what makes an immutable revision mean
+    "the same configuration" rather than "the same string".
 
     Returns `""` for an empty input and leaves an unparseable one alone rather
     than inventing a value: a caller storing it will fail its own validation,
@@ -64,8 +75,30 @@ def normalize_endpoint(url: str | None) -> str:
         parts.scheme.lower()
     ):
         host = f"{host}:{parts.port}"
-    path = parts.path.rstrip("/")
+    path = parts.path.split(";", 1)[0].rstrip("/")
     return urllib.parse.urlunsplit((parts.scheme.lower(), host, path, "", ""))
+
+
+def display_endpoint(url: str | None) -> str:
+    """The spelling of an endpoint that may be printed or sent to a page.
+
+    The normalised form of an absolute http(s) URL with a host and a valid
+    port, and fixed text for anything else. A text the parser cannot take
+    apart is exactly one whose userinfo it may not have found
+    (`https:/user:pass@host`, `user:pass@host`), and a port that is not a
+    number makes it raise, so nothing derived from such a text is shown.
+    """
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    try:
+        parts = urllib.parse.urlsplit(text)
+        parts.port  # noqa: B018 - raises ValueError for a port that is not one
+    except ValueError:
+        return UNPARSEABLE_ENDPOINT
+    if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+        return UNPARSEABLE_ENDPOINT
+    return normalize_endpoint(text)
 
 
 def endpoint_sha256(url: str | None) -> str:
