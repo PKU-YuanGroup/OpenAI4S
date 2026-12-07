@@ -2026,6 +2026,44 @@ class HostDispatcher:
         value = getattr(local, "value", None) if local is not None else None
         return str(value) if value else None
 
+    def bound_cell_origin(self) -> str | None:
+        """The origin bound on this thread, for a reader that must keep it.
+
+        The kernel reads it when a Cell's reader leaves before the response,
+        and hands it to :meth:`serving_abandoned_cell` around what that Cell
+        still asks of the host: the next Cell's ``execute`` reads those frames
+        under its own origin, and they are not the next Cell's.
+        """
+
+        return self._current_cell_origin()
+
+    @contextmanager
+    def serving_abandoned_cell(self, origin: str | None) -> Iterator[None]:
+        """Serve Host calls of a Cell whose reader left before its response.
+
+        Such a Cell is served under its own ``origin`` (the one its reader
+        had bound), and it starts no background work: nobody reads what it
+        returns, and a Stop that made its reader leave has already stopped
+        what its turn had launched, so a launch made now would outlive it.
+        """
+
+        local = getattr(self, "_cell_origin_local", None)
+        if local is None:
+            local = self._cell_origin_local = threading.local()
+        previous = getattr(local, "reader_left", False)
+        local.reader_left = True
+        try:
+            with self.bind_cell_origin(origin):
+                yield
+        finally:
+            local.reader_left = previous
+
+    def _cell_reader_left(self) -> bool:
+        local = getattr(self, "_cell_origin_local", None)
+        return (
+            bool(getattr(local, "reader_left", False)) if local is not None else False
+        )
+
     @contextmanager
     def bind_rl_context(self, context: Mapping[str, Any] | None) -> Iterator[None]:
         """Bind an RL episode/decision/segment to nested Host RPCs."""
@@ -4956,6 +4994,18 @@ class HostDispatcher:
                 "error": (
                     f"skill {refused.skill_id!r} requires raw kernel network "
                     "and is blocked in this version"
+                )
+            }
+        if self._cell_reader_left():
+            # Read after its reader left (``serving_abandoned_cell``). The turn
+            # id below is the live one, not this Cell's: a launch now could
+            # follow the Stop of the turn that ran the Cell and belong to no
+            # turn a later Stop names.
+            return {
+                "error": (
+                    "this Cell is no longer being read (its run was stopped or "
+                    "its output stream ended), so no background cell was "
+                    "started for it"
                 )
             }
         code = spec["code"] if isinstance(spec, dict) else str(spec)

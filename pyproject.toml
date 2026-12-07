@@ -118,6 +118,9 @@ dev = [
     # to bring PyYAML along; on 3.10, which 1.0.2 supported, that CLI was
     # absent, so the tests name it.
     "pyyaml>=6.0.3",
+    # Property tests (tests/test_prop_*.py, tests/test_inv_*.py). A test
+    # dependency only: the core stays stdlib-only.
+    "hypothesis>=6.170",
 ]
 
 [project.scripts]

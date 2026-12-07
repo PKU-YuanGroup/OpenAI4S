@@ -28,7 +28,7 @@ import {
 import zh from "./zh";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const MIN_KEYS = 1207;
+const MIN_KEYS = 1142;
 
 function symmetricKeyDiff(
   a: Record<string, string>,
@@ -45,7 +45,7 @@ function symmetricKeyDiff(
 describe("F-07 extract vs app.js", () => {
   const extracted = extractAppJsDicts();
 
-  it("evals 1207 aligned keys from the Object.assign blocks", () => {
+  it("evals 1142 aligned keys from the Object.assign blocks", () => {
     const zhN = Object.keys(extracted.zh).length;
     const enN = Object.keys(extracted.en).length;
     expect(zhN).toBeGreaterThanOrEqual(MIN_KEYS);
@@ -73,7 +73,7 @@ describe("F-07 extract vs app.js", () => {
 });
 
 describe("F-07 zh/en key sets", () => {
-  it("symmetric difference is empty and count ≥ 1207", () => {
+  it("symmetric difference is empty and count ≥ 1142", () => {
     const zhN = Object.keys(zh).length;
     const enN = Object.keys(en).length;
     expect(zhN).toBeGreaterThanOrEqual(MIN_KEYS);

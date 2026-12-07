@@ -9,7 +9,7 @@ This offline follow-up uses the actual panel Skill's `assess_windows` to disting
 From the repository root, use a Python environment with matplotlib for the saved figure:
 
 ```bash
-MPLCONFIGDIR=/tmp/openai4s-window-mpl python experiments/did-arxiv-replication/window-review/run_review.py --output /tmp/window-review-new
+MPLCONFIGDIR=/tmp/openai4s-window-mpl python experiments/did-arxiv-replication/window-review/run_review.py --output /tmp/did-new-run/window-review
 ```
 
 The runner verifies public CSV hashes against `../inputs/sources.json`, imports the actual Skill sidecar and refuses to overwrite its output artifacts. Normal execution is offline. `environment.json` records versions and code/output hashes; plot byte equality additionally depends on the runtime and fonts.
@@ -17,11 +17,13 @@ The runner verifies public CSV hashes against `../inputs/sources.json`, imports 
 | File | Purpose |
 | --- | --- |
 | `run_review.py` | Reproducible audit of public panels and a clearly labeled constructed example; optional plot imports are guarded. |
-| `synthetic.csv` | Preserved 96-row, three-series deterministic illustration; no treatment or event is embedded. |
-| `audit.json` | Configurations, coverage counts, variability status counts, deterministic representative assessments/recommendations and fixed synthetic anchor details. |
+| `synthetic.csv` | *Generated on demand, not tracked.* 96-row, three-series deterministic illustration; no treatment or event is embedded. |
+| `audit.json` | *Generated on demand, not tracked.* Configurations, coverage counts, variability status counts, deterministic representative assessments/recommendations and fixed synthetic anchor details. |
 | `comparison.png` | Four-panel review of coverage, variability statuses, constructed trajectories and conditional window advice. |
 | `comparison.svg` | Vector export of the same figure. |
 | `environment.json` | Python/matplotlib versions plus script, Skill and output hashes. |
+
+Entries marked *generated on demand* are not tracked. From the repository root, `python experiments/did-arxiv-replication/window-review/run_review.py --output <new directory>/window-review` writes them byte for byte; [`generated-files.sha256`](../generated-files.sha256) records their SHA-256, and the [experiment README](../README.md) gives the command that checks them.
 
 The full API assessment for every anchor can be regenerated from the preserved input and script. The saved audit retains aggregate summaries and the first example of every eligible status/action to avoid duplicating thousands of detailed records.
 

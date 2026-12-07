@@ -593,13 +593,6 @@ class TeamRepository:
             "visibility": row[3],
         }
 
-    def delete_session_owner(self, session_id: str) -> None:
-        with self._lock:
-            self._connection.execute(
-                "DELETE FROM session_owners WHERE session_id=?", (session_id,)
-            )
-            self._connection.commit()
-
     def set_session_visibility(
         self, session_id: str, visibility: str, *, user_id: str
     ) -> bool:

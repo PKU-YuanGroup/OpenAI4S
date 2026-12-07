@@ -6,9 +6,14 @@ import os
 from typing import Any
 
 from ..messages import _responses_input
-from ..models import LLMError
+from ..models import LLMError, well_formed_text
 from ..reasoning import responses_effort
-from ..tooling import _apply_responses_tools, _assistant_message, _normalized_tool_call
+from ..tooling import (
+    _apply_responses_tools,
+    _assistant_message,
+    _normalized_tool_call,
+    request_salt,
+)
 from ..transport import _BROWSER_UA, emit_reasoning
 from ..usage import RawUsage
 
@@ -198,6 +203,7 @@ def _chat_responses(
                 if part.get("text"):
                     text_parts.append(part["text"])
     calls: list[dict] = []
+    salt = request_salt(messages)
     for ordinal, item in enumerate(
         item for item in output if item.get("type") == "function_call"
     ):
@@ -216,9 +222,12 @@ def _chat_responses(
                 arguments=item.get("arguments", ""),
                 wire_id=item.get("call_id"),
                 provider_meta=provider_meta,
+                request=salt,
             )
         )
-    content = "".join(text_parts)
+    # A surrogate pair split across two deltas is joined back here; a lone
+    # half becomes U+FFFD (``well_formed_text``), so the reply encodes.
+    content = well_formed_text("".join(text_parts))
     response = state["response"] or {}
     provider_finish = response.get("status") or "completed"
     wire_state = {"responses_output": output}

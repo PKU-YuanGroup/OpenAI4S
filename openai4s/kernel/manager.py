@@ -24,6 +24,7 @@ from openai4s.kernel.environment import build_kernel_environment
 from openai4s.kernel.errors import (
     KernelBusyError,
     KernelInterruptUnavailable,
+    KernelProtocolError,
     KernelWorkerExited,
 )
 from openai4s.kernel.font_cache import seed_kernel_font_cache
@@ -103,6 +104,10 @@ _SKILL_SIDECAR_INITIALIZATION_TIMEOUT_S = 15.0
 #: Starts of one local worker while bubblewrap keeps exiting at a file its
 #: command masked that was gone by the time it mounted (`_vanished_mask_target`).
 _VANISHED_MASK_SPAWN_ATTEMPTS = 3
+#: Execute requests sent to the current worker whose response no caller read
+#: (the caller left early). Their responses may still arrive; each is
+#: discarded once, and only these ids are. The oldest is forgotten past this.
+_MAX_UNANSWERED_REQUESTS = 32
 
 
 def _vanished_mask_target(wrapped_command: list[str], stderr: str) -> str | None:
@@ -336,6 +341,9 @@ class Kernel:
         # rather than silently dropped: a number nobody can read is the same
         # dropped frame with a better conscience.
         self._stale_stdout_chunks = 0
+        # Responses discarded because they answered an earlier, abandoned
+        # request (see `_unanswered_requests`, reset with each worker).
+        self._stale_responses = 0
         # The worker's own diagnostics, bounded. Public because the only point
         # of keeping them is that something can read them back.
         self.worker_log_tail: deque[str] = deque(maxlen=32)
@@ -389,6 +397,10 @@ class Kernel:
         from openai4s.platform_support import require_supported
 
         require_supported()
+        # A new worker owes no answer to a request the previous one was sent.
+        self._unanswered_requests: deque[str] = deque(maxlen=_MAX_UNANSWERED_REQUESTS)
+        # The origin the dispatcher had bound for each of them (None: none).
+        self._unanswered_origins: dict[str, str | None] = {}
         is_python_worker = self.argv is None
         if is_python_worker:
             self._skill_sidecar_attestation_key = os.urandom(32)
@@ -625,7 +637,14 @@ class Kernel:
         if not line:
             return {}
         try:
-            return json.loads(line)
+            frame = json.loads(line)
+        except ValueError as error:
+            # K02: not a frame at all. A protocol error, like a response to a
+            # request never sent, and not a JSONDecodeError for a caller to
+            # mistake for its own.
+            raise KernelProtocolError(
+                f"kernel protocol: the worker sent a line that is not JSON ({error})"
+            ) from None
         except RecursionError:
             # R4-DEEP-1: a worker on another interpreter (or one that raised
             # its recursion limit) encodes deeper than this one decodes. A
@@ -643,6 +662,123 @@ class Kernel:
                 {"type": "host_response", "id": call_id, "error": UNREADABLE_HOST_CALL}
             )
             return {}
+        if not isinstance(frame, dict):
+            # `1`, `"x"`, `[]`, `null`: JSON, but no frame has that shape, and
+            # every reader of this method calls `.get` on what it returns.
+            raise KernelProtocolError(
+                "kernel protocol: the worker sent a line that is not a JSON "
+                f"object (a {type(frame).__name__})"
+            )
+        return frame
+
+    def _discard_stale_response(self, frame: dict, cell_id: str) -> None:
+        """Drop the response to an abandoned request, or refuse the stream.
+
+        Bounded by construction: only ids in ``_unanswered_requests`` are
+        dropped, each once, so a stream of responses nobody asked for fails
+        the cell instead of being read forever.
+        """
+        pending = getattr(self, "_unanswered_requests", None)
+        stale_id = frame.get("id")
+        if pending is not None and isinstance(stale_id, str) and stale_id in pending:
+            pending.remove(stale_id)
+            origins = getattr(self, "_unanswered_origins", None)
+            if origins is not None:
+                origins.pop(stale_id, None)
+            self._stale_responses = getattr(self, "_stale_responses", 0) + 1
+            return
+        raise KernelProtocolError(
+            f"kernel protocol desynchronized: cell {cell_id!r} received a "
+            f"response to {stale_id!r:.80}, a request this kernel has no record of"
+        )
+
+    def _settle_abandoned_requests(self) -> None:
+        """Read on until every request a caller left has been answered.
+
+        A worker waiting on a host call drops every frame that is not that
+        call's answer, an ``execute`` request included. A caller that left
+        before its response may have left the worker in that wait, so the
+        next request is written only once the worker is back at reading
+        requests; written earlier, it was dropped and both sides waited.
+        What the abandoned Cell still asks of the host is answered here,
+        under no Cell id, no action context and the origin its own
+        ``execute`` ran under -- never the origin the caller bound for the
+        Cell being started. What it still prints is dropped.
+        """
+        pending = getattr(self, "_unanswered_requests", None)
+        if not pending:
+            return
+        marker = object()
+        active = getattr(self, "_active_action_context", marker)
+        self._active_action_context = {}
+        try:
+            while pending:
+                frame = self._readline()
+                if frame is None:
+                    tail = "".join(getattr(self, "_stderr_tail", None) or [])
+                    raise KernelWorkerExited(
+                        f"kernel worker exited unexpectedly: {tail}",
+                        exit_code=self._exit_code_after_eof(),
+                        partial_stdout="",
+                    )
+                ftype = frame.get("type")
+                if ftype == "response":
+                    self._discard_stale_response(frame, "")
+                elif ftype == "host_call":
+                    # The worker runs one request at a time: the call is the
+                    # oldest unanswered request's.
+                    with self._serving_abandoned_cell(pending[0]):
+                        self._service_host_call(frame)
+                elif ftype == "stdout_chunk":
+                    self._stale_stdout_chunks += 1
+                elif ftype == "log":
+                    message = frame.get("msg")
+                    if isinstance(message, str) and message:
+                        self.worker_log_tail.append(message[:2000])
+        finally:
+            if active is marker:
+                del self._active_action_context
+            else:
+                self._active_action_context = active
+
+    def _remember_abandoned_origin(self, request_id: str, pending: deque[str]) -> None:
+        """Keep the origin the dispatcher has bound for a request being left.
+
+        Read from the dispatcher, on the thread that is leaving: the caller
+        bound it around this ``execute``, and it is what the Cell's Host calls
+        were served under. ``execute``'s own ``origin`` argument is not that:
+        a caller that binds nothing may still pass one.
+        """
+        origins = getattr(self, "_unanswered_origins", None)
+        if origins is None:
+            return
+        read = getattr(self.dispatcher, "bound_cell_origin", None)
+        bound = read() if callable(read) else None
+        origins[request_id] = bound if isinstance(bound, str) and bound else None
+        for stale in [key for key in origins if key not in pending]:
+            del origins[stale]
+
+    @contextmanager
+    def _serving_abandoned_cell(self, request_id: str):
+        """Serve a Host call as the abandoned Cell that made it.
+
+        The thread reading it is starting another Cell, and its caller bound
+        that Cell's origin on the dispatcher. Served under it, an abandoned
+        agent Cell's ``host.exec_background`` read while a Notebook Cell
+        starts would be the user's launch, which a turn's Stop leaves alone.
+        A request with no origin on record is served under none. A
+        dispatcher that knows abandoned Cells (``serving_abandoned_cell``)
+        is told this is one, and decides what such a Cell may still ask.
+        """
+        serve = getattr(self.dispatcher, "serving_abandoned_cell", None)
+        if not callable(serve):
+            serve = getattr(self.dispatcher, "bind_cell_origin", None)
+        if not callable(serve):
+            yield
+            return
+        origins = getattr(self, "_unanswered_origins", None) or {}
+        with serve(origins.get(request_id)):
+            yield
 
     def execute(
         self,
@@ -672,9 +808,15 @@ class Kernel:
                 else inherited_context or {}
             )
             capture: SinkCapture | None = None
+            # K01: the id of a request on the wire whose response was not
+            # read yet; still set on the way out means this call left early.
+            unanswered: str | None = None
             try:
                 if not self.is_alive():
                     raise RuntimeError("kernel worker is not alive")
+                # Before this Cell has an id on the host: a host call the
+                # abandoned Cell still makes is not this Cell's.
+                self._settle_abandoned_requests()
                 # Allowlist admits a Cell only after this kernel has proven it
                 # blocks raw network. The check is before any fifo or frame,
                 # and it applies to every origin, including bootstrap. Read
@@ -713,6 +855,7 @@ class Kernel:
                     )
                     request["sink_out"] = capture.out_path
                     request["sink_err"] = capture.err_path
+                unanswered = cell_id
                 self._send(request)
 
                 stdout_chunks: list[str] = []
@@ -747,6 +890,13 @@ class Kernel:
                         )
                     ftype = frame.get("type")
                     if ftype == "response":
+                        if frame.get("id") != cell_id:
+                            # K01: the answer to an earlier request whose
+                            # caller left before reading it, or a protocol
+                            # error -- never this cell's result.
+                            self._discard_stale_response(frame, cell_id)
+                            continue
+                        unanswered = None
                         if capture is not None and frame.get("sink_capture"):
                             # The worker declares it sank to the host's fifos,
                             # so the host — not the worker — is what has the
@@ -835,6 +985,15 @@ class Kernel:
                         if isinstance(message, str) and message:
                             self.worker_log_tail.append(message[:2000])
             finally:
+                if unanswered is not None:
+                    # Left before its response (an `on_chunk` that raised, a
+                    # host call that did, a frame that could not be read):
+                    # the worker still answers it, and the next reader must
+                    # know that answer is not its own.
+                    pending = getattr(self, "_unanswered_requests", None)
+                    if pending is not None:
+                        pending.append(unanswered)
+                        self._remember_abandoned_origin(unanswered, pending)
                 # No execute is in flight on the way out, including a refusal
                 # that never chose an id. A later host call must not reuse it.
                 self._inflight_execute_cell_id = None
@@ -1219,6 +1378,19 @@ class Kernel:
                 self._respond({"type": "host_response", "id": call_id, "data": data})
         except Exception as e:  # noqa: BLE001
             self._respond({"type": "host_response", "id": call_id, "error": str(e)})
+        except BaseException as e:
+            # K10: a KeyboardInterrupt or SystemExit in the dispatcher still
+            # owes the worker its one answer -- it waits for it inside its
+            # host-call transaction, holding every later call -- and then
+            # goes on, to whoever is stopping this host.
+            self._respond(
+                {
+                    "type": "host_response",
+                    "id": call_id,
+                    "error": f"the host call was interrupted ({type(e).__name__})",
+                }
+            )
+            raise
 
     def restart(self) -> None:
         """Tear down the worker and spawn a clean one — a brand-new namespace.

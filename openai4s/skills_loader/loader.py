@@ -25,6 +25,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import keyword
 import math
 import os
 import re
@@ -537,12 +538,14 @@ class Skill:
         hyphens (e.g. `pdf-explore`), which are not valid Python identifiers —
         `from pdf-explore.kernel import *` is a SyntaxError. For those, emit an
         `importlib.import_module(...)` hint, which resolves the sidecar as a
-        namespace submodule and works with hyphenated dir names.
+        namespace submodule and works with hyphenated dir names. A directory
+        named like a keyword (`lambda`, `class`) is an identifier that an
+        import statement cannot name, so it gets the same hint.
         """
         if not self.has_kernel:
             return None
         mod = self.root.name
-        if mod.isidentifier():
+        if mod.isidentifier() and not keyword.iskeyword(mod):
             return f"from {mod}.kernel import * # or: import {mod}.kernel as k"
         return (
             f'import importlib; k = importlib.import_module("{mod}.kernel") '

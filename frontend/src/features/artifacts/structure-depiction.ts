@@ -137,8 +137,12 @@ function drawOne(data: string): Promise<Blob> {
 /** The records of an SD file: each molblock (through `M  END`) and its title line. */
 export function sdfRecords(text: string): Array<{ title: string; molblock: string }> {
   const records: Array<{ title: string; molblock: string }> = [];
-  for (const chunk of String(text || "").replace(/\r\n?/g, "\n").split(/^\$\$\$\$[ \t]*$/m)) {
-    const body = chunk.replace(/^\n/, "");
+  const chunks = String(text || "").replace(/\r\n?/g, "\n").split(/^\$\$\$\$[ \t]*$/m);
+  for (const [index, chunk] of chunks.entries()) {
+    // A record after a `$$$$` starts past that line's own newline. The first
+    // starts at its title line, which RDKit leaves empty for an unnamed
+    // molecule: that line is the molblock's first header line, kept.
+    const body = index ? chunk.replace(/^\n/, "") : chunk;
     if (!body.trim()) continue;
     // The molblock ends at `M  END`; data items after it are not structure.
     const lines = body.split("\n");

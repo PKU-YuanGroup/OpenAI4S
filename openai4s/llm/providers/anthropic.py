@@ -5,16 +5,18 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Callable
 from typing import Any
 
 from ..messages import _anthropic_messages
-from ..models import LLMError, TransportError, status_is_retryable
+from ..models import LLMError, TransportError, status_is_retryable, well_formed_text
 from ..reasoning import apply_anthropic
 from ..tooling import (
     _apply_anthropic_tools,
     _assistant_message,
     _normalized_tool_call,
     nests_too_deep,
+    request_salt,
 )
 from ..transport import bind_call_context, emit_reasoning, streaming_refused
 from ..usage import RawUsage
@@ -64,6 +66,7 @@ def _chat_anthropic(
     want_stream = on_delta is not None and os.environ.get(
         "OPENAI4S_LLM_STREAM", "1"
     ) not in ("0", "false", "no", "off")
+    salt = request_salt(messages)
     if want_stream:
         try:
             return _chat_anthropic_stream(
@@ -74,6 +77,7 @@ def _chat_anthropic(
                 on_delta,
                 post_sse=post_sse,
                 on_reasoning=on_reasoning,
+                salt=salt,
             )
         except _StreamStartError:
             post_json = bind_call_context(post_json, max_attempts=1)
@@ -93,6 +97,7 @@ def _chat_anthropic(
                 arguments=block.get("input", {}),
                 wire_id=block.get("id"),
                 provider_meta={"block": block},
+                request=salt,
             )
         )
     provider_finish = body.get("stop_reason")
@@ -129,8 +134,31 @@ class _StreamStartError(Exception):
     """An endpoint explicitly refused streaming before semantic output."""
 
 
+def _streamed_input(raw_input: str) -> Any:
+    """A block's input rebuilt from its ``input_json_delta`` fragments.
+
+    ``{}`` for no fragments; ``None`` for text that never formed JSON or
+    nests too deep to walk.
+    """
+    try:
+        parsed = json.loads(raw_input) if raw_input else {}
+    except (ValueError, RecursionError):
+        return None
+    if nests_too_deep(parsed):
+        return None  # too deep to walk: refused like invalid JSON
+    return parsed
+
+
 def _chat_anthropic_stream(
-    url, payload, headers, cfg, on_delta, *, post_sse, on_reasoning=None
+    url,
+    payload,
+    headers,
+    cfg,
+    on_delta,
+    *,
+    post_sse,
+    on_reasoning=None,
+    salt: Callable[[], str] | None = None,
 ) -> dict:
     payload["stream"] = True
     headers = {**headers, "Accept": "text/event-stream"}
@@ -293,12 +321,7 @@ def _chat_anthropic_stream(
         kind = acc.get("type")
         if kind == "tool_use":
             raw_input = "".join(acc.pop("input_json", []))
-            try:
-                parsed = json.loads(raw_input) if raw_input else {}
-            except (ValueError, RecursionError):
-                parsed = None
-            if nests_too_deep(parsed):
-                parsed = None  # too deep to walk: refused like invalid JSON
+            parsed = _streamed_input(raw_input)
             # `input` is an object on this wire. Fragments that never formed
             # valid JSON still reach the normalized call — which carries a
             # `parse_error` field for exactly this — while the wire block keeps
@@ -314,7 +337,19 @@ def _chat_anthropic_stream(
             # the default text accumulator; drop the stray key rather than
             # replaying it as part of the block.
             acc.pop("input_json", None)
-            acc["text"] = "".join(acc.get("text", []))
+            # A surrogate pair split across two deltas is joined back; a
+            # lone half becomes U+FFFD. Thinking is left as it streamed:
+            # its signature covers the text.
+            acc["text"] = well_formed_text("".join(acc.get("text", [])))
+        elif "input_json" in acc:
+            # A server-run call (`server_tool_use`, `mcp_tool_use`) streams
+            # its input as `input_json_delta` like `tool_use`, and is replayed
+            # verbatim, so its input is rebuilt the same way. The server ran
+            # it: it is no call for this client to answer.
+            raw_input = "".join(acc.pop("input_json"))
+            if raw_input:
+                parsed = _streamed_input(raw_input)
+                acc["input"] = parsed if isinstance(parsed, dict) else {}
         blocks.append(acc)
 
     text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
@@ -329,6 +364,7 @@ def _chat_anthropic_stream(
                 arguments=arguments,
                 wire_id=block.get("id"),
                 provider_meta={"block": block},
+                request=salt,
             )
         )
     # Parity with the OpenAI stream's `or "stop"`: a reply whose finish reason

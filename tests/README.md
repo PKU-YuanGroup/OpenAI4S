@@ -912,6 +912,110 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_update_discovery.py`](test_update_discovery.py) | Whether a newer release exists, and much more often whether the answer is known. Every failure the module can produce is forced individually — networking disabled, egress refused, SSRF, timeout inside a `URLError`, 429/503, an oversized body, a malformed document, a yanked version, a witness disagreement, a missing witness — and each is checked to render as `unknown` rather than as `up_to_date`, because an updater that says "latest version" when DNS failed makes the user stop looking. Also: the `OPENAI4S_UPDATE_SOURCE=offline` pin proved by replacing `webtools` itself with something that fails the test, the six-hour cache against an injected clock with a much shorter retry after a failure, and an AST walk asserting no module under `openai4s/update/` names an outbound primitive. |
 | [`test_update_verify.py`](test_update_verify.py) | What has to be true about a payload before anything is stopped or replaced. The ordering rule gets its own section: a `SHA256SUMS` digest is honoured for a bundle only after the wheel both sources describe has already agreed, and that is structural rather than documented — `digest_for` needs a `Witnesses`, and only `agree()` can build one. A manifest that agrees on the wheel and forges the sdist is still refused. The execution probe is driven through its injected runner over the stdout a hostile payload can produce — that stdout comes from the code being decided on, so valid JSON that is not an object, and a `schema_version` that is not a number, have to be refusals rather than an `AttributeError` out of the last gate before a commit. Three defects found by writing these, that one and two more: `$` also matches before a trailing newline, so `"a"*64 + "\n"` read as a digest and `"0.4.0\n"` read as a version that then becomes a directory name and a URL segment; and an entry recording permission bits with no `S_IFMT` — what `zipfile.writestr` and hatchling both produce — was refused as "not a regular file". |
 | [`test_update_routes.py`](test_update_routes.py) | `GET /updates/status` and the explicit `POST /updates/check`. The GET only reads the check cache and never dials; a failure is `unknown`, never "up to date"; the response carries no discovery internals, install path or download URL; a member is refused before the cache or a socket; `apply_available` is always false; and by AST, no Tool, `host.*` capability or Skill imports the update package. |
+| [`test_inv_llm.py`](test_inv_llm.py) | LLM client invariants L01–L13 (retry budget, SSE bounds, stream commit, message assembly, key codec, usage): proven over finite domains or pinned as strict-xfail counterexamples. |
+| [`test_inv_agent.py`](test_inv_agent.py) | Agent loop and tool-batch invariants A01–A12, B01–B03 (turn caps, answered batches, compaction cuts, observation budget, ledger restore, parallel waves): proven or pinned. |
+| [`test_inv_orchestration.py`](test_inv_orchestration.py) | Invariants O01–O05, H01–H04, R01–R02: a replay model check of the reconciler, judgment/completion/session/delegation bounds, and the RL budget ledger: proven or pinned. |
+| [`test_inv_kernel.py`](test_inv_kernel.py) | Kernel protocol invariants K01–K19: exhaustive proofs, Hypothesis searches, and counterexamples pinned as strict xfails. |
+| [`test_inv_execution.py`](test_inv_execution.py) | Watchdog, background-job, coordinator and SDK-attribution invariants E01–E07, C01–C03, S01: proofs, searches and strict-xfail counterexamples. |
+| [`test_inv_permissions.py`](test_inv_permissions.py) | Permission-rule invariants settled on stated domains: proofs by enumeration, one search, two pinned counterexamples. |
+| [`test_inv_egress.py`](test_inv_egress.py) | Egress guard and proxy invariants: guard and client read one host, deny beats grant, public addresses, IPv6 spellings; one pinned counterexample. |
+| [`test_inv_redaction.py`](test_inv_redaction.py) | Redaction and secret-reference invariants: reflected secrets, URL credentials, reference round trip, broker round trip; one pinned counterexample. |
+| [`test_inv_migrations.py`](test_inv_migrations.py) | The migration runner's invariants by enumeration (contiguous steps, re-entrant suffix, one transaction under kill and error, scrub copies, future schema), and that a redirected data dir never opens the default instance. |
+| [`test_inv_snapshots.py`](test_inv_snapshots.py) | Workspace CAS round-trip, blob and tree addressing, GC safety, restore confinement, one checkpoint per source. |
+| [`test_inv_events.py`](test_inv_events.py) | The event stream's sequence, replay and stale-cursor rules, model-checked over every interleaving. |
+| [`test_inv_sandbox_profiles.py`](test_inv_sandbox_profiles.py) | Seatbelt quoting and rule order, read-isolation roots, and credential denies and bwrap masks, by enumeration. |
+| [`test_prop_server_cited_dois.py`](test_prop_server_cited_dois.py) | Properties: a cited DOI is held exactly when unchecked; a run's completion is sent back at most once. |
+| [`test_prop_server_completions.py`](test_prop_server_completions.py) | Properties: the line after a Cell names its exception and real output size; a metric row reads as submitted. |
+| [`test_prop_server_http.py`](test_prop_server_http.py) | Properties over gateway HTTP plumbing: paths, headers, ranges, static files. |
+| [`test_prop_server_memory.py`](test_prop_server_memory.py) | Properties over memory capture rules on generated lines. |
+| [`test_prop_server_model_credentials.py`](test_prop_server_model_credentials.py) | Property: a model key goes only to the provider and endpoint it was entered for. |
+| [`test_prop_server_package.py`](test_prop_server_package.py) | Properties: local directories leave a session package relabelled; artifact sub-directories are kept. |
+| [`test_prop_server_routes.py`](test_prop_server_routes.py) | Properties over gateway routes: generated ids, queries, bodies, recovery menus, internal errors. |
+| [`test_prop_server_share_fetch.py`](test_prop_server_share_fetch.py) | Properties: every share-import hop is checked and dialled as checked. |
+| [`test_prop_server_share_memory.py`](test_prop_server_share_memory.py) | Property: no word of an outside-project memory rides along in a share. |
+| [`test_prop_server_turns.py`](test_prop_server_turns.py) | Properties: pipeline-script runs, too-deep Cells, planner blocks, plan status after a turn. |
+| [`test_prop_server_ws_resume.py`](test_prop_server_ws_resume.py) | Property: a resuming WebSocket client holds the whole stream or is told of the gap. |
+| [`test_prop_net_rules.py`](test_prop_net_rules.py) | Hypothesis properties of network, fetch and bash permission rules: stored as itself again, as its host or refused; a deny covers every spelling and tool glob; the Network page lists what opens a host; chaining never loosens; install detection in linear time; migration 52 never loosens and its report keeps no secret. |
+| [`test_prop_net_egress.py`](test_prop_net_egress.py) | Hypothesis properties of runtime grants and saved allows: what they open, for which session, until revoked or denied. |
+| [`test_prop_net_webtools.py`](test_prop_net_webtools.py) | Hypothesis properties of web requests: the rules see the host the client dials; URL, headers, opener schemes, proxies, rate limits and public addresses. |
+| [`test_inv_auth.py`](test_inv_auth.py) | Exhaustive invariants through real code: token comparison, concurrent minting under every two-minter schedule, single-use sign-in codes, the login `next` rule in Python and `login.js`, username keys vs personal dirs, loopback-only service identity, update witnesses and digest shape. |
+| [`test_inv_file_boundaries.py`](test_inv_file_boundaries.py) | File-area, static-file and archive confinement proven by enumeration against `realpath` and real extraction. |
+| [`test_inv_share.py`](test_inv_share.py) | Web-share invariants: WebSocket frames, tunnel codecs, Range parsing, safe joins, one active share per frame, lease balance. |
+| [`test_prop_agent_llm_stream.py`](test_prop_agent_llm_stream.py) | Properties: a streamed reply rebuilds the blocking one; tool arguments parse alike across wires; stream failures are classified by where they happened. |
+| [`test_prop_agent_llm_wire.py`](test_prop_agent_llm_wire.py) | Properties: usage evidence survives copies; Reviewer and metered usage keep every call; Gemini replays any wire's calls. |
+| [`test_prop_agent_finalize.py`](test_prop_agent_finalize.py) | Properties: zero-execution claims refused in any spelling; a main table judged by its shape. |
+| [`test_prop_agent_loop.py`](test_prop_agent_loop.py) | Properties: whole-cell extraction; the rebuilt no-progress circuit equals the live one; loops end. |
+| [`test_prop_agent_review_memory.py`](test_prop_agent_review_memory.py) | Properties: the Reviewer sees or counts every step and Cell; remembered context is bounded; memory search. |
+| [`test_prop_agent_delegation.py`](test_prop_agent_delegation.py) | Properties: a child is told and named by its own ask; briefs keep fixed headings; child Cells keep their files. |
+| [`test_prop_agent_rl.py`](test_prop_agent_rl.py) | Properties: datasets carry each reward and cost once; RPC answers every line; sampler slot binding. |
+| [`test_prop_agent_tools.py`](test_prop_agent_tools.py) | Properties: a network request remembers one host; a URL batch keys hosts as a fetch does. |
+| [`test_prop_storage_artifacts.py`](test_prop_storage_artifacts.py) | Properties: artifact lookups by name, path and time resolve only in scope and unambiguously. |
+| [`test_prop_storage_audit.py`](test_prop_storage_audit.py) | Properties: each host call leaves one readable audit row; judge previews keep no caller text; one pinned counterexample. |
+| [`test_prop_storage_compute.py`](test_prop_storage_compute.py) | Properties of compute jobs: owner scoping, write-once terminal states, exact helper env, contained paths. |
+| [`test_prop_storage_config.py`](test_prop_storage_config.py) | Property: an API key is the first non-placeholder value along its chain. |
+| [`test_prop_storage_diagnostics.py`](test_prop_storage_diagnostics.py) | Property: a shared diagnostic carries no caller text. |
+| [`test_prop_storage_edits.py`](test_prop_storage_edits.py) | Property: an edit reports a match exactly when the row exists and changes only named fields. |
+| [`test_prop_storage_jobs.py`](test_prop_storage_jobs.py) | Properties of local jobs: marked log tail, one terminal state, ordered pruning, cwd inside root. |
+| [`test_prop_storage_memory.py`](test_prop_storage_memory.py) | Property: memory search joins British/American spellings both ways, only those. |
+| [`test_prop_storage_query.py`](test_prop_storage_query.py) | Property: agent SQL reads only what it may and changes nothing. |
+| [`test_prop_storage_release.py`](test_prop_storage_release.py) | Property: the release gate matches hosts and versions exactly. |
+| [`test_prop_storage_skills.py`](test_prop_storage_skills.py) | Properties: Skill sidecar gate, odd-entry discovery, order-independent search. |
+| [`test_prop_storage_store.py`](test_prop_storage_store.py) | Properties: session deletion, frame order and paging, list readers agree with rows. |
+| [`test_prop_storage_team.py`](test_prop_storage_team.py) | Properties: one account per folded username; the last enabled admin stays. |
+| [`test_prop_kernel_provenance.py`](test_prop_kernel_provenance.py) | Properties: lineage tags only owned objects, reads survive any host answer, logical names stay in the root. |
+| [`test_prop_kernel_frames.py`](test_prop_kernel_frames.py) | Properties: depth refusals, bounded frames, signal exits, handshake errors, cell stamps, dead-worker replies. |
+| [`test_prop_kernel_outputs.py`](test_prop_kernel_outputs.py) | Properties: bounded channels keep the head, step facts survive the Reviewer's copy, delegation tables, cut notes. |
+| [`test_prop_kernel_environment.py`](test_prop_kernel_environment.py) | Properties: worker environment, command resolution, agent installs, generation ids. |
+| [`test_prop_kernel_host_calls.py`](test_prop_kernel_host_calls.py) | Properties: LLM reservations, SDK answers, bash refusals, completion bullets, network requests, readiness probes, memory. |
+| [`test_prop_kernel_literature.py`](test_prop_kernel_literature.py) | Properties: DOI reading, Crossref records, retraction status, reference matching, registry failures; one pinned counterexample. |
+| [`test_prop_kernel_connectors.py`](test_prop_kernel_connectors.py) | Properties: GEO links, STRING scores, NCBI dropped terms. |
+| [`test_prop_kernel_notebook.py`](test_prop_kernel_notebook.py) | Properties: Stale flags follow only real reads and writes. |
+| [`test_prop_kernel_paths.py`](test_prop_kernel_paths.py) | Property: a named path is served only inside its scope and refused alike outside. |
+| [`test_hypothesis_gate_profile.py`](test_hypothesis_gate_profile.py) | The gate Hypothesis profile gives a property the same examples whatever local modules were imported first: the literal pool Hypothesis collects from the code base stays empty, so a verdict cannot move with xdist scheduling or an unrelated edit. |
+| [`test_prop_server_inputs.py`](test_prop_server_inputs.py) | Uploads, the Ark CLI fallback, and inferred response shapes. |
+| [`test_prop_server_chat_text.py`](test_prop_server_chat_text.py) | Stream paragraphs, bookkeeping lines, reference budgets, plan seeds. |
+| [`test_prop_server_workspace_links.py`](test_prop_server_workspace_links.py) | Daemon reads and writes stay in the workspace over planted links. |
+| [`test_prop_server_skill_files.py`](test_prop_server_skill_files.py) | Skill save and delete keep frontmatter and stay in their folder. |
+| [`test_prop_server_refusals.py`](test_prop_server_refusals.py) | A refused request answers its status and changes nothing. |
+| [`test_prop_server_memory_capture.py`](test_prop_server_memory_capture.py) | What a memory capture spends, reads, stores and counts. |
+| [`test_prop_server_previews.py`](test_prop_server_previews.py) | Workbook and Word preview size bounds. |
+| [`test_prop_server_recovery.py`](test_prop_server_recovery.py) | A start leaves no recovery running or active. |
+| [`test_prop_server_failure_text.py`](test_prop_server_failure_text.py) | Failure text never quotes the exception. |
+| [`test_prop_server_execution.py`](test_prop_server_execution.py) | An unstarted ticket is released alone. |
+| [`test_prop_server_package_io.py`](test_prop_server_package_io.py) | Session package evidence withholding and import trust. |
+| [`test_prop_server_url_token.py`](test_prop_server_url_token.py) | A URL token signs in only on the root page. |
+| [`test_prop_server_timeline.py`](test_prop_server_timeline.py) | The timeline carries no tool result or credential. |
+| [`test_prop_agent_actions.py`](test_prop_agent_actions.py) | run_cell routing and the announced-cell note, for every reply (one open xfail). |
+| [`test_prop_agent_rl_rollout.py`](test_prop_agent_rl_rollout.py) | Rollout observation, prompt hash, terminal trace, reward joins, budget CAS (one open xfail). |
+| [`test_prop_agent_compaction.py`](test_prop_agent_compaction.py) | Compaction summary acceptance, chunk budget, archive read-back, breaker. |
+| [`test_prop_agent_history.py`](test_prop_agent_history.py) | Restored history and soft-budget reminders equal the live run's (one open xfail). |
+| [`test_prop_agent_prompts.py`](test_prop_agent_prompts.py) | The network a prompt describes and the Skills a request is pointed at. |
+| [`test_prop_agent_llm_calls.py`](test_prop_agent_llm_calls.py) | One model call's sends, images, receipts, effort, keyless endpoints, cancelled-call budget. |
+| [`test_prop_agent_tool_results.py`](test_prop_agent_tool_results.py) | A Skill search keeps its hits; a workspace write is all or nothing. |
+| [`test_prop_agent_evidence.py`](test_prop_agent_evidence.py) | Only calls that ran ok are evidence; every file claim is backed. |
+| [`test_prop_agent_catalog.py`](test_prop_agent_catalog.py) | The CLI model is offered and told of the same runnable tools. |
+| [`test_prop_kernel_delegation_ceiling.py`](test_prop_kernel_delegation_ceiling.py) | no delegation chain exceeds any level above it |
+| [`test_prop_kernel_fulltext.py`](test_prop_kernel_fulltext.py) | a row is full text only when a source served the body |
+| [`test_prop_kernel_lineage.py`](test_prop_kernel_lineage.py) | id-keyed reads stay in the caller's session; lineage walks stay in their caps |
+| [`test_prop_kernel_provenance_reads.py`](test_prop_kernel_provenance_reads.py) | a read is tagged with a version only when it reads that version's bytes |
+| [`test_prop_kernel_pubmed.py`](test_prop_kernel_pubmed.py) | a PubMed search keeps the date range given and each record's DOI |
+| [`test_prop_kernel_replay_safety.py`](test_prop_kernel_replay_safety.py) | a Cell with side effects is never replay-safe |
+| [`test_prop_kernel_rl_segments.py`](test_prop_kernel_rl_segments.py) | segment calls keep one well-formed trajectory |
+| [`test_prop_kernel_skill_freeze.py`](test_prop_kernel_skill_freeze.py) | a Skill admission refuses is handed over at no door |
+| [`test_prop_kernel_skill_network.py`](test_prop_kernel_skill_network.py) | a Skill binds its network requirement only when handed over |
+| [`test_prop_storage_annotations.py`](test_prop_storage_annotations.py) | a pin is admitted into exactly one message |
+| [`test_prop_storage_diagnostics_vocabulary.py`](test_prop_storage_diagnostics_vocabulary.py) | shared bundles carry every egress mode and crash surface |
+| [`test_prop_storage_doctor.py`](test_prop_storage_doctor.py) | a diagnosis never opens a database it could upgrade |
+| [`test_prop_storage_licensing.py`](test_prop_storage_licensing.py) | every door answers a Skill's licence the same way |
+| [`test_prop_storage_memory_quota.py`](test_prop_storage_memory_quota.py) | a memory scope is full only when memories in effect fill it |
+| [`test_prop_storage_memory_revert.py`](test_prop_storage_memory_revert.py) | a revert undoes only its own session's memory changes |
+| [`test_prop_storage_quota.py`](test_prop_storage_quota.py) | the spend gate sees every live promise of its owner and no other |
+| [`test_prop_storage_search_settings.py`](test_prop_storage_search_settings.py) | search-key clears and settings writes are all or nothing |
+| [`test_prop_storage_skill_frontmatter.py`](test_prop_storage_skill_frontmatter.py) | Skill descriptions read as written; import hints are Python |
+| [`test_prop_storage_skill_packages.py`](test_prop_storage_skill_packages.py) | a Skill save or delete is whole or changes nothing |
+| [`test_prop_storage_skill_search.py`](test_prop_storage_skill_search.py) | Chinese queries match on two pairs; compound fragments earn no boost |
+| [`test_prop_storage_telemetry.py`](test_prop_storage_telemetry.py) | a payload goes out only under the identity it was sealed under |
+| [`test_prop_storage_update.py`](test_prop_storage_update.py) | the update probe accepts only what it staged |
 
 ## Subdirectories
 

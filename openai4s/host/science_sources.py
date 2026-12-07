@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any, Iterable, Mapping
+from typing import Any, Mapping
 
 #: The variable that can still turn the three sources off.
 SOURCES_ENV = "OPENAI4S_STAGE10_SCIENTIFIC_CONNECTORS"
@@ -157,13 +157,6 @@ def sources_state(
     return rows
 
 
-def filter_offered(databases: Iterable[Any], store: Any = None) -> tuple[Any, ...]:
-    """The catalog entries a person has not switched off."""
-
-    off = disabled_sources(store)
-    return tuple(item for item in databases if item.id not in off)
-
-
 __all__ = [
     "DISABLED_SETTING",
     "EXTRA_SOURCE_IDS",
@@ -171,7 +164,6 @@ __all__ = [
     "all_sources",
     "disabled_sources",
     "extra_sources_enabled",
-    "filter_offered",
     "known_source_ids",
     "set_source_enabled",
     "sources_state",

@@ -9,11 +9,13 @@ Two bounded official worked-example replications using the actual [panel preproc
 From the repository root, use a scientific Python environment with Python 3.13, numpy 2.3.5 and matplotlib 3.10.9. The saved CSVs make R, pyreadr, pandas, model credentials and network access unnecessary for normal analysis. Independent validation additionally needs statsmodels 0.14.5. Pinned analysis versions are in `requirements-analysis.txt`; transitive dependencies and fonts can differ across machines, so image byte identity is guaranteed only in the recorded environment.
 
 ```bash
-python experiments/did-arxiv-replication/run_experiment.py --output /tmp/did-new-run
-python experiments/did-arxiv-replication/verify_experiment.py --results /tmp/did-new-run
+python experiments/did-arxiv-replication/run_experiment.py --output /tmp/did-new-run/results
+python experiments/did-arxiv-replication/window-review/run_review.py --output /tmp/did-new-run/window-review
+(cd /tmp/did-new-run && shasum -a 256 -c) < experiments/did-arxiv-replication/generated-files.sha256
+python experiments/did-arxiv-replication/verify_experiment.py --results /tmp/did-new-run/results
 ```
 
-Choose a new empty output directory; the runner refuses to overwrite existing artifacts. This checkout already includes the verified `results/` run. Verification performs independent regressions and a full rerun in a temporary directory, then writes verification.json beside that temporary rerun (or to `--report`), never into the selected results directory. Rendered PNG/SVG differences are reported separately from numeric artifacts; the analysis artifacts are preserved.
+Choose a new empty output directory; the runner refuses to overwrite existing artifacts. This checkout keeps the verified `results/` run's figures, manifests, environment and reports, but not the 22 CSV/JSON data files under `results/` and `window-review/` that a rerun reproduces byte for byte. `generated-files.sha256` lists them with their SHA-256 (seven of them are also hashed in `results/callaway-santanna/manifest.json` and `window-review/environment.json`), and the `shasum` line checks a fresh run against it (`sha256sum -c` works the same way). Give the verifier a fresh run with `--results`; this checkout's `results/` lacks the untracked data files. Verification performs independent regressions and a full rerun in a temporary directory, then writes verification.json beside that temporary rerun (or to `--report`), never into the selected results directory. Rendered PNG/SVG differences are reported separately from numeric artifacts; the analysis artifacts are preserved.
 
 The saved `results/` were refreshed on 2026-10-10 by executing the current Skill and then the full independent verifier: 24/24 reference checks and 48/48 artifact comparisons pass. The verifier still rejects a different Skill source hash. All existing estimate, panel and candidate CSVs and existing figures are byte-identical to the earlier run; ten window-audit/figure files are now included. The report records the previous and current source hashes and the scope of this refresh. The separate `window-review/` was also rerun twice with the current Skill; all five generated files reproduced exactly.
 
@@ -36,8 +38,9 @@ The original acquisition versions in `inputs/sources.json` take precedence if an
 | `requirements-analysis.txt` | Pinned scientific packages; no changes to core dependencies. |
 | `REPORT.md` | English experiment report and interpretation. |
 | `REPORT_zh.md` | Chinese experiment report and interpretation. |
+| `generated-files.sha256` | SHA-256 of the 22 untracked data files, as `shasum -a 256` lines relative to this directory. |
 | `inputs/` | Original public inputs, CSVs, GPL-3 notice and sources. |
-| `results/` | Verified processed panels, figures, estimates, environment and checks. |
+| `results/` | Verified figures, estimates, environment and checks; processed panels and screening data are generated on demand. |
 | `window-review/` | Separate offline follow-up auditing pre-screening coverage and pre-window variability; preserves original replications. |
 
 ## Review

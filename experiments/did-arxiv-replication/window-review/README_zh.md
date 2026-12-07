@@ -9,7 +9,7 @@
 从仓库根目录运行，使用包含 matplotlib 的 Python 环境输出图形：
 
 ```bash
-MPLCONFIGDIR=/tmp/openai4s-window-mpl python experiments/did-arxiv-replication/window-review/run_review.py --output /tmp/window-review-new
+MPLCONFIGDIR=/tmp/openai4s-window-mpl python experiments/did-arxiv-replication/window-review/run_review.py --output /tmp/did-new-run/window-review
 ```
 
 程序首先按 `../inputs/sources.json` 核对公开 CSV 的哈希，再导入实际 Skill sidecar，并拒绝覆盖自身已有产物。正常运行无需联网。`environment.json` 记录库版本与代码／产物哈希；图像字节一致还取决于运行环境及字体。
@@ -17,11 +17,13 @@ MPLCONFIGDIR=/tmp/openai4s-window-mpl python experiments/did-arxiv-replication/w
 | 文件 | 用途 |
 | --- | --- |
 | `run_review.py` | 可重跑的公开面板审计和明确标注的构造示例；可选绘图库导入有保护。 |
-| `synthetic.csv` | 保存三条确定性序列、共 96 行的构造示例；没有嵌入处理或事件。 |
-| `audit.json` | 配置、覆盖计数、波动状态计数、按确定顺序保存的代表性评估／建议，以及合成数据固定锚点详情。 |
+| `synthetic.csv` | *按需生成，未纳入版本库。* 三条确定性序列、共 96 行的构造示例；没有嵌入处理或事件。 |
+| `audit.json` | *按需生成，未纳入版本库。* 配置、覆盖计数、波动状态计数、按确定顺序保存的代表性评估／建议，以及合成数据固定锚点详情。 |
 | `comparison.png` | 四联图展示数据覆盖、波动状态、构造轨迹及有条件的窗口建议。 |
 | `comparison.svg` | 同一图形的矢量版本。 |
 | `environment.json` | Python／matplotlib 版本与脚本、Skill、产物哈希。 |
+
+标注为*按需生成*的条目未纳入版本库。从仓库根目录运行 `python experiments/did-arxiv-replication/window-review/run_review.py --output <新目录>/window-review` 可逐字节重新生成；[`generated-files.sha256`](../generated-files.sha256) 记录其 SHA-256，核对命令见[实验说明](../README_zh.md)。
 
 每个锚点的完整 API 评估都可由保留的数据和脚本重新生成。保存的审计保留汇总与每一种合格状态／建议的首个示例，避免复制数千条详细记录。
 

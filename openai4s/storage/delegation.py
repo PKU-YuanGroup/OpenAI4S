@@ -406,20 +406,6 @@ class DelegationProjectionRepository:
                 "previous_child_id": target,
             }
 
-    def request_for_child(
-        self, *, root_frame_id: str, child_id: str
-    ) -> dict[str, Any] | None:
-        root = _required("root_frame_id", root_frame_id)
-        target = _required("child_id", child_id)
-        with self._lock:
-            request = self._attempts.request_for_child_locked(
-                root_frame_id=root, child_id=target
-            )
-            if request is None:
-                return None
-            latest = self._attempts.latest_attempt_locked(request["request_id"])
-            return {**request, "latest_attempt": latest}
-
     def _reuse_request_locked(
         self,
         root: str,

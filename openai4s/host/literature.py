@@ -39,6 +39,37 @@ _SELECT = (
 )
 
 _DOI_RE = re.compile(r"10\.\d{4,9}/\S+")
+#: Sentence punctuation after a DOI: ASCII, ideographic and fullwidth.
+_SENTENCE_END = (
+    ".,;\N{IDEOGRAPHIC FULL STOP}\N{IDEOGRAPHIC COMMA}"
+    "\N{FULLWIDTH FULL STOP}\N{FULLWIDTH COMMA}\N{FULLWIDTH SEMICOLON}"
+)
+#: Closing brackets prose wraps a DOI in (ASCII, fullwidth, CJK), each with
+#: its opener: a bracket the DOI opened itself is part of it.
+_OPENER_OF = {
+    ")": "(",
+    "]": "[",
+    "}": "{",
+    ">": "<",
+    "\N{FULLWIDTH RIGHT PARENTHESIS}": "\N{FULLWIDTH LEFT PARENTHESIS}",
+    "\N{FULLWIDTH RIGHT SQUARE BRACKET}": "\N{FULLWIDTH LEFT SQUARE BRACKET}",
+    "\N{FULLWIDTH RIGHT CURLY BRACKET}": "\N{FULLWIDTH LEFT CURLY BRACKET}",
+    "\N{RIGHT ANGLE BRACKET}": "\N{LEFT ANGLE BRACKET}",
+    "\N{RIGHT DOUBLE ANGLE BRACKET}": "\N{LEFT DOUBLE ANGLE BRACKET}",
+    "\N{RIGHT CORNER BRACKET}": "\N{LEFT CORNER BRACKET}",
+    "\N{RIGHT WHITE CORNER BRACKET}": "\N{LEFT WHITE CORNER BRACKET}",
+    "\N{RIGHT BLACK LENTICULAR BRACKET}": "\N{LEFT BLACK LENTICULAR BRACKET}",
+    "\N{RIGHT TORTOISE SHELL BRACKET}": "\N{LEFT TORTOISE SHELL BRACKET}",
+}
+
+
+def _is_quote(ch: str) -> bool:
+    """An ASCII quote, or a typographic one of any script: Unicode's initial
+    and final quote punctuation, so curly quotes and guillemets, and U+201C,
+    with which German typesetting closes a quote."""
+
+    return ch in "\"'" or unicodedata.category(ch) in ("Pi", "Pf")
+
 
 #: Crossref update types, strongest first. A record carrying several reports
 #: the strongest; every update is still listed.
@@ -82,15 +113,15 @@ def normalize_doi(text: Any) -> str | None:
     match = _DOI_RE.match(value)
     if match is None:
         return None
-    doi = match.group(0).rstrip(".,;")
+    doi = match.group(0).rstrip(_SENTENCE_END)
     # What prose wraps a DOI in -- "(doi: 10.1/x)." -- is not part of it: a
-    # closing quote, or a closing bracket the DOI never opened. A balanced
-    # one stays (SICI DOIs carry "(...)" and "<...>").
-    while doi and doi[-1] in "\"')]}>":
-        opener = {")": "(", "]": "[", "}": "{", ">": "<"}.get(doi[-1])
+    # closing quote, typographic ones included, or a closing bracket the DOI
+    # never opened. A balanced one stays (SICI DOIs carry "(...)", "<...>").
+    while doi and (_is_quote(doi[-1]) or doi[-1] in _OPENER_OF):
+        opener = _OPENER_OF.get(doi[-1])
         if opener and doi.count(opener) >= doi.count(doi[-1]):
             break
-        doi = doi[:-1].rstrip(".,;")
+        doi = doi[:-1].rstrip(_SENTENCE_END)
     if any(seg in ("", ".", "..") for seg in doi.split("/")[1:]):
         return None
     return doi

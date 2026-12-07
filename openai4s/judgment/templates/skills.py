@@ -73,7 +73,10 @@ def clip_text(text: str, limit: int) -> str:
     collapsed = " ".join(str(text or "").split())
     if len(collapsed) <= limit:
         return collapsed
-    return collapsed[: max(0, limit - 3)].rstrip() + "..."
+    if limit < 3:
+        # No room for a prefix: as much of the marker as fits, never more.
+        return "..."[: max(limit, 0)]
+    return collapsed[: limit - 3].rstrip() + "..."
 
 
 def load_area_index() -> dict[str, Any]:

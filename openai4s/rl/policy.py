@@ -40,6 +40,8 @@ class PolicyAdapter:
         if not isinstance(self.config, Mapping):
             raise TypeError("policy config must be a mapping")
         object.__setattr__(self, "config", dict(self.config))
+        # A provider this adapter cannot call is refused here, not mid-rollout.
+        _bind_generate(getattr(self.provider, "generate", None))
 
     def sample(
         self,
@@ -133,6 +135,78 @@ def _normalize_reply(value: ModelReply | Mapping[str, object]) -> ModelReply:
     return ModelReply.from_mapping(_reply_mapping(value))
 
 
+#: How ``generate`` is called: by position, each slot's value (``"tools"`` or
+#: ``"config"``) or, for a positional-only slot it cannot skip, ``(default,)``;
+#: by keyword, ``(parameter, value)`` pairs. The observation always comes first.
+_Binding = tuple[tuple[Any, ...], tuple[tuple[str, str], ...]]
+_POSITIONAL = (
+    inspect.Parameter.POSITIONAL_ONLY,
+    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+)
+_VARIADIC = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+
+
+def _bind_generate(generate: Any) -> _Binding | None:
+    """Bind the tools and the config to the parameters that name them.
+
+    ``tools`` takes the parameter named ``tools``; the config takes ``config``
+    (else ``sampling_config``), else ``**kwargs``, else -- an older adapter's
+    unnamed ``settings``/``options`` slot -- the first other positional
+    parameter. A provider with neither gets neither, so a one-argument
+    provider stays one. Each value is passed by keyword where the parameter
+    allows it, so it never lands in another slot by position. ``None`` when
+    the signature cannot be read (the observation alone is passed); a
+    signature that leaves a required parameter unfilled is refused.
+    """
+    if not callable(generate):
+        raise TypeError("policy provider must have a callable generate()")
+    try:
+        parameters = list(inspect.signature(generate).parameters.values())
+    except (TypeError, ValueError):
+        return None
+    if not parameters or parameters[0].kind not in (
+        *_POSITIONAL,
+        inspect.Parameter.VAR_POSITIONAL,
+    ):
+        raise TypeError("policy provider generate() must take the observation first")
+    var_keyword = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters)
+    slots = [p for p in parameters[1:] if p.kind not in _VARIADIC]
+    names = [p.name for p in slots]
+    assigned: dict[str, str] = {"tools": "tools"} if "tools" in names else {}
+    config: str | None = next(
+        (name for name in ("config", "sampling_config") if name in names), None
+    )
+    if config is None and not var_keyword:
+        config = next(
+            (p.name for p in slots if p.kind in _POSITIONAL and p.name not in assigned),
+            None,
+        )
+    if config is not None:
+        assigned[config] = "config"
+    positional: list[Any] = []
+    skipped: list[Any] = []
+    keywords = [
+        (key, key)
+        for key in ("tools", "config")
+        if var_keyword and key not in assigned.values()
+    ]
+    for parameter in slots:
+        value = assigned.get(parameter.name)
+        if value is not None and parameter.kind is inspect.Parameter.POSITIONAL_ONLY:
+            positional += [(default,) for default in skipped] + [value]
+            skipped = []
+        elif value is not None:
+            keywords.append((parameter.name, value))
+        elif parameter.default is inspect.Parameter.empty:
+            raise TypeError(
+                f"policy provider generate() parameter {parameter.name!r} is "
+                "neither the observation, tools nor config and has no default"
+            )
+        elif parameter.kind is inspect.Parameter.POSITIONAL_ONLY:
+            skipped.append(parameter.default)
+    return tuple(positional), tuple(keywords)
+
+
 def _generate(
     provider: PolicyProvider,
     observation: tuple[Message, ...],
@@ -141,51 +215,19 @@ def _generate(
 ) -> ModelReply | Mapping[str, object] | Awaitable[ModelReply | Mapping[str, object]]:
     """Call modern providers while retaining the original two-argument seam."""
 
-    generate = provider.generate
-    try:
-        parameters: Mapping[str, inspect.Parameter] = inspect.signature(
-            generate
-        ).parameters
-    except (TypeError, ValueError):
-        parameters = {}
-    tool_parameter = parameters.get("tools")
-    config_parameter = parameters.get("config") or parameters.get("sampling_config")
-    args: list[Any] = [observation]
-    kwargs: dict[str, Any] = {}
-    if tool_parameter is not None:
-        if tool_parameter.kind is inspect.Parameter.POSITIONAL_ONLY:
-            args.append(tools)
-        else:
-            kwargs[tool_parameter.name] = tools
-    elif any(
-        parameter.kind is inspect.Parameter.VAR_KEYWORD
-        for parameter in parameters.values()
-    ):
-        kwargs["tools"] = tools
-    if config_parameter is not None:
-        if config_parameter.kind is inspect.Parameter.POSITIONAL_ONLY:
-            args.append(config)
-        else:
-            kwargs[config_parameter.name] = config
-    elif any(
-        parameter.kind is inspect.Parameter.VAR_KEYWORD
-        for parameter in parameters.values()
-    ):
-        kwargs["config"] = config
-    elif sum(
-        parameter.kind
-        in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-        for parameter in parameters.values()
-    ) > len(args):
-        # Some older adapters used an unnamed ``settings``/``options``
-        # positional parameter.  Pass the config by position when that slot
-        # exists, while leaving true one-argument providers untouched.
-        args.append(config)
     # Signature inspection is the compatibility boundary: the Protocol keeps
     # the modern shape typed, while this cast permits legacy providers with a
     # positional tools/config slot to remain supported at runtime.
-    callable_generate = cast(Callable[..., Any], generate)
-    return callable_generate(*args, **kwargs)
+    generate = cast(Callable[..., Any], provider.generate)
+    binding = _bind_generate(generate)
+    if binding is None:
+        return generate(observation)
+    values: dict[str, Any] = {"tools": tools, "config": config}
+    positional, keywords = binding
+    args = [values[slot] if isinstance(slot, str) else slot[0] for slot in positional]
+    return generate(
+        observation, *args, **{name: values[value] for name, value in keywords}
+    )
 
 
 __all__ = ["PolicyAdapter", "PolicyProvider"]

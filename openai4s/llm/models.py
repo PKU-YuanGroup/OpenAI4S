@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import email.utils
+import math
 import time
 
 
@@ -406,12 +407,37 @@ def status_is_retryable(status: int | None) -> bool:
     return status in _RETRYABLE_STATUS
 
 
+def well_formed_text(text: str) -> str:
+    """``text`` with no surrogate code point left, so it encodes as UTF-8.
+
+    ``json.loads`` turns a ``"\\ud83d"`` escape into a lone surrogate, and a
+    server that splits a pair across two stream events sends one half per
+    event. No UTF-8 encoder accepts one (a WebSocket frame, a sqlite row, the
+    turn's text buffer all raise). A high surrogate followed by a low one is
+    joined into its character; any other surrogate becomes U+FFFD.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+    return text
+
+
+#: The longest delay ``parse_retry_after`` reports; a longer one is clamped to
+#: it. A day is past every wait a caller can afford (the retry budget and the
+#: total timeout both stop at 3,600 s), so the clamp changes no retry decision:
+#: the budget still refuses the wait. It keeps the delay a finite float, which
+#: a 309-digit delta is not.
+MAX_RETRY_AFTER_S = 86_400.0
+
+
 def parse_retry_after(value: str | None, *, now: float | None = None) -> float | None:
     """Parse a Retry-After header into seconds.
 
     RFC 9110 permits either a delta in seconds or an HTTP-date; providers use
-    both. Returns None when absent or unparseable, and never a negative delay
-    (a date already in the past means "now", not "go back in time").
+    both. Returns None when absent or unparseable, else a finite delay in
+    [0, ``MAX_RETRY_AFTER_S``]: never negative (a date already in the past
+    means "now", not "go back in time") and never past the clamp.
     """
     if not value:
         return None
@@ -419,9 +445,14 @@ def parse_retry_after(value: str | None, *, now: float | None = None) -> float |
     if not raw:
         return None
     try:
-        return max(0.0, float(int(raw)))
+        seconds = int(raw)
     except ValueError:
-        pass
+        # ``int`` refuses a digit string past its 4,300-digit limit: still a
+        # delay, and one past the clamp, not an unparseable header.
+        if raw.isascii() and raw.isdigit():
+            return MAX_RETRY_AFTER_S
+    else:
+        return float(min(max(seconds, 0), MAX_RETRY_AFTER_S))
     try:
         when = email.utils.parsedate_to_datetime(raw)
     except (TypeError, ValueError):
@@ -429,4 +460,10 @@ def parse_retry_after(value: str | None, *, now: float | None = None) -> float |
     if when is None:
         return None
     reference = now if now is not None else time.time()
-    return max(0.0, when.timestamp() - reference)
+    try:
+        delay = when.timestamp() - reference
+    except (OverflowError, OSError, ValueError):
+        return None
+    if not math.isfinite(delay):
+        return None
+    return min(max(0.0, delay), MAX_RETRY_AFTER_S)

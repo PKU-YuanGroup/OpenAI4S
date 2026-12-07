@@ -24,7 +24,10 @@ def cfg(provider="chatgpt"):
     return LLMConfig(provider=provider, api_key="test-key", model="test-model")
 
 
-@pytest.mark.parametrize("bad", [None, False, -1, 1.5, "0", "17", float("nan")])
+@pytest.mark.parametrize(
+    "bad",
+    [None, False, -1, 1.5, float("nan"), float("inf"), 2.0**60, "1.5", "+17", "x"],
+)
 def test_normalization_defaults_are_not_metering_evidence(bad):
     usage = llm.normalize_usage(
         {"prompt_tokens": bad, "completion_tokens": 0}, "chatgpt"
@@ -40,6 +43,21 @@ def test_normalization_defaults_are_not_metering_evidence(bad):
     )
     cost = llm.CostMetadata(input_per_million=1, output_per_million=2, currency="USD")
     assert llm.calculate_usage_cost_usd(usage, cost) is None
+
+
+@pytest.mark.parametrize("count", [17, 17.0, "17", " 17 ", 0, 0.0, "0"])
+def test_an_exact_count_is_shown_and_metered_alike(count):
+    """A counter that reads as exactly one whole number, as an int, a whole
+    float or a digit string, is the same number in the public usage and to
+    the meter. ``"0"`` and ``"17"`` used to be shown and not metered."""
+    usage = llm.normalize_usage(
+        {"prompt_tokens": count, "completion_tokens": 0}, "chatgpt"
+    )
+    number = int(str(count).strip().split(".")[0])
+    assert usage["prompt_tokens"] == usage["input_tokens"] == number
+    assert measured_usage(usage)["input_tokens"] == number
+    assert measured_total(usage) == number
+    assert verifiable_token_usage(usage) == number
 
 
 @pytest.mark.parametrize(

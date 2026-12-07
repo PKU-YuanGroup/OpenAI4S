@@ -222,10 +222,6 @@ class CompactionArchiveMetadata:
             kernel_restarted=restarted,
         )
 
-    @property
-    def namespace_continuity_known(self) -> bool:
-        return self.active_kernel_generation is not None and not self.kernel_restarted
-
     def as_dict(self) -> dict[str, Any]:
         return _json_safe(asdict(self))
 
@@ -398,14 +394,45 @@ def _has_code_action(message: Mapping[str, Any]) -> bool:
     )
 
 
+def _batch_end(messages: Sequence[Mapping[str, Any]], index: int) -> int:
+    """The end of the tool batch the assistant message at ``index`` declares.
+
+    The batch holds its adjacent results and, past a note recorded while it
+    ran (a permission answer, a steer), every later result that answers one
+    of its ids, up to the next assistant message: no result of a batch can
+    follow the next model reply.
+    """
+    size = len(messages)
+    calls = messages[index].get("tool_calls")
+    declared = {
+        call.get("id")
+        for call in (calls if isinstance(calls, (list, tuple)) else ())
+        if isinstance(call, Mapping) and isinstance(call.get("id"), str)
+    }
+    end = index + 1
+    for position in range(index + 1, size):
+        message = messages[position]
+        role = message.get("role")
+        if role == "assistant":
+            break
+        answered = message.get("tool_call_id")
+        if role == "tool" and (
+            position == end or (isinstance(answered, str) and answered in declared)
+        ):
+            end = position + 1
+    return end
+
+
 def segment_messages(
     messages: Sequence[Mapping[str, Any]],
 ) -> tuple[ContextSegment, ...]:
     """Partition messages into atomic replay/compaction segments.
 
-    An assistant declaration and every adjacent tool result are one segment.
-    A Python/R code reply and its immediately following user observation are
-    another.  Orphan contiguous tool results remain grouped defensively.
+    An assistant declaration and every adjacent tool result are one segment,
+    and so is anything recorded between two of its results (a note
+    mid-batch), so no cut keeps a result whose call it drops.  A Python/R
+    code reply and its immediately following user observation are another.
+    Orphan contiguous tool results remain grouped defensively.
     """
     segments: list[ContextSegment] = []
     index = 0
@@ -414,9 +441,7 @@ def segment_messages(
         message = messages[index]
         role = message.get("role")
         if role == "assistant" and message.get("tool_calls"):
-            end = index + 1
-            while end < size and messages[end].get("role") == "tool":
-                end += 1
+            end = _batch_end(messages, index)
             segments.append(ContextSegment(index, end, "assistant_tool_group"))
             index = end
             continue

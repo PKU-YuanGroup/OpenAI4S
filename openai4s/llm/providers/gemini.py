@@ -7,7 +7,12 @@ from typing import Any
 from ..messages import _gemini_contents
 from ..models import LLMError
 from ..reasoning import apply_gemini
-from ..tooling import _apply_gemini_tools, _assistant_message, _normalized_tool_call
+from ..tooling import (
+    _apply_gemini_tools,
+    _assistant_message,
+    _normalized_tool_call,
+    request_salt,
+)
 
 
 def _chat_gemini(
@@ -59,6 +64,7 @@ def _chat_gemini(
     except (KeyError, IndexError, TypeError) as e:
         raise LLMError(f"Unexpected Gemini-wire response: {body}") from e
     calls: list[dict] = []
+    salt = request_salt(messages)
     for ordinal, part in enumerate(p for p in parts if p.get("functionCall")):
         function = part["functionCall"]
         meta = {k: v for k, v in part.items() if k != "functionCall"}
@@ -70,6 +76,7 @@ def _chat_gemini(
                 arguments=function.get("args", {}),
                 wire_id=function.get("id"),
                 provider_meta=meta,
+                request=salt,
             )
         )
     provider_finish = cand.get("finishReason")

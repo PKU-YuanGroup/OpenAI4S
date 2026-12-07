@@ -216,13 +216,6 @@ class DelegationAttemptRepository:
         ).fetchone()
         return self._request_from(row) if row is not None else None
 
-    def request_by_id_locked(self, request_id: str) -> dict[str, Any] | None:
-        row = self._connection.execute(
-            "SELECT * FROM delegation_requests WHERE request_id=?",
-            (request_id,),
-        ).fetchone()
-        return self._request_from(row) if row is not None else None
-
     def request_for_child_locked(
         self, *, root_frame_id: str, child_id: str
     ) -> dict[str, Any] | None:

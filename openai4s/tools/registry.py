@@ -227,7 +227,6 @@ TOOL_TYPES: tuple[type[Tool], ...] = (
     ActivateDynamicToolVersion,
     RollbackDynamicToolVersion,
 )
-FILE_TOOL_TYPES = TOOL_TYPES[:6]
 
 _FORBIDDEN_CONTROL_NAMES = frozenset({"bash", "submit_output"})
 _PORTABLE_TOOL_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]{0,63}$")

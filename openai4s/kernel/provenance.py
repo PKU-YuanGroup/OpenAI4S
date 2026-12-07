@@ -15,8 +15,6 @@ Mechanism:
  off the object and reports edges to the host.
  scalar/container propagation.... __getitem__ / slices / json.loads etc. carry
  the tag forward; scalar binops merge tags.
- _PROV_JSON_LEAF_CAP = 10_000.... beyond this, side-table-only (no per-leaf
- wrapper) to avoid O(n) blowup.
 
 We can't set attributes on builtin scalars (int/bytes), so like openai4s we keep a
 side WeakValueDictionary-ish id->tags table for those and only set _openai4s_src
@@ -34,7 +32,6 @@ import sys
 from typing import Any, Callable
 
 _PROV_ATTR = "_openai4s_src"
-_PROV_JSON_LEAF_CAP = 10_000
 PROVENANCE_VERSION = "1"
 
 _installed = False

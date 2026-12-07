@@ -403,7 +403,10 @@ export async function browseFiles(opts: BrowseFilesOpts = {}): Promise<void> {
 
   if (scope !== "project") {
     const src = fid && artifactsFrameId.value === fid && artifactsFrameGeneration.value === _openGen.value ? artifactsSignal.value as ArtifactRow[] : [];
-    const filtered = filterArtifactsClient(sortArtifactsForFiles(src, filter.sort), filter);
+    // The rows the grid drops (internal files; deleted ones unless hidden
+    // files are shown) leave before the page is cut: cut first, a page of
+    // only those drew no card and counted no file while more were waiting.
+    const filtered = filterArtifactsClient(sortArtifactsForFiles(src, filter.sort), filter).filter(shownInFilesGrid);
     // Re-slice the current snapshot rather than appending a stale prefix.
     const items = filtered.slice(0, capacity);
     if (!owns()) return;

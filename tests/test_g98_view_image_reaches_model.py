@@ -406,16 +406,6 @@ def test_run_cell_answers_with_the_cells_images():
     assert result["role"] == "tool" and result["images"] == [ref]
 
 
-class _Model:
-    def __init__(self, replies):
-        self.replies = list(replies)
-        self.seen: list = []
-
-    def complete(self, messages, on_delta, **_kwargs):
-        self.seen.append([dict(message) for message in messages])
-        return self.replies.pop(0)
-
-
 def test_a_web_turn_shows_the_viewed_image_to_the_next_model_call(tmp_path):
     dispatcher = _dispatcher(tmp_path)
 

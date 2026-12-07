@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import posixpath
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Mapping
 
@@ -14,7 +16,7 @@ from openai4s.tools import (
 )
 
 from .actions import NativeToolBatch, NativeToolCall
-from .models import ExecutionOutcome
+from .models import ExecutionOutcome, attach_interrupted_outcome
 
 ToolInvoker = Callable[[NativeToolCall], tuple[str, bool]]
 ToolValidator = Callable[[str, object], str | None]
@@ -60,6 +62,19 @@ def _never_cancelled() -> bool:
     return False
 
 
+class _Interruption:
+    """The first ``BaseException`` that stopped a batch, re-raised once closed."""
+
+    def __init__(self) -> None:
+        self.error: BaseException | None = None
+        self._lock = threading.Lock()
+
+    def record(self, error: BaseException) -> None:
+        with self._lock:
+            if self.error is None:
+                self.error = error
+
+
 def execute_native_batch(
     batch: NativeToolBatch,
     invoke: ToolInvoker,
@@ -78,8 +93,79 @@ def execute_native_batch(
     keys.  The first mutating/unknown call is a barrier for the rest of the
     batch, which keeps environment/session mutations ordered.  Parallel results
     are always written back by the provider's original ordinal.
+
+    A ``BaseException`` (a Ctrl-C, a ``SystemExit``) is honoured, never
+    swallowed: no further call starts, every declaration still gets its
+    result, and the exception propagates carrying that outcome
+    (``models.interrupted_outcome``) for the Engine to record.
     """
     results: list[tuple[str, bool] | None] = [None] * len(batch.calls)
+    interruption = _Interruption()
+    try:
+        _execute_batch(
+            batch,
+            invoke,
+            results,
+            interruption,
+            limit=limit,
+            cancelled=cancelled,
+            validate=validate,
+            parallel_policy=parallel_policy,
+            max_parallel_reads=max_parallel_reads,
+            prepare_group=prepare_group,
+        )
+    except BaseException as exc:  # noqa: BLE001 - re-raised below, once closed
+        interruption.record(exc)
+
+    # A cancellation between preflight and an empty/finished wave must still
+    # close every declaration. This is also a defensive totality guard.
+    for index, result in enumerate(results):
+        if result is None:
+            call = batch.calls[index]
+            if interruption.error is not None:
+                text = _interrupted_text(call, interruption.error, started=False)
+            elif cancelled():
+                text = _cancelled_text(call)
+            else:
+                text = f"[Tool error] {call.name or '<unnamed>'}: call was not run"
+            results[index] = (text, False)
+
+    parts: list[str] = []
+    history: list[dict] = []
+    for call, result in zip(batch.calls, results):
+        assert result is not None
+        text, ok = result
+        parts.append(text)
+        history.append(
+            {
+                "role": "tool",
+                "tool_call_id": call.id,
+                "wire_id": call.wire_id,
+                "name": call.name,
+                "content": text,
+                "is_error": not ok,
+            }
+        )
+    observation = finalize_tool_batch(parts, len(batch.calls), [])
+    outcome = ExecutionOutcome(tuple(history), observation=observation)
+    if interruption.error is not None:
+        raise attach_interrupted_outcome(interruption.error, outcome)
+    return outcome
+
+
+def _execute_batch(
+    batch: NativeToolBatch,
+    invoke: ToolInvoker,
+    results: list[tuple[str, bool] | None],
+    interruption: _Interruption,
+    *,
+    limit: int,
+    cancelled: Callable[[], bool],
+    validate: ToolValidator,
+    parallel_policy: ToolParallelPolicy | None,
+    max_parallel_reads: int,
+    prepare_group: GroupPreparation | None,
+) -> None:
     scheduling: list[tuple[bool, tuple[str, ...]] | None] = [None] * len(batch.calls)
     for index, call in enumerate(batch.calls):
         if index >= limit:
@@ -130,6 +216,7 @@ def execute_native_batch(
         results,
         invoke,
         cancelled,
+        interruption,
         max_workers=max_parallel_reads,
         prepare_group=prepare_group,
     )
@@ -140,6 +227,8 @@ def execute_native_batch(
         if results[index] is not None:
             continue
         call = batch.calls[index]
+        if interruption.error is not None:
+            return
         if cancelled():
             results[index] = (_cancelled_text(call), False)
         elif (preparation_error := _prepare_error(prepare_group)) is not None:
@@ -148,40 +237,7 @@ def execute_native_batch(
                 False,
             )
         else:
-            results[index] = _safe_invoke(call, invoke)
-
-    # A cancellation between preflight and an empty/finished wave must still
-    # close every declaration. This is also a defensive totality guard.
-    for index, result in enumerate(results):
-        if result is None:
-            call = batch.calls[index]
-            results[index] = (
-                (
-                    _cancelled_text(call)
-                    if cancelled()
-                    else f"[Tool error] {call.name or '<unnamed>'}: call was not run"
-                ),
-                False,
-            )
-
-    parts: list[str] = []
-    history: list[dict] = []
-    for call, result in zip(batch.calls, results):
-        assert result is not None
-        text, ok = result
-        parts.append(text)
-        history.append(
-            {
-                "role": "tool",
-                "tool_call_id": call.id,
-                "wire_id": call.wire_id,
-                "name": call.name,
-                "content": text,
-                "is_error": not ok,
-            }
-        )
-    observation = finalize_tool_batch(parts, len(batch.calls), [])
-    return ExecutionOutcome(tuple(history), observation=observation)
+            results[index] = _safe_invoke(call, invoke, interruption)
 
 
 def tool_parallel_policy(
@@ -211,6 +267,7 @@ def _execute_read_only_waves(
     results: list[tuple[str, bool] | None],
     invoke: ToolInvoker,
     cancelled: Callable[[], bool],
+    interruption: _Interruption,
     *,
     max_workers: int,
     prepare_group: GroupPreparation | None,
@@ -218,6 +275,8 @@ def _execute_read_only_waves(
     remaining = list(indices)
     worker_limit = max(1, int(max_workers))
     while remaining:
+        if interruption.error is not None:
+            return
         if cancelled():
             for index in remaining:
                 results[index] = (_cancelled_text(calls[index]), False)
@@ -245,7 +304,7 @@ def _execute_read_only_waves(
             continue
         if len(wave) == 1:
             index = wave[0]
-            results[index] = _safe_invoke(calls[index], invoke)
+            results[index] = _safe_invoke(calls[index], invoke, interruption)
         else:
             with ThreadPoolExecutor(
                 max_workers=min(worker_limit, len(wave)),
@@ -258,20 +317,31 @@ def _execute_read_only_waves(
                 # `PrincipalRequired`, and alone (run on this thread) it worked.
                 futures = {
                     index: pool.submit(
-                        carry_context(_safe_invoke), calls[index], invoke
+                        carry_context(_safe_invoke), calls[index], invoke, interruption
                     )
                     for index in wave
                 }
                 # Resolve in provider order even when physical completion order
                 # differs, preserving a stable assistant/tool history group.
-                for index in wave:
-                    results[index] = futures[index].result()
+                try:
+                    for index in wave:
+                        results[index] = futures[index].result()
+                except BaseException as exc:  # noqa: BLE001 - a Ctrl-C on this wait
+                    interruption.record(exc)
+                    for future in futures.values():
+                        future.cancel()
+            # The pool has joined: a call that finished keeps its answer.
+            for index in wave:
+                future = futures[index]
+                if results[index] is None and future.done() and not future.cancelled():
+                    results[index] = future.result()
         remaining = deferred
 
 
 def _safe_invoke(
     call: NativeToolCall,
     invoke: ToolInvoker,
+    interruption: _Interruption,
 ) -> tuple[str, bool]:
     try:
         return invoke(call)
@@ -281,6 +351,9 @@ def _safe_invoke(
         except Exception:  # noqa: BLE001
             detail = type(exc).__name__
         return f"[Tool error] {call.name or '<unnamed>'}: {detail}", False
+    except BaseException as exc:  # noqa: BLE001 - answered, then re-raised
+        interruption.record(exc)
+        return _interrupted_text(call, exc, started=True), False
 
 
 def _prepare_error(prepare_group: GroupPreparation | None) -> str | None:
@@ -295,6 +368,16 @@ def _prepare_error(prepare_group: GroupPreparation | None) -> str | None:
         except Exception:  # noqa: BLE001
             detail = type(exc).__name__
         return f"batch preparation failed: {detail}"
+
+
+def _interrupted_text(
+    call: NativeToolCall, error: BaseException, *, started: bool
+) -> str:
+    when = "while it ran" if started else "before execution"
+    return (
+        f"[Tool error] {call.name or '<unnamed>'}: "
+        f"run was interrupted ({type(error).__name__}) {when}"
+    )
 
 
 def _cancelled_text(call: NativeToolCall) -> str:
@@ -318,16 +401,37 @@ def _resources_conflict(left: tuple[str, ...], right: tuple[str, ...]) -> bool:
                 return True
             if first == second:
                 return True
-            if first_namespace == "workspace":
-                first_path = first_target.rstrip("/")
-                second_path = second_target.rstrip("/")
-                if first_path == "." or second_path == ".":
-                    return True
-                if first_path.startswith(second_path + "/") or second_path.startswith(
-                    first_path + "/"
-                ):
-                    return True
+            if first_namespace == "workspace" and _workspace_paths_overlap(
+                first_target, second_target
+            ):
+                return True
     return False
+
+
+def _workspace_paths_overlap(first: str, second: str) -> bool:
+    """Whether one workspace target is the other or an ancestor of it.
+
+    Compared after lexical normalisation (no filesystem access), so ``a/``,
+    ``./a`` and ``a//`` are the directory ``a``. The root, anything above it,
+    and an absolute path beside a relative one (the root is unknown here)
+    are not proof of independence.
+    """
+    paths = []
+    for target in (first, second):
+        path = posixpath.normpath(target)
+        if path.startswith("//"):  # POSIX keeps a leading "//"; it is "/"
+            path = "/" + path.lstrip("/")
+        if all(part in {".", ".."} for part in path.split("/")):
+            return True
+        paths.append(path)
+    left, right = paths
+    if left.startswith("/") != right.startswith("/"):
+        return True
+    return (
+        left == right
+        or left.startswith(right.rstrip("/") + "/")
+        or right.startswith(left.rstrip("/") + "/")
+    )
 
 
 __all__ = [

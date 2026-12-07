@@ -434,21 +434,6 @@ class AutoBudgetAdmission:
             or int(state.get("repair_rounds") or 0)
         )
 
-    def ensure_state(
-        self,
-        run_id: str,
-        *,
-        root_run_id: str | None = None,
-        initial_turn_tokens: int = 0,
-    ) -> dict[str, Any] | None:
-        if not callable(getattr(self.store, "ensure_auto_mode_budget_state", None)):
-            return None
-        return self.store.ensure_auto_mode_budget_state(
-            run_id,
-            root_run_id=root_run_id,
-            initial_turn_tokens=initial_turn_tokens,
-        )
-
     def reserve(
         self,
         *,

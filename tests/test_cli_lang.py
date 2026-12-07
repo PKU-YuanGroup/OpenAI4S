@@ -294,6 +294,11 @@ def test_the_chinese_report_is_the_english_one_in_other_words(cfg, monkeypatch):
         monkeypatch.delenv(var, raising=False)
     cfg.llm.api_key = ""
     monkeypatch.setenv("OPENAI4S_KERNEL_SANDBOX", "off")
+    # The two reports are compared fact for fact, and each one measures free
+    # disk space itself: anything else writing to the disk between the two
+    # calls moves that fact by a tenth of a gigabyte.
+    usage = types.SimpleNamespace(total=500e9, used=100e9, free=400e9)
+    monkeypatch.setattr(doctor.shutil, "disk_usage", lambda _path: usage)
 
     en = doctor.report(cfg)
     zh = doctor.report(cfg, language="zh")

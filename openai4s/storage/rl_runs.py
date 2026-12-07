@@ -107,10 +107,6 @@ def create_rl_run_schema(conn: sqlite3.Connection) -> None:
             conn.execute(statement)
 
 
-# Compatibility spelling used by the stage-3 plan text.
-create_rl_runs_schema = create_rl_run_schema
-
-
 def _text(name: str, value: Any) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{name} must be a non-empty string")
@@ -729,5 +725,4 @@ __all__ = [
     "RL_RUNS_SCHEMA",
     "RunRepository",
     "create_rl_run_schema",
-    "create_rl_runs_schema",
 ]

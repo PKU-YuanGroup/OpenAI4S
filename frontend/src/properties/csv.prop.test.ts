@@ -1,0 +1,125 @@
+import { describe, expect, it } from "vitest";
+
+import { parseTable, tableShape } from "../features/csv/csv";
+import { fc } from "./fc";
+
+/** Properties of the table reader behind the viewer, the Files tiles and the Notebook (`features/csv`). */
+
+const DELIMITERS = ["\t", ",", ";", "|"];
+
+/** One cell as a CSV writer puts it: quoted when it holds a delimiter, a quote or a line break. */
+function writeCell(cell: string, sep: string, sniffed: boolean): string {
+  const risky = cell.includes(sep) || /["\n]/.test(cell) || (sniffed && DELIMITERS.some((d) => cell.includes(d)));
+  return risky ? '"' + cell.replace(/"/g, '""') + '"' : cell;
+}
+
+const cellText = fc.oneof(
+  fc.stringMatching(/^[A-Za-z0-9 .+\-_]{0,8}$/),
+  fc.constantFrom("", " ", "[Na+]", "{x}", "mean", "sd", "数据", "a,b", "a\tb", "x;y", "p|q", 'say "hi"', '"', "line1\nline2", "1e-3", "  padded  "),
+);
+
+const header = fc
+  .array(fc.oneof(cellText, fc.constantFrom("mean", "mean", "mean.1", "3", "0")), { minLength: 1, maxLength: 6 })
+  .filter((cells) => cells.some((c) => c.trim() !== ""));
+
+const table = fc.record({
+  header,
+  rows: fc.array(fc.array(cellText, { maxLength: 8 }), { minLength: 1, maxLength: 8 }),
+  sep: fc.constantFrom("\t", ",", ";", "|"),
+  // How the file says what it is: by name, by type, or not at all.
+  declared: fc.constantFrom("name", "type", "none"),
+  eol: fc.constantFrom("\n", "\r\n"),
+  leadingBlank: fc.boolean(),
+  trailingEol: fc.boolean(),
+});
+
+const blank = (row: string[]) => !row.some((cell) => cell.trim() !== "");
+const filledWidth = (row: string[]) => {
+  let width = row.length;
+  while (width > 0 && !(row[width - 1] as string).trim()) width--;
+  return width;
+};
+
+describe("reading a delimited table", () => {
+  /**
+   * Rule: a CSV or TSV, declared by name or type or recognised from a header
+   * of two or more cells, reads back as the rows and cells it was written
+   * from: every header kept as written (a bracketed one too), a repeated
+   * header given its own `.1`/`.2` key, every cell past the header kept under
+   * its position, blank rows left out, and the row count and column names
+   * the Files tile shows agreeing with it.
+   * Generalises: 613bf0c53, 54ef6e8cf
+   */
+  it("keeps every header and every cell", () => {
+    fc.assert(
+      fc.property(table, ({ header: head, rows, sep, declared, eol, leadingBlank, trailingEol }) => {
+        const sniffed = declared === "none";
+        if (sniffed) {
+          // A header of one cell names no delimiter, and an opening bracket
+          // with nothing declaring the file reads as JSON.
+          fc.pre(head.length >= 2 && !/^\s*[[{]/.test(head[0] as string));
+        }
+        fc.pre(rows.some((row) => !blank(row)));
+        const text =
+          (leadingBlank ? eol : "") +
+          [head, ...rows].map((row) => row.map((cell) => writeCell(cell, sep, sniffed)).join(sep)).join(eol) +
+          (trailingEol ? eol : "");
+        const ext = sep === "\t" ? ".tsv" : sep === "," ? ".csv" : ".txt";
+        // Only a CSV or a TSV can declare itself.
+        fc.pre(declared === "none" || sep === "\t" || sep === ",");
+        const ref =
+          declared === "name"
+            ? { filename: "data/table" + ext }
+            : declared === "type"
+              ? { filename: "table", content_type: sep === "\t" ? "text/tab-separated-values" : "text/csv" }
+              : { filename: "table" };
+
+        const parsed = parseTable(text, ref);
+        const kept = rows.filter((row) => !blank(row));
+        expect(parsed).not.toBeNull();
+        expect(parsed!.length).toBe(kept.length);
+        const width = Math.max(head.length, ...kept.map(filledWidth));
+        const names = Object.keys(parsed![0] as object);
+        expect(names.length).toBe(width);
+        const shape = tableShape(text, ref);
+        expect(shape?.rows).toBe(kept.length);
+        const columns = shape!.columns;
+        expect(new Set(columns).size).toBe(width);
+        expect(new Set(names)).toEqual(new Set(columns));
+        columns.forEach((name, i) => {
+          const base = i < head.length ? (head[i] as string).trim() : String(i);
+          expect(name === base || (name.startsWith(base + ".") && /^\d+$/.test(name.slice(base.length + 1)))).toBe(true);
+        });
+        kept.forEach((row, r) => {
+          columns.forEach((name, i) => {
+            expect((parsed![r] as Record<string, unknown>)[name]).toBe((row[i] ?? "").trim());
+          });
+        });
+      }),
+    );
+  });
+
+  /**
+   * Rule: a JSON list of equal-shaped lists (`df.values.tolist()`) is a
+   * table whose columns are the positions, each value kept as it was.
+   * Generalises: a5764cd7a
+   */
+  it("reads a JSON list of lists as positional columns", () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.array(fc.jsonValue({ maxDepth: 2 }), { maxLength: 5 }), { minLength: 1, maxLength: 6 }),
+        fc.constantFrom({ filename: "values.json" }, { filename: "values" }),
+        (lists, ref) => {
+          const parsed = parseTable(JSON.stringify(lists), ref);
+          expect(parsed).not.toBeNull();
+          expect(parsed!.length).toBe(lists.length);
+          lists.forEach((list, r) => {
+            const row = parsed![r] as Record<string, unknown>;
+            expect(Object.keys(row).length).toBe(list.length);
+            list.forEach((value, i) => expect(row[String(i)]).toEqual(JSON.parse(JSON.stringify(value))));
+          });
+        },
+      ),
+    );
+  });
+});

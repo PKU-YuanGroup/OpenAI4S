@@ -3032,6 +3032,12 @@ def _normalize_item(item: Any, parent_spec: dict[str, Any]) -> dict[str, Any]:
         # fan-out item must inherit rather than clobber the inherited value
         # (or crash the turn-budget parser on a present-but-None steps).
         item = {key: value for key, value in item.items() if value is not None}
+        if "prompt" in item and "request" not in item and "task" not in item:
+            # `prompt` is the third spelling of an item's ask (the Host service
+            # decorates it like `request` and `task`). Spread into the child
+            # as is, no reader of the child's spec saw it: the child was told
+            # "(no task provided)" and had no name. It is the item's task.
+            item["task"] = item.pop("prompt")
         normalized = dict(inherited)
         normalized.update(item)
         # `update` lets a child REPLACE what it inherited, which for a resource
@@ -3064,12 +3070,20 @@ def _task_headline(spec: Mapping[str, Any], limit: int = 120) -> str:
     request = spec.get("request")
     if isinstance(request, dict):
         request = request.get("request") or request.get("task") or request.get("prompt")
-    # A named specialist's persona is prepended to the request
-    # (`host.delegation._with_persona`); the user asked for what follows it.
+    ask = request or spec.get("task")
+    # A named specialist's persona is prepended to whichever field carries the
+    # ask (`host.delegation._with_persona`, or `task` for a brief or a
+    # `{"task": ...}` item); the user asked for what follows it. A shared
+    # brief's `task` beside a request is not decorated, hence the opener test.
     persona = spec.get("_persona_chars")
-    if isinstance(request, str) and type(persona) is int and 0 < persona < len(request):
-        request = request[persona:]
-    text = " ".join(str(request or spec.get("task") or "").split())
+    if (
+        isinstance(ask, str)
+        and type(persona) is int
+        and 0 < persona < len(ask)
+        and ask.startswith(PERSONA_OPENER)
+    ):
+        ask = ask[persona:]
+    text = " ".join(str(ask or "").split())
     if not text:
         return ""
     end = re.search(r"[.!?。！？](?:\s|$)", text)

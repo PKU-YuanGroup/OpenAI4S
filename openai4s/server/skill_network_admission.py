@@ -284,17 +284,6 @@ def restore_bindings(
         return tuple(current)
 
 
-def use_frame(frame_id: str | None) -> Any:
-    """Bind the current Host/Cell thread to a session frame for check_url."""
-
-    token = _CURRENT_FRAME.set(str(frame_id) if frame_id else None)
-    return token
-
-
-def reset_frame(token: Any) -> None:
-    _CURRENT_FRAME.reset(token)
-
-
 class frame_scope:
     """Serve one Host request for ``frame_id``, made by ``caller_skill``'s helpers.
 
@@ -328,31 +317,6 @@ class frame_scope:
             _ACTIVE_CALLER_SKILL.reset(self._caller_token)
         if self._token is not None:
             _CURRENT_FRAME.reset(self._token)
-
-
-def host_only_declared_domains(frame_id: str | None = None) -> tuple[str, ...] | None:
-    """Union of declared host_only destinations, or None if none are bound.
-
-    ``None`` means no ``host_only`` Skill is bound. An empty tuple means one is
-    bound with no destinations, so its helpers may reach no host at all. A
-    description of the frame's bindings; what a request is held to is
-    ``active_host_only_domains``.
-    """
-
-    key = str(frame_id or _CURRENT_FRAME.get() or "").strip()
-    bindings = bindings_for(key) if key else bindings_for(_CURRENT_FRAME.get())
-    declared: list[str] = []
-    found = False
-    for binding in bindings:
-        if binding.capability.mode != "host_only":
-            continue
-        if binding.capability.declaration != "declared":
-            continue
-        found = True
-        declared.extend(binding.capability.domains)
-    if not found:
-        return None
-    return tuple(sorted(set(declared)))
 
 
 def helper_bindings(

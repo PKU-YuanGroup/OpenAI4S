@@ -75,9 +75,6 @@ SPELLINGS = {
     "with_a_user_sign_in_the_fragment": "https://plain.example#@other.example/x",
 }
 
-#: The three a rule for ``plain.example`` answered for before.
-ANSWERED_BEFORE = ("as_a_rule_names_it", "with_www", "with_no_scheme")
-
 
 def _as_typed(url: str) -> str:
     """The text a rule was asked about: the URL as typed, cut at a slash."""

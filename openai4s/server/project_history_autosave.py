@@ -127,9 +127,6 @@ class ProjectHistoryAutosave:
         if root_frame_id:
             self._enqueue("session", root_frame_id)
 
-    def schedule_project(self, project_id: str) -> None:
-        self._enqueue("project", project_id)
-
     def observe(self, root_frame_id: str, event: dict) -> None:
         kind = event.get("type")
         if kind == "execution_state":

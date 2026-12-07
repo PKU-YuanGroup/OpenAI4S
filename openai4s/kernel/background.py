@@ -120,6 +120,25 @@ def wait_report(
     return report
 
 
+def _log_lifetime_exit_failure(exec_id: str, error: BaseException) -> None:
+    """Tell the operator a finished job's lifetime failed to exit (E04).
+
+    The exception's type only: its text can carry paths or worker stderr.
+    Logging must never be what fails the job's thread.
+    """
+
+    try:
+        from openai4s.observability import log_event
+
+        log_event(
+            "kernel.background.lifetime_exit_failed",
+            exec_id=str(exec_id),
+            error_type=type(error).__name__,
+        )
+    except Exception:  # noqa: BLE001 - best effort, like the record itself
+        pass
+
+
 def background_job_is_live(exec_id: str) -> bool:
     """True when this process still holds ``exec_id``."""
 
@@ -491,13 +510,15 @@ class BackgroundExecutor:
                     )
                     try:
                         self._exit_lifetime(job)
-                    except BaseException:
-                        # An admission-release failure means the lifecycle can
-                        # no longer be trusted. Keep the public record
-                        # fail-closed and fixed rather than exposing an
-                        # arbitrary exception.
-                        terminal_status = "failed"
-                        terminal_error = "background execution admission release failed"
+                    except BaseException as error:
+                        # E04: the lifetime was handed this outcome above and
+                        # records it -- the Notebook cell -- while it exits,
+                        # before the release that failed here. Turning the
+                        # job `failed` now left the job, receipt and peek
+                        # saying one thing and the Notebook another, so the
+                        # outcome stands. The failure goes to the operator's
+                        # event log by type only, never to the public record.
+                        _log_lifetime_exit_failure(job.exec_id, error)
                 # Public completion also waits for the terminal receipt. If
                 # its SQLite write is waiting on the Store lock, shutdown
                 # must still see a running job and join its daemon thread;

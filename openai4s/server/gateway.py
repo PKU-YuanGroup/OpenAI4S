@@ -2465,10 +2465,6 @@ class SessionState:
         """Current R worker (compatibility view; lifecycle lives above)."""
         return self.kernels.kernel("r")
 
-    @property
-    def kernel_manual_stop(self) -> bool:
-        return bool(self.kernels.status("python")["manual_stop"])
-
     @contextmanager
     def execution_barrier(self, *, deadline: float | None = None):
         """Serialize a turn while giving an already-requested Stop priority."""
@@ -5296,9 +5292,6 @@ class SessionRunner:
         self.project_history_autosave.close(workspaces=history_workspaces)
 
     # --- artifact version snapshots --------------------------------------
-    def live_artifact_path(self, a: dict) -> Path:
-        return self.artifacts.live_path(a)
-
     @contextmanager
     def _external_project_artifact_mutation(self, project_id: str):
         """Share the global uploads lease among frameless mutations."""

@@ -27,7 +27,14 @@ from .events import (
     TextDelta,
     TurnStarted,
 )
-from .models import EngineResult, EngineStep, ExecutionOutcome, ModelReply, RunState
+from .models import (
+    EngineResult,
+    EngineStep,
+    ExecutionOutcome,
+    ModelReply,
+    RunState,
+    interrupted_outcome,
+)
 from .ports import (
     ActionExecutor,
     CancellationPort,
@@ -305,7 +312,11 @@ class AgentEngine:
             owner_id = getattr(self.event_sink, "owner_id", None)
             if owner_id is not None:
                 state.metadata["rl_owner_id"] = owner_id
-        outcome = self.executor.execute(action, reply, state)
+        try:
+            outcome = self.executor.execute(action, reply, state)
+        except BaseException as exc:
+            self._record_interrupted(exc, turn, state)
+            raise
         if not isinstance(outcome, ExecutionOutcome):
             raise TypeError("executor must return ExecutionOutcome")
         # Observed before any note is attached: the circuit weighs the
@@ -385,6 +396,24 @@ class AgentEngine:
         if state.max_turns < 0:
             raise ValueError("max_turns must be non-negative")
         return state
+
+    def _record_interrupted(
+        self, error: BaseException, turn: int, state: RunState
+    ) -> None:
+        """Record the results an interrupted batch closed with, then let it go.
+
+        A Ctrl-C mid-batch still stops the run; recording first keeps every
+        declared call answered in the transcript and the ledger, so the next
+        request never carries a call without its result.
+        """
+        outcome = interrupted_outcome(error)
+        if outcome is None:
+            return
+        state.messages.extend(dict(message) for message in outcome.history_messages)
+        try:
+            self.event_sink.emit(OutcomeProduced(outcome, turn))
+        except Exception:  # noqa: BLE001 - the interrupt, not this, propagates
+            pass
 
     @staticmethod
     def _note_unexecuted_cell(outcome: ExecutionOutcome, note: str) -> ExecutionOutcome:

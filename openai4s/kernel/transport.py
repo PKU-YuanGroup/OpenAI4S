@@ -48,11 +48,6 @@ from typing import Any, Callable, Protocol
 
 from openai4s.kernel.protocol import MAX_FRAME_BYTES
 
-#: How long to wait for a remote worker to dial in before giving up. A
-#: queued job may sit for hours, so this is not the queue wait — the caller
-#: does not construct the transport until the allocation is running.
-DEFAULT_CONNECT_TIMEOUT_S = 300.0
-
 #: Cap on one protocol line from a remote worker. This is an alias kept for
 #: callers that imported the transport-era name; the source of truth is the
 #: shared producer/receiver protocol ceiling. A socket has no producer-side
@@ -187,6 +182,10 @@ class PipeTransport:
             "stdout": subprocess.PIPE,
             "stderr": subprocess.PIPE,
             "text": True,
+            # The protocol is UTF-8 whatever the daemon's locale: the worker
+            # reads and writes its pipes as UTF-8, so the locale's codec here
+            # (ASCII under LC_ALL=C) could not send a CJK cell (K06).
+            "encoding": "utf-8",
             "bufsize": 1,
             "cwd": cwd,
             "env": env,
@@ -557,7 +556,6 @@ class OutboundTcpTransport:
 
 
 __all__ = [
-    "DEFAULT_CONNECT_TIMEOUT_S",
     "MAX_FRAME_BYTES",
     "MAX_LINE_BYTES",
     "KernelTransport",

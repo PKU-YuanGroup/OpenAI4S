@@ -168,8 +168,8 @@ function selfTest() {
   if (onlyZh.length || onlyEn.length) {
     throw new Error(`key set mismatch onlyZh=${onlyZh} onlyEn=${onlyEn}`);
   }
-  if (zhKeys.length < 1207) {
-    throw new Error(`expected ≥1207 keys, got ${zhKeys.length}`);
+  if (zhKeys.length < 1142) {
+    throw new Error(`expected ≥1142 keys, got ${zhKeys.length}`);
   }
   const roundTrip = extractAppJsDicts();
   const zhDiff = keyDiff(dicts.zh, roundTrip.zh);

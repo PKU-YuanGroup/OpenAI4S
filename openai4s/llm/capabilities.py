@@ -62,9 +62,6 @@ EVIDENCE_UNKNOWN = "unknown"
 EFFECTIVE_SOURCE_CATALOG = "catalog"
 EFFECTIVE_SOURCE_OVERRIDE = "explicit_override"
 EFFECTIVE_SOURCE_PROBE = "probe"
-EFFECTIVE_SOURCES = frozenset(
-    {EFFECTIVE_SOURCE_CATALOG, EFFECTIVE_SOURCE_OVERRIDE, EFFECTIVE_SOURCE_PROBE}
-)
 
 #: The fields `explain_model_capabilities` reports (plan appendix B.3).
 #:
@@ -1437,17 +1434,29 @@ def _path_value(usage: Mapping[str, Any], path: str) -> Any:
 
 
 def _token_value(usage: Mapping[str, Any], paths: tuple[str, ...]) -> int:
+    from .usage import exact_count
+
     for path in paths:
-        raw = _path_value(usage, path)
-        if raw is None or isinstance(raw, bool):
-            continue
-        try:
-            value = int(raw)
-        except (TypeError, ValueError, OverflowError):
-            continue
-        if value >= 0:
+        # The meter's own reading (``exact_count``): the public counters
+        # accept and refuse exactly the values a meter does.
+        value = exact_count(_path_value(usage, path))
+        if value is not None:
             return value
     return 0
+
+
+#: Every key ``normalize_usage`` writes. A mapping carrying all of them is its
+#: output, or a stored or forwarded JSON copy of it.
+_NORMALIZED_USAGE_KEYS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_read",
+    "cache_write",
+    "reasoning_tokens",
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+)
 
 
 def normalize_usage(
@@ -1474,7 +1483,7 @@ def normalize_usage(
         mapping = get_model_capabilities(
             provider_or_mapping, model, base_url=base_url
         ).usage_mapping
-    from .usage import UsageMetrics, usage_evidence
+    from .usage import UsageMetrics, exact_count, usage_evidence
 
     # An already-normalized value carries its own evidence and has already had
     # `input_excludes_cache` folded in. Rebuilding `result` from it would fold
@@ -1482,11 +1491,16 @@ def normalize_usage(
     # rather than after it.
     if isinstance(raw, UsageMetrics):
         return UsageMetrics(dict(raw), raw.evidence)
+    # Its JSON copy has lost that type but not the fold: its `input_tokens`
+    # is already the whole prompt (normalising twice took 160 to 220).
+    folds_cache = mapping.input_excludes_cache and not all(
+        key in raw for key in _NORMALIZED_USAGE_KEYS
+    )
     input_tokens = _token_value(raw, mapping.input_tokens)
     output_tokens = _token_value(raw, mapping.output_tokens)
     cache_read = _token_value(raw, mapping.cache_read)
     cache_write = _token_value(raw, mapping.cache_write)
-    if mapping.input_excludes_cache:
+    if folds_cache:
         input_tokens += cache_read + cache_write
     explicit_total = _token_value(raw, mapping.total_tokens)
     total = explicit_total if explicit_total else input_tokens + output_tokens
@@ -1527,8 +1541,9 @@ def normalize_usage(
                 value = value.get(part, missing)
             if value is missing:
                 continue
-            if type(value) is int and value >= 0:
-                measured[key] = value
+            count = exact_count(value)
+            if count is not None:
+                measured[key] = count
                 break
             # Unusable here, but a later alias may still carry the real count.
             # ``_token_value`` falls through the same way, and the public dict
@@ -1537,7 +1552,7 @@ def normalize_usage(
         else:
             if unusable:
                 invalid.add(key)
-    if mapping.input_excludes_cache and "input_tokens" in measured:
+    if folds_cache and "input_tokens" in measured:
         if invalid & {"cache_read", "cache_write"}:
             measured.pop("input_tokens")
             invalid.add("input_tokens")

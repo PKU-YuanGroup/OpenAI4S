@@ -8,6 +8,8 @@ import time
 from collections import deque
 from collections.abc import Callable
 
+from openai4s.llm.models import well_formed_text
+
 MAX_TEXT_BUFFER_BYTES = 1024 * 1024
 
 
@@ -36,7 +38,12 @@ class TextBuffer:
             return self._bytes
 
     def put(self, text: str) -> None:
-        raw = text.encode("utf-8")
+        try:
+            raw = text.encode("utf-8")
+        except UnicodeEncodeError:
+            # A lone surrogate from a split pair: carried as U+FFFD, so every
+            # reader of the stream gets text it can encode.
+            raw = well_formed_text(text).encode("utf-8")
         start = 0
         while start < len(raw):
             end = min(start + self.limit, len(raw))

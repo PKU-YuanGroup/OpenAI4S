@@ -201,13 +201,6 @@ def _resolve_checked(host: str) -> tuple[bool, tuple[str, ...]]:
     return addresses is None, addresses or ()
 
 
-def _host_is_private(host: str) -> bool:
-    """True if `host` resolves to a loopback / private / link-local (incl. cloud
-    metadata 169.254.169.254) / reserved address — anything an agent-controlled
-    URL should not be able to reach (SSRF guard)."""
-    return _resolve_checked(host)[0]
-
-
 def _ssrf_refusal(host: str) -> SSRFBlocked:
     return SSRFBlocked(
         f"refusing to fetch a private/loopback/metadata address: {host!r} "
@@ -1729,7 +1722,9 @@ def content_window(content: str, *, offset: int = 0, max_chars: int = 20000) -> 
 
     total = len(content)
     start = min(max(0, int(offset or 0)), total)
-    end = min(total, start + max(0, int(max_chars)))
+    # At least one character a page: with 0 or less, `next_offset` named the
+    # offset just read, and reading on from it never ended.
+    end = min(total, start + max(1, int(max_chars)))
     window: dict = {
         "truncated": end < total,
         "content": content[start:end],

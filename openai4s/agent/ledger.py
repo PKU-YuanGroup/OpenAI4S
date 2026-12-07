@@ -651,13 +651,18 @@ class RuntimeActionLedger:
                 if isinstance(self._action, NativeToolBatch)
                 else (self._action.call,)
             )
-            results = {
-                str(message.get("tool_call_id")): dict(message)
-                for message in event.outcome.history_messages
-                if message.get("role") == "tool" and message.get("tool_call_id")
-            }
+            # Queued per id, in order: a reply may repeat a call id, and the
+            # outcome answers each declaration in declaration order, so the
+            # n-th call with an id takes the n-th result with it.
+            results: dict[str, list[dict[str, Any]]] = {}
+            for message in event.outcome.history_messages:
+                if message.get("role") == "tool" and message.get("tool_call_id"):
+                    results.setdefault(str(message.get("tool_call_id")), []).append(
+                        dict(message)
+                    )
             for call in calls:
-                message = results.get(str(call.id))
+                queued = results.get(str(call.id))
+                message = queued.pop(0) if queued else None
                 if message is None:
                     # The reducer will close a genuinely interrupted batch.  In
                     # a normal engine outcome, make the missing result explicit.
@@ -995,19 +1000,24 @@ def _reduce_action_groups_annotated(
             ]
             if len(calls) != len(raw_calls):
                 continue
-            by_call: dict[str, dict[str, Any]] = {}
+            # Queued per id in event order, as the writer appends them: the
+            # n-th call with a repeated id takes the n-th result with it.
+            by_call: dict[str, list[dict[str, Any]]] = {}
             for event in events:
                 if event.get("type") != "result":
                     continue
                 result = event.get("result")
                 call_id = event.get("tool_call_id")
                 if call_id is not None and isinstance(result, Mapping):
-                    by_call.setdefault(str(call_id), copy.deepcopy(dict(result)))
+                    by_call.setdefault(str(call_id), []).append(
+                        copy.deepcopy(dict(result))
+                    )
             cancelled = terminal.get(str(group.get("turn_id") or "")) == "cancelled"
             stop_reason = terminal.get(str(group.get("turn_id") or ""))
             unit = [message]
             for call in calls:
-                result = by_call.get(str(call.id))
+                queued = by_call.get(str(call.id))
+                result = queued.pop(0) if queued else None
                 if result is None:
                     detail = (
                         "plan mode ended before tools were executed"

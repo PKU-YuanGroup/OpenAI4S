@@ -22,7 +22,6 @@ from typing import Any
 
 from openai4s.server.text_decoding import decode_text
 
-KETCHER_VERSION = "3.7.0"
 KETCHER_VENDOR = Path(__file__).resolve().parent / "webui" / "vendor" / "ketcher"
 ANNOTATION_KINDS = frozenset({"image", "pdf", "html"})
 _SMILES_ATOM = re.compile(r"Br|Cl|[A-Z][a-z]?")
@@ -104,15 +103,6 @@ def official_workbench_enabled(config: Any) -> bool:
     return bool(
         flags is not None and getattr(flags, "stage9_artifact_workbench", False)
     )
-
-
-def require_workbench(config: Any) -> None:
-    if not official_workbench_enabled(config):
-        raise WorkbenchError(
-            403,
-            "artifact workbench is disabled",
-            "workbench_disabled",
-        )
 
 
 def parse_delimited(text: str, filename: str = "") -> list[list[str]]:

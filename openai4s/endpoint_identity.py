@@ -29,7 +29,7 @@ from __future__ import annotations
 import hashlib
 import urllib.parse
 
-__all__ = ["endpoint_sha256", "normalize_endpoint", "endpoint_credentials"]
+__all__ = ["endpoint_sha256", "normalize_endpoint"]
 
 
 def normalize_endpoint(url: str | None) -> str:
@@ -76,20 +76,3 @@ def endpoint_sha256(url: str | None) -> str:
     """
     canonical = normalize_endpoint(url)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def endpoint_credentials(url: str | None) -> bool:
-    """Whether this endpoint carries userinfo or a query string.
-
-    Separate from the normalisation so a caller can *tell the user* that part of
-    what they typed was dropped. Silently removing a query parameter someone
-    believed was load-bearing is its own kind of wrong answer.
-    """
-    text = str(url or "").strip()
-    if not text:
-        return False
-    try:
-        parts = urllib.parse.urlsplit(text)
-    except ValueError:
-        return False
-    return bool(parts.username or parts.password or parts.query)

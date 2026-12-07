@@ -181,12 +181,3 @@ def _decode(value: Any) -> Any:
             return set(value["data"])
         return value["data"]
     return value
-
-
-def load_tape(tape_path: str | Path) -> list[dict]:
-    data = json.loads(Path(tape_path).read_text())
-    return data["tape"] if isinstance(data, dict) else data
-
-
-def make_replay(tape_path: str | Path) -> _OpenAI4SReplay:
-    return _OpenAI4SReplay(load_tape(tape_path))

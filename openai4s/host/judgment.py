@@ -115,11 +115,33 @@ def _truncate_mapping(data: dict[str, Any], max_chars: int) -> dict[str, Any]:
                 longest_len = len(item)
         if longest_key is None or longest_len <= 0:
             encoded = _canonical(out)
-            return {"_truncated": encoded[:max_chars]}
+            return {
+                "_truncated": _fitting_prefix(
+                    encoded, max_chars, lambda text: {"_truncated": text}
+                )
+            }
         overflow = len(_canonical(out)) - max_chars
         new_len = max(0, longest_len - overflow - 16)
         out[longest_key] = out[longest_key][:new_len]
     return out
+
+
+def _fitting_prefix(text: str, max_chars: int, wrap: Callable[[str], object]) -> str:
+    """The longest prefix of ``text`` whose wrapped canonical JSON fits.
+
+    Cutting the text itself to ``max_chars`` is not enough: the JSON around
+    it, and the escaping of its quotes and backslashes, come on top. The
+    serialised length only grows with the prefix, so a bisection finds it.
+    (A budget below the wrapper's own size leaves the empty prefix.)
+    """
+    low, high = 0, min(len(text), max_chars)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if len(_canonical(wrap(text[:middle]))) <= max_chars:
+            low = middle
+        else:
+            high = middle - 1
+    return text[:low]
 
 
 def _truncate_state(state: object) -> tuple[object, bool]:
@@ -127,10 +149,10 @@ def _truncate_state(state: object) -> tuple[object, bool]:
     if len(_canonical(state)) <= max_chars:
         return state, False
     if isinstance(state, str):
-        return state[:max_chars], True
+        return _fitting_prefix(state, max_chars, lambda text: text), True
     if isinstance(state, Mapping):
         return _truncate_mapping(dict(state), max_chars), True
-    return _canonical(state)[:max_chars], True
+    return _fitting_prefix(_canonical(state), max_chars, lambda text: text), True
 
 
 def _scope_id(scope: object) -> str:

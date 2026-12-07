@@ -32,12 +32,6 @@ PROMPT_CANARY = "unpublished-hypothesis-omega-prime-sequence"
 RESEARCH_CANARY = "embargoed-cohort-gamma-raw-counts"
 CANARIES = (PLANTED_CANARY, PATH_CANARY, PROMPT_CANARY, RESEARCH_CANARY)
 
-_DIAG_PATHS = (
-    "/api/v1/diagnostics/status",
-    "/api/v1/diagnostics/checks",
-    "/api/v1/diagnostics/bundle",
-)
-
 
 @pytest.fixture(autouse=True)
 def _fast_pbkdf2(monkeypatch):

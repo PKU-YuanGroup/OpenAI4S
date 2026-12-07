@@ -54,6 +54,7 @@ from .models import (
     llm_failure_code,
     parse_retry_after,
     status_is_retryable,
+    well_formed_text,
 )
 from .tooling import MAX_JSON_NESTING, nests_too_deep
 
@@ -95,12 +96,14 @@ def emit_reasoning(sink: Any, text: Any) -> None:
     """Hand one streamed reasoning delta to ``sink`` (G-59).
 
     A listener showing the model's thinking must never break the stream that
-    carries the answer, so anything it raises is dropped here.
+    carries the answer, so anything it raises is dropped here. A lone
+    surrogate reaches it as U+FFFD (see ``well_formed_text``), not as a
+    character its event's UTF-8 encoder refuses.
     """
     if sink is None or not isinstance(text, str) or not text:
         return
     try:
-        sink(text)
+        sink(well_formed_text(text))
     except Exception:  # noqa: BLE001 - a status line never kills a reply
         pass
 

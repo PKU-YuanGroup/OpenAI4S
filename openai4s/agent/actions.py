@@ -520,6 +520,12 @@ _ZH_NOW = (
     r"(?<!再)(?<!、)(?<!然后)(?<!最后)(?<!之后)(?<!随后)(?<!稍后)"
 )
 _ZH_CLAUSE = r"[^。；;，,\n]"
+# 用 and 写, alone or as the second character of 使用 / 利用 / 采用 / 调用 and
+# 编写 / 重写 / 改写. The verb is matched from its first character, so the
+# lookbehind above reads what comes before the verb: matched from 用 alone,
+# "然后使用 Python 画图" had 使 before it, not 然后, and read as a promise.
+_ZH_USE = r"(?:[使利采调]用|(?<![使利采调])用)"
+_ZH_WRITE = r"(?:[编重改]写|(?<![编重改])写)"
 _ANNOUNCED_CELL = re.compile(
     r"\b(?:python|code|foreground|r)\s+cell\b"
     # "Running the complete pipeline now in a single cell": six replies said
@@ -543,13 +549,13 @@ _ANNOUNCED_CELL = re.compile(
     rf"|{_ZH_NOW}把{_ZH_CLAUSE}{{0,10}}?(?:代码|脚本|程序|单元)"
     rf"{_ZH_CLAUSE}{{0,6}}?(?:运行|执行|跑)"
     # 用 Python 读取… / 在 R 中…
-    rf"|{_ZH_NOW}(?:用|使用|在)\s*(?:python|r(?![a-z0-9_²-]))"
+    rf"|{_ZH_NOW}(?:{_ZH_USE}|在)\s*(?:python|r(?![a-z0-9_²-]))"
     # 现在用代码加载并检查数据 (but not 在代码中发现…, which reads code)
-    rf"|{_ZH_NOW}(?:用|使用)\s*代码"
+    rf"|{_ZH_NOW}{_ZH_USE}\s*代码"
     # 在一个单元里跑完整流程 / 放在一个 cell 里执行 (单元格 is a spreadsheet's)
-    rf"|{_ZH_NOW}(?:用|在)\s*(?:同一个|一个|单个)\s*(?:cell(?![a-z_-])|单元(?!格))"
+    rf"|{_ZH_NOW}(?:{_ZH_USE}|在)\s*(?:同一个|一个|单个)\s*(?:cell(?![a-z_-])|单元(?!格))"
     # 写一段代码检查…
-    rf"|{_ZH_NOW}(?:写|编写){_ZH_CLAUSE}{{0,8}}?(?:代码|单元)",
+    rf"|{_ZH_NOW}{_ZH_WRITE}{_ZH_CLAUSE}{{0,8}}?(?:代码|单元)",
     re.IGNORECASE,
 )
 

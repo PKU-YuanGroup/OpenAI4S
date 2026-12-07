@@ -60,6 +60,15 @@ PROGRESS_REASONS = frozenset(
 # their single stage: the error text is already that feedback.
 SAME_ACTION_THRESHOLD = 3
 SAME_ACTION_GRACE = 2
+# Two different calls sent alternately, each answered as it was the last time,
+# are the same loop with a period of two: neither rule above saw it, because
+# no call repeated the one right before it. It is weighed per call like the
+# rule above -- the reminder when each call has come back answered alike
+# `SAME_ACTION_THRESHOLD` times, the stop after the grace -- so it never trips
+# sooner than either call alone would have. A call whose answer moves breaks
+# the cycle, so alternately polling two jobs that are making progress never
+# trips it.
+SAME_CYCLE_PERIOD = 2
 # The same file reached again through a different window, or rewritten with a
 # different body, since the last executed cell. Identical arguments are the
 # rule above; this one is the varied-argument loop it could not see -- one
@@ -106,6 +115,15 @@ SAME_ACTION_NOTE = (
     "progress. Use the result you already have, or take a different step; to "
     "run code, send one fenced ```python (or ```r) cell as the ONLY action "
     "of your next reply. The turn is stopped if the same call keeps repeating."
+)
+SAME_CYCLE_NOTE = (
+    ENGINE_NOTE_PREFIX
+    + " you have now sent the calls `{tool}` alternately {count} times each, "
+    "and none of their results has changed. Sending them again will not "
+    "change them and is not progress. Use the results you already have, or "
+    "take a different step; to run code, send one fenced ```python (or ```r) "
+    "cell as the ONLY action of your next reply. The turn is stopped if the "
+    "same calls keep repeating."
 )
 SAME_TARGET_NOTE = (
     ENGINE_NOTE_PREFIX
@@ -212,6 +230,10 @@ _HEX_RE = re.compile(r"\b[0-9a-f]{16,}\b", re.IGNORECASE)
 _NUMBER_RE = re.compile(r"\b\d+\b")
 _WS_RE = re.compile(r"\s+")
 _TOOL_ERROR_PREFIX_RE = re.compile(r"^\[tool error\]\s*", re.IGNORECASE)
+#: Every leading prefix at once, read after whitespace is collapsed: one
+#: prefix per pass let a message that itself starts with the prefix (or one
+#: split by a newline) lose another prefix each time it was normalised.
+_TOOL_ERROR_PREFIXES_RE = re.compile(r"^(?:\[tool error\]\s*)+", re.IGNORECASE)
 
 # Provider-transport failures are not business no-progress. Tool-level
 # application errors still count; these patterns match LLM/API transients.
@@ -310,10 +332,13 @@ def fingerprint_native_results(results: Sequence[Mapping[str, Any]]) -> str:
 
 
 def normalize_tool_error(value: Any) -> str:
-    """Collapse ids/numbers so the same error class compares equal."""
+    """Collapse ids/numbers so the same error class compares equal.
 
-    text = _result_text(value).strip().lower()
-    text = _TOOL_ERROR_PREFIX_RE.sub("", text)
+    Idempotent: normalising a normalised error changes nothing.
+    """
+
+    text = _WS_RE.sub(" ", _result_text(value)).strip().lower()
+    text = _TOOL_ERROR_PREFIXES_RE.sub("", text)
     text = _UUID_RE.sub("<id>", text)
     text = _HEX_RE.sub("<id>", text)
     text = _NUMBER_RE.sub("<n>", text)
@@ -411,6 +436,12 @@ class ProgressCircuit:
     #: arguments -- and it is progress exactly when the answer moves.
     same_result_digest: str | None = None
     same_action_streak: int = 0
+    #: The last ``SAME_CYCLE_PERIOD`` replies as ``(call digest, result
+    #: digest, tool names)``, oldest first, and how many replies in a row
+    #: repeated, answered alike, the one a period before them while differing
+    #: from the one right before.
+    cycle_actions: tuple[tuple[str, str | None, str], ...] = ()
+    cycle_streak: int = 0
     malformed_streak: int = 0
     error_fingerprint: str | None = None
     error_streak: int = 0
@@ -472,7 +503,9 @@ class ProgressCircuit:
     def trip_count(self) -> int:
         """How many repeats the tripped rule counted; 0 while not tripped."""
         return {
-            PROGRESS_REASON_SAME_ACTION: self.same_action_streak,
+            PROGRESS_REASON_SAME_ACTION: max(
+                self.same_action_streak, self.cycle_sends if self.cycle_streak else 0
+            ),
             PROGRESS_REASON_SAME_TARGET: self.same_target_streak,
             PROGRESS_REASON_MALFORMED: self.malformed_streak,
             PROGRESS_REASON_TOOL_ERROR: self.error_streak,
@@ -480,6 +513,17 @@ class ProgressCircuit:
             PROGRESS_REASON_EMPTY_REPLY: self.empty_reply_streak,
             PROGRESS_REASON_UNSENT_CELL: self.unsent_cell_count,
         }.get(self.trip_reason or "", 0)
+
+    @property
+    def cycle_sends(self) -> int:
+        """How many times each call of the current cycle came back alike."""
+        return (self.cycle_streak + SAME_CYCLE_PERIOD) // SAME_CYCLE_PERIOD
+
+    @property
+    def cycle_tools(self) -> str:
+        """The tools of the current cycle, in the order they were called."""
+        names = ", ".join(tools for _call, _result, tools in self.cycle_actions)
+        return ", ".join(dict.fromkeys(name for name in names.split(", ") if name))
 
     def reminder_note(self) -> str:
         """The first-stage reminder the last observation earned, else ``""``."""
@@ -492,6 +536,8 @@ class ProgressCircuit:
             return CORRECTIVE_ERROR_NOTE.format(tool=tool, count=count, target=target)
         if reason == PROGRESS_REASON_MALFORMED:
             return CORRECTIVE_MALFORMED_NOTE.format(tool=tool, count=count)
+        if self.cycle_streak:
+            return SAME_CYCLE_NOTE.format(tool=tool, count=count)
         return SAME_ACTION_NOTE.format(tool=tool, count=count)
 
     def observe_model_call(self, usage: Any) -> None:
@@ -630,6 +676,7 @@ class ProgressCircuit:
                 self.same_action_streak,
                 "",
             )
+        self._observe_cycle(fingerprint, digest, _tool_names(calls))
         self._observe_file_targets(calls)
         self._observe_tool_results(results or ())
         if noted and self.error_streak:
@@ -759,6 +806,37 @@ class ProgressCircuit:
             self.corrective_noted = False
         self.error_text = _error_display(error_messages[0].get("content"))
 
+    def _observe_cycle(self, fingerprint: str, digest: str | None, tools: str) -> None:
+        """Count a reply that repeats, answered alike, the one a period before.
+
+        A reply that repeats the one right before it is the same-action
+        rule's, so a single call -- a poll whose answer moves included -- is
+        never counted here. A batch without results matches on the call
+        alone and keeps the answer it repeats, as in that rule.
+        """
+        recent = self.cycle_actions
+        before = recent[0] if len(recent) == SAME_CYCLE_PERIOD else None
+        if (
+            before is not None
+            and fingerprint == before[0]
+            and fingerprint != recent[-1][0]
+            and (digest is None or digest == before[1])
+        ):
+            self.cycle_streak += 1
+            digest = before[1]
+        else:
+            self.cycle_streak = 0
+        self.cycle_actions = (*recent, (fingerprint, digest, tools))[
+            -SAME_CYCLE_PERIOD:
+        ]
+        if self.cycle_streak == SAME_CYCLE_PERIOD * (SAME_ACTION_THRESHOLD - 1):
+            self.reminder = (
+                PROGRESS_REASON_SAME_ACTION,
+                self.cycle_tools,
+                self.cycle_sends,
+                "",
+            )
+
     def _observe_file_targets(self, calls: Sequence[_CallLike]) -> None:
         """Count calls that reach an already-seen file a different way.
 
@@ -825,6 +903,8 @@ class ProgressCircuit:
         self.same_action_fingerprint = None
         self.same_result_digest = None
         self.same_action_streak = 0
+        self.cycle_actions = ()
+        self.cycle_streak = 0
         self.empty_reply_streak = 0
 
     def _reset_error(self) -> None:
@@ -843,7 +923,10 @@ class ProgressCircuit:
     def _maybe_trip(self) -> None:
         if self.trip_reason is not None:
             return
-        if self.same_action_streak >= SAME_ACTION_THRESHOLD + SAME_ACTION_GRACE:
+        if (
+            self.same_action_streak >= SAME_ACTION_THRESHOLD + SAME_ACTION_GRACE
+            or self.cycle_sends >= SAME_ACTION_THRESHOLD + SAME_ACTION_GRACE
+        ):
             self.trip_reason = PROGRESS_REASON_SAME_ACTION
             return
         if self.same_target_streak >= SAME_TARGET_THRESHOLD + SAME_TARGET_GRACE:

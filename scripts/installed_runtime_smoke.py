@@ -208,9 +208,6 @@ UPGRADE_CHECKS = (
 #: statuses so a receipt can say which one blocked the release.
 BASELINE_UNAVAILABLE = "baseline_unavailable"
 BASELINE_DIGEST_MISMATCH = "baseline_digest_mismatch"
-UPGRADE_STATUSES = frozenset(
-    {PASSED, FAILED, NOT_RUN, BASELINE_UNAVAILABLE, BASELINE_DIGEST_MISMATCH}
-)
 
 #: Four daemon starts, three Cells and two copies of the data directory. Each
 #: step keeps F16's own budget; only the total is the upgrade scenario's.

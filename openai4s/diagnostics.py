@@ -290,6 +290,7 @@ _POSTURE_MODES = frozenset(
         "off",
         "on",
         "keychain",
+        "env",
         "plaintext",
         "allowlist",
         "ask",

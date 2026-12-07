@@ -467,21 +467,6 @@ class BootstrapAuthority:
             self._consumed_expiry = live
             self._consumed = set(live)
 
-    def fence_epoch(self, allocation_id: str, epoch: int) -> None:
-        """Declare the epoch now in force, refusing everything older."""
-        with self._lock:
-            if self._fence_error is not None:
-                raise BootstrapError(self._fence_error)
-            epochs = dict(self._current_epoch)
-            epochs[allocation_id] = int(epoch)
-            live = self._save_state(
-                consumed_expiry=dict(self._consumed_expiry),
-                current_epoch=epochs,
-            )
-            self._current_epoch = epochs
-            self._consumed_expiry = live
-            self._consumed = set(live)
-
 
 def _validated_state(data: object) -> tuple[dict[str, float], dict[str, int]]:
     """Decode the durable fence without turning malformed state into empty.

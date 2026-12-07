@@ -73,8 +73,6 @@ export const CONTRACT_GLOBAL_NAMES = [
   "updateActionTimelineLedger",
 ] as const;
 
-export type ContractGlobalName = (typeof CONTRACT_GLOBAL_NAMES)[number];
-
 export type WindowExportsTarget = Record<string, unknown>;
 
 const TIMELINE_CONSTANTS: Record<string, number> = {

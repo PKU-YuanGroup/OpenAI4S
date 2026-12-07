@@ -23,7 +23,6 @@ export const RESEARCH_FIELDS = [
   "engineering",
   "other",
 ] as const;
-export type ResearchField = (typeof RESEARCH_FIELDS)[number];
 
 export const DATA_KINDS = [
   "tables",
@@ -36,7 +35,6 @@ export const DATA_KINDS = [
   "survey",
   "other",
 ] as const;
-export type DataKind = (typeof DATA_KINDS)[number];
 
 export const ANSWER_LANGUAGES = ["en", "zh"] as const;
 

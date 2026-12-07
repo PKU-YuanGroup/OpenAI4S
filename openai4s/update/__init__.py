@@ -1,13 +1,8 @@
 """`openai4s update` — the online updater.
 
 Nothing is imported at module scope, on purpose, and the whole public surface
-is served through PEP 562's module-level ``__getattr__``. Two reasons:
+is served through PEP 562's module-level ``__getattr__``. The reason:
 
-* This package ships its final public names before the modules behind them
-  exist. The read-only half (channel detection, discovery, verification) lands
-  first; the apply transaction lands after it. A caller writes
-  ``from openai4s import update`` once, and the name it reaches for resolves
-  when the module that owns it exists.
 * ``import openai4s.update`` must stay cheap and side-effect free. Two
   properties depend on it: nothing under this package may be reachable from a
   ``Tool`` subclass, a ``host.*`` capability or a Skill, and a fresh-data-dir
@@ -18,14 +13,6 @@ is served through PEP 562's module-level ``__getattr__``. Two reasons:
 The exception types are defined here rather than re-exported because every
 module in the package raises them and a lazily-resolved exception class cannot
 be caught. They are plain classes; defining one imports nothing.
-
-**Name shadowing, stated because it is a trap.** ``openai4s.update.apply`` is
-both a module (the transaction) and a re-exported callable. Python binds the
-submodule onto its parent package the moment it is imported, and a real
-attribute always wins over ``__getattr__`` — so after anything imports
-``openai4s.update.apply``, that name is the *module*. Call it through the
-collision-free alias ``apply_update``, or import it from its own module. The
-same hazard does not exist for any other name here.
 """
 
 from __future__ import annotations
@@ -34,14 +21,8 @@ __all__ = (
     "Channel",
     "UpdateError",
     "UpdateRefusal",
-    "apply",
-    "apply_update",
     "check",
     "detect",
-    "plan",
-    "prune",
-    "recover",
-    "rollback",
 )
 
 
@@ -77,14 +58,6 @@ _LAZY: dict[str, tuple[str, str]] = {
     "Channel": ("openai4s.update.channel", "Channel"),
     "detect": ("openai4s.update.channel", "detect"),
     "check": ("openai4s.update.discovery", "check"),
-    # Provided by the apply transaction. Declared here before those modules
-    # exist so the public surface is one list rather than a growing one.
-    "plan": ("openai4s.update.apply", "plan"),
-    "apply": ("openai4s.update.apply", "apply_update"),
-    "apply_update": ("openai4s.update.apply", "apply_update"),
-    "rollback": ("openai4s.update.apply", "rollback"),
-    "recover": ("openai4s.update.apply", "recover"),
-    "prune": ("openai4s.update.store", "prune"),
 }
 
 

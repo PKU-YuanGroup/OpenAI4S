@@ -8,16 +8,19 @@ Also keeps regression coverage for the arXiv /abs/ bug where
 <div class="authors">), returning only the title plus page boilerplate.
 """
 
+import importlib.util
 import json
 from pathlib import Path
 from urllib.parse import urlparse
 
-import pytest
-
 from openai4s import webtools
 from openai4s.webtools import _html_to_markdown
 
-pytest.importorskip("bs4")
+# BeautifulSoup is optional: `webtools` falls back to regular expressions
+# without it, and the locked test environment does not install it. Only the
+# assertion that needs the parser is conditional, so the rest of this file
+# runs either way.
+_HAS_BS4 = importlib.util.find_spec("bs4") is not None
 
 _FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -114,7 +117,11 @@ def test_search_uses_ddg_first(monkeypatch):
     assert out["source"] == "duckduckgo"
     assert out["count"] == 2
     assert out["results"][0]["url"] == "https://example.org/a"
-    assert "Snippet A" in out["results"][0]["snippet"]
+    if _HAS_BS4:
+        assert "Snippet A" in out["results"][0]["snippet"]
+    else:
+        # The regex fallback keeps titles and links and no snippets.
+        assert out["results"][0]["snippet"] == ""
 
 
 def test_search_falls_back_to_bing(monkeypatch):

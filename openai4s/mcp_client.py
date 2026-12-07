@@ -1309,11 +1309,6 @@ def disconnect_if_initialized(
     return True
 
 
-def example_server_config() -> dict:
-    """Config for the bundled example server (always available)."""
-    return {"command": [sys.executable, "-m", "openai4s.mcp_servers.example_server"]}
-
-
 def protein_design_server_config(root: str | None = None) -> dict:
     """Config for the bundled atomic protein-design server.
 

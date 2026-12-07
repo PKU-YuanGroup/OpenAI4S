@@ -910,6 +910,110 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_update_discovery.py`](test_update_discovery.py) | 有没有更新的版本，以及更常见的——这个答案到底知不知道。模块能产生的每一种失败都被逐一构造出来：网络被关、出站被拒、SSRF、包在 `URLError` 里的超时、429/503、超尺寸响应体、畸形文档、被撤回的版本、证人不一致、证人缺失——并逐一检查它渲染成 `unknown` 而不是 `up_to_date`，因为一个在 DNS 失败时说「已是最新」的更新器会让用户不再去看。此外还有：`OPENAI4S_UPDATE_SOURCE=offline` 这道栓——用「把 `webtools` 本身换成会让测试失败的东西」来证明；对着注入时钟的六小时缓存，以及失败后短得多的重试；还有一次 AST 遍历，断言 `openai4s/update/` 下没有任何模块写出出站原语。 |
 | [`test_update_verify.py`](test_update_verify.py) | 在停任何东西、换任何东西之前，这份载荷必须满足什么。那条顺序规则单独占一节：`SHA256SUMS` 里某个 bundle 的摘要，只有在两个来源都描述的那个 wheel 已经对上之后才被采信——而且这是结构性的，不是写在注释里的：`digest_for` 需要一个 `Witnesses`，而只有 `agree()` 造得出来。一份在 wheel 上对得上、却伪造了 sdist 的清单，照样被拒。执行探针通过注入的 runner 驱动，跑的是一个恶意载荷能打印出来的 stdout——那段 stdout 正来自被判定的那份代码，所以合法但不是对象的 JSON、不是数字的 `schema_version`，都得是拒绝，而不是从「提交前最后一道闸」里漏出来的 `AttributeError`。写这些时抓出三个缺陷，那是其一，还有两个：`$` 也会匹配在结尾换行之前，于是 `"a"*64 + "\n"` 被读成摘要、`"0.4.0\n"` 被读成版本，而那个版本随后会变成目录名和 URL 里的一段；以及，只记录权限位、没有 `S_IFMT` 的成员——`zipfile.writestr` 和 hatchling 产出的都是这种——被当成「不是普通文件」拒掉了。 |
 | [`test_update_routes.py`](test_update_routes.py) | `GET /updates/status` 与显式的 `POST /updates/check`。GET 只读检查缓存、从不联网；失败是 `unknown`，绝不报成“已是最新”；响应不带发现过程的内部信息、安装路径或下载地址；成员在碰到缓存或套接字之前就被拒绝；`apply_available` 恒为 false；并用 AST 判定没有任何 Tool、`host.*` 能力或 Skill 导入 update 包。 |
+| [`test_inv_llm.py`](test_inv_llm.py) | LLM 客户端层不变量 L01–L13（重试预算、SSE 上限、流提交、消息组装、键编码、用量），在有限域上穷举证明，或以 strict xfail 钉住反例。 |
+| [`test_inv_agent.py`](test_inv_agent.py) | 智能体循环与工具批处理不变量 A01–A12、B01–B03（轮数上限、批次应答、压缩切点、观察预算、账本恢复、并行波次），证明或钉住反例。 |
+| [`test_inv_orchestration.py`](test_inv_orchestration.py) | 不变量 O01–O05、H01–H04、R01–R02：reconciler 重放式模型检查、判定/完成/会话/委派边界、RL 预算账本，证明或钉住反例。 |
+| [`test_inv_kernel.py`](test_inv_kernel.py) | 内核协议不变量 K01–K19：穷举证明、Hypothesis 搜索，以及以 strict xfail 固定的反例。 |
+| [`test_inv_execution.py`](test_inv_execution.py) | 看门狗、后台任务、执行协调器与 SDK 调用归属的不变量 E01–E07、C01–C03、S01：证明、搜索与 strict xfail 反例。 |
+| [`test_inv_permissions.py`](test_inv_permissions.py) | 权限规则不变量：在声明的有限域上穷举证明，一项搜索，两个固定反例。 |
+| [`test_inv_egress.py`](test_inv_egress.py) | 出网守卫与代理不变量：守卫与客户端读同一主机、deny 优先于授权、公网地址、IPv6 写法；一个固定反例。 |
+| [`test_inv_redaction.py`](test_inv_redaction.py) | 脱敏与密钥引用不变量：回显密钥、URL 凭据、引用往返、broker 往返；一个固定反例。 |
+| [`test_inv_migrations.py`](test_inv_migrations.py) | 穷举验证迁移执行器的不变量（步骤连续、后缀可重入、终止与出错时仍是单一事务、清洗副本、未来版本拒绝），并验证重定向数据目录后不会打开默认实例。 |
+| [`test_inv_snapshots.py`](test_inv_snapshots.py) | 工作区 CAS 往返、blob 与 tree 寻址、GC 安全、恢复不越界、每个来源只有一个检查点。 |
+| [`test_inv_events.py`](test_inv_events.py) | 对所有交错做模型检查：事件流的序号、重放与过期游标规则。 |
+| [`test_inv_sandbox_profiles.py`](test_inv_sandbox_profiles.py) | 穷举验证 Seatbelt 字符串转义与规则顺序、读隔离根、凭据拒绝与 bwrap 遮蔽。 |
+| [`test_prop_server_cited_dois.py`](test_prop_server_cited_dois.py) | 性质：引用的 DOI 恰在未核验时被拦下；一次运行的完成回报至多一次。 |
+| [`test_prop_server_completions.py`](test_prop_server_completions.py) | 性质：Cell 之后的一行说出异常与真实输出量；指标行按提交原样显示。 |
+| [`test_prop_server_http.py`](test_prop_server_http.py) | 网关 HTTP 管道的性质：路径、请求头、Range、静态文件。 |
+| [`test_prop_server_memory.py`](test_prop_server_memory.py) | 记忆捕获规则在生成行上的性质。 |
+| [`test_prop_server_model_credentials.py`](test_prop_server_model_credentials.py) | 性质：模型 key 只发往录入它的 provider 与端点。 |
+| [`test_prop_server_package.py`](test_prop_server_package.py) | 性质：本机目录在会话包中被改写为标签；Artifact 子目录保留。 |
+| [`test_prop_server_routes.py`](test_prop_server_routes.py) | 网关路由的性质：生成的 id、查询、请求体、恢复菜单、内部错误。 |
+| [`test_prop_server_share_fetch.py`](test_prop_server_share_fetch.py) | 性质：共享导入的每一跳都先检查、按检查结果拨号。 |
+| [`test_prop_server_share_memory.py`](test_prop_server_share_memory.py) | 性质：项目外记忆的任何字句都不随共享带出。 |
+| [`test_prop_server_turns.py`](test_prop_server_turns.py) | 性质：流水线脚本运行、过深的 Cell、规划块、回合后的计划状态。 |
+| [`test_prop_server_ws_resume.py`](test_prop_server_ws_resume.py) | 性质：续传的 WebSocket 客户端要么拿到完整事件流，要么被告知有缺口。 |
+| [`test_prop_net_rules.py`](test_prop_net_rules.py) | 网络、抓取与 bash 权限规则的 Hypothesis 性质：再存一次不变、存为其主机或被拒；deny 覆盖每种写法与工具通配；网络页只列能打开主机的规则；串联不放宽；安装检测线性时间；迁移 52 不放宽且报告不留密钥。 |
+| [`test_prop_net_egress.py`](test_prop_net_egress.py) | 运行时授权与已存放行规则的 Hypothesis 性质：打开哪些主机、对哪个会话、直到撤销或被拒。 |
+| [`test_prop_net_webtools.py`](test_prop_net_webtools.py) | Web 请求的 Hypothesis 性质：规则所问即客户端所连主机；URL、请求头、打开器协议、代理、限速与公网地址。 |
+| [`test_inv_auth.py`](test_inv_auth.py) | 用真实代码穷举验证：令牌比较、两个铸造者所有调度下的并发铸造、一次性登录码、Python 与 `login.js` 的 `next` 规则、用户名键与个人目录、仅回环的服务身份、更新见证与摘要格式。 |
+| [`test_inv_file_boundaries.py`](test_inv_file_boundaries.py) | 以 `realpath` 和真实解压为参照，穷举证明文件区、静态文件与归档的路径约束。 |
+| [`test_inv_share.py`](test_inv_share.py) | 网页分享不变量：WebSocket 帧、隧道编解码、Range 解析、安全拼接、每帧一个活动分享、租约平衡。 |
+| [`test_prop_agent_llm_stream.py`](test_prop_agent_llm_stream.py) | 性质测试：流式回复重建出非流式回复；各协议工具参数解析一致；流失败按发生位置分类。 |
+| [`test_prop_agent_llm_wire.py`](test_prop_agent_llm_wire.py) | 性质测试：用量证据经复制不丢；评审与计费用量不漏调用；Gemini 可重放任一协议的调用。 |
+| [`test_prop_agent_finalize.py`](test_prop_agent_finalize.py) | 性质测试：零执行时任何写法的声明都被拒；主表按形状判定。 |
+| [`test_prop_agent_loop.py`](test_prop_agent_loop.py) | 性质测试：整段提取 Cell；重建的无进展熔断器与运行时一致；循环必止。 |
+| [`test_prop_agent_review_memory.py`](test_prop_agent_review_memory.py) | 性质测试：评审可见或计数每一步与每个 Cell；记忆上下文有界；记忆检索。 |
+| [`test_prop_agent_delegation.py`](test_prop_agent_delegation.py) | 性质测试：子代理按自身请求被告知和命名；简报标题固定；子 Cell 保留读写文件。 |
+| [`test_prop_agent_rl.py`](test_prop_agent_rl.py) | 性质测试：数据集每条奖励与成本恰好一次；RPC 逐行应答；采样器参数槽位绑定。 |
+| [`test_prop_agent_tools.py`](test_prop_agent_tools.py) | 性质测试：网络请求只记住一个主机；URL 批次按单次抓取命名主机。 |
+| [`test_prop_storage_artifacts.py`](test_prop_storage_artifacts.py) | 性质：按名称、路径、时间查找产物，仅在作用域内且无歧义时命中。 |
+| [`test_prop_storage_audit.py`](test_prop_storage_audit.py) | 性质：每次 host 调用留一条可读审计行；judge 预览不含调用方文本；一个固定反例。 |
+| [`test_prop_storage_compute.py`](test_prop_storage_compute.py) | 计算作业的性质：属主隔离、终态只写一次、辅助环境精确、路径不越界。 |
+| [`test_prop_storage_config.py`](test_prop_storage_config.py) | 性质：API 密钥取来源链上第一个非占位值。 |
+| [`test_prop_storage_diagnostics.py`](test_prop_storage_diagnostics.py) | 性质：共享诊断不含调用方文本。 |
+| [`test_prop_storage_edits.py`](test_prop_storage_edits.py) | 性质：编辑仅在行存在时报告命中，且只改所指字段。 |
+| [`test_prop_storage_jobs.py`](test_prop_storage_jobs.py) | 本地作业的性质：带标记的日志尾部、唯一终态、按序清理、工作目录在根内。 |
+| [`test_prop_storage_memory.py`](test_prop_storage_memory.py) | 性质：记忆检索双向合并英美拼写，仅此而已。 |
+| [`test_prop_storage_query.py`](test_prop_storage_query.py) | 性质：智能体 SQL 只读可读之物且不改数据。 |
+| [`test_prop_storage_release.py`](test_prop_storage_release.py) | 性质：发布闸门精确匹配主机与版本。 |
+| [`test_prop_storage_skills.py`](test_prop_storage_skills.py) | 性质：Skill 旁挂闸门、异常条目发现、与顺序无关的检索。 |
+| [`test_prop_storage_store.py`](test_prop_storage_store.py) | 性质：会话删除、帧排序分页、列表读取与行一致。 |
+| [`test_prop_storage_team.py`](test_prop_storage_team.py) | 性质：折叠用户名只对应一个账户；最后一个启用的管理员保留。 |
+| [`test_prop_kernel_provenance.py`](test_prop_kernel_provenance.py) | 属性测试：血缘只标记自有对象、读取不受主机回答影响、逻辑名不越出根目录。 |
+| [`test_prop_kernel_frames.py`](test_prop_kernel_frames.py) | 属性测试：深度拒绝、帧有界、信号退出、握手错误、Cell 标记、向已退出的 worker 回复。 |
+| [`test_prop_kernel_outputs.py`](test_prop_kernel_outputs.py) | 属性测试：有界通道保留开头、步骤关键事实留在 Reviewer 副本中、委派表格、截断说明。 |
+| [`test_prop_kernel_environment.py`](test_prop_kernel_environment.py) | 属性测试：worker 环境、命令解析、智能体安装、环境代 ID。 |
+| [`test_prop_kernel_host_calls.py`](test_prop_kernel_host_calls.py) | 属性测试：LLM 预留、SDK 回答、bash 拒绝、完成要点、网络请求、就绪探测、记忆。 |
+| [`test_prop_kernel_literature.py`](test_prop_kernel_literature.py) | 属性测试：DOI 解析、Crossref 记录、撤稿状态、参考文献匹配、注册机构故障；一个固定反例。 |
+| [`test_prop_kernel_connectors.py`](test_prop_kernel_connectors.py) | 属性测试：GEO 链接、STRING 分数、NCBI 忽略的检索词。 |
+| [`test_prop_kernel_notebook.py`](test_prop_kernel_notebook.py) | 属性测试：Stale 标记只随真实读写变化。 |
+| [`test_prop_kernel_paths.py`](test_prop_kernel_paths.py) | 属性测试：指定路径只在其范围内提供，范围外一律同样拒绝。 |
+| [`test_hypothesis_gate_profile.py`](test_hypothesis_gate_profile.py) | 门禁用的 Hypothesis 配置下，一条性质看到的样例不随此前导入了哪些本地模块而变：Hypothesis 从代码库收集的字面量池保持为空，结论不会随 xdist 调度或无关改动漂移。 |
+| [`test_prop_server_inputs.py`](test_prop_server_inputs.py) | 上传、Ark CLI 回退、推断的响应结构。 |
+| [`test_prop_server_chat_text.py`](test_prop_server_chat_text.py) | 流式段落、记账行、引用预算、计划种子。 |
+| [`test_prop_server_workspace_links.py`](test_prop_server_workspace_links.py) | 守护进程读写不越出工作区。 |
+| [`test_prop_server_skill_files.py`](test_prop_server_skill_files.py) | 技能保存与删除保留 frontmatter 且不越出文件夹。 |
+| [`test_prop_server_refusals.py`](test_prop_server_refusals.py) | 被拒请求返回对应状态码且不改动任何状态。 |
+| [`test_prop_server_memory_capture.py`](test_prop_server_memory_capture.py) | 记忆捕获的调用、读取、存储与计数。 |
+| [`test_prop_server_previews.py`](test_prop_server_previews.py) | 表格与 Word 预览的大小上限。 |
+| [`test_prop_server_recovery.py`](test_prop_server_recovery.py) | 启动后没有恢复仍在运行或处于 active 状态。 |
+| [`test_prop_server_failure_text.py`](test_prop_server_failure_text.py) | 失败文本从不引用异常原文。 |
+| [`test_prop_server_execution.py`](test_prop_server_execution.py) | 未启动的票据单独释放。 |
+| [`test_prop_server_package_io.py`](test_prop_server_package_io.py) | 会话包证据的扣留与导入信任。 |
+| [`test_prop_server_url_token.py`](test_prop_server_url_token.py) | URL 令牌只在根页面登录。 |
+| [`test_prop_server_timeline.py`](test_prop_server_timeline.py) | 时间线不含工具结果或凭据。 |
+| [`test_prop_agent_actions.py`](test_prop_agent_actions.py) | 任意回复下 run_cell 的路由与已宣布 Cell 的提示（含一个未修复 xfail）。 |
+| [`test_prop_agent_rl_rollout.py`](test_prop_agent_rl_rollout.py) | rollout 观测、提示哈希、终态轨迹、奖励关联与预算 CAS（含一个未修复 xfail）。 |
+| [`test_prop_agent_compaction.py`](test_prop_agent_compaction.py) | 压缩摘要的接受、分块预算、归档回读与熔断。 |
+| [`test_prop_agent_history.py`](test_prop_agent_history.py) | 恢复出的历史与软预算提醒和实时运行一致（含一个未修复 xfail）。 |
+| [`test_prop_agent_prompts.py`](test_prop_agent_prompts.py) | 提示词描述的网络，以及请求被引向的 Skill。 |
+| [`test_prop_agent_llm_calls.py`](test_prop_agent_llm_calls.py) | 单次模型调用的发送、图片、回执、effort、无密钥本地端点与已取消调用预算。 |
+| [`test_prop_agent_tool_results.py`](test_prop_agent_tool_results.py) | Skill 搜索保留全部命中；工作区写入要么全成要么不变。 |
+| [`test_prop_agent_evidence.py`](test_prop_agent_evidence.py) | 只有成功执行的调用算证据；每个文件声明都有依据。 |
+| [`test_prop_agent_catalog.py`](test_prop_agent_catalog.py) | CLI 模型被提供的工具与被告知的可运行工具一致。 |
+| [`test_prop_kernel_delegation_ceiling.py`](test_prop_kernel_delegation_ceiling.py) | 委派链不超过其上任何一级的权限 |
+| [`test_prop_kernel_fulltext.py`](test_prop_kernel_fulltext.py) | 仅当来源返回正文时才标记为全文 |
+| [`test_prop_kernel_lineage.py`](test_prop_kernel_lineage.py) | 按 id 读取限于本会话；谱系遍历不越上限 |
+| [`test_prop_kernel_provenance_reads.py`](test_prop_kernel_provenance_reads.py) | 读取仅在内容一致时标记为该版本 |
+| [`test_prop_kernel_pubmed.py`](test_prop_kernel_pubmed.py) | PubMed 检索保留给定日期范围与每条记录的 DOI |
+| [`test_prop_kernel_replay_safety.py`](test_prop_kernel_replay_safety.py) | 有副作用的 Cell 永不判为可重放 |
+| [`test_prop_kernel_rl_segments.py`](test_prop_kernel_rl_segments.py) | 分段调用保持单一完整轨迹 |
+| [`test_prop_kernel_skill_freeze.py`](test_prop_kernel_skill_freeze.py) | 准入拒绝的 Skill 在任何入口都不交付 |
+| [`test_prop_kernel_skill_network.py`](test_prop_kernel_skill_network.py) | Skill 仅在交付时绑定其网络需求 |
+| [`test_prop_storage_annotations.py`](test_prop_storage_annotations.py) | 置顶批注只进入一条消息 |
+| [`test_prop_storage_diagnostics_vocabulary.py`](test_prop_storage_diagnostics_vocabulary.py) | 共享诊断包覆盖每种出网模式与崩溃面 |
+| [`test_prop_storage_doctor.py`](test_prop_storage_doctor.py) | 诊断从不打开它可能升级的数据库 |
+| [`test_prop_storage_licensing.py`](test_prop_storage_licensing.py) | 各入口对 Skill 许可证的回答一致 |
+| [`test_prop_storage_memory_quota.py`](test_prop_storage_memory_quota.py) | 仅当生效记忆占满时作用域才算满 |
+| [`test_prop_storage_memory_revert.py`](test_prop_storage_memory_revert.py) | 回滚只撤销本会话的记忆改动 |
+| [`test_prop_storage_quota.py`](test_prop_storage_quota.py) | 花费闸门只计入本所有者的全部在途预留 |
+| [`test_prop_storage_search_settings.py`](test_prop_storage_search_settings.py) | 搜索密钥清除与设置写入全有或全无 |
+| [`test_prop_storage_skill_frontmatter.py`](test_prop_storage_skill_frontmatter.py) | Skill 描述按原文读取；导入提示是合法 Python |
+| [`test_prop_storage_skill_packages.py`](test_prop_storage_skill_packages.py) | Skill 保存或删除要么完整要么不变 |
+| [`test_prop_storage_skill_search.py`](test_prop_storage_skill_search.py) | 中文查询需共享两个字对；复合词短片段不加权 |
+| [`test_prop_storage_telemetry.py`](test_prop_storage_telemetry.py) | 载荷只以封存时的身份发出 |
+| [`test_prop_storage_update.py`](test_prop_storage_update.py) | 更新探针只接受自己暂存的安装 |
 
 ## 子目录
 

@@ -142,6 +142,10 @@ def progress_stop_detail(
     if progress_reason == "same_target":
         tools = _tool_identifiers([getattr(circuit, "same_target_tool", None)])
         target = str(getattr(circuit, "same_target_path", "") or "")
+    elif progress_reason == "same_action" and getattr(circuit, "cycle_streak", 0):
+        # Calls sent alternately: the last reply holds only one of them.
+        cycle = str(getattr(circuit, "cycle_tools", "") or "")
+        tools = _tool_identifiers(cycle.split(", "))[:3]
     elif progress_reason in {
         "long_text_repeat",
         "empty_reply_repeat",

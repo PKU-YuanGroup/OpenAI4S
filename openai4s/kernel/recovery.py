@@ -22,8 +22,7 @@ import json
 import re
 import uuid
 from dataclasses import dataclass, field, replace
-from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Iterable, Mapping, Protocol
 
 REPLAY_SAFE = "safe"
 REPLAY_CONDITIONAL = "conditional"
@@ -1302,25 +1301,6 @@ class KernelRecoveryOrchestrator:
             pass
 
 
-def sidecar_from_path(
-    name: str,
-    path: str | Path,
-    *,
-    order: int,
-    exports: Sequence[str] = (),
-    import_mode: str = "module",
-) -> SidecarManifest:
-    source_path = Path(path).resolve()
-    return SidecarManifest(
-        name=name,
-        source=source_path.read_bytes(),
-        order=order,
-        exports=tuple(exports),
-        import_mode=import_mode,
-        source_path=str(source_path),
-    )
-
-
 __all__ = [
     "BootstrapManifest",
     "Candidate",
@@ -1337,5 +1317,4 @@ __all__ = [
     "merge_bootstrap_sidecar_loads",
     "replay_safety_error",
     "sidecar_from_load_event",
-    "sidecar_from_path",
 ]

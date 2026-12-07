@@ -237,16 +237,6 @@ def remove_host(alias: str, data_dir: Path | None = None) -> bool:
         return True
 
 
-def set_default(alias: str, data_dir: Path | None = None) -> bool:
-    with _LOCK:
-        data = load(data_dir)
-        if alias not in data["hosts"]:
-            return False
-        data["default_host"] = alias
-        _write(data, data_dir)
-        return True
-
-
 def default_host(data_dir: Path | None = None) -> str | None:
     return load(data_dir).get("default_host")
 

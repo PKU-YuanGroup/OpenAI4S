@@ -37,6 +37,7 @@ import json
 import linecache
 import math
 import os
+import re
 import resource
 import signal
 import sys
@@ -122,6 +123,11 @@ _MAX_CHUNK_CHARS = 64_000
 #: cannot disagree about what happened.
 _TRUNCATION_MARKER = f"\n...(truncated at {MAX_OUTPUT} characters)"
 _MAX_CACHED_CELLS = 128  # linecache retention, evicted by counter
+#: K03: a code point UTF-8 cannot carry. `os.listdir` hands back an
+#: undecodable file name byte as one (U+DCFF for 0xFF); the wire carries
+#: U+FFFD in its place, as the host's own decoders do for a byte they
+#: cannot read.
+_LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 
 # --- protocol channel setup (dup2 swap + publish) ---------------------
 
@@ -470,7 +476,16 @@ def _readline_protocol() -> str:
 
 def _write_frame(obj: dict) -> None:
     line = json.dumps(obj, ensure_ascii=False) + "\n"
-    if len(line.encode("utf-8", "replace")) > _MAX_FRAME_BYTES:
+    try:
+        size = len(line.encode("utf-8"))
+    except UnicodeEncodeError:
+        # K03: the wire is strict UTF-8, so `print('\udcff')` -- a file name
+        # from `os.listdir`, say -- raised here, and out of the main loop for
+        # the response, which ended the worker. JSON syntax holds no
+        # surrogate, so only string contents change.
+        line = _LONE_SURROGATE.sub("\ufffd", line)
+        size = len(line.encode("utf-8"))
+    if size > _MAX_FRAME_BYTES:
         # Never put a frame on the wire that the host would have to
         # materialise whole. Replaced rather than truncated: a truncated JSON
         # line is not a frame at all, and the reader would desynchronise on it.
@@ -496,7 +511,10 @@ def _write_frame(obj: dict) -> None:
             }
         else:
             replacement = {"type": "log", "msg": note}
-        line = json.dumps(replacement, ensure_ascii=False) + "\n"
+        line = (
+            _LONE_SURROGATE.sub("\ufffd", json.dumps(replacement, ensure_ascii=False))
+            + "\n"
+        )
     # A frame is written and flushed as one thing, or the host reads a line
     # that is not a frame. `out.write(line)` fills a buffer and `out.flush()`
     # is what puts it on the wire, so a KeyboardInterrupt raised between them
@@ -557,6 +575,9 @@ def _peak_rss_kb() -> int:
 # --- synchronous host RPC ---------------------------------
 
 _HOST_CALL_SEQ = 0
+#: Held only to allocate the next sequence number: never across a write, a
+#: read or the host-call transaction, so it orders nothing else.
+_HOST_CALL_SEQ_LOCK = threading.Lock()
 _ACTIVE_CELL_ID: list[str | None] = [None]
 _ACTIVE_CELL_ORIGIN = [""]
 # The audit hook installed at worker initialization owns the observer.  A
@@ -644,8 +665,14 @@ def host_call(method: str, args: list) -> object:
     _PROTOCOL_WRITE_LOCK only while writing. Bounded-discard on id-mismatch.
     """
     global _HOST_CALL_SEQ
-    _HOST_CALL_SEQ += 1
-    call_id = f"hc-{int(time.time())}-{_HOST_CALL_SEQ}"
+    # K07: increment and read as one step, under a lock that guards nothing
+    # else. Two threads of a Cell could interleave between them and send the
+    # same id, and the id is all that tells a call's answer from a stale
+    # answer to an abandoned one.
+    with _HOST_CALL_SEQ_LOCK:
+        _HOST_CALL_SEQ += 1
+        seq = _HOST_CALL_SEQ
+    call_id = f"hc-{int(time.time())}-{seq}"
     args = _attach_cell_context(method, args)
     payload = json.dumps(
         {"type": "host_call", "id": call_id, "method": method, "args": args},
@@ -1213,8 +1240,11 @@ class _StreamingStdout(_BoundedBuffer):
             self._streamed += len(payload)
             for start in range(0, len(payload), _MAX_CHUNK_CHARS):
                 self._emit(payload[start : start + _MAX_CHUNK_CHARS])
-        if self._streamed >= MAX_OUTPUT and not self._marked:
-            # Exactly one marker per cell, matching the R worker's contract.
+        if self.truncated and not self._marked:
+            # Exactly one marker per cell, matching the R worker's contract,
+            # and on the base's word that something was dropped -- the one
+            # `captured()` goes by. At exactly MAX_OUTPUT characters nothing
+            # was, so neither the stream nor the capture says so (K04).
             self._marked = True
             self._emit(_TRUNCATION_MARKER)
 

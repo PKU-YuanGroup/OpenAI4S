@@ -2,22 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal, Mapping, Protocol
+from typing import Mapping, Protocol
 
 from openai4s.judgment.types import BackendReply, Question
-
-BackendErrorCode = Literal[
-    "disabled",
-    "unconfigured",
-    "auth",
-    "invalid_request",
-    "rate_limited",
-    "overloaded",
-    "timeout",
-    "invalid_response",
-    "egress_blocked",
-    "unavailable",
-]
 
 BACKEND_ERROR_CODES: frozenset[str] = frozenset(
     (

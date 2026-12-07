@@ -1064,20 +1064,6 @@ class AutoModeBudgets:
                 "guardian_window_denial_limit must not exceed guardian_window_size"
             )
 
-    def field_authority(self, name: str) -> str:
-        """Return the single authority that meters one public budget field.
-
-        Guardian ceilings stay owned by Guardian durable state. Everything
-        else is metered by Auto Budget admission. A field must not have two
-        counters.
-        """
-
-        if name in GUARDIAN_BUDGET_FIELDS:
-            return "guardian"
-        if name in self.__dataclass_fields__:
-            return "auto_budget"
-        raise KeyError(name)
-
 
 @dataclass(frozen=True)
 class AutoModeConfig:

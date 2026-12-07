@@ -10,16 +10,25 @@
 ## 复跑
 
 使用科学环境中安装了 matplotlib 的 Python。生成、清理与核对使用标准库；绘图
-需要 matplotlib。从仓库根目录运行，写入新的产物目录，保留归档运行：
+需要 matplotlib。从仓库根目录运行，写入新的产物目录，保留归档运行；先核对
+数据文件，再运行核对器：
 
 ```bash
 python3 experiments/panel-cleaning-synthetic/run_experiment.py --output /tmp/openai4s-panel-random-new
+(cd /tmp/openai4s-panel-random-new && shasum -a 256 -c) < experiments/panel-cleaning-synthetic/generated-files.sha256
 python3 experiments/panel-cleaning-synthetic/verify_experiment.py --experiment /tmp/openai4s-panel-random-new
 ```
 
-默认种子为 `20261007`，已有生成产物包会拒绝覆盖。归档输入与输出在本目录；
-数值及图像字节比较依赖记录的 Python／matplotlib 环境。核对器独立重算结果，
-并在新的目录再运行一遍实验。
+默认种子为 `20261007`，已有生成产物包会拒绝覆盖。本目录保留归档的图形、
+清单、环境记录与验证报告。`inputs/` 与 `results/` 下重跑可逐字节重现的
+21 个 CSV／JSON 数据文件未纳入版本库：`generated-files.sha256` 列出它们及
+`results/artifact_manifest.json` 同样记录的 SHA-256，`shasum` 一行据此核对新
+产物包（`sha256sum -c` 用法相同）。`inputs/` 与 `results/` 下的 README 是运行
+输出，其哈希记录在 `results/artifact_manifest.json`，因此保持逐字节不变，仍列出
+这些未纳入版本库的文件。核对器需要完整产物包，请用 `--experiment`
+指向新目录；直接对本目录运行会在第一个未纳入版本库的输入处停止。数值及图像
+字节比较依赖记录的 Python／matplotlib 环境。核对器独立重算结果，并在新的目录
+再运行一遍实验。
 
 ## 设计
 
@@ -44,7 +53,8 @@ python3 experiments/panel-cleaning-synthetic/verify_experiment.py --experiment /
 | `verify_experiment.py` | 独立核对拟合、变换、窗口、匹配、哈希与复跑。 |
 | `REPORT.md` | 英文结果、审计发现与解释。 |
 | `REPORT_zh.md` | 中文结果、审计发现与解释。 |
-| `inputs/` | 原始记录、完整真值与生成设置。 |
-| `results/` | 基线画像、决定、评估、环境、总览和两份 Skill 产物包。 |
+| `generated-files.sha256` | 21 个未纳入版本库的数据文件的 SHA-256，按 `shasum -a 256` 格式、相对本目录记录。 |
+| `inputs/` | 原始记录、完整真值与生成设置，均按需生成。 |
+| `results/` | 基线画像、决定、评估、环境、总览和两份 Skill 产物包；其中数据文件按需生成。 |
 
 这是一次合成样本上的功能检验，不能据此确定检测器的普遍性能或因果效应。

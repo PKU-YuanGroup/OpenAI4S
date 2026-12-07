@@ -12,5 +12,4 @@ F-17 Files dock view. Frozen DOM ids (`#dock-files`, `#results-list`, `#results-
 | [`FilesPanel.test.tsx`](FilesPanel.test.tsx) | The type filter is a select of human kinds that applies on change (ART-12). |
 | [`FilesViewToggle.test.tsx`](FilesViewToggle.test.tsx) | G-112: the Grid/List switch is a labelled group of two buttons that says which layout is on and switches it. |
 | [`ProjectFolderSection.tsx`](ProjectFolderSection.tsx) | UP-5: the bound project folder, read-only, at the top of the Files panel: its path, the first 12 top-level entries (each opens the project-files modal at that folder or file) and "browse"; nothing here writes to the folder. |
-| [`index.ts`](index.ts) | Re-export `FilesPanel` / `mountFilesPanel`. |
 | [`DraftsPanel.tsx`](DraftsPanel.tsx) | Reachable memory drafts for copying/discarding even after source deletion. |
