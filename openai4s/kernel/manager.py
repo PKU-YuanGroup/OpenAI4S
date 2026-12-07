@@ -687,6 +687,51 @@ class Kernel:
             f"response to {stale_id!r:.80}, a request this kernel has no record of"
         )
 
+    def _settle_abandoned_requests(self) -> None:
+        """Read on until every request a caller left has been answered.
+
+        A worker waiting on a host call drops every frame that is not that
+        call's answer, an ``execute`` request included. A caller that left
+        before its response may have left the worker in that wait, so the
+        next request is written only once the worker is back at reading
+        requests; written earlier, it was dropped and both sides waited.
+        What the abandoned Cell still asks of the host is answered here,
+        under no Cell and no action context, and what it still prints is
+        dropped.
+        """
+        pending = getattr(self, "_unanswered_requests", None)
+        if not pending:
+            return
+        marker = object()
+        active = getattr(self, "_active_action_context", marker)
+        self._active_action_context = {}
+        try:
+            while pending:
+                frame = self._readline()
+                if frame is None:
+                    tail = "".join(getattr(self, "_stderr_tail", None) or [])
+                    raise KernelWorkerExited(
+                        f"kernel worker exited unexpectedly: {tail}",
+                        exit_code=self._exit_code_after_eof(),
+                        partial_stdout="",
+                    )
+                ftype = frame.get("type")
+                if ftype == "response":
+                    self._discard_stale_response(frame, "")
+                elif ftype == "host_call":
+                    self._service_host_call(frame)
+                elif ftype == "stdout_chunk":
+                    self._stale_stdout_chunks += 1
+                elif ftype == "log":
+                    message = frame.get("msg")
+                    if isinstance(message, str) and message:
+                        self.worker_log_tail.append(message[:2000])
+        finally:
+            if active is marker:
+                del self._active_action_context
+            else:
+                self._active_action_context = active
+
     def execute(
         self,
         code: str,
@@ -721,6 +766,9 @@ class Kernel:
             try:
                 if not self.is_alive():
                     raise RuntimeError("kernel worker is not alive")
+                # Before this Cell has an id on the host: a host call the
+                # abandoned Cell still makes is not this Cell's.
+                self._settle_abandoned_requests()
                 # Allowlist admits a Cell only after this kernel has proven it
                 # blocks raw network. The check is before any fifo or frame,
                 # and it applies to every origin, including bootstrap. Read

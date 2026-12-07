@@ -7,7 +7,7 @@ raises the bound of the depth-bounded proofs for a longer run.
 
 | id  | class | domain, or the counterexample |
 |-----|-------|-------------------------------|
-| K01 | P | `execute(A)` left early (its `on_chunk` raised, or one non-JSON line on the wire), then `execute(B)`: B gets its own response and A's is dropped, once; a response to a request never sent, or already dropped, is a `KernelProtocolError` |
+| K01 | P | `execute(A)` left early (its `on_chunk` raised, or one non-JSON line on the wire), then `execute(B)`: B gets its own response and A's is dropped, once; a response to a request never sent, or already dropped, is a `KernelProtocolError`; a Cell left while it still calls the host does not swallow the next request (the call is answered between Cells, under no Cell) |
 | K02 | S+P | JSON objects round-trip through `_readline` (S); 12 lines that are JSON of another type or not JSON at all (`1`, `x`, ...) each raise `KernelProtocolError` (P) |
 | K03 | S | `_write_frame` writes one decodable line for any surrogate-free text, weighted towards JSON escapes and line ends (S); for text holding lone surrogates the line is valid UTF-8 and decodes to the frame with each one as U+FFFD (S); a cell printing `'\\udcff'`, or raising with it, keeps its worker |
 | K04 | P | stream and capture agree, marker included, for every write sequence with caps 1..4 and totals 0..2*cap+1, the cap itself included; the marker appears exactly when the total passed the cap |
@@ -194,6 +194,55 @@ def test_k01_execute_returns_the_response_of_the_cell_it_sent(tmp_path, early_ex
         assert kernel._stale_responses == 1
         # Discarded once: the next cell is answered directly.
         assert kernel.execute("print('from C')", cell_id="C")["stdout"] == "from C\n"
+        assert kernel._stale_responses == 1
+
+
+_K01_CELL_THAT_CALLS_THE_HOST_LATE = """
+import sys, time
+worker = next(m for m in list(sys.modules.values())
+              if hasattr(m, "_HOST_CALL_WIRE_CAP") and hasattr(m, "host_call"))
+print("from A", flush=True)
+time.sleep(0.3)
+worker.host_call("ping", [])
+"""
+
+
+def test_k01_a_cell_left_while_it_calls_the_host_does_not_swallow_the_next(tmp_path):
+    """The caller leaves on the first chunk; the Cell then calls the host
+    and waits. A worker in that wait drops every other frame, so the next
+    request is sent only after the abandoned Cell was answered and has
+    answered: the next Cell runs, and the late call is not counted as its."""
+
+    pings: list[str | None] = []
+    running: list[Kernel] = []
+
+    def dispatcher(method, args):  # noqa: ARG001
+        if method == "ping":
+            pings.append(running[0].executing_cell_id)
+        return None
+
+    with Kernel(dispatcher=dispatcher, cwd=str(tmp_path)) as kernel:
+        running.append(kernel)
+        with pytest.raises(_StopReading):
+            kernel.execute(
+                _K01_CELL_THAT_CALLS_THE_HOST_LATE,
+                cell_id="A",
+                on_chunk=_leave_on_first_chunk,
+            )
+        answered: list[dict] = []
+        runner = threading.Thread(
+            target=lambda: answered.append(
+                kernel.execute("print('from B')", cell_id="B")
+            ),
+            daemon=True,
+        )
+        runner.start()
+        runner.join(30)
+        assert not runner.is_alive(), "the next Cell was never answered"
+        assert answered[0]["id"] == "B"
+        assert answered[0]["stdout"] == "from B\n"
+        # Answered once, between Cells: no Cell was running on the host.
+        assert pings == [None]
         assert kernel._stale_responses == 1
 
 
