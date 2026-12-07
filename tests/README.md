@@ -994,6 +994,28 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_prop_agent_tool_results.py`](test_prop_agent_tool_results.py) | A Skill search keeps its hits; a workspace write is all or nothing. |
 | [`test_prop_agent_evidence.py`](test_prop_agent_evidence.py) | Only calls that ran ok are evidence; every file claim is backed. |
 | [`test_prop_agent_catalog.py`](test_prop_agent_catalog.py) | The CLI model is offered and told of the same runnable tools. |
+| [`test_prop_kernel_delegation_ceiling.py`](test_prop_kernel_delegation_ceiling.py) | no delegation chain exceeds any level above it |
+| [`test_prop_kernel_fulltext.py`](test_prop_kernel_fulltext.py) | a row is full text only when a source served the body |
+| [`test_prop_kernel_lineage.py`](test_prop_kernel_lineage.py) | id-keyed reads stay in the caller's session; lineage walks stay in their caps |
+| [`test_prop_kernel_provenance_reads.py`](test_prop_kernel_provenance_reads.py) | a read is tagged with a version only when it reads that version's bytes |
+| [`test_prop_kernel_pubmed.py`](test_prop_kernel_pubmed.py) | a PubMed search keeps the date range given and each record's DOI |
+| [`test_prop_kernel_replay_safety.py`](test_prop_kernel_replay_safety.py) | a Cell with side effects is never replay-safe |
+| [`test_prop_kernel_rl_segments.py`](test_prop_kernel_rl_segments.py) | segment calls keep one well-formed trajectory |
+| [`test_prop_kernel_skill_freeze.py`](test_prop_kernel_skill_freeze.py) | a Skill admission refuses is handed over at no door |
+| [`test_prop_kernel_skill_network.py`](test_prop_kernel_skill_network.py) | a Skill binds its network requirement only when handed over |
+| [`test_prop_storage_annotations.py`](test_prop_storage_annotations.py) | a pin is admitted into exactly one message |
+| [`test_prop_storage_diagnostics_vocabulary.py`](test_prop_storage_diagnostics_vocabulary.py) | shared bundles carry every egress mode and crash surface |
+| [`test_prop_storage_doctor.py`](test_prop_storage_doctor.py) | a diagnosis never opens a database it could upgrade |
+| [`test_prop_storage_licensing.py`](test_prop_storage_licensing.py) | every door answers a Skill's licence the same way |
+| [`test_prop_storage_memory_quota.py`](test_prop_storage_memory_quota.py) | a memory scope is full only when memories in effect fill it |
+| [`test_prop_storage_memory_revert.py`](test_prop_storage_memory_revert.py) | a revert undoes only its own session's memory changes |
+| [`test_prop_storage_quota.py`](test_prop_storage_quota.py) | the spend gate sees every live promise of its owner and no other |
+| [`test_prop_storage_search_settings.py`](test_prop_storage_search_settings.py) | search-key clears and settings writes are all or nothing |
+| [`test_prop_storage_skill_frontmatter.py`](test_prop_storage_skill_frontmatter.py) | Skill descriptions read as written; import hints are Python |
+| [`test_prop_storage_skill_packages.py`](test_prop_storage_skill_packages.py) | a Skill save or delete is whole or changes nothing |
+| [`test_prop_storage_skill_search.py`](test_prop_storage_skill_search.py) | Chinese queries match on two pairs; compound fragments earn no boost |
+| [`test_prop_storage_telemetry.py`](test_prop_storage_telemetry.py) | a payload goes out only under the identity it was sealed under |
+| [`test_prop_storage_update.py`](test_prop_storage_update.py) | the update probe accepts only what it staged |
 
 ## Subdirectories
 

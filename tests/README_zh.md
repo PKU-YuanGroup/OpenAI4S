@@ -992,6 +992,28 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_prop_agent_tool_results.py`](test_prop_agent_tool_results.py) | Skill 搜索保留全部命中；工作区写入要么全成要么不变。 |
 | [`test_prop_agent_evidence.py`](test_prop_agent_evidence.py) | 只有成功执行的调用算证据；每个文件声明都有依据。 |
 | [`test_prop_agent_catalog.py`](test_prop_agent_catalog.py) | CLI 模型被提供的工具与被告知的可运行工具一致。 |
+| [`test_prop_kernel_delegation_ceiling.py`](test_prop_kernel_delegation_ceiling.py) | 委派链不超过其上任何一级的权限 |
+| [`test_prop_kernel_fulltext.py`](test_prop_kernel_fulltext.py) | 仅当来源返回正文时才标记为全文 |
+| [`test_prop_kernel_lineage.py`](test_prop_kernel_lineage.py) | 按 id 读取限于本会话；谱系遍历不越上限 |
+| [`test_prop_kernel_provenance_reads.py`](test_prop_kernel_provenance_reads.py) | 读取仅在内容一致时标记为该版本 |
+| [`test_prop_kernel_pubmed.py`](test_prop_kernel_pubmed.py) | PubMed 检索保留给定日期范围与每条记录的 DOI |
+| [`test_prop_kernel_replay_safety.py`](test_prop_kernel_replay_safety.py) | 有副作用的 Cell 永不判为可重放 |
+| [`test_prop_kernel_rl_segments.py`](test_prop_kernel_rl_segments.py) | 分段调用保持单一完整轨迹 |
+| [`test_prop_kernel_skill_freeze.py`](test_prop_kernel_skill_freeze.py) | 准入拒绝的 Skill 在任何入口都不交付 |
+| [`test_prop_kernel_skill_network.py`](test_prop_kernel_skill_network.py) | Skill 仅在交付时绑定其网络需求 |
+| [`test_prop_storage_annotations.py`](test_prop_storage_annotations.py) | 置顶批注只进入一条消息 |
+| [`test_prop_storage_diagnostics_vocabulary.py`](test_prop_storage_diagnostics_vocabulary.py) | 共享诊断包覆盖每种出网模式与崩溃面 |
+| [`test_prop_storage_doctor.py`](test_prop_storage_doctor.py) | 诊断从不打开它可能升级的数据库 |
+| [`test_prop_storage_licensing.py`](test_prop_storage_licensing.py) | 各入口对 Skill 许可证的回答一致 |
+| [`test_prop_storage_memory_quota.py`](test_prop_storage_memory_quota.py) | 仅当生效记忆占满时作用域才算满 |
+| [`test_prop_storage_memory_revert.py`](test_prop_storage_memory_revert.py) | 回滚只撤销本会话的记忆改动 |
+| [`test_prop_storage_quota.py`](test_prop_storage_quota.py) | 花费闸门只计入本所有者的全部在途预留 |
+| [`test_prop_storage_search_settings.py`](test_prop_storage_search_settings.py) | 搜索密钥清除与设置写入全有或全无 |
+| [`test_prop_storage_skill_frontmatter.py`](test_prop_storage_skill_frontmatter.py) | Skill 描述按原文读取；导入提示是合法 Python |
+| [`test_prop_storage_skill_packages.py`](test_prop_storage_skill_packages.py) | Skill 保存或删除要么完整要么不变 |
+| [`test_prop_storage_skill_search.py`](test_prop_storage_skill_search.py) | 中文查询需共享两个字对；复合词短片段不加权 |
+| [`test_prop_storage_telemetry.py`](test_prop_storage_telemetry.py) | 载荷只以封存时的身份发出 |
+| [`test_prop_storage_update.py`](test_prop_storage_update.py) | 更新探针只接受自己暂存的安装 |
 
 ## 子目录
 
