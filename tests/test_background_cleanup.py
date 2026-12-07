@@ -2491,12 +2491,13 @@ worker.host_call("exec_background", [{"code": "loop()", "origin": "user"}])
 """
 
 
-def test_a_launch_of_an_agent_cell_left_early_still_stops_with_its_turn(tmp_path):
-    """An agent Cell's reader leaves on the first chunk; the Cell then asks
-    for a background launch. The frame is read when the next Cell starts, a
-    Notebook Cell the host bound as the user's. The launch is still the
-    agent's and the turn's: Stop reaches it, where a launch read under the
-    Notebook Cell's origin would have been left running."""
+def test_an_agent_cell_left_early_starts_no_background_cell(tmp_path):
+    """An agent Cell's reader leaves on the first chunk, Stop ends the turn,
+    and only then does the Cell ask for a background launch. The frame is
+    read when the next Cell starts, a Notebook Cell the host bound as the
+    user's. Nothing is launched: read as the Notebook Cell's it was the
+    user's launch, and read as the agent's it joined a turn whose Stop had
+    already run, so either way no Stop reached it."""
     from openai4s.kernel import Kernel
 
     cfg, store = _cfg_store(tmp_path)
@@ -2509,19 +2510,21 @@ def test_a_launch_of_an_agent_cell_left_early_still_stops_with_its_turn(tmp_path
 
     dispatcher = _dispatcher(cfg, root, "instance-a", factory)
     dispatcher.set_task_evidence_scope(turn_id="turn-1")
-    launched: list[dict] = []
+    answers: list[dict] = []
 
     class _OnlyLaunches:
-        """The kernel's view of the host: the real origin binding, and the
-        real launch behind the one method the Cell calls."""
+        """The kernel's view of the host: the real Cell scopes, and the real
+        launch behind the one method the Cell calls."""
 
         bind_cell_origin = staticmethod(dispatcher.bind_cell_origin)
         bound_cell_origin = staticmethod(dispatcher.bound_cell_origin)
+        serving_abandoned_cell = staticmethod(dispatcher.serving_abandoned_cell)
 
         def __call__(self, method, args):
-            assert method == "exec_background", method
-            launched.append(dispatcher._m_exec_background(*args))
-            return launched[-1]
+            if method != "exec_background":
+                return None  # what the worker itself asks of the host
+            answers.append(dispatcher._m_exec_background(*args))
+            return answers[-1]
 
     try:
         with Kernel(dispatcher=_OnlyLaunches(), cwd=str(tmp_path)) as kernel:
@@ -2533,6 +2536,8 @@ def test_a_launch_of_an_agent_cell_left_early_still_stops_with_its_turn(tmp_path
                         cell_id="agent-cell",
                         on_chunk=_leave_on_first_chunk,
                     )
+            # Stop, before the abandoned Cell's request has been read.
+            assert dispatcher.stop_turn_background() == []
             answered: list[dict] = []
 
             def notebook_cell():
@@ -2547,11 +2552,45 @@ def test_a_launch_of_an_agent_cell_left_early_still_stops_with_its_turn(tmp_path
             assert not runner.is_alive(), "the Notebook Cell was never answered"
             assert answered[0]["stdout"] == "mine\n"
 
-        assert len(launched) == 1 and background[0].entered.wait(1)
-        exec_id = launched[0]["exec_id"]
-        assert dispatcher.stop_turn_background() == [exec_id]
-        _join(dispatcher, exec_id)
-        assert dispatcher._m_exec_peek(exec_id)["status"] == "interrupted"
+        assert len(answers) == 1 and set(answers[0]) == {"error"}
+        assert "no longer being read" in answers[0]["error"]
+        # No worker was created for it, under any origin or turn.
+        assert background == []
+    finally:
+        if dispatcher._bg_executor is not None:
+            dispatcher._bg_executor.shutdown(timeout_per_job=0.5)
+        store.close()
+
+
+def test_the_dispatcher_starts_nothing_for_a_cell_whose_reader_left(tmp_path):
+    """Inside ``serving_abandoned_cell`` a Host call is served under the
+    abandoned Cell's own origin and a launch is refused, whichever origin
+    that is; outside it the Cell bound on the thread launches as before."""
+    cfg, store = _cfg_store(tmp_path)
+    root = _root(store)
+    kernels: list[_InterruptibleKernel] = []
+
+    def factory():
+        kernels.append(_InterruptibleKernel())
+        return kernels[-1]
+
+    dispatcher = _dispatcher(cfg, root, "instance-a", factory)
+    dispatcher.set_task_evidence_scope(turn_id="turn-1")
+    try:
+        with dispatcher.bind_cell_origin("user"):
+            for origin in ("agent", "user", None):
+                with dispatcher.serving_abandoned_cell(origin):
+                    assert dispatcher.bound_cell_origin() == origin
+                    refused = dispatcher._m_exec_background({"code": "loop()"})
+                assert set(refused) == {"error"}, refused
+                assert "no longer being read" in refused["error"]
+                assert dispatcher.bound_cell_origin() == "user"
+            assert kernels == []
+            mine = dispatcher._m_exec_background({"code": "loop()"})
+        assert kernels[0].entered.wait(1)
+        # The Notebook Cell's own launch: not the turn's.
+        assert dispatcher.stop_turn_background() == []
+        assert dispatcher._m_exec_peek(mine["exec_id"])["status"] == "running"
     finally:
         if dispatcher._bg_executor is not None:
             dispatcher._bg_executor.shutdown(timeout_per_job=0.5)

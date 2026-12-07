@@ -7,7 +7,7 @@ raises the bound of the depth-bounded proofs for a longer run.
 
 | id  | class | domain, or the counterexample |
 |-----|-------|-------------------------------|
-| K01 | P | `execute(A)` left early (its `on_chunk` raised, or one non-JSON line on the wire), then `execute(B)`: B gets its own response and A's is dropped, once; a response to a request never sent, or already dropped, is a `KernelProtocolError`; a Cell left while it still calls the host does not swallow the next request (the call is answered between Cells, under no Cell id and under the origin the host bound for the Cell that made it, not the next Cell's) |
+| K01 | P | `execute(A)` left early (its `on_chunk` raised, or one non-JSON line on the wire), then `execute(B)`: B gets its own response and A's is dropped, once; a response to a request never sent, or already dropped, is a `KernelProtocolError`; a Cell left while it still calls the host does not swallow the next request (the call is answered between Cells, under no Cell id and under the origin the host bound for the Cell that made it, not the next Cell's; a dispatcher that knows abandoned Cells is told the call is one's) |
 | K02 | S+P | JSON objects round-trip through `_readline` (S); 12 lines that are JSON of another type or not JSON at all (`1`, `x`, ...) each raise `KernelProtocolError` (P) |
 | K03 | S | `_write_frame` writes one decodable line for any surrogate-free text, weighted towards JSON escapes and line ends (S); for text holding lone surrogates the line is valid UTF-8 and decodes to the frame with each one as U+FFFD (S); a cell printing `'\\udcff'`, or raising with it, keeps its worker |
 | K04 | P | stream and capture agree, marker included, for every write sequence with caps 1..4 and totals 0..2*cap+1, the cap itself included; the marker appears exactly when the total passed the cap |
@@ -277,6 +277,32 @@ class _OriginBindingDispatcher:
         return None
 
 
+class _AbandonedAwareDispatcher(_OriginBindingDispatcher):
+    """Also offers ``serving_abandoned_cell``, as ``HostDispatcher`` does."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.abandoned: list[str | None] = []
+        self.pings_through_it: list[bool] = []
+
+    @contextmanager
+    def serving_abandoned_cell(self, origin):
+        self.abandoned.append(origin)
+        self._local.abandoned = True
+        try:
+            with self.bind_cell_origin(origin):
+                yield
+        finally:
+            # Also keeps a bare `yield` from ending this block: isort then
+            # reads the Cell source in the string below as imports.
+            self._local.abandoned = False
+
+    def __call__(self, method, args):
+        if method == "ping":
+            self.pings_through_it.append(getattr(self._local, "abandoned", False))
+        return super().__call__(method, args)
+
+
 _K01_CELL_THAT_CALLS_THE_HOST = """
 import sys
 worker = next(m for m in list(sys.modules.values())
@@ -287,11 +313,14 @@ print("from B")
 
 
 @pytest.mark.parametrize(
+    "dispatcher_type", [_OriginBindingDispatcher, _AbandonedAwareDispatcher]
+)
+@pytest.mark.parametrize(
     ("left_origin", "next_origin"),
     [("agent", "user"), ("user", "agent"), (None, "user")],
 )
 def test_k01_a_late_host_call_is_served_under_its_own_cells_origin(
-    tmp_path, left_origin, next_origin
+    tmp_path, left_origin, next_origin, dispatcher_type
 ):
     """The host binds a Cell's origin around its ``execute`` on the thread
     that reads its frames. A Cell left on its first chunk calls the host
@@ -300,9 +329,11 @@ def test_k01_a_late_host_call_is_served_under_its_own_cells_origin(
     (none, when its caller bound none): an agent Cell's
     ``host.exec_background`` does not become a Notebook launch because a
     Notebook Cell came next. The next Cell's own call is served under its
-    own."""
+    own. A dispatcher that knows abandoned Cells is told so for the late
+    call, and for whatever the worker itself asks of the host for that Cell
+    (how much differs by platform), and not for the next Cell's call."""
 
-    dispatcher = _OriginBindingDispatcher()
+    dispatcher = dispatcher_type()
 
     def bound(origin):
         return dispatcher.bind_cell_origin(origin) if origin else nullcontext()
@@ -333,6 +364,10 @@ def test_k01_a_late_host_call_is_served_under_its_own_cells_origin(
         assert not runner.is_alive(), "the next Cell was never answered"
         assert answered[0]["id"] == "B"
         assert dispatcher.served == [left_origin, next_origin]
+        if isinstance(dispatcher, _AbandonedAwareDispatcher):
+            assert dispatcher.abandoned
+            assert set(dispatcher.abandoned) == {left_origin}
+            assert dispatcher.pings_through_it == [True, False]
         # Nothing is kept for a request once it was answered.
         assert kernel._unanswered_origins == {}
 

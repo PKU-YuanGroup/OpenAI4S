@@ -766,14 +766,18 @@ class Kernel:
         that Cell's origin on the dispatcher. Served under it, an abandoned
         agent Cell's ``host.exec_background`` read while a Notebook Cell
         starts would be the user's launch, which a turn's Stop leaves alone.
-        A request with no origin on record is served under none.
+        A request with no origin on record is served under none. A
+        dispatcher that knows abandoned Cells (``serving_abandoned_cell``)
+        is told this is one, and decides what such a Cell may still ask.
         """
-        bind = getattr(self.dispatcher, "bind_cell_origin", None)
-        if not callable(bind):
+        serve = getattr(self.dispatcher, "serving_abandoned_cell", None)
+        if not callable(serve):
+            serve = getattr(self.dispatcher, "bind_cell_origin", None)
+        if not callable(serve):
             yield
             return
         origins = getattr(self, "_unanswered_origins", None) or {}
-        with bind(origins.get(request_id)):
+        with serve(origins.get(request_id)):
             yield
 
     def execute(
