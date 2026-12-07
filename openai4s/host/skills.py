@@ -639,10 +639,22 @@ class SkillService:
                 raise PermissionError("project Skill scope cannot cross projects")
         return name, scope, project_id, max(1, min(limit, 200))
 
+    def _refuse_unpermitted(self, name: str) -> None:
+        """The answer every named Skill method gives a name outside the allowlist.
+
+        The same `no such skill` as `read`, `edit` and the rest. The version
+        lifecycle (`status`, `history`, `rollback`) took a name and never
+        asked, so a child scoped away from a Skill could list its versions
+        and roll its recipe back to any of them.
+        """
+        if not self._permits(str(name or "")):
+            raise KeyError(f"no such skill: {name!r}")
+
     def status(self, spec: str | dict) -> dict:
         """Return safe active-version metadata for one exact writable scope."""
 
         name, scope, project_id, _limit = self._version_request(spec)
+        self._refuse_unpermitted(name)
         bundled = self.loader.bundled_name_collision(name)
         if bundled is not None:
             return {
@@ -678,6 +690,7 @@ class SkillService:
 
         spec = name if isinstance(name, dict) else {"name": name, "limit": limit}
         skill_name, scope, project_id, resolved_limit = self._version_request(spec)
+        self._refuse_unpermitted(skill_name)
         if self.loader.bundled_name_collision(skill_name) is not None:
             raise PermissionError(f"skill {skill_name!r} is bundled and read-only")
         return self.versions.history(
@@ -694,6 +707,7 @@ class SkillService:
             else {"name": name, "version_id": version_id, "scope": "personal"}
         )
         skill_name, scope, project_id, _limit = self._version_request(spec)
+        self._refuse_unpermitted(skill_name)
         self._authorize_mutation(scope, project_id)
         target_version = str(spec.get("version_id") or "").strip()
         if not target_version:
