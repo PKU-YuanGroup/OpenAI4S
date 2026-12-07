@@ -64,6 +64,7 @@ class _ComputeJob:
 
     @property
     def job_id(self) -> str:
+        """The provider's id for this job; pass it to `attach_job` later."""
         return self._job_id
 
     id = job_id
@@ -94,6 +95,7 @@ class _ComputeJob:
 
     @property
     def status(self) -> str:
+        """Status from the last `result()` call; ``submitted`` before one."""
         return (self.result_dict or {}).get("status", "submitted")
 
     @property
@@ -410,7 +412,7 @@ class _ComputeInstance:
         )
 
     def upload(self, local, remote) -> Any:
-        """Copy one workspace file to the host's scratch tree (256MB cap).
+        """Copy one workspace file to the host's scratch tree (512MB cap).
         Path-jailed at both ends. For job inputs, DON'T upload first —
         submit_job(inputs=[...]) stages for you. This is for one-off
         placement."""
