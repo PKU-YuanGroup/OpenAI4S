@@ -12,6 +12,7 @@ round per user turn: the follow-up is neither reviewed nor followed up.
 from __future__ import annotations
 
 import copy
+import threading
 import time
 from types import SimpleNamespace
 
@@ -250,3 +251,98 @@ def test_a_review_with_findings_queues_one_follow_up_that_settles_the_card(
         and "resolution" in (e.get("output") or {})
     ]
     assert updates == ["in_progress", "fixed"]
+
+
+@pytest.mark.stubbed_backend
+def test_a_follow_up_turn_that_starts_at_once_still_finds_its_findings(
+    monkeypatch, tmp_path
+):
+    """The follow-up's findings are registered before its worker starts.
+
+    They were registered after ``submit_message`` had started the worker,
+    about a millisecond before the worker read them. A worker that got there
+    first ran the follow-up as a person's turn: it was reviewed in full and
+    its findings were handed back again, past the cap of two reviews, and
+    the first card stayed "in progress". The test above then counted three
+    turns and timed out on a busy runner.
+    Here the worker is given that head start whenever it already exists.
+    """
+
+    _cfg, _hub, runner, store, fid, _st = _review_context(tmp_path)
+    store.update_frame(fid, name="IC50 session")
+    store.set_setting(f"review:auto:{fid}", "1")
+
+    def ensure_kernel(st):
+        st.dispatcher = SimpleNamespace(last_output=None)
+
+    monkeypatch.setattr(runner, "_ensure_kernel", ensure_kernel)
+    monkeypatch.setattr(runner, "_wire_delegation", lambda _st: None)
+    turns: list[str] = []
+
+    def loop(st, _emit, visible):
+        turns.append(st.messages[-1]["content"])
+        visible.append({"at": len(turns), "text": f"answer {len(turns)}"})
+        st.last_engine_completion = {
+            "output": {
+                "summary": "Checked",
+                "review_outcomes": [
+                    {"finding": 1, "outcome": "fixed", "note": "v2"},
+                    {"finding": 3, "outcome": "fixed", "note": "n=3"},
+                ],
+            },
+            "completion_bullets": ["Checked the IC50"],
+        }
+        return "submitted"
+
+    monkeypatch.setattr(runner, "_loop", loop)
+    reviews: list[dict | None] = []
+
+    def reviewer(evidence, _cfg):
+        reviews.append(evidence.get("recheck"))
+        return {"verdict": "issues", "summary": "2", "issues": copy.deepcopy(_ISSUES)}
+
+    monkeypatch.setattr(gateway_mod, "review_evidence", reviewer)
+
+    followups = runner.review_followups
+    real_take, real_register = followups.take, followups.register
+    taken: dict[str, threading.Event] = {}
+    taken_lock = threading.Lock()
+    head_start = {"given": False}
+
+    def taken_event(request_id) -> threading.Event:
+        with taken_lock:
+            return taken.setdefault(str(request_id), threading.Event())
+
+    def take(request_id):
+        meta = real_take(request_id)
+        taken_event(request_id).set()
+        return meta
+
+    def register(request_id, meta):
+        job = next(
+            (j for j in list(runner._jobs.values()) if j.request_id == request_id),
+            None,
+        )
+        if job is not None and job.thread is not None and not head_start["given"]:
+            # Its worker is running already: let it read first, once.
+            head_start["given"] = True
+            taken_event(request_id).wait(10)
+        real_register(request_id, meta)
+
+    monkeypatch.setattr(followups, "take", take)
+    monkeypatch.setattr(followups, "register", register)
+
+    def settled():
+        # A finished turn's review is in flight until it has queued its
+        # follow-up, so between the two this is never True.
+        return not runner.is_running(fid) and not runner.review_call_inflight(fid)
+
+    runner.submit_message(fid, "default", "Fit the IC50 curves")
+    assert _wait(lambda: len(turns) >= 2 and settled()), turns
+
+    assert len(turns) == 2, turns
+    assert reviews[0] is None
+    assert [f["id"] for f in reviews[1]] == [1, 3]
+    assert len(reviews) == 2
+    first = _review_cards(store, fid)[0]
+    assert first["output"]["resolution"]["status"] == "fixed"
