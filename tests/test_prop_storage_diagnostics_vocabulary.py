@@ -9,7 +9,7 @@ validated against), and the bundle is the real projection
 | bug class | property | fixes |
 |-----------|----------|-------|
 | an egress mode the daemon accepts and runs in is dropped from a shared bundle | `test_every_egress_mode_the_daemon_accepts_reaches_a_shared_bundle` | 76d994618 |
-| another posture knob's accepted value is dropped from a shared bundle | `test_every_other_posture_the_daemon_accepts_reaches_a_shared_bundle` (strict xfail, open) | rule of 76d994618 |
+| another posture knob's accepted value is dropped from a shared bundle | `test_every_other_posture_the_daemon_accepts_reaches_a_shared_bundle` | rule of 76d994618 |
 | a crash record reaches a bundle with its surface omitted | `test_every_crash_surface_reaches_a_shared_bundle` (strict xfail, open) | rule of c39d846a1 |
 """
 
@@ -113,13 +113,6 @@ def test_every_egress_mode_the_daemon_accepts_reaches_a_shared_bundle(cfg, mode)
     assert kept == resolved, ("resolved egress", resolved, kept)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "open: OPENAI4S_SECRET_STORE=env is accepted by the secret broker and "
-        "dropped from a shared bundle: `env` is not in diagnostics._POSTURE_MODES"
-    ),
-)
 @given(
     knob=st.sampled_from(sorted(k for k in _KNOBS if k[0] != "egress")),
     data=st.data(),
@@ -131,7 +124,10 @@ def test_every_other_posture_the_daemon_accepts_reaches_a_shared_bundle(
     """Every value the kernel sandbox, compute confinement and secret store
     knobs are accepted with appears in a shared diagnostics bundle as set.
 
-    Open on today's code; the rule is 76d994618's, for the other knobs.
+    The secret store's `env` mode was accepted by the broker and dropped
+    from the bundle.
+
+    Generalises: 76d994618, for the other knobs.
     """
     name, variable = knob
     value = "env" if data is None else data.draw(st.sampled_from(_KNOBS[knob]))
