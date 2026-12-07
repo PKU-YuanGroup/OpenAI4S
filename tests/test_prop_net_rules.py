@@ -36,6 +36,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
+from pathlib import Path
 
 import pytest
 from hypothesis import assume, example, given
@@ -738,12 +739,15 @@ def test_chaining_a_bash_command_never_loosens_its_answer(
 
 
 #: The install detector's pattern before b83b270c2: the oracle for its answers.
+#: Read as data from the fixture that fix left (tests/test_permissions.py reads
+#: it too): it backtracks, and only the short commands generated below are
+#: searched with it.
 _PACKAGE_INSTALL_BEFORE = re.compile(
-    r"(?:^|[\s;&|()`])(?:\S*/)?(?:python[\d.]*\s+-m\s+)?"
-    r"(?:pip[\d.]*|pipx|uv(?:\s+pip)?|poetry|conda|mamba|micromamba|npm|pnpm|yarn"
-    r"|gem|cargo|apt|apt-get|brew)"
-    r"(?:\s+-\S+)*\s+(?:(?:env|tool)\s+)?(?:install|add|sync|create|ci|i)(?=\s|$)"
-    r"|install\.packages\s*\(|BiocManager::install\s*\(|(?:remotes|devtools)::install_"
+    json.loads(
+        (Path(__file__).parent / "fixtures" / "package_install_pattern.json").read_text(
+            "utf-8"
+        )
+    )["pattern"]
 )
 _COMMAND_PIECES = [
     "pip", "pip3.11", "pipx", "uv", "python", "python3", "-m", "conda", "mamba", "npm",
