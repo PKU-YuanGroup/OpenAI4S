@@ -20,7 +20,10 @@ from openai4s.agent.delegation import (
 )
 from openai4s.agent.models import RunState
 from openai4s.config import get_config
+from openai4s.host_dispatch import build_dispatcher
+from openai4s.kernel import Kernel
 from openai4s.store import get_store
+from openai4s.tools.registry import execute_tool_call
 
 #: How long to wait for a worker thread to reach its rendezvous.
 #:
@@ -496,6 +499,125 @@ def test_late_model_reply_after_stop_cannot_execute_or_submit(monkeypatch):
     # still in flight must not even create a worker, much less run the late
     # model-authored submit cell.
     assert _FakeKernel.instances == []
+
+
+def _steered_dispatcher(runner, cfg, frame_id, workspace):
+    """The real dispatcher with `runner` wired the way `loop.Agent` wires it."""
+    dispatcher = build_dispatcher(
+        cfg, delegate_fn=runner, frame_id=frame_id, workspace=workspace
+    )
+    dispatcher.steer_fns = {
+        "children": runner.children,
+        "collect": runner.collect,
+        "stop_child": runner.stop_child,
+        "send_message": runner.send_message,
+        "delegation_stats": runner.delegation_stats,
+    }
+    return dispatcher
+
+
+def test_host_stop_child_in_a_cell_stops_that_child(monkeypatch, tmp_path):
+    """`host.stop_child(child_id)` in a Cell reaches the runner with that id.
+
+    The SDK put the id on the wire as a bare string. The dispatcher hands a
+    control tool the first wire argument as its spec, and `StopChildTool`
+    read `arguments.get("child_id")` from it, so every Cell call raised
+    `'str' object has no attribute 'get'` before the delegation service was
+    asked anything. The native `stop_child` tool call sends a dict and the
+    tests around this one call `runner.stop_child` directly, so both stayed
+    green. Driven through a real kernel and the real dispatcher.
+    """
+    model_started = threading.Event()
+    release_model = threading.Event()
+
+    def held_chat(messages, cfg, **kwargs):
+        del messages, cfg, kwargs
+        model_started.set()
+        assert release_model.wait(_RENDEZVOUS_TIMEOUT)
+        return {"content": "The model answered after the stop.", "tool_calls": []}
+
+    monkeypatch.setattr(loop_mod, "chat", held_chat)
+    cfg = get_config()
+    store = get_store(cfg.db_path)
+    parent = store.new_frame(kind="turn", project_id="default")
+    runner = DelegationRunner(
+        cfg, parent_frame_id=parent, store=store, child_max_turns=2
+    )
+    dispatcher = _steered_dispatcher(runner, cfg, parent, tmp_path)
+    try:
+        handle = runner({"request": "wait for the model", "wait": False})
+        child_id = handle["child_id"]
+        assert model_started.wait(_RENDEZVOUS_TIMEOUT)
+        with Kernel(dispatcher=dispatcher, cwd=str(tmp_path)) as kernel:
+            cell = kernel.execute(
+                f"stopped = host.stop_child({child_id!r})\n"
+                "print(stopped['child_id'], stopped['status'])\n"
+                "try:\n"
+                "    host.stop_child('no-such-child')\n"
+                "except RuntimeError as exc:\n"
+                "    print(exc)\n"
+            )
+        assert cell["error"] is None, cell
+        assert cell["stdout"].splitlines() == [
+            f"{child_id} stopped",
+            # The runner's own refusal, naming the id the Cell passed.
+            "host.stop_child error: \"no such child 'no-such-child'\"",
+        ]
+        native = execute_tool_call(
+            dispatcher,
+            {"name": "stop_child", "arguments": {"child_id": "no-such-child"}},
+        )
+        assert native == (
+            "[Tool error] stop_child: \"no such child 'no-such-child'\"",
+            False,
+        )
+        release_model.set()
+        collected = runner.collect(
+            {"child_ids": [child_id], "timeout": _RENDEZVOUS_TIMEOUT}
+        )[0]
+    finally:
+        release_model.set()
+        runner.close()
+
+    assert collected["stop_reason"] == "stopped"
+    assert collected["output"] is None
+    # A Cell call and the native tool call leave the same audit row: the
+    # arguments as one spec, and the child as the resource.
+    calls = [
+        (bool(row["ok"]), row["args_preview"], row["resource_keys"])
+        for row in store.list_session_host_calls(parent, limit=50)
+        if row["method"] == "stop_child"
+    ]
+    unknown = (
+        False,
+        json.dumps([{"child_id": "no-such-child"}]),
+        ["delegation:no-such-child"],
+    )
+    assert calls == [
+        (True, json.dumps([{"child_id": child_id}]), [f"delegation:{child_id}"]),
+        unknown,
+        unknown,
+    ]
+
+
+def test_host_stop_child_without_a_runner_says_steering_is_unavailable(tmp_path):
+    """A session with no runner wired answers with the service's own error."""
+    cfg = get_config()
+    parent = get_store(cfg.db_path).new_frame(kind="turn", project_id="default")
+    dispatcher = build_dispatcher(cfg, frame_id=parent, workspace=tmp_path)
+
+    with Kernel(dispatcher=dispatcher, cwd=str(tmp_path)) as kernel:
+        cell = kernel.execute(
+            "try:\n"
+            "    host.stop_child('no-such-child')\n"
+            "except RuntimeError as exc:\n"
+            "    print(exc)\n"
+        )
+
+    assert cell["error"] is None, cell
+    assert cell["stdout"].strip() == (
+        "host.stop_child error: host.stop_child not available"
+    )
 
 
 def test_parent_stop_propagates_to_running_descendants(monkeypatch):
