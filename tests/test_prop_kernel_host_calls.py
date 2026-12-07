@@ -7,7 +7,7 @@ quota gate and the host channel are recorders here; nothing reaches a model.
 
 | bug class | property | fixes |
 |-----------|----------|-------|
-| a Cell shapes its `host.llm` request so the quota reserves nothing | `test_a_host_llm_request_reserves_at_least_what_the_wire_will_send` | e8bfbdfc1, 286e8b64b |
+| a Cell shapes its `host.llm` request so the quota reserves nothing | `test_a_host_llm_request_reserves_at_least_what_the_wire_will_send`, `test_a_deeply_nested_host_llm_request_is_reserved_at_the_default_recursion_limit` | e8bfbdfc1, 286e8b64b |
 | an SDK answer a Cell reads the ordinary way raises | `test_what_load_skill_answered_reads_as_that_dict_and_slices_as_its_text` | f587a2a4e |
 | a bash refusal's reason is worded so the narration cannot read it back | `test_a_bash_refusal_reads_back_as_the_reason_the_host_gave` | 9c52d6740 |
 | a correct `host.submit_output` bullet is refused for how it is written | `test_a_completion_bullet_is_judged_by_its_verb_not_its_spelling` | 2e0c66c52, 7365de6b5, 12347377b, e2c99278a |
@@ -82,36 +82,17 @@ _requested_caps = st.one_of(
 
 _HI = [{"role": "user", "content": "hi"}]
 
+#: How deep the nested value goes. The request is priced through `json.dumps`,
+#: which stops at the interpreter's recursion limit: about 990 levels on
+#: CPython 3.11, the lowest of the supported interpreters. 600 is within that
+#: and past where the recursive node count failed, the depth and the reasons
+#: of `test_a_deeply_nested_request_still_gets_a_bound` in test_auto_budget.py.
+#: A request deeper than json can write is not priced; the gate runs it alone,
+#: which `test_a_call_nobody_can_price_runs_alone` pins.
+_DEEP = 600
 
-@given(
-    messages=_messages,
-    depth=st.sampled_from([0, 1, 600, 2000]),
-    requested=_requested_caps,
-    cap=st.integers(1, 64_000),
-    attempts=st.integers(1, 5),
-)
-@example(messages=_HI, depth=0, requested=0, cap=100, attempts=2)
-@example(messages=_HI, depth=0, requested=True, cap=100, attempts=2)
-@example(
-    messages=[{"role": "user", "content": "hi", "extra": float("nan")}],
-    depth=0,
-    requested=None,
-    cap=100,
-    attempts=2,
-)
-@example(messages=_HI, depth=2000, requested=None, cap=100, attempts=2)
-def test_a_host_llm_request_reserves_at_least_what_the_wire_will_send(
-    messages, depth, requested, cap, attempts
-):
-    """Whatever a Cell puts in a `host.llm` request -- a `max_tokens` of 0,
-    `true`, a string, a non-finite number or a value nested thousands deep
-    under a key the adapters drop -- the quota is asked to reserve, per
-    attempt, at least the request's own JSON in input and at least the
-    completion cap the wire will send in output: an unpriceable request is
-    never a free one.
 
-    Generalises: e8bfbdfc1, 286e8b64b.
-    """
+def _assert_the_request_is_reserved(messages, depth, requested, cap, attempts):
     if depth:
         # Built here rather than drawn: Hypothesis's own printer recurses on it.
         deep = {"role": "user", "content": "", "deep": _nested(depth, 1)}
@@ -141,6 +122,62 @@ def test_a_host_llm_request_reserves_at_least_what_the_wire_will_send(
     [reservation] = asked
     assert reservation["projected_output"] >= sent_cap * attempts, reservation
     assert reservation["projected_input"] >= len(request) * attempts, reservation
+
+
+@given(
+    messages=_messages,
+    depth=st.sampled_from([0, 1, _DEEP]),
+    requested=_requested_caps,
+    cap=st.integers(1, 64_000),
+    attempts=st.integers(1, 5),
+)
+@example(messages=_HI, depth=0, requested=0, cap=100, attempts=2)
+@example(messages=_HI, depth=0, requested=True, cap=100, attempts=2)
+@example(
+    messages=[{"role": "user", "content": "hi", "extra": float("nan")}],
+    depth=0,
+    requested=None,
+    cap=100,
+    attempts=2,
+)
+@example(messages=_HI, depth=_DEEP, requested=None, cap=100, attempts=2)
+def test_a_host_llm_request_reserves_at_least_what_the_wire_will_send(
+    messages, depth, requested, cap, attempts
+):
+    """Whatever a Cell puts in a `host.llm` request -- a `max_tokens` of 0,
+    `true`, a string, a non-finite number or a value nested hundreds deep
+    under a key the adapters drop -- the quota is asked to reserve, per
+    attempt, at least the request's own JSON in input and at least the
+    completion cap the wire will send in output: an unpriceable request is
+    never a free one.
+
+    Generalises: e8bfbdfc1, 286e8b64b.
+    """
+    _assert_the_request_is_reserved(messages, depth, requested, cap, attempts)
+
+
+@pytest.mark.parametrize(
+    "messages",
+    [
+        _HI,
+        [{"role": "user", "content": "hi", "extra": float("nan")}],
+    ],
+    ids=["nested", "nested-beside-a-nan"],
+)
+def test_a_deeply_nested_host_llm_request_is_reserved_at_the_default_recursion_limit(
+    messages,
+):
+    """The deep case of the property above, run outside Hypothesis. While a
+    property runs, Hypothesis raises the recursion limit to 2,000 frames above
+    its own depth, and with that much room a node count that recursed again
+    would still price a value nested `_DEEP` deep. Here the limit is the
+    interpreter's own.
+
+    Generalises: 286e8b64b.
+    """
+    _assert_the_request_is_reserved(
+        messages, depth=_DEEP, requested=None, cap=100, attempts=2
+    )
 
 
 # ---------------------------------------------------------------------------
