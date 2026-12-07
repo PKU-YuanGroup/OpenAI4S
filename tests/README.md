@@ -1044,6 +1044,10 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_sec_network_card_rule.py`](test_sec_network_card_rule.py) | A network card remembers exactly the host it names. |
 | [`test_sec_decision_not_found.py`](test_sec_decision_not_found.py) | A decision of another conversation and one that never existed get the same answer. |
 | [`test_sec_judgment_llm_key.py`](test_sec_judgment_llm_key.py) | A judgment call sends the session's key, and no key where the session has none: the call config keeps the empty key across 4 providers x 3 endpoints x 3 timeouts, and the request that leaves carries no Authorization. |
+| [`test_sec_endpoint_text.py`](test_sec_endpoint_text.py) | A printed model endpoint (doctor, onboarding status, a failed run) never carries the userinfo, query, fragment or path parameters of any configured text |
+| [`test_sec_skill_allowlist_doors.py`](test_sec_skill_allowlist_doors.py) | Every SkillService method that takes a Skill name, version history and rollback included, answers a name outside the caller's allowlist with no such skill |
+| [`test_sec_skill_freeze_search.py`](test_sec_skill_freeze_search.py) | search_skills hands a Skill's recipe over exactly when load_skill does: a Skill whose load admission refuses is listed without its recipe or import line |
+| [`test_sec_package_depth.py`](test_sec_package_depth.py) | A Session-package record that names a refused file (.env, *.pem ...) is exported without its payload at any nesting depth and any string length |
 
 ## Subdirectories
 

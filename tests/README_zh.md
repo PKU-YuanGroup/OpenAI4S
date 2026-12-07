@@ -1042,6 +1042,10 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_sec_network_card_rule.py`](test_sec_network_card_rule.py) | 网络审批卡片记住的正是它显示的主机。 |
 | [`test_sec_decision_not_found.py`](test_sec_decision_not_found.py) | 其他会话的审批决定与不存在的决定得到同一个回答。 |
 | [`test_sec_judgment_llm_key.py`](test_sec_judgment_llm_key.py) | 判定调用只发送会话自己的密钥，会话没有密钥时不发送任何密钥：调用配置在 4 个 provider x 3 个端点 x 3 种超时下保留空密钥，发出的请求不带 Authorization。 |
+| [`test_sec_endpoint_text.py`](test_sec_endpoint_text.py) | 打印出的模型端点（doctor、引导状态、失败的运行）无论配置文本为何，都不含其中的用户信息、查询、片段或路径参数 |
+| [`test_sec_skill_allowlist_doors.py`](test_sec_skill_allowlist_doors.py) | SkillService 中每个接收 Skill 名称的方法（含版本历史与回滚）对调用方允许列表之外的名称一律回答 no such skill |
+| [`test_sec_skill_freeze_search.py`](test_sec_skill_freeze_search.py) | search_skills 仅在 load_skill 允许时才交出 Skill 配方：加载准入拒绝的 Skill 只列出名称，不含配方和导入行 |
+| [`test_sec_package_depth.py`](test_sec_package_depth.py) | 会话包中提及被拒文件（.env、*.pem 等）的记录，无论嵌套多深、字符串多长，导出时都不带其内容 |
 
 ## 子目录
 
