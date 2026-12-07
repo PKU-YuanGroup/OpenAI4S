@@ -39,7 +39,8 @@ from hypothesis import strategies as st
 from openai4s.mcp_protocol import redact_reflected_secret
 from openai4s.observability import _looks_opaque, redact, redact_text, redact_url
 
-TOKEN = "sk-proj-AAAA1111BBBB2222CCCC3333"
+# Built at run time, so the source holds no key-shaped literal.
+TOKEN = "sk-proj-" + "AAAA1111BBBB2222CCCC3333"
 
 #: The characters a credential-shaped token is made of (``_looks_opaque``).
 _TOKEN_LETTERS = set(
