@@ -1277,15 +1277,26 @@ def test_a_call_a_thread_sends_after_its_cell_is_not_given_the_next_cell(tmp_pat
     worker's claim is still the failed Cell, the host is executing the next
     one, so the version is ``unattributed`` -- not the next Cell, whose
     verified evidence it would otherwise borrow.
+
+    The thread waits for the test to report that the Cell returned. A fixed
+    sleep only bet on it: when ``execute`` took longer than the sleep, the
+    call was read while the failed Cell was still executing and went to
+    that Cell, a different case from the one under test.
     """
 
     import time
 
     workspace, dispatcher, store, frame_id = _evidence_kernel_setup(tmp_path)
+    # The thread gives up without calling if the Cell never returns, so that
+    # failure reads as "the thread never sent its call" below.
     late = (
-        "import threading, time\n"
+        "import os, threading, time\n"
         "def later():\n"
-        "    time.sleep(0.3)\n"
+        "    deadline = time.time() + 20\n"
+        "    while not os.path.exists('bad-returned.flag'):\n"
+        "        if time.time() >= deadline:\n"
+        "            return\n"
+        "        time.sleep(0.02)\n"
         "    open('late.txt', 'w', encoding='utf-8').write('late')\n"
         "    open('late-called.flag', 'w').write('1')\n"
         "    host.save_artifact('late.txt')\n"
@@ -1302,6 +1313,7 @@ def test_a_call_a_thread_sends_after_its_cell_is_not_given_the_next_cell(tmp_pat
     )
     with Kernel(dispatcher=dispatcher, cwd=str(workspace)) as kernel:
         bad = kernel.execute(late, cell_id="cell-bad-thread")
+        (workspace / "bad-returned.flag").write_text("1")
         assert bad["error"]
         store.log_cell(frame_id=frame_id, code=late, result=bad, origin="delegate")
         deadline = time.monotonic() + 20
