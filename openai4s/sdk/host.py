@@ -1127,7 +1127,7 @@ class _Host:
 
     def stop_child(self, child_id: str) -> dict:
         """Signal a running child to stop."""
-        return self._call("stop_child", [child_id])
+        return self._call("stop_child", [{"child_id": child_id}])
 
     def send_message(self, child_id: str, message: str) -> dict:
         """Steer a running child by sending it a message (direct parent→child)."""
