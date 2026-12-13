@@ -557,6 +557,79 @@ def test_the_shell_hands_over_the_joined_strings_as_code() -> None:
     ]
 
 
+#: An option between the manager and its verb that takes the next word as
+#: its value, after ``env`` or ``tool`` too.
+_VALUED_OPTION_INSTALLS = (
+    "pip --index-url https://pypi.org/simple install requests",
+    "pip --retries 3 install requests",
+    "npm --prefix /tmp install left-pad",
+    "pip -i https://pypi.org/simple install requests",
+    "python3 -m pip --proxy http://proxy:3128 install requests",
+    "uv --directory proj sync",
+    "yarn --cwd app add left-pad",
+    "pnpm -C packages/a install",
+    "poetry -C proj add requests",
+    "conda env --name analysis create",
+    "conda env -q create",
+    "uv tool --python 3.12 install ruff",
+    "apt-get -o Dpkg::Options::=--force-confold install curl",
+    "cargo --config net.retry=3 install ripgrep",
+)
+
+
+@pytest.mark.parametrize("command", _VALUED_OPTION_INSTALLS)
+def test_an_install_after_an_option_and_its_value_is_an_install(command: str) -> None:
+    assert installs_packages("bash", command) is True
+
+
+@pytest.mark.parametrize(
+    ("command", "pattern", "sibling"),
+    [(command, "*", "ls") for command in _VALUED_OPTION_INSTALLS]
+    + [
+        (_VALUED_OPTION_INSTALLS[0], "pip *", "pip --index-url https://x download y"),
+        (_VALUED_OPTION_INSTALLS[1], "pip *", "pip --retries 3 list"),
+        (_VALUED_OPTION_INSTALLS[2], "npm *", "npm --prefix /tmp run build"),
+        (_VALUED_OPTION_INSTALLS[4], "python3 *", "python3 -m pip --version"),
+        (_VALUED_OPTION_INSTALLS[5], "uv *", "uv --directory proj run pytest"),
+        (_VALUED_OPTION_INSTALLS[6], "yarn *", "yarn --cwd app test"),
+        (_VALUED_OPTION_INSTALLS[9], "conda *", "conda env --name analysis export"),
+        (_VALUED_OPTION_INSTALLS[11], "uv *", "uv tool --python 3.12 list"),
+    ],
+)
+def test_no_allow_rule_answers_an_install_after_an_option_and_its_value(
+    command: str, pattern: str, sibling: str
+) -> None:
+    """Each rule allows the sibling, which installs nothing, yet the install
+    still asks."""
+
+    repository = _repository()
+    repository.set_rule(scope="global", tool="bash", pattern=pattern, decision="allow")
+    assert repository.resolve(tool="bash", pattern_input=sibling) == "allow"
+    assert repository.resolve(tool="bash", pattern_input=command) == "ask"
+
+
+@pytest.mark.parametrize(
+    "command",
+    (
+        "npm --prefix /tmp run build",
+        "pip --index-url https://pypi.org/simple download requests",
+        "uv --directory proj run pytest -k install",
+        "brew --prefix python",
+        "pip --retries 3; install -m 644 a.txt /usr/local/share",
+        "-x/pip - add x",
+    ),
+)
+def test_an_option_and_its_value_before_no_install_verb_stay_no_install(
+    command: str,
+) -> None:
+    """Another subcommand after the option and its value, an install verb
+    that is the value of an option after it, the verb of a command after the
+    one that ended (``;``), and a word after the manager's own word, which
+    is no option of its, need no card."""
+
+    assert installs_packages("bash", command) is False
+
+
 @pytest.mark.parametrize(
     "command",
     (
@@ -770,6 +843,8 @@ def test_a_command_bash_reads_as_an_install_is_an_install(words) -> None:
         "pip" + ".a" * 100_000,
         " -" + "I" * 100_000 + "mpip",
         " -mpip" * 50_000,
+        "pip" + " --x v" * 50_000,
+        "conda env" + " -q v" * 50_000,
     ],
     ids=[
         "empty-quotes",
@@ -798,6 +873,8 @@ def test_a_command_bash_reads_as_an_install_is_an_install(words) -> None:
         "dotted-suffixes",
         "glued-module-group",
         "glued-modules",
+        "valued-options",
+        "valued-options-after-env",
     ],
 )
 def test_reading_the_quotes_stays_linear(command: str) -> None:

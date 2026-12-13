@@ -858,8 +858,11 @@ def _asks_to_install(command: str, *, call: bool = True) -> bool:
     ``{pip,}``, ``$m``, ``$(echo pip)``, ``python3 -m $m``); after one, only
     a verb written out is an install, so ``echo $a $b`` is not one. An
     option is not one, nor its value (the ``"$REPO"`` of ``git -C "$REPO"
-    add``, ``make -j$(nproc) install``). A verb may end the command inside
-    its word (``npm ci;ls``, ``(uv sync)``). And in the reading
+    add``, ``make -j$(nproc) install``). Between the manager and its verb,
+    in a call an option may take the next word as its value (``pip
+    --index-url URL install``, ``npm --prefix DIR install``), after ``env``
+    or ``tool`` as well (``uv tool --python 3.12 install``). A verb may end
+    the command inside its word (``npm ci;ls``, ``(uv sync)``). And in the reading
     :func:`_expansions_marked` makes, an expansion inside a word may split
     it: one right after a manager's name may hold the verb, and one right
     before a verb may hold the manager.
@@ -873,6 +876,8 @@ def _asks_to_install(command: str, *, call: bool = True) -> bool:
     # The word before was an option that takes the next word as its value:
     # not python's `-m`, and not one that ends the command (`-q;`).
     after_option = False
+    # The same for an option between the manager and its verb (a call only).
+    value_next = False
     for word in command.split():
         if call and _MANAGER_BEFORE_MARK.search(word) is not None:
             return True
@@ -887,12 +892,17 @@ def _asks_to_install(command: str, *, call: bool = True) -> bool:
         option = len(word) > 1 and word.startswith("-")
         if call and not (option or after_option) and _MARK_BEFORE_VERB.search(word):
             return True
+        value = value_next and not _COMMAND_END.search(word)
+        value_next = False
         if state in ("manager", "expanded") and word in ("env", "tool"):
             state = "subcommand" if state == "manager" else "expanded subcommand"
-        elif state in ("manager", "expanded") and option:
-            pass  # an option between the manager and its verb
+        elif option and (state in ("manager", "expanded") or (call and state != "")):
+            # An option between the manager and its verb.
+            value_next = call and word != "-m" and not _COMMAND_END.search(word)
         elif _names_package_manager(word, call=call):
             state = "manager"
+        elif value:
+            pass  # that option's value
         else:
             state = (
                 "expanded" if call and expands and not (option or after_option) else ""
