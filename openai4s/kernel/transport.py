@@ -118,7 +118,11 @@ def _reset_inherited_signal_dispositions() -> None:
     signal.signal(signal.SIGQUIT, signal.SIG_DFL)
 
 
-_INTERRUPT_SIGNALS = (signal.SIGINT, signal.SIGQUIT)
+# Read by name: native Windows has no SIGQUIT, and this module is imported
+# there too, on the way to the spawn path's refusal (platform_support.py).
+_INTERRUPT_SIGNALS = tuple(
+    getattr(signal, name) for name in ("SIGINT", "SIGQUIT") if hasattr(signal, name)
+)
 
 
 def _spawn_needs_signal_reset() -> bool:

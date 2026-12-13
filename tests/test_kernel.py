@@ -1881,6 +1881,32 @@ def test_a_kernel_spawn_forks_its_spawner_only_to_undo_an_ignored_interrupt():
     assert result.stdout.splitlines() == ["up forks=0", "up forks=1"]
 
 
+_NO_SIGQUIT_PROBE = """
+import signal
+del signal.SIGQUIT
+import openai4s.kernel.transport as transport
+print([s.name for s in transport._INTERRUPT_SIGNALS])
+"""
+
+
+def test_the_kernel_transport_imports_where_sigquit_does_not_exist():
+    """Native Windows has no `signal.SIGQUIT`. The kernel package is still
+    imported there: `platform_support` refuses at the spawn path with a
+    message that names WSL2. A module-level `signal.SIGQUIT` turned that
+    refusal into an AttributeError at import time."""
+    import subprocess
+
+    result = subprocess.run(
+        [sys.executable, "-c", _NO_SIGQUIT_PROBE],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "['SIGINT']"
+
+
 def test_a_chunk_from_another_cell_is_not_this_cell_s_output(monkeypatch):
     """`on_chunk` and the assembled stdout belong to the cell that was asked
     for. A frame stamped with a different cell id used to satisfy both — so a
