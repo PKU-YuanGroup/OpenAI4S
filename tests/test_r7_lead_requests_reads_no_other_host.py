@@ -111,9 +111,6 @@ def test_a_plain_url_is_carried_by_requests_as_before(opted_out, url):
 @pytest.mark.parametrize(
     "url",
     [
-        # urllib3 ends the authority at the backslash: "good.example".
-        "http://good.example\\.evil.example/x",
-        "http://good.example\\evil.example/x",
         # An escape `requests` keeps in the name it resolves.
         "http://inner.example%3A8443/x",
         "http://inn%65r.example/x",
@@ -135,6 +132,23 @@ def test_a_url_clients_read_differently_goes_through_urllib(opted_out, url):
     # urllib was about to dial the host the rules were asked about.
     assert dialled == [webtools._dialled_host(url)]
     assert egress.reads_as(url, dialled[0])
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://good.example\\.evil.example/x", "http://good.example\\evil.example/x"],
+)
+def test_a_url_with_a_backslash_in_its_authority_is_not_requested(opted_out, url):
+    """urllib3 (and every WHATWG client) ends the authority at the backslash
+    and dials ``good.example``; urllib and the rules read the whole name.
+    Such a URL is now refused before any client is handed it."""
+
+    handed, dialled = opted_out
+
+    with pytest.raises(webtools.UnsupportedURL):
+        webtools._http_get(url, timeout=5)
+
+    assert handed == [] and dialled == []
 
 
 def _redirecting(monkeypatch, handed, location):
@@ -173,8 +187,6 @@ def _redirecting(monkeypatch, handed, location):
 @pytest.mark.parametrize(
     "location",
     [
-        "http://good.example\\.evil.example/y",
-        "//good.example\\.evil.example/y",
         "http://inner.example%3A8443/y",
         "http://inn%65r.example/y",
         "http://[fe80::1%25eth0]:8080/y",
@@ -202,6 +214,24 @@ def test_a_redirect_to_such_a_url_goes_through_urllib_too(
     target = webtools._redirect_target(first, location)
     assert dialled == [webtools._dialled_host(target)]
     assert egress.reads_as(target, dialled[0])
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["http://good.example\\.evil.example/y", "//good.example\\.evil.example/y"],
+)
+def test_a_redirect_to_a_url_with_a_backslash_is_not_followed(
+    opted_out, monkeypatch, location
+):
+    handed, dialled = opted_out
+    first = "http://inner.example/x"
+    _redirecting(monkeypatch, handed, location)
+
+    with pytest.raises(webtools.UnsupportedURL):
+        webtools._http_get(first, timeout=5)
+
+    assert [sent for sent, _headers in handed] == [first]
+    assert dialled == []
 
 
 def test_a_redirect_to_a_plain_url_stays_with_requests(opted_out, monkeypatch):

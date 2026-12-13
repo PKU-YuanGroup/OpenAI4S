@@ -1014,6 +1014,39 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_prop_storage_skill_search.py`](test_prop_storage_skill_search.py) | 中文查询需共享两个字对；复合词短片段不加权 |
 | [`test_prop_storage_telemetry.py`](test_prop_storage_telemetry.py) | 载荷只以封存时的身份发出 |
 | [`test_prop_storage_update.py`](test_prop_storage_update.py) | 更新探针只接受自己暂存的安装 |
+| [`test_sec_legacy_webui_text.py`](test_sec_legacy_webui_text.py) | 旧版 Web UI（在 node 下运行）：链接目标或替代文字里的代码片段不能截断所在属性；用 `_` 接在名称后的密钥会被打码。 |
+| [`test_sec_bwrap_masks.py`](test_sec_bwrap_masks.py) | Linux 上，Cell 启动时已存在的数据目录，其凭据不论何时写入，Cell 都读不到：这样的数据目录都以空 tmpfs 呈现，只把其中的其他条目挂回；缺失的数据目录保持原样，不会被创建。用一个按 bubblewrap 挂载顺序解读 argv 的模型来判定，覆盖两个数据目录与工作区的所有布局、团队根目录、嵌套和符号链接的数据目录。 |
+| [`test_sec_compute_ssh_alias.py`](test_sec_compute_ssh_alias.py) | ssh 别名的任一部分都不得以 `-` 开头。 |
+| [`test_sec_storage_query_views.py`](test_sec_storage_query_views.py) | 受限视图缓存不跨回滚或失败的重建。 |
+| [`test_sec_update_tar_links.py`](test_sec_update_tar_links.py) | 拒绝含有指向链接成员的硬链接的更新归档。 |
+| [`test_sec_sandbox_credential_tree.py`](test_sec_sandbox_credential_tree.py) | 凭据目录内不启动本地进程。 |
+| [`test_sec_package_data_dir.py`](test_sec_package_data_dir.py) | 会话包中 `:` 或选项之后的数据目录同样被重标。 |
+| [`test_sec_snapshots_names.py`](test_sec_snapshots_names.py) | 反斜杠属于快照文件名的一部分。 |
+| [`test_sec_snapshots_restore.py`](test_sec_snapshots_restore.py) | 恢复不经链接写入。 |
+| [`test_sec_delegation_outputs.py`](test_sec_delegation_outputs.py) | 子任务输出复制时不跟随链接。 |
+| [`test_sec_file_area.py`](test_sec_file_area.py) | 个人文件区按路径实际指向判定。 |
+| [`test_sec_share_tunnel.py`](test_sec_share_tunnel.py) | 中继控制帧有界且有类型。 |
+| [`test_sec_safe_archive.py`](test_sec_safe_archive.py) | 拒绝无法完整解压的归档。 |
+| [`test_sec_token_compare.py`](test_sec_token_compare.py) | 访问令牌按字节比较。 |
+| [`test_sec_share_range.py`](test_sec_share_range.py) | 任意位数的 Range 头都被正确读取或拒绝。 |
+| [`test_sec_share_expiry.py`](test_sec_share_expiry.py) | 分享到期即停止服务。 |
+| [`test_sec_bash_simple.py`](test_sec_bash_simple.py) | bash 前缀放行只放行一条简单命令，引号和注释都绕不过。 |
+| [`test_sec_install_verb.py`](test_sec_install_verb.py) | 按 shell 去引号后的词识别安装包命令。 |
+| [`test_sec_egress_host.py`](test_sec_egress_host.py) | 出网检查拒绝无主机或主机含反斜杠的 URL。 |
+| [`test_sec_redaction.py`](test_sec_redaction.py) | 无论周围是什么文字，脱敏都不留密钥。 |
+| [`test_sec_domain_norm.py`](test_sec_domain_norm.py) | 网络授权按列出的主机名撤销。 |
+| [`test_sec_proxy_authority.py`](test_sec_proxy_authority.py) | 出网代理拒绝请求头里的控制字符。 |
+| [`test_sec_proxy_address.py`](test_sec_proxy_address.py) | 兼容和转换形式 IPv6 中的 IPv4 地址按 IPv4 判断。 |
+| [`test_sec_literal_pattern.py`](test_sec_literal_pattern.py) | 精确命令规则不会是匹配一切的空模式。 |
+| [`test_sec_network_deny_port.py`](test_sec_network_deny_port.py) | 通配端口或末尾带点的拒绝规则在任何工具名下都拒绝它所指的主机。 |
+| [`test_sec_network_card_rule.py`](test_sec_network_card_rule.py) | 网络审批卡片记住的正是它显示的主机。 |
+| [`test_sec_decision_not_found.py`](test_sec_decision_not_found.py) | 其他会话的审批决定与不存在的决定得到同一个回答。 |
+| [`test_sec_judgment_llm_key.py`](test_sec_judgment_llm_key.py) | 判定调用只发送会话自己的密钥，会话没有密钥时不发送任何密钥：调用配置在 4 个 provider x 3 个端点 x 3 种超时下保留空密钥，发出的请求不带 Authorization。 |
+| [`test_sec_endpoint_text.py`](test_sec_endpoint_text.py) | 打印出的模型端点（doctor、引导状态、失败的运行）无论配置文本为何，都不含其中的用户信息、查询、片段或路径参数 |
+| [`test_sec_skill_allowlist_doors.py`](test_sec_skill_allowlist_doors.py) | SkillService 中每个接收 Skill 名称的方法（含版本历史与回滚）对调用方允许列表之外的名称一律回答 no such skill |
+| [`test_sec_skill_freeze_search.py`](test_sec_skill_freeze_search.py) | search_skills 仅在 load_skill 允许时才交出 Skill 配方：加载准入拒绝的 Skill 只列出名称，不含配方和导入行 |
+| [`test_sec_package_depth.py`](test_sec_package_depth.py) | 会话包中提及被拒文件（.env、*.pem 等）的记录，无论嵌套多深、字符串多长，导出时都不带其内容 |
+| [`test_sec_model_profile_endpoint.py`](test_sec_model_profile_endpoint.py) | 模型配置只存储绝对 http(s) 端点，否则拒绝：写错的 base URL 在创建与编辑时被拒绝且不改动任何内容，被接受的则不带 userinfo、查询、片段与路径参数。 |
 
 ## 子目录
 

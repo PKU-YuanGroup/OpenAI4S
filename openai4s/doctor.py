@@ -39,21 +39,20 @@ def _sanitize_endpoint(url: str) -> str:
     A local endpoint can embed credentials — ``http://user:pass@127.0.0.1`` or
     a token in the query — and this report is meant to be shared. Keep the
     scheme, host, port and path (the routing detail a reader needs); drop the
-    userinfo and query entirely.
+    userinfo, query and path parameters entirely. A value that is not an
+    absolute http(s) URL is printed as fixed text: falling back to what was
+    typed is how ``https:/user:pass@host`` reached the report whole.
     """
-    if not url:
-        return url
-    try:
-        parts = urllib.parse.urlsplit(url)
-    except ValueError:
-        return "<unparseable endpoint>"
-    host = parts.hostname or ""
-    if parts.port:
-        host = f"{host}:{parts.port}"
-    cleaned = urllib.parse.urlunsplit((parts.scheme, host, parts.path, "", ""))
-    if parts.query or parts.username or parts.password:
-        cleaned = (cleaned or url.split("?", 1)[0]) + " (credentials redacted)"
-    return cleaned or url
+    from openai4s.endpoint_identity import UNPARSEABLE_ENDPOINT, display_endpoint
+
+    shown = display_endpoint(url)
+    if shown in ("", UNPARSEABLE_ENDPOINT):
+        return shown
+    # Parsed once already by `display_endpoint`, so this cannot raise.
+    parts = urllib.parse.urlsplit(str(url).strip())
+    if parts.query or parts.username or parts.password or ";" in parts.path:
+        shown += " (credentials redacted)"
+    return shown
 
 
 #: Below this, a scientific workload is likely to fail partway — which is worse

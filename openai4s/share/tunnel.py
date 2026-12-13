@@ -210,20 +210,24 @@ class TunnelClient:
             if opcode != 0x1:  # relay only sends control frames
                 continue
             try:
-                msg = p.decode_control(payload)
+                self._dispatch(p.decode_control(payload))
             except p.ProtocolError:
                 return  # untrusted relay sent garbage -> drop the session
-            self._dispatch(msg)
 
     def _dispatch(self, msg: dict[str, Any]) -> None:
+        """Act on one relay control frame; a malformed one is ProtocolError."""
         kind = msg.get("type")
         if kind == p.HTTP_REQUEST:
+            p.control_int(msg, "id")
             if self._pool is not None:
                 self._pool.submit(self._serve, msg)
         elif kind == p.HTTP_CANCEL:
-            self._cancel(int(msg.get("id") or -1))
+            self._cancel(p.control_int(msg, "id"))
         elif kind == p.CREDIT:
-            self._grant_credit(int(msg.get("id") or -1), int(msg.get("add") or 0))
+            self._grant_credit(
+                p.control_int(msg, "id"),
+                p.control_int(msg, "add", hi=p.MAX_CREDIT_GRANT),
+            )
         elif kind == p.PING:
             self._safe_send_control({"type": p.PONG, "ts": msg.get("ts")})
 
@@ -318,8 +322,7 @@ class TunnelClient:
         with self._pending_lock:
             req = self._pending.get(req_id)
         if req is not None:
-            for _ in range(add):
-                req.credit.release()
+            req.credit.release(add)  # add <= p.MAX_CREDIT_GRANT (_dispatch)
 
     def _cancel_all_pending(self) -> None:
         with self._pending_lock:

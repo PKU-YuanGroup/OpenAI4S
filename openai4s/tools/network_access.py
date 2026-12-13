@@ -91,12 +91,17 @@ def _remembered_as_one_host(host: str) -> bool:
     an ask, and not saved where it would match no request (item 14). A
     host whose rule would not be saved is no host a request goes to:
     ``". ."`` raised a card for ``". "``, which only "once" could answer.
+
+    And each rule is stored as the host the card names. A dot before a name
+    stays in the host a request is read as, and a rule reads it as "this
+    name and the names below it": ``.com`` raised a card that read ``.com``,
+    and "always allow" stored ``com``, a rule for every ``.com`` host.
     """
 
     from openai4s.storage.permissions import network_rule_refusal, network_rule_text
 
     return egress.rule_names_host(host) and all(
-        egress.rule_names_host(network_rule_text(host, decision))
+        network_rule_text(host, decision) == host
         and network_rule_refusal(host, decision) is None
         for decision in ("allow", "deny")
     )

@@ -38,6 +38,15 @@ class UnsafeArchiveError(Exception):
     """The archive was rejected before anything was written to ``dest``."""
 
 
+#: What reading or laying out an archive raises when the *archive* is at
+#: fault: corrupt or truncated (TarError, into which tarfile turns zlib.error;
+#: EOFError; gzip's BadGzipFile, an OSError), or members that cannot form one
+#: tree -- a file where a directory goes, a duplicated name, a name the file
+#: system refuses (too long, not UTF-8 on APFS). The compute manager catches
+#: only UnsafeArchiveError, so each of these escaped it.
+_ARCHIVE_FAULTS = (tarfile.TarError, EOFError, OSError)
+
+
 def _reject(name: str, reason: str) -> "UnsafeArchiveError":
     return UnsafeArchiveError(f"unsafe archive member {name!r}: {reason}")
 
@@ -94,8 +103,19 @@ def safe_extract_tar(
     dest = Path(dest)
     compressed_size = archive.stat().st_size
 
-    with tarfile.open(archive, "r:gz") as tf:
-        members = tf.getmembers()
+    try:
+        tf = tarfile.open(archive, "r:gz")
+    except _ARCHIVE_FAULTS as error:
+        raise UnsafeArchiveError(
+            f"archive is not a readable tar.gz: {error}"
+        ) from error
+    with tf:
+        try:
+            members = tf.getmembers()
+        except _ARCHIVE_FAULTS as error:
+            raise UnsafeArchiveError(
+                f"archive is not a readable tar: {error}"
+            ) from error
 
         if len(members) > max_files:
             raise UnsafeArchiveError(
@@ -126,8 +146,8 @@ def safe_extract_tar(
 
         # Pass 2: stream into a private staging dir next to dest. The declared
         # sizes above are only a header claim, so the real cap is enforced here
-        # against bytes actually written.
-        dest.mkdir(parents=True, exist_ok=True)
+        # against bytes actually written. `dest` is not touched until the whole
+        # archive has landed here.
         staging = Path(dest).parent / f".{dest.name}.unpack"
         if staging.exists():
             shutil.rmtree(staging)
@@ -141,39 +161,18 @@ def safe_extract_tar(
         # does it.
         staging = staging.resolve()
         try:
-            written_total = 0
-            extracted: list[Path] = []
-            for m in members:
-                target = _validate_name(m, staging)
-                if m.isdir():
-                    target.mkdir(parents=True, exist_ok=True)
-                    continue
-                target.parent.mkdir(parents=True, exist_ok=True)
-                src = tf.extractfile(m)
-                if src is None:
-                    continue
-                written = 0
-                with open(target, "wb") as out:
-                    while True:
-                        chunk = src.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        written += len(chunk)
-                        written_total += len(chunk)
-                        if written > max_file_bytes:
-                            raise _reject(
-                                m.name, f"actual size exceeds the {max_file_bytes} cap"
-                            )
-                        if written_total > max_total_bytes:
-                            raise UnsafeArchiveError(
-                                f"archive exceeds the {max_total_bytes} byte cap "
-                                f"during extraction (possible decompression bomb)"
-                            )
-                        out.write(chunk)
-                extracted.append(target)
+            try:
+                extracted = _stage(
+                    tf, members, staging, max_file_bytes, max_total_bytes
+                )
+            except _ARCHIVE_FAULTS as error:
+                raise UnsafeArchiveError(
+                    f"archive cannot be extracted whole: {error}"
+                ) from error
 
             # Verified — move into place. Merge rather than replace: an ssh
             # harvest drops logs into the same dest.
+            dest.mkdir(parents=True, exist_ok=True)
             moved: list[Path] = []
             for path in extracted:
                 rel = path.relative_to(staging)
@@ -184,3 +183,51 @@ def safe_extract_tar(
             return moved
         finally:
             shutil.rmtree(staging, ignore_errors=True)
+
+
+def _stage(
+    tf: tarfile.TarFile,
+    members: list[tarfile.TarInfo],
+    staging: Path,
+    max_file_bytes: int,
+    max_total_bytes: int,
+) -> list[Path]:
+    """Write every member under `staging`; each file exactly once.
+
+    Exclusive creation is what makes the tree one tree: a second member with
+    the same name -- or a name the volume folds onto an earlier one, or one
+    that normalises to `staging` itself (``./.``) -- finds its target taken
+    and raises, where a plain ``open(..., "wb")`` overwrote the first, or
+    opened the staging directory.
+    """
+    written_total = 0
+    extracted: list[Path] = []
+    for m in members:
+        target = _validate_name(m, staging)
+        if m.isdir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        src = tf.extractfile(m)
+        if src is None:
+            continue
+        written = 0
+        with open(target, "xb") as out:
+            while True:
+                chunk = src.read(1024 * 1024)
+                if not chunk:
+                    break
+                written += len(chunk)
+                written_total += len(chunk)
+                if written > max_file_bytes:
+                    raise _reject(
+                        m.name, f"actual size exceeds the {max_file_bytes} cap"
+                    )
+                if written_total > max_total_bytes:
+                    raise UnsafeArchiveError(
+                        f"archive exceeds the {max_total_bytes} byte cap "
+                        f"during extraction (possible decompression bomb)"
+                    )
+                out.write(chunk)
+        extracted.append(target)
+    return extracted

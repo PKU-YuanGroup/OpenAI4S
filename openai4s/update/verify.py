@@ -527,6 +527,11 @@ def _validate_tar_links(members: Mapping[str, tarfile.TarInfo]) -> None:
             linked = links.get("/".join(resolved))
             if linked is None:
                 continue
+            if member.islnk() and not pending:
+                # A hard link to a link is a second copy of that link, whose
+                # relative target is read again from the hard link's folder:
+                # `b -> a/b` with `a/b -> ..` is a `..` at the root.
+                raise _refuse_member(name, "a hard link to a link member")
             hops += 1
             if hops > 40:
                 raise _refuse_member(name, "a cyclic or excessive link chain")

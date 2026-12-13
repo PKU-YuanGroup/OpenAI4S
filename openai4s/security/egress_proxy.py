@@ -89,9 +89,17 @@ _REFUSAL_CELLS = 8
 _REFUSALS_PER_CELL = 16
 
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-_HOSTNAME_RE = re.compile(rf"^(?=.{{1,253}}$)(?:{_LABEL}\.)*{_LABEL}$")
-_PORT_RE = re.compile(r"^[0-9]{1,5}$")
+#: Matched whole (``fullmatch``): ``$`` also matches before a final newline,
+#: so ``pypi.org\n`` was a host and ``443\n`` a port.
+_HOSTNAME_RE = re.compile(rf"(?=.{{1,253}}\Z)(?:{_LABEL}\.)*{_LABEL}")
+_PORT_RE = re.compile(r"[0-9]{1,5}")
+#: A control character (C0, DEL, C1) other than the tab a header value may
+#: hold; the request line and an authority hold no tab either.
+_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f]")
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
+#: IPv4-compatible (deprecated, RFC 4291) and IPv4-translated (RFC 2765).
+_V4_COMPATIBLE = ipaddress.ip_network("::/96")
+_V4_TRANSLATED = ipaddress.ip_network("::ffff:0:0:0/96")
 _FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
 _HOP_BY_HOP = frozenset(
     {
@@ -379,12 +387,15 @@ def valid_host(host: str) -> bool:
         # R7-LEAD-6: ``16843009`` is a name to the allowlist and 1.1.1.1 to
         # the resolver, so the name that is checked is not what is dialled.
         return False
-    return bool(_HOSTNAME_RE.match(host))
+    return bool(_HOSTNAME_RE.fullmatch(host))
 
 
 def parse_authority(text: str) -> tuple[str, int]:
     """``host:port`` (``[v6]:port``) of a CONNECT target. Raises on anything else."""
 
+    if "\t" in str(text or "") or _CONTROL.search(str(text or "")):
+        # Not stripped away first: ``pypi.org\t:443`` was read as pypi.org.
+        raise ProxyRequestError("malformed authority")
     value = str(text or "").strip()
     if not value or any(ch in value for ch in "@/?#\\ \t%"):
         raise ProxyRequestError("malformed authority")
@@ -397,7 +408,7 @@ def parse_authority(text: str) -> tuple[str, int]:
         host, sep, port_text = value.rpartition(":")
         if not sep or ":" in host:
             raise ProxyRequestError("malformed authority")
-    if not _PORT_RE.match(port_text):
+    if not _PORT_RE.fullmatch(port_text):
         raise ProxyRequestError("malformed port")
     port = int(port_text)
     if not 0 < port < 65536:
@@ -442,7 +453,10 @@ def _embedded_ipv4(
     if isinstance(addr, ipaddress.IPv6Address):
         if addr.ipv4_mapped is not None:
             return addr.ipv4_mapped
-        if addr in _NAT64:
+        if addr in _NAT64 or addr in _V4_COMPATIBLE or addr in _V4_TRANSLATED:
+            # The compatible and translated forms carry the address in the
+            # last 32 bits as NAT64 does, and ``ipaddress`` calls both global:
+            # ``::7f00:1`` and ``::ffff:0:7f00:1`` passed as public.
             return ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
         if addr.sixtofour is not None:
             return addr.sixtofour
@@ -458,7 +472,8 @@ def address_is_public(
     link-local (the 169.254.169.254 metadata service included), CGNAT
     (another cloud's metadata), multicast, reserved and documentation
     ranges, the retired site-local space, and an IPv4 address smuggled
-    inside IPv6 (mapped, NAT64, 6to4). Teredo is refused outright. The one
+    inside IPv6 (mapped, compatible, translated, NAT64, 6to4). Teredo is
+    refused outright. The one
     exception is the Fake-IP DNS bridge (``OPENAI4S_ALLOW_FAKE_IP_DNS``), on
     the same terms as the Host's web tools: a 198.18.0.0/15 answer for an
     allowlisted host *name*.
@@ -1256,6 +1271,11 @@ def _parse_head(
     except UnicodeDecodeError as exc:  # pragma: no cover - latin-1 decodes all
         raise ProxyRequestError("undecodable head") from exc
     lines = text.split("\r\n")
+    if "\t" in lines[0] or any(_CONTROL.search(line) for line in lines):
+        # A bare CR or LF, or any other control character, would reach the
+        # origin in the line forwarded to it, where it may end the line: a
+        # request line or a header the proxy never read.
+        raise ProxyRequestError("control character in the request head")
     request_line = lines[0]
     parts = request_line.split(" ")
     if len(parts) != 3:

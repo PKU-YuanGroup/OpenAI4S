@@ -135,10 +135,14 @@ def test_the_sign_in_a_name_is_the_letter_as_it_was():
 
 
 def test_a_request_is_read_as_it_was():
-    """Only a rule is held to more: no client dials these."""
+    """Only a rule is held to more: no client dials these.
+
+    A request is read until it reads the same again: ``a `` was read as
+    ``a`` the next time, so a grant listed under it was revoked by nothing.
+    """
 
     assert egress.domain_of(LEADER + " a") == ". a"
-    assert egress.domain_of("a " + LEADER) == "a "
+    assert egress.domain_of("a " + LEADER) == "a"
 
 
 # -- sweeps ------------------------------------------------------------------

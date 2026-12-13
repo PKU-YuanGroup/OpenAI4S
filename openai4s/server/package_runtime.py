@@ -622,6 +622,11 @@ def _child_row(child: Mapping[str, Any]) -> dict[str, Any]:
 _PATH_TOKEN_SPLIT = re.compile(r"[\s\"'`,;()\[\]{}<>|&=]+")
 _PATH_PARTS = re.compile(r"[\\/]")
 WITHHELD = "names_a_secret_file"
+#: How much of one string, and how deep into one record, the name check
+#: reads. Past either bound it answers "names one": what was not read is not
+#: known to be clean, and a false positive is the cheap side (see below).
+_NAME_SCAN_CHARS = 65536
+_NAME_SCAN_DEPTH = 32
 
 
 def _secret_file_rules() -> tuple[frozenset[str], frozenset[str]]:
@@ -644,11 +649,15 @@ def names_secret_file(text: str) -> bool:
     was written, a Reading card what was read, a `cat .env` card what it
     printed, and a host-call preview the first 500 characters of the call.
     Deliberately broad -- a false positive withholds one record's payload, a
-    false negative ships a credential.
+    false negative ships a credential. So a string longer than the check
+    reads counts as naming one: only its first 64 KiB used to be read, and a
+    name after that was a "no".
     """
 
+    if len(text) > _NAME_SCAN_CHARS:
+        return True
     names, suffixes = _secret_file_rules()
-    for token in _PATH_TOKEN_SPLIT.split(text[:65536].lower()):
+    for token in _PATH_TOKEN_SPLIT.split(text.lower()):
         parts = [part for part in _PATH_PARTS.split(token) if part]
         if not parts:
             continue
@@ -660,8 +669,10 @@ def names_secret_file(text: str) -> bool:
 
 
 def _mentions_secret_file(value: Any, depth: int = 0) -> bool:
-    if depth > 32:
-        return False
+    if depth > _NAME_SCAN_DEPTH:
+        # Answering "no" here exported a record whose refused file was named
+        # more than 32 levels down, payload and all.
+        return True
     if isinstance(value, str):
         return names_secret_file(value)
     if isinstance(value, Mapping):

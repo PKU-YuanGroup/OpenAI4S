@@ -42,9 +42,11 @@ FLAGS = (
 #: One address in each block ``ipaddress`` holds as reserved, and the last
 #: before the link-local block. The same in the five interpreters from 3.10
 #: to 3.14: each has ``is_reserved`` alone of the six, and the proxy's
-#: ``address_is_public`` answers yes for each.
+#: ``address_is_public`` answers yes for each. The first stands for ``::/8``
+#: outside its lowest ``/96``: an address there (``::2``) holds an IPv4
+#: address, which the proxy now reads and refuses itself.
 RESERVED = [
-    "::2",
+    "0:1::1",
     "1::1",
     "200::1",
     "400::1",
@@ -84,6 +86,14 @@ def test_only_the_reserved_flag_refuses_these(address):
 
     assert _flags(address) == ["is_reserved"]
     assert egress_proxy.address_is_public(address) is True
+
+
+def test_the_ipv4_compatible_corner_is_refused_by_the_proxy_as_well():
+    """``::2`` has ``is_reserved`` alone too, and is ``0.0.0.2`` inside."""
+
+    assert _flags("::2") == ["is_reserved"]
+    assert egress_proxy.address_is_public("::2") is False
+    assert webtools._public_addresses("name.example", [_info("::2")]) is None
 
 
 @pytest.mark.parametrize("address", RESERVED)

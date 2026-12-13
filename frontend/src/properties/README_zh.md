@@ -47,3 +47,5 @@
 | [`sendQuestionCard.prop.test.ts`](sendQuestionCard.prop.test.ts) | 提问卡片一次只发送一个回答。 |
 | [`sessionsShare.prop.test.ts`](sessionsShare.prop.test.ts) | 分享链接的到期时间按其时刻显示；计数仅在已发送时显示。 |
 | [`timelineEvidence.prop.test.ts`](timelineEvidence.prop.test.ts) | 溯源记录只声明已记录的内容：校验和、包数量、工具耗时。 |
+| [`mdAttr.prop.test.ts`](mdAttr.prop.test.ts) | 链接目标或替代文字里写了代码、公式或脚注时仍是文本：每个标签都完整。 |
+| [`scrubJoined.prop.test.ts`](scrubJoined.prop.test.ts) | 用下划线接在名称后的密钥会被隐藏；仅以密钥前缀结尾的单词照原样显示。 |

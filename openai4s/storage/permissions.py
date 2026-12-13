@@ -8,6 +8,7 @@ import ipaddress
 import json
 import re
 import sqlite3
+import unicodedata
 import uuid
 from typing import Any, Callable
 
@@ -373,12 +374,21 @@ def bash_command_is_simple(command: str) -> bool:
     command substitution (backtick or ``$(``) outside single quotes, or an
     unbalanced quote makes it not simple. A backslash escapes the next
     character, as the shell reads it.
+
+    Three spellings quote text in a way this reading does not follow: each
+    let it take as quoted a separator the shell runs, so none is simple.
+    ANSI-C quoting (``$'...'``, where ``\\'`` is a quote inside the string)
+    and its ``$"..."`` sibling; a comment (an unquoted ``#`` that begins a
+    word), in which a quote is text and a newline ends it; and a quote or a
+    backslash inside ``${...}`` within double quotes, where bash and dash
+    read ``'`` as a quote of its own (``"${x#'"'}"``).
     """
 
     text = command or ""
     if not text.strip():
         return False
     quote = ""
+    braces = 0  # how deep in ``${`` within double quotes
     index = 0
     while index < len(text):
         char = text[index]
@@ -387,14 +397,26 @@ def bash_command_is_simple(command: str) -> bool:
                 quote = ""
             index += 1
             continue
+        if braces and char in "'\"\\":
+            return False
         if char == "\\":
             index += 2
             continue
-        if char == "`" or (char == "$" and text[index + 1 : index + 2] == "("):
+        following = text[index + 1 : index + 2]
+        if char == "`" or (char == "$" and following == "("):
             return False
         if quote == '"':
-            if char == '"':
+            if char == "$" and following == "{":
+                braces += 1
+                index += 1
+            elif braces and char == "}":
+                braces -= 1
+            elif char == '"':
                 quote = ""
+        elif char == "$" and following in ("'", '"'):
+            return False
+        elif char == "#" and (index == 0 or text[index - 1].isspace()):
+            return False
         elif char in ("'", '"'):
             quote = char
         elif char in _SHELL_CONTROL:
@@ -441,8 +463,13 @@ def literal_permission_pattern(text: str) -> str:
     fnmatch reads as that literal character. (``perm_match``'s equality
     shortcut still admits the bracketed spelling itself; that string differs
     from ``text`` only by those brackets, so it never names a broader action.)
+
+    The empty text has none: ``perm_match`` reads an empty pattern as ``*``,
+    so the pattern for nothing was the rule for every command.
     """
 
+    if not text:
+        raise ValueError("an empty text names no command to match exactly")
     return _GLOB_METACHARACTERS.sub(lambda match: f"[{match.group(0)}]", text)
 
 
@@ -473,33 +500,460 @@ _R_INSTALL = re.compile(
 )
 
 
-def _names_package_manager(word: str) -> bool:
-    """``word`` ends in a package manager's name that is a command word."""
+#: In a call, where a manager's name may end before a suffix after a dot:
+#: python runs pip's own modules (``python3 -m pip.__main__``) and Windows
+#: the program ``pip.exe`` names. A dot before a digit is the version's
+#: (``pip3.11``).
+_DOTTED_SUFFIX = re.compile(r"\.[A-Za-z_]")
+#: python's ``-m`` with the module glued to it, alone or ending a group of
+#: one-letter options (``python3 -mpip``, ``python3 -Impip``): the module is
+#: the rest of the word after the group's first ``m``.
+_GLUED_MODULE = re.compile(r"-[A-Za-ln-z]*m")
+
+
+def _names_package_manager(word: str, *, call: bool = False) -> bool:
+    """``word`` ends in a package manager's name that is a command word.
+
+    In a call the name may also carry a suffix after a dot
+    (:data:`_DOTTED_SUFFIX`) or be glued to python's ``-m``
+    (:data:`_GLUED_MODULE`), or both: ``-mpip._internal.cli.main``.
+    """
 
     start = max(word.rfind(mark) for mark in _COMMAND_WORD_AFTER) + 1
-    return _PACKAGE_MANAGER.fullmatch(word, start) is not None
+    if _PACKAGE_MANAGER.fullmatch(word, start) is not None:
+        return True
+    if not call:
+        return False
+    glued = _GLUED_MODULE.match(word) if start == 0 else None
+    if glued is not None:
+        start = glued.end()
+    dot = _DOTTED_SUFFIX.search(word, start)
+    end = len(word) if dot is None else dot.start()
+    return _PACKAGE_MANAGER.fullmatch(word, start, end) is not None
 
 
-def _asks_to_install(command: str) -> bool:
+#: A code point written after a backslash in ANSI-C quoting (``$'...'``), in
+#: hex, as ``\u``/``\U``, or in octal: the escapes that can spell a letter.
+_ANSI_C_NUMBER = re.compile(
+    r"x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}"
+)
+
+
+def _quotes_removed(command: str) -> str:
+    """``command`` with its quoting removed, as the shell reads its words.
+
+    Single and double quotes, a backslash before a character (and a
+    backslash-newline, which joins two lines), ``$"..."``, and ANSI-C
+    ``$'...'`` with its escapes decoded: ``pip "install"``, ``pip
+    ins''tall`` and ``pip $'\\x69nstall'`` are ``pip install``. Nothing is
+    expanded. Quoted spaces read as spaces, so a quoted command
+    (``bash -c "pip install x"``) is read too. One pass over the text.
+    """
+
+    out: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(command):
+        char = command[index]
+        after = command[index + 1 : index + 2]
+        if quote == "'":
+            quote = "" if char == "'" else quote
+            out.append("" if char == "'" else char)
+        elif quote == "$'" and char == "\\" and after:
+            number = _ANSI_C_NUMBER.match(command, index + 1)
+            if number:
+                text = number.group()
+                code = int(text[1:], 16) if text[0] in "xuU" else int(text, 8)
+                out.append(chr(code) if code <= 0x10FFFF else "")
+                index = number.end()
+                continue
+            out.append(after)
+            index += 1
+        elif quote == "$'":
+            quote = "" if char == "'" else quote
+            out.append("" if char == "'" else char)
+        elif char == "\\" and after == "\n":
+            index += 1
+        elif char == "\\" and (not quote or after in '$`"\\'):
+            out.append(after)
+            index += 1
+        elif quote == '"':
+            quote = "" if char == '"' else quote
+            out.append("" if char == '"' else char)
+        elif char == "$" and after in ("'", '"'):
+            quote = "$'" if after == "'" else '"'
+            index += 1
+        elif char in ("'", '"'):
+            quote = char
+        else:
+            out.append(char)
+        index += 1
+    return "".join(out)
+
+
+#: A word holding one of these is expanded by the shell before the command
+#: sees it (``${x:-install}``, ``{install,}``, ``$(...)``), so what it
+#: becomes may be the verb.
+_EXPANSIONS = ("$", "{")
+#: The same in a command that runs, where a backquoted command is replaced
+#: by its output and a pathname pattern (``insta*``, ``ins[t]all``,
+#: ``insta?l``, a bare ``*``) by the names of files in the working folder, a
+#: folder where a Cell can make one called ``install``. Not in a rule's
+#: pattern, where ``*`` is the rule's own wildcard.
+_CALL_EXPANSIONS = _EXPANSIONS + ("`", "*", "?", "[")
+
+
+#: Where a command ends inside a shell word: ``npm ci;ls``, ``(uv sync)``,
+#: ``npm i&&echo done``.
+_COMMAND_END = re.compile(r"[;&|()]")
+
+
+def _substitutions_as_words(command: str) -> str:
+    """``command`` with each ``$(...)`` and ``${...}``, nested ones within,
+    written as the one word ``$_``.
+
+    The shell replaces each with what it makes, so the spaces inside one
+    (``$(echo pip) install``) do not split the word that follows it from
+    the expansion. An unclosed one runs to the end. One pass over the text.
+    """
+
+    out: list[str] = []
+    closers: list[str] = []
+    index = 0
+    while index < len(command):
+        pair = command[index : index + 2]
+        if pair in ("$(", "${"):
+            if not closers:
+                out.append("$_")
+            closers.append(")" if pair == "$(" else "}")
+            index += 2
+            continue
+        char = command[index]
+        if not closers:
+            out.append(char)
+        elif char == "(" and closers[-1] == ")":
+            closers.append(")")
+        elif char == closers[-1]:
+            closers.pop()
+        index += 1
+    return "".join(out)
+
+
+#: Where :func:`_expansions_marked` found an expansion.
+_MARK = "\x00"
+#: A parameter the shell expands: a name (``$IFS``, ``$x``) or a special one
+#: (``$1``, ``$@``, ``$*``).
+_PARAMETER = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])")
+#: A package manager's name that an expansion follows inside its word: what
+#: the expansion makes may begin with the verb (``pip$IFS'install' x``).
+_MANAGER_BEFORE_MARK = re.compile(
+    "(?:^|(?<=[;&|()`/" + _MARK + "]))(?:" + _PACKAGE_MANAGER.pattern + ")" + _MARK
+)
+#: An install verb right after an expansion inside its word, written out or
+#: quoted, at the end of the word or of its command: what the expansion makes
+#: may end with the manager (``$m$IFS'install' x``).
+_MARK_BEFORE_VERB = re.compile(
+    _MARK
+    + r"\\?(['\"]?)(?:"
+    + "|".join(sorted(_INSTALL_VERBS, key=len, reverse=True))
+    + r")\1(?=[;&|()]|$)"
+)
+
+
+def _expansions_marked(command: str) -> str:
+    """``command`` with each expansion the shell may split a word at written
+    as :data:`_MARK`: a parameter, a ``${...}`` or ``$(...)`` (nested ones
+    within), and each backquote.
+
+    Outside quotes, what an expansion makes is split at spaces, so
+    ``pip$IFS'install' x`` runs as ``pip install x``. Inside quotes it is
+    not (``pip"$IFS"install`` is one word), so quoted text is copied as it
+    stands. One pass over the text.
+    """
+
+    out: list[str] = []
+    closers: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(command):
+        char = command[index]
+        pair = command[index : index + 2]
+        if closers:
+            if pair in ("$(", "${"):
+                closers.append(")" if pair == "$(" else "}")
+                index += 2
+                continue
+            if char == "(" and closers[-1] == ")":
+                closers.append(")")
+            elif char == closers[-1]:
+                closers.pop()
+            index += 1
+            continue
+        if quote:
+            if char == quote:
+                quote = ""
+            elif char == "\\" and quote == '"':
+                out.append(pair)
+                index += 2
+                continue
+            out.append(char)
+            index += 1
+            continue
+        if pair in ("$(", "${"):
+            out.append(_MARK)
+            closers.append(")" if pair == "$(" else "}")
+            index += 2
+            continue
+        parameter = _PARAMETER.match(command, index) if char == "$" else None
+        if parameter is not None:
+            out.append(_MARK)
+            index = parameter.end()
+            continue
+        if char == "\\":
+            out.append(pair)
+            index += 2
+            continue
+        if char in ("'", '"'):
+            quote = char
+        out.append(_MARK if char == "`" else char)
+        index += 1
+    return "".join(out)
+
+
+#: Punctuation that inline code puts between the words of a command it runs:
+#: ``os.system('pip install x')``, ``run(["pip", "install", "x"])``.
+_CODE_PUNCTUATION = re.compile(r"[\"'()\[\]{},;:=+]")
+#: A word of one-letter options whose last takes the next word as a line of
+#: code to run: ``-c`` and ``-e``, or the same at the end of a group
+#: (``python3 -Ic``, ``perl -ne``).
+_CODE_OPTION = re.compile(r"-[A-Za-z]*[ce]")
+#: The same with the code glued to the option, as python and perl read it
+#: (``python3 -c'code'``, ``python3 -Ic"code"``, ``perl -e'code'``): the code
+#: is the rest of the word.
+_GLUED_CODE = re.compile(r"-[A-Za-z]*?[ce](?=.)", re.DOTALL)
+#: Where a word ends outside quotes, besides a blank: ``a;b``, ``(a)``.
+_WORD_ENDS = frozenset(";&|()<>")
+
+
+def _shell_words(command: str) -> list[str]:
+    """The words of ``command`` as the shell splits it, each as written.
+
+    A word ends at a blank or one of :data:`_WORD_ENDS` outside quotes
+    (``-e/x;ci`` is two words); single quotes, double quotes, ``$'...'``
+    and a backslash keep what they hold in the word. Nothing is expanded.
+    One pass over the text.
+    """
+
+    words: list[str] = []
+    word: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if not quote and (char.isspace() or char in _WORD_ENDS):
+            if word:
+                words.append("".join(word))
+                word = []
+            index += 1
+            continue
+        if char == "\\" and quote != "'" and index + 1 < len(command):
+            word.append(command[index : index + 2])
+            index += 2
+            continue
+        word.append(char)
+        if quote:
+            quote = "" if char == quote[-1] else quote
+        elif char == "$" and command[index + 1 : index + 2] == "'":
+            word.append("'")
+            quote = "$'"
+            index += 1
+        elif char in ("'", '"'):
+            quote = char
+        index += 1
+    if word:
+        words.append("".join(word))
+    return words
+
+
+def _inline_code(command: str) -> str:
+    """The code ``command`` gives an interpreter after ``-c`` or ``-e``, one
+    piece to a line, with the punctuation of code
+    (:data:`_CODE_PUNCTUATION`) written as spaces.
+
+    The option may stand alone (``-c 'code'``), end a group of one-letter
+    options (``-Ic 'code'``, ``-ne 'code'``) or have the code glued to it
+    (``-c'code'``, ``-Ic"code"``). The code is that word as the shell reads
+    it (:func:`_quotes_removed`), however it is quoted or escaped. Such
+    code may run a package manager, its words held apart by the code's
+    punctuation rather than by spaces. Other words are left out: in a commit
+    message ``npm, add`` is prose. One pass over the text.
+    """
+
+    out: list[str] = []
+    takes_code = False  # the word before is an option that takes code
+    for word in _shell_words(command):
+        if takes_code:
+            out.append(_quotes_removed(word))
+        glued = _GLUED_CODE.match(word)
+        if glued is not None:
+            out.append(_quotes_removed(word[glued.end() :]))
+        takes_code = _CODE_OPTION.fullmatch(word) is not None
+    return _CODE_PUNCTUATION.sub(" ", "\n".join(out))
+
+
+#: A comma between two strings of code, with what may open the second:
+#: ``'pip', 'install'``, ``"npm", ["i"`` (JavaScript), ``"pip", c("install"``
+#: and ``"pip", args = c("install"`` (R).
+_STRING_SEPARATOR = re.compile(
+    r"['\"]\s*,\s*(?:[\w.]+\s*=\s*)?(?:[\w.]*[(\[{]\s*)*['\"]"
+)
+#: A quote, or the ``=`` of an assignment, that may hold the words of a
+#: command apart from the text around them; and the ``$`` and ``{`` of a
+#: parameter, which with the quotes gone cannot be told from text.
+_STRING_EDGE = re.compile(r"['\"=${]")
+
+
+#: Two strings of code joined into one, and what joins them: ``'pip' + '
+#: install x'`` (python, JavaScript, ruby), ``"pip" . " install x"`` (perl,
+#: PHP) and ``"pip" .. " install x"`` (lua), or only space, as python and
+#: ruby read ``'pi' 'p install x'``.
+_STRINGS_JOINED = re.compile(r"['\"]\s*(?:(?:\+|\.\.?)\s*)?['\"]")
+
+
+def _strings_joined(text: str) -> str:
+    """``text`` with each two strings of code that ``+``, ``.`` or ``..``
+    join, or that stand side by side, written as one: ``'pi' + 'p install
+    x'`` and ``'pi' 'p install x'`` are ``'pip install x'``. One pass over
+    the text."""
+
+    return _STRINGS_JOINED.sub("", text)
+
+
+#: An escape in a string of code, as python, perl, ruby, JavaScript, R, PHP
+#: and lua read it: ``\x20`` and ``\x{20}``, ``\u0020``, ``\u{20}`` and
+#: ``\U00000020``, ``\N{U+20}`` and ``\N{SPACE}``, up to three digits
+#: (octal, ``\040``; decimal in lua, ``\32``), and a letter that stands for
+#: white space (``\t``); after one backslash or two, which the shell halves
+#: in a here-document whose delimiter is not quoted.
+_STRING_ESCAPE = (
+    r"\\{1,2}(?:[xu]\{([0-9A-Fa-f]{1,8})\}|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{4})"
+    r"|U([0-9A-Fa-f]{8})|N\{U\+([0-9A-Fa-f]{1,8})\}|N\{([A-Za-z0-9 -]{1,100})\}"
+    r"|([%s]{1,3})|([tnrvf]))"
+)
+#: That pattern with its digits octal, and decimal.
+_STRING_ESCAPES = {
+    False: re.compile(_STRING_ESCAPE % "0-7"),
+    True: re.compile(_STRING_ESCAPE % "0-9"),
+}
+_WHITE_SPACE_ESCAPES = {"t": "\t", "n": "\n", "r": "\r", "v": "\v", "f": "\f"}
+
+
+def _escapes_read(text: str, *, decimal: bool = False) -> str:
+    """``text`` with each escape in it (:data:`_STRING_ESCAPE`) written as
+    the character it stands for, its digits octal or, with ``decimal``,
+    decimal: ``'pip\\x20install x'`` is ``'pip install x'``. An escape that
+    stands for no character stays as it is. One pass over the text."""
+
+    def character(match: re.Match[str]) -> str:
+        *numbers, name, digits, letter = match.groups()
+        if letter is not None:
+            return _WHITE_SPACE_ESCAPES[letter]
+        if name is not None:
+            try:
+                return unicodedata.lookup(name)
+            except KeyError:
+                return match.group(0)
+        if digits is not None:
+            code = int(digits, 10 if decimal else 8)
+        else:
+            code = int(next(number for number in numbers if number is not None), 16)
+        return chr(code) if code <= 0x10FFFF else match.group(0)
+
+    return _STRING_ESCAPES[decimal].sub(character, text)
+
+
+def _held_apart(text: str) -> str:
+    """``text`` with each quote, each ``=`` and each comma between two quoted
+    strings written as a space.
+
+    In code, the quotes of a string hold the words of a command
+    (``os.system('pip install x')``, ``run(["pip", "install", "x"])``), and
+    a variable may hold one to run later (``x='pip install y'; $x``). Read in
+    the command as written and with its quoting removed, this finds such a
+    command wherever the code is given: after ``-c`` however that is
+    spelled, after another option, in a here-document or a here-string, or
+    piped into an interpreter. Without its quotes this reading cannot tell
+    a parameter from text, so ``$`` and ``{`` are spaces too: the shell
+    runs ``pip"$IFS"install x`` as one word, and the other readings read the
+    parameters. One pass over the text for each pattern.
+    """
+
+    return _STRING_EDGE.sub(" ", _STRING_SEPARATOR.sub(" ", text))
+
+
+def _asks_to_install(command: str, *, call: bool = True) -> bool:
     """A package manager's word, any options, then an install verb.
 
     The verb may follow ``env`` or ``tool`` (``conda env create``, ``uv tool
     install``). ``python -m pip install`` and ``uv pip install`` need nothing
-    of their own: their ``pip`` is a command word as well.
+    of their own: their ``pip`` is a command word as well. A word there that
+    the shell expands may be the verb (``_EXPANSIONS``, and for a ``call``
+    rather than a rule's pattern ``_CALL_EXPANSIONS``).
+
+    In a call, a word the shell expands may also be the manager (``p?p``,
+    ``{pip,}``, ``$m``, ``$(echo pip)``, ``python3 -m $m``); after one, only
+    a verb written out is an install, so ``echo $a $b`` is not one. An
+    option is not one, nor its value (the ``"$REPO"`` of ``git -C "$REPO"
+    add``, ``make -j$(nproc) install``). Between the manager and its verb,
+    in a call an option may take the next word as its value (``pip
+    --index-url URL install``, ``npm --prefix DIR install``), after ``env``
+    or ``tool`` as well (``uv tool --python 3.12 install``). A verb may end
+    the command inside its word (``npm ci;ls``, ``(uv sync)``). And in the reading
+    :func:`_expansions_marked` makes, an expansion inside a word may split
+    it: one right after a manager's name may hold the verb, and one right
+    before a verb may hold the manager.
     """
 
+    marks = _CALL_EXPANSIONS if call else _EXPANSIONS
     # "manager": after a manager's word and any options; "subcommand": after
-    # those and then `env` or `tool`; "": neither.
+    # those and then `env` or `tool`; "expanded" and "expanded subcommand":
+    # the same after a word the shell expands (a call only); "": none.
     state = ""
+    # The word before was an option that takes the next word as its value:
+    # not python's `-m`, and not one that ends the command (`-q;`).
+    after_option = False
+    # The same for an option between the manager and its verb (a call only).
+    value_next = False
     for word in command.split():
-        if state and word in _INSTALL_VERBS:
+        if call and _MANAGER_BEFORE_MARK.search(word) is not None:
             return True
-        if state == "manager" and word in ("env", "tool"):
-            state = "subcommand"
-        elif state == "manager" and len(word) > 1 and word.startswith("-"):
-            continue  # an option between the manager and its verb
+        verb = word in _INSTALL_VERBS or (
+            call and _COMMAND_END.split(word, 1)[0] in _INSTALL_VERBS
+        )
+        expands = any(mark in word for mark in marks)
+        if state in ("manager", "subcommand") and (verb or expands):
+            return True
+        if state in ("expanded", "expanded subcommand") and verb:
+            return True
+        option = len(word) > 1 and word.startswith("-")
+        if call and not (option or after_option) and _MARK_BEFORE_VERB.search(word):
+            return True
+        value = value_next and not _COMMAND_END.search(word)
+        value_next = False
+        if state in ("manager", "expanded") and word in ("env", "tool"):
+            state = "subcommand" if state == "manager" else "expanded subcommand"
+        elif option and (state in ("manager", "expanded") or (call and state != "")):
+            # An option between the manager and its verb.
+            value_next = call and word != "-m" and not _COMMAND_END.search(word)
+        elif _names_package_manager(word, call=call):
+            state = "manager"
+        elif value:
+            pass  # that option's value
         else:
-            state = "manager" if _names_package_manager(word) else ""
+            state = (
+                "expanded" if call and expands and not (option or after_option) else ""
+            )
+        after_option = option and word != "-m" and not _COMMAND_END.search(word)
     return False
 
 
@@ -989,19 +1443,65 @@ def keep_network_rules_report(
         )
 
 
-def installs_packages(tool: str, target: str = "") -> bool:
-    """True when a call (or a rule's pattern) installs packages.
+def installs_packages(
+    tool: str, target: str = "", *, rule_pattern: bool = False
+) -> bool:
+    """True when a call, or with ``rule_pattern`` a rule's pattern, installs
+    packages.
 
     Such a call asks every time: the approval card offers only "once", no
     standing allow rule is saved for it, and an existing one is ignored. A
     deny rule still applies.
+
+    The command is read as written and as the shell reads its words
+    (:func:`_quotes_removed`): a quoted verb (``pip "install" x``) was no
+    install, and a standing ``pip *`` allowed it. In a call, a backquoted
+    command or a pathname pattern may be the verb too: ``pip insta* x`` is
+    ``pip install x`` once a Cell has made a file called ``install``, and a
+    standing ``pip *`` allowed it. In a rule's pattern ``*`` is the rule's
+    wildcard, so ``pip *`` stays a rule that can be saved.
+
+    A call is read three more ways: with the expansions that may split a
+    word marked (:func:`_expansions_marked`: ``pip$IFS'install' x``), as the
+    code it gives after ``-c`` or ``-e`` however that is spelled
+    (:func:`_inline_code`: ``python3 -c"import os; os.system('pip install
+    x')"``), and with the quotes and ``=`` that may hold a command's words
+    apart read as spaces (:func:`_held_apart`), also once each two strings
+    that ``+``, ``.`` or ``..`` join, or that stand side by side, are one
+    (:func:`_strings_joined`: ``'pi'+'p install x'``, ``'pi' 'p install
+    x'``), and once more with the escapes in its strings read
+    (:func:`_escapes_read`: ``'pip\\x20install x'``). So a command in a
+    string of code is found wherever the code is given, and so is one a
+    variable holds (``x='pip install y'; $x``). In a call a manager's name
+    may also carry a suffix after a dot or be glued to python's ``-m``
+    (``pip.exe``, ``python3 -m pip.__main__``, ``python3 -mpip``). Only the
+    command's text is read, its strings as their language reads them:
+    what a script it runs from a file does (``source install.sh``), or a
+    name or a command its code builds as it runs, is not, so an allow rule
+    for a command that runs code allows what that code does.
     """
 
     if tool in ONCE_ONLY_TOOLS:
         return True
+    if tool != "bash":
+        return False
     command = target or ""
-    return tool == "bash" and (
-        _asks_to_install(command) or _R_INSTALL.search(command) is not None
+    unquoted = _quotes_removed(command)
+    readings = [command, unquoted]
+    if not rule_pattern:
+        readings += [_substitutions_as_words(text) for text in readings]
+        readings += [_expansions_marked(command), _inline_code(command)]
+        readings += [_held_apart(command), _held_apart(unquoted)]
+        strings = dict.fromkeys(
+            read
+            for text in (command, unquoted)
+            for read in (text, _escapes_read(text), _escapes_read(text, decimal=True))
+        )
+        readings += [_held_apart(_strings_joined(text)) for text in strings]
+    return any(
+        _asks_to_install(text, call=not rule_pattern)
+        or _R_INSTALL.search(text) is not None
+        for text in readings
     )
 
 
@@ -1189,7 +1689,7 @@ class PermissionRuleRepository:
             sent = str(pattern)
             refusal = network_rule_refusal(sent, decision)
             pattern = stored(sent, decision)
-        if decision == "allow" and installs_packages(tool, pattern):
+        if decision == "allow" and installs_packages(tool, pattern, rule_pattern=True):
             raise InstallRuleRefused(INSTALL_RULE_REFUSAL)
         now = self._clock_ms()
         with self._lock:

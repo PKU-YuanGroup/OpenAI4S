@@ -2027,6 +2027,7 @@ def _run_llm_failure(error, cfg) -> dict:
     Chosen from the exception's type and its `status` only, never by matching
     its prose: those are the fields the transport sets deliberately.
     """
+    from openai4s.endpoint_identity import display_endpoint
     from openai4s.llm.models import (
         MissingCredentialError,
         TransportError,
@@ -2036,7 +2037,9 @@ def _run_llm_failure(error, cfg) -> dict:
     llm = cfg.llm
     provider = str(getattr(llm, "provider", "") or "")
     model = str(getattr(llm, "model", "") or "") or "the provider's default"
-    base_url = str(getattr(llm, "base_url", "") or "") or "its default endpoint"
+    # Printed, so without the userinfo, query or path parameters a configured
+    # URL can carry (`OPENAI4S_LLM_BASE_URL` is read as typed).
+    base_url = display_endpoint(getattr(llm, "base_url", "")) or "its default endpoint"
     key_vars = f"OPENAI4S_{provider.upper()}_API_KEY (or OPENAI4S_LLM_API_KEY)"
     status = getattr(error, "status", None)
     code = llm_failure_code(error)

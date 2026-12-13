@@ -385,6 +385,131 @@ def _instance_secret_entries(data_dir: Path) -> list[tuple[str, str]]:
     return entries
 
 
+def _instance_data_dirs() -> list[Path]:
+    """The data directories whose credentials a cell must never read.
+
+    The configured data dir *and* the well-known default ``~/.openai4s``
+    instance. Building the list from a single data dir left the default
+    instance's token/DB/bootstrap-secret readable to an enforced cell whenever
+    ``OPENAI4S_DATA_DIR`` was redirected (a CLI run with a custom data dir, a
+    benchmark, the test suite, or a second daemon) -- credentials equally
+    sensitive whichever instance owns them. Resolved so the two de-duplicate
+    when the configured dir *is* the default.
+    """
+
+    data_env = os.environ.get("OPENAI4S_DATA_DIR")
+    candidates: list[Path] = []
+    if data_env:
+        candidates.append(Path(data_env).expanduser())
+    candidates.append(Path.home() / ".openai4s")
+    seen_dirs: set[str] = set()
+    instance_dirs: list[Path] = []
+    for data_dir in candidates:
+        try:
+            key = str(data_dir.resolve())
+        except OSError:
+            key = str(data_dir)
+        if key not in seen_dirs:
+            seen_dirs.add(key)
+            instance_dirs.append(data_dir)
+    return instance_dirs
+
+
+def _hold_credential_folders(data_dir: Path) -> None:
+    """Create each missing credential folder of ``data_dir``, if it exists.
+
+    bubblewrap hides a folder with an empty ``--tmpfs``, which it can mount
+    only over a folder that exists when the Cell starts: under the read-only
+    root it cannot create the mount point, so `_bwrap_read_masks` skips a
+    missing one. ``shares`` and ``cluster-workspaces`` appear the first time a
+    daemon uses them, and a Linux Cell started before that read every share
+    token and allocation credential written there afterwards. An empty
+    owner-only folder is what the daemon creates anyway. A data directory
+    that does not exist is left alone: making it would create the default
+    ``~/.openai4s`` for every run whose data directory is elsewhere, and a
+    run never touches the process default (`test_process_default_data_dir`).
+    So a Cell started before a data directory first exists can read what a
+    daemon then writes there, until its kernel restarts;
+    `_bwrap_data_directory_view` hides one that exists. Seatbelt needs none
+    of this: its denies cover a path created later.
+    """
+
+    if not data_dir.is_dir():
+        return
+    for kind, raw in _instance_secret_entries(data_dir):
+        if kind != "subpath":
+            continue
+        try:
+            os.mkdir(raw, 0o700)
+        except OSError:
+            # Already there (masked as it is), or a directory this uid cannot
+            # write -- where no same-uid daemon can create it either.
+            pass
+
+
+def _hidden_data_directories() -> tuple[str, ...]:
+    """The data directories a bubblewrap Cell sees without their credentials.
+
+    Each one that exists, resolved, so a symlinked data directory is hidden
+    where the Cell opens it; a missing one is left alone (see
+    `_hold_credential_folders`). See `_bwrap_data_directory_view`.
+    """
+
+    hidden: list[str] = []
+    for data_dir in _instance_data_dirs():
+        try:
+            resolved = data_dir.resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if resolved.is_dir() and str(resolved) not in hidden:
+            hidden.append(str(resolved))
+    return tuple(hidden)
+
+
+def _withheld_names(data_dir: Path) -> tuple[str, ...]:
+    """What the names of ``data_dir``'s credential entries begin with.
+
+    Each entry's name, and a file's name without its suffix as well, which
+    the file's temporary copy shares (``worker-bootstrap-state.tmp``). The
+    database's name is a prefix already, so it covers its journal, its WAL
+    and the copies an upgrade keeps.
+    """
+
+    names: set[str] = set()
+    for kind, raw in _instance_secret_entries(data_dir):
+        path = Path(raw)
+        if path.parent != data_dir:
+            continue  # inside an entry: `_bwrap_read_masks` masks it there
+        names.add(path.name)
+        if kind != "prefix":
+            names.add(path.stem)
+    return tuple(sorted(names))
+
+
+def _credential_location_holding(workspace: str | os.PathLike[str]) -> str | None:
+    """The data-directory credential location that is or holds ``workspace``.
+
+    `_default_secret_read_denials` leaves such an entry out, so a workspace
+    there would lose the deny on every sibling (a kernel below
+    ``cluster-workspaces`` reading each other allocation's credential). The
+    sandbox refuses to wrap a local process for it instead.
+    """
+
+    try:
+        ws = str(Path(workspace).resolve())
+    except (OSError, RuntimeError):
+        ws = str(workspace)
+    for data_dir in _instance_data_dirs():
+        for _kind, raw in _instance_secret_entries(data_dir):
+            try:
+                path = str(Path(raw).resolve())
+            except (OSError, RuntimeError):
+                path = raw
+            if path == ws or ws.startswith(path + os.sep):
+                return path
+    return None
+
+
 def _default_secret_read_denials(
     workspace: str | os.PathLike[str],
 ) -> tuple[tuple[str, str], ...]:
@@ -397,28 +522,7 @@ def _default_secret_read_denials(
     """
 
     entries: list[tuple[str, str]] = []
-    # Deny the credential set for the configured data dir *and* the well-known
-    # default ``~/.openai4s`` instance. Building the list from a single data
-    # dir left the default instance's token/DB/bootstrap-secret readable to an
-    # enforced cell whenever ``OPENAI4S_DATA_DIR`` was redirected (a CLI run
-    # with a custom data dir, a benchmark, the test suite, or a second daemon)
-    # -- credentials equally sensitive whichever instance owns them. Resolve so
-    # the two passes de-duplicate when the configured dir *is* the default.
-    data_env = os.environ.get("OPENAI4S_DATA_DIR")
-    instance_dirs: list[Path] = []
-    if data_env:
-        instance_dirs.append(Path(data_env).expanduser())
-    default_dir = Path.home() / ".openai4s"
-    instance_dirs.append(default_dir)
-    seen_dirs: set[str] = set()
-    for data_dir in instance_dirs:
-        try:
-            key = str(data_dir.resolve())
-        except OSError:
-            key = str(data_dir)
-        if key in seen_dirs:
-            continue
-        seen_dirs.add(key)
+    for data_dir in _instance_data_dirs():
         entries.extend(_instance_secret_entries(data_dir))
     # The git-ignored daemon .env, discovered the same way config._load_dotenv
     # walks for it.
@@ -683,6 +787,90 @@ def _bwrap_read_masks(deny_read: Sequence[tuple[str, str]]) -> list[str]:
     return masks
 
 
+def _within(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _bwrap_data_directory_view(data_dir: str, *, writable: bool) -> list[str]:
+    """Show a bubblewrap Cell ``data_dir`` without its credential entries.
+
+    A mask covers only a path that exists when the Cell starts, so a
+    credential its daemon wrote later (the access token and database when it
+    first starts, the signing secret) was there for the Cell to read. The
+    folder gets an empty ``--tmpfs`` instead, and each entry in it now that is
+    not a credential (`_withheld_names`, after any leading dots) is bound back
+    over it, a symlink as a symlink: agent workspaces and environments stay
+    readable, files created in them later appear as before, and a credential
+    is not there whenever it is written. Neither is an entry that first
+    appears at the top of the folder after the Cell started; the next kernel
+    sees it. ``writable`` binds the entries back read-write, for a folder in
+    the workspace. The ``-try`` binds skip an entry deleted meanwhile.
+    """
+
+    withheld = _withheld_names(Path(data_dir))
+    view = ["--tmpfs", data_dir]
+    try:
+        names = sorted(os.listdir(data_dir))
+    except OSError:
+        names = []
+    bind = "--bind-try" if writable else "--ro-bind-try"
+    for name in names:
+        if name.lstrip(".").startswith(withheld):
+            continue
+        entry = os.path.join(data_dir, name)
+        if os.path.islink(entry):
+            try:
+                view.extend(["--symlink", os.readlink(entry), entry])
+            except OSError:
+                continue
+        else:
+            view.extend([bind, entry, entry])
+    return view
+
+
+def _bwrap_data_directory_plan(
+    hidden_dirs: Sequence[str],
+    *,
+    workspace: str,
+    temp_dir: str,
+    allowed_roots: Sequence[str],
+    early_covers: Sequence[str],
+    late_covers: Sequence[str],
+) -> tuple[list[str], dict[str, list[str]], list[str]]:
+    """Where `wrap_bwrap_command` puts each `_bwrap_data_directory_view`.
+
+    Right after the root bind (outer data directories first), unless a fresh
+    mount already hides the whole folder there (``early_covers``: a team
+    root, a WSL mask) or a mask hides it at the end (``late_covers``). A bind
+    of the workspace or of a trusted exception holding the folder brings the
+    real one back, so the view goes after that bind instead (``after``, keyed
+    by the bind), read-write after the workspace's. A data directory that is
+    the workspace, the private temp or an exception keeps its masks only.
+    Each folder given a view is remounted read-only at the end.
+    """
+
+    first: list[str] = []
+    after: dict[str, list[str]] = {}
+    remounts: list[str] = []
+    rebinds = [(workspace, True), *((root, False) for root in allowed_roots)]
+    for data_dir in sorted(set(hidden_dirs), key=lambda p: (p.count(os.sep), p)):
+        if data_dir in (workspace, temp_dir, *allowed_roots):
+            continue
+        if any(_within(data_dir, root) for root in late_covers):
+            continue
+        holders = [(root, rw) for root, rw in rebinds if _within(data_dir, root)]
+        covered = any(_within(data_dir, root) for root in early_covers)
+        if not holders and not covered:
+            first.extend(_bwrap_data_directory_view(data_dir, writable=False))
+        for root, writable in holders:
+            after.setdefault(root, []).extend(
+                _bwrap_data_directory_view(data_dir, writable=writable)
+            )
+        if holders or not covered:
+            remounts.extend(["--remount-ro", data_dir])
+    return first, after, remounts
+
+
 def _bwrap_daemon_environ_mask() -> list[str]:
     """Hide daemon environ for the single-user host-PID-namespace policy.
 
@@ -718,8 +906,13 @@ def wrap_bwrap_command(
     info_fd: int | None = None,
     seccomp_fd: int | None = None,
     new_session: bool = True,
+    hidden_dirs: Sequence[str] = (),
 ) -> list[str]:
-    """Wrap ``command`` in a read-only-root bubblewrap mount namespace."""
+    """Wrap ``command`` in a read-only-root bubblewrap mount namespace.
+
+    ``hidden_dirs`` are data directories the Cell sees without their
+    credential entries (`_bwrap_data_directory_view`).
+    """
 
     workspace_s = str(workspace)
     temp_s = str(temp_dir)
@@ -757,6 +950,18 @@ def wrap_bwrap_command(
     if not allow_raw_network:
         wrapped.append("--unshare-net")
     wrapped.extend(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
+    views, views_after, view_remounts = _bwrap_data_directory_plan(
+        hidden_dirs,
+        workspace=workspace_s,
+        temp_dir=temp_s,
+        allowed_roots=allowed_roots,
+        early_covers=[
+            *(path for _, path in wsl_denials if os.path.isdir(path)),
+            *isolation_roots,
+        ],
+        late_covers=[path for _, path in deny_read if os.path.isdir(path)],
+    )
+    wrapped.extend(views)
     # Restore only the workspace, the resolver and private temp below these
     # masks. Hiding the host PID namespace also closes /proc/<host>/root
     # mount aliases.
@@ -772,10 +977,12 @@ def wrap_bwrap_command(
         for root in isolation_roots:
             wrapped.extend(["--tmpfs", root])
     wrapped.extend(["--bind", workspace_s, workspace_s])
+    wrapped.extend(views_after.get(workspace_s, ()))
     for root in allowed_roots:
         if root == str(Path(temp_s).resolve(strict=False)):
             continue
         wrapped.extend(["--ro-bind", root, root])
+        wrapped.extend(views_after.get(root, ()))
     wrapped.extend(["--bind", temp_s, temp_s])
     # Mask secret paths after the workspace/temp binds (so a denial still wins
     # when the workspace nests a secret) and before the read-only remounts
@@ -794,6 +1001,9 @@ def wrap_bwrap_command(
         # the exact trusted exception binds stay read-only.
         for root in isolation_roots:
             wrapped.extend(["--remount-ro", root])
+    # The data directories' views, after the masks that create their mount
+    # points there: the Cell writes no entry of its own into one.
+    wrapped.extend(view_remounts)
     # The daemon's environ mask goes after `--proc /proc` above, which is what
     # makes it reachable: the mount would otherwise replace whatever was bound
     # over it.
@@ -1153,9 +1363,15 @@ class KernelSandbox:
         read_isolation: KernelReadIsolation | None = None,
         egress_lease: Any = None,
         egress_bridge_socket: str | None = None,
+        credential_location: str | None = None,
+        hidden_dirs: Sequence[str] = (),
     ) -> None:
         self.status = status
         self._executable = executable
+        # A data-directory credential location that is or holds the
+        # workspace: the deny list leaves it out, so no local process is
+        # wrapped here. A remote kernel's sandbox never wraps one.
+        self._credential_location = credential_location
         # G-76: this kernel's credential for the Host egress proxy, or None.
         # Only ever set with an enforced status whose probe reached the proxy
         # from inside the boundary; closed (token revoked) with the sandbox.
@@ -1167,6 +1383,8 @@ class KernelSandbox:
         self._allow_raw_network = allow_raw_network
         self._owns_temp_dir = owns_temp_dir
         self._deny_read = tuple(deny_read)
+        # bubblewrap only: data directories shown without their credentials.
+        self._hidden_dirs = tuple(hidden_dirs)
         isolation = _workspace_isolation_paths(status.workspace, read_isolation)
         self._read_isolation = (
             KernelReadIsolation(
@@ -1199,6 +1417,12 @@ class KernelSandbox:
 
     def wrap_command(self, command: Sequence[str]) -> list[str]:
         argv = [str(part) for part in command]
+        if self._credential_location is not None:
+            raise SandboxConfigurationError(
+                f"kernel workspace {self.status.workspace} lies in the "
+                f"credential location {self._credential_location} of a data "
+                "directory; no local process is started there"
+            )
         if not self.status.enforced:
             return argv
         # Windows hardlinks cannot cross into a Linux filesystem workspace.
@@ -1260,6 +1484,7 @@ class KernelSandbox:
                 allow_raw_network=self._allow_raw_network,
                 deny_read=self._deny_read,
                 read_isolation=self._read_isolation,
+                hidden_dirs=self._hidden_dirs,
                 info_fd=info_fd,
                 seccomp_fd=self._seccomp_file.fileno() if self._seccomp_file else None,
                 # The *spawner* owns the session here, not bubblewrap. Asking
@@ -1893,6 +2118,7 @@ def _run_self_test(
     deny_read: Sequence[tuple[str, str]] = (),
     read_isolation: KernelReadIsolation | None = None,
     proxy_port: int | None = None,
+    hidden_dirs: Sequence[str] = (),
 ) -> tuple[bool, str]:
     token = f"{os.getpid()}-{threading.get_ident()}"
     workspace_file = workspace / f".openai4s-sandbox-test-{token}"
@@ -1985,6 +2211,7 @@ def _run_self_test(
             allow_raw_network=allow_raw_network,
             deny_read=deny_read,
             read_isolation=read_isolation,
+            hidden_dirs=hidden_dirs,
             # The argv the runtime actually launches, flag for flag. This is
             # the gate that decides whether `auto` degrades visibly and whether
             # `enforce` fails closed, and its whole claim is that it proves the
@@ -2163,6 +2390,7 @@ def _run_proxy_self_test(
     lease: Any,
     runner: Runner,
     bridge_socket: str | None = None,
+    hidden_dirs: Sequence[str] = (),
 ) -> tuple[bool, str]:
     """Prove, from inside the runtime boundary, the proxy path and nothing more.
 
@@ -2196,6 +2424,7 @@ def _run_proxy_self_test(
             temp_dir=temp_dir,
             allow_raw_network=False,
             deny_read=deny_read,
+            hidden_dirs=hidden_dirs,
             new_session=False,
         )
         required: tuple[str, ...] = ("proxy_answered", "external_tcp_blocked")
@@ -2486,6 +2715,11 @@ def create_kernel_sandbox(
             roots=tuple(str(root) for root in isolation[1]),
             allowed_roots=tuple(str(root) for root in isolation[2]),
         )
+    hidden_dirs: tuple[str, ...] = ()
+    if backend == "bubblewrap":
+        for data_dir in _instance_data_dirs():
+            _hold_credential_folders(data_dir)
+        hidden_dirs = _hidden_data_directories()
     deny_read = _default_secret_read_denials(workspace_path)
     proxy_state, proxy_detail = _egress_proxy_plan(
         requested=egress_proxy,
@@ -2524,6 +2758,7 @@ def create_kernel_sandbox(
         deny_read=deny_read,
         read_isolation=normalized_isolation,
         proxy_port=int(lease.port) if lease is not None else None,
+        hidden_dirs=hidden_dirs,
     )
     if passed and lease is not None:
         proxy_ok, probe_detail = _run_proxy_self_test(
@@ -2535,6 +2770,7 @@ def create_kernel_sandbox(
             lease=lease,
             runner=runner,
             bridge_socket=bridge_socket,
+            hidden_dirs=hidden_dirs,
         )
         if proxy_ok:
             proxy_state = "on"
@@ -2612,6 +2848,8 @@ def create_kernel_sandbox(
         read_isolation=normalized_isolation,
         egress_lease=lease,
         egress_bridge_socket=bridge_socket,
+        credential_location=_credential_location_holding(workspace_path),
+        hidden_dirs=hidden_dirs,
     )
 
 

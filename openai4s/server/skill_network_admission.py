@@ -1033,14 +1033,17 @@ def constrain_check_url(url: str) -> str | None:
     allowlist.
     """
 
-    from openai4s.egress import domain_of
+    from openai4s.egress import backslash_in_authority, domain_of
 
     declared = active_host_only_domains()
     if declared is None:
         return None
     host = domain_of(url)
-    if not host:
-        return None
+    # A URL in which no one host is read is declared by no manifest: an empty
+    # host is dialled as this machine, and a backslash ends the host early
+    # for some clients.
+    if not host or backslash_in_authority(url):
+        return host or "(no host)"
     if domain_in_declared(host, declared):
         return None
     return host

@@ -157,7 +157,9 @@ def create_usage_purpose_schema(conn: sqlite3.Connection) -> None:
 
 
 def invite_digest(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+    # surrogatepass: the token arrives in an unauthenticated JSON body, which
+    # can spell a lone surrogate; plain UTF-8 raised and answered HTTP 500.
+    return hashlib.sha256(token.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 class QuotaExceeded(Exception):

@@ -1016,6 +1016,39 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_prop_storage_skill_search.py`](test_prop_storage_skill_search.py) | Chinese queries match on two pairs; compound fragments earn no boost |
 | [`test_prop_storage_telemetry.py`](test_prop_storage_telemetry.py) | a payload goes out only under the identity it was sealed under |
 | [`test_prop_storage_update.py`](test_prop_storage_update.py) | the update probe accepts only what it staged |
+| [`test_sec_legacy_webui_text.py`](test_sec_legacy_webui_text.py) | Legacy web UI, run under node: a code span in a link target or alt text cannot end its attribute, and a key joined to a name by `_` is redacted. |
+| [`test_sec_bwrap_masks.py`](test_sec_bwrap_masks.py) | On Linux, a Cell cannot read the credentials of a data directory that exists when it starts, whenever they are written: each one is shown through an empty tmpfs with only its other entries bound back, and a missing one is left alone. Read by a model of bubblewrap's mount order, for every layout of the two data directories and the workspace, team roots, nested and symlinked data directories. |
+| [`test_sec_compute_ssh_alias.py`](test_sec_compute_ssh_alias.py) | No part of an ssh alias starts with `-`. |
+| [`test_sec_storage_query_views.py`](test_sec_storage_query_views.py) | The scoped-view cache does not survive a rollback or a failed rebuild. |
+| [`test_sec_update_tar_links.py`](test_sec_update_tar_links.py) | An update archive with a hard link to a link member is refused. |
+| [`test_sec_sandbox_credential_tree.py`](test_sec_sandbox_credential_tree.py) | No local process starts inside a credential tree. |
+| [`test_sec_package_data_dir.py`](test_sec_package_data_dir.py) | A data dir after `:` or an option is relabelled in a session package. |
+| [`test_sec_snapshots_names.py`](test_sec_snapshots_names.py) | A backslash stays part of a snapshot file name. |
+| [`test_sec_snapshots_restore.py`](test_sec_snapshots_restore.py) | A restore never writes through a link. |
+| [`test_sec_delegation_outputs.py`](test_sec_delegation_outputs.py) | A child's outputs are copied without following links. |
+| [`test_sec_file_area.py`](test_sec_file_area.py) | The personal file area is decided by what the path reaches. |
+| [`test_sec_share_tunnel.py`](test_sec_share_tunnel.py) | Relay control frames are bounded and typed. |
+| [`test_sec_safe_archive.py`](test_sec_safe_archive.py) | An archive that cannot be extracted whole is refused. |
+| [`test_sec_token_compare.py`](test_sec_token_compare.py) | An access token is compared as bytes. |
+| [`test_sec_share_range.py`](test_sec_share_range.py) | A Range header of any digit count is read or refused cleanly. |
+| [`test_sec_share_expiry.py`](test_sec_share_expiry.py) | A share stops being served at its expiry. |
+| [`test_sec_bash_simple.py`](test_sec_bash_simple.py) | A bash prefix allow answers one simple command, whatever the quoting or comments. |
+| [`test_sec_install_verb.py`](test_sec_install_verb.py) | A package install is detected after the shell's quote removal. |
+| [`test_sec_egress_host.py`](test_sec_egress_host.py) | Egress guards refuse a URL with no host or a backslash in its host. |
+| [`test_sec_redaction.py`](test_sec_redaction.py) | Redaction leaves no secret, whatever text surrounds it. |
+| [`test_sec_domain_norm.py`](test_sec_domain_norm.py) | A network grant is revoked under the host it was listed as. |
+| [`test_sec_proxy_authority.py`](test_sec_proxy_authority.py) | The egress proxy refuses control characters in a request head. |
+| [`test_sec_proxy_address.py`](test_sec_proxy_address.py) | IPv4 inside the compatible and translated IPv6 forms is judged as IPv4. |
+| [`test_sec_literal_pattern.py`](test_sec_literal_pattern.py) | An exact-command pattern is never the empty match-all. |
+| [`test_sec_network_deny_port.py`](test_sec_network_deny_port.py) | A deny with a wildcard port or a trailing dot denies its hosts under any tool name. |
+| [`test_sec_network_card_rule.py`](test_sec_network_card_rule.py) | A network card remembers exactly the host it names. |
+| [`test_sec_decision_not_found.py`](test_sec_decision_not_found.py) | A decision of another conversation and one that never existed get the same answer. |
+| [`test_sec_judgment_llm_key.py`](test_sec_judgment_llm_key.py) | A judgment call sends the session's key, and no key where the session has none: the call config keeps the empty key across 4 providers x 3 endpoints x 3 timeouts, and the request that leaves carries no Authorization. |
+| [`test_sec_endpoint_text.py`](test_sec_endpoint_text.py) | A printed model endpoint (doctor, onboarding status, a failed run) never carries the userinfo, query, fragment or path parameters of any configured text |
+| [`test_sec_skill_allowlist_doors.py`](test_sec_skill_allowlist_doors.py) | Every SkillService method that takes a Skill name, version history and rollback included, answers a name outside the caller's allowlist with no such skill |
+| [`test_sec_skill_freeze_search.py`](test_sec_skill_freeze_search.py) | search_skills hands a Skill's recipe over exactly when load_skill does: a Skill whose load admission refuses is listed without its recipe or import line |
+| [`test_sec_package_depth.py`](test_sec_package_depth.py) | A Session-package record that names a refused file (.env, *.pem ...) is exported without its payload at any nesting depth and any string length |
+| [`test_sec_model_profile_endpoint.py`](test_sec_model_profile_endpoint.py) | A model profile stores an absolute http(s) endpoint or refuses the text: a mistyped base URL is refused at create and edit with nothing changed, and an accepted one is stored without its userinfo, query, fragment or path parameters. |
 
 ## Subdirectories
 

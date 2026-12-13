@@ -4207,54 +4207,17 @@ class HostDispatcher:
         if skill is None:
             return None
         from openai4s.server.skill_network_admission import (
-            admit_load,
             bind_skill_load,
             load_event_metadata,
-            load_needs_posture,
             narrowing_notice,
             narrowing_summary,
-            skill_binding,
         )
 
-        context = self._current_action_context()
-        action_group_id = context.get("action_group_id")
-        capability = getattr(skill, "network", None)
-        if capability is None:
+        admission = self._skill_load_admission(skill, source=source)
+        if admission is None:
             return None
-        binding: dict[str, Any] = {
-            "action_group_id": str(action_group_id) if action_group_id else None,
-            "skill_id": skill.name,
-            "version": str(getattr(skill, "version", "") or ""),
-            "document_digest": str(getattr(skill, "document_sha256", "") or ""),
-            "capability": capability,
-            "source": source,
-        }
-        # Full admission, not just the version-wide `raw_required` freeze.
-        # `host_only` genuinely depends on measured posture -- and inside a
-        # Cell the posture is available: every `host_call` runs inside
-        # `bind_sandbox_status(self.sandbox_status)`, which the manager reads
-        # from the worker executing this very Cell. Refusing only
-        # `raw_required` here left `host_only` on a degraded sandbox refused
-        # for every subsequent Cell and permitted for the one that loaded it
-        # -- the load-then-use shape, i.e. the one that matters.
-        #
-        # It runs on the requirement this load *would* bind, before anything
-        # is recorded. Bound and committed first, a refused load withheld the
-        # recipe and kept its manifest: the frame's Host requests stayed
-        # narrowed to a Skill nobody had been given, across restarts too.
-        candidate = skill_binding(**binding)
-        posture = self._current_sandbox_status()
-        if not self._sandbox_status_bound() and load_needs_posture(
-            self.frame_id, candidate
-        ):
-            # A native tool call is served outside any worker, so there is no
-            # worker posture to read, and reading none refused every such load.
-            posture = self._posture_outside_a_worker()
-        decision = admit_load(
-            frame_id=self.frame_id,
-            candidate=candidate,
-            sandbox_status=posture,
-        )
+        binding, candidate, decision = admission
+        capability = binding["capability"]
         if not decision.allowed:
             return (
                 f"{decision.refusal_message()} "
@@ -4295,6 +4258,67 @@ class HostDispatcher:
             ):
                 loaded_dict["session_network"] = session_network
         return None
+
+    def _skill_load_admission(
+        self,
+        skill: Any,
+        *,
+        source: str,
+        outside: Callable[[], dict[str, Any] | None] | None = None,
+    ) -> tuple[dict[str, Any], Any, Any] | None:
+        """What loading ``skill`` would bind, and admission's decision on it.
+
+        ``(binding, candidate, decision)``, or None for a Skill with no network
+        manifest: nothing to bind and nothing to refuse. Nothing is recorded
+        here. `_bind_loaded_skill` commits an admitted load; `search_skills`
+        withholds the recipe of a refused one. ``outside`` measures the posture
+        when no worker is calling, so one search measures it once.
+        """
+        from openai4s.server.skill_network_admission import (
+            admit_load,
+            load_needs_posture,
+            skill_binding,
+        )
+
+        capability = getattr(skill, "network", None)
+        if capability is None:
+            return None
+        action_group_id = self._current_action_context().get("action_group_id")
+        binding: dict[str, Any] = {
+            "action_group_id": str(action_group_id) if action_group_id else None,
+            "skill_id": skill.name,
+            "version": str(getattr(skill, "version", "") or ""),
+            "document_digest": str(getattr(skill, "document_sha256", "") or ""),
+            "capability": capability,
+            "source": source,
+        }
+        # Full admission, not just the version-wide `raw_required` freeze.
+        # `host_only` genuinely depends on measured posture -- and inside a
+        # Cell the posture is available: every `host_call` runs inside
+        # `bind_sandbox_status(self.sandbox_status)`, which the manager reads
+        # from the worker executing this very Cell. Refusing only
+        # `raw_required` here left `host_only` on a degraded sandbox refused
+        # for every subsequent Cell and permitted for the one that loaded it
+        # -- the load-then-use shape, i.e. the one that matters.
+        #
+        # It runs on the requirement this load *would* bind, before anything
+        # is recorded. Bound and committed first, a refused load withheld the
+        # recipe and kept its manifest: the frame's Host requests stayed
+        # narrowed to a Skill nobody had been given, across restarts too.
+        candidate = skill_binding(**binding)
+        posture = self._current_sandbox_status()
+        if not self._sandbox_status_bound() and load_needs_posture(
+            self.frame_id, candidate
+        ):
+            # A native tool call is served outside any worker, so there is no
+            # worker posture to read, and reading none refused every such load.
+            posture = (outside or self._posture_outside_a_worker)()
+        decision = admit_load(
+            frame_id=self.frame_id,
+            candidate=candidate,
+            sandbox_status=posture,
+        )
+        return binding, candidate, decision
 
     def _announce_skill_network(self, notice: dict[str, Any]) -> None:
         """Put "this Skill's helpers may reach only N domains" on the timeline.
@@ -5198,7 +5222,42 @@ class HostDispatcher:
 
     # --- skills: retrieval (progressive disclosure) ----------------------
     def _m_search_skills(self, spec: dict) -> list:
-        return self._skill_service.search(spec)
+        """Ranked Skills, each with its recipe -- unless its load is refused.
+
+        A hit's `doc` is the guidance `load_skill` hands back, and its
+        `import` line says how to reach the helpers. A Skill whose load the
+        admission in `_bind_loaded_skill` refuses is still listed, with that
+        refusal in place of both, so search is not the way around it.
+        Nothing is bound or recorded: a search admits nothing.
+        """
+        hits = self._skill_service.search(spec)
+        measured: list[dict[str, Any] | None] = []
+
+        def outside() -> dict[str, Any] | None:
+            if not measured:
+                measured.append(self._posture_outside_a_worker())
+            return measured[0]
+
+        for hit in hits:
+            if not isinstance(hit, dict):
+                continue
+            skill = self._skill_service.loader.get(
+                str(hit.get("name") or ""), include_disabled=True
+            )
+            if skill is None:
+                continue
+            admission = self._skill_load_admission(
+                skill, source="search_skills", outside=outside
+            )
+            if admission is None or admission[2].allowed:
+                continue
+            hit.pop("doc", None)
+            hit.pop("import", None)
+            hit["refused"] = (
+                f"{admission[2].refusal_message()} "
+                "(the recipe is withheld, and load_skill is refused too)"
+            )
+        return hits
 
     def _m_suggest_skills(self, spec: dict) -> dict:
         return self._skill_service.suggest(spec if isinstance(spec, dict) else {})

@@ -74,7 +74,8 @@ _KEYS = (
     "generations",
 )
 _SUFFIXES = ("", "/bin/python3", "/lib/R/library", "/out dir/result.csv")
-_SEPARATORS = (" ", '"', "'", ",", ";", "\n", ") ")
+# ":" as in a PATH-style list; "=" and "-I" as in an option's value.
+_SEPARATORS = (" ", '"', "'", ",", ";", "\n", ") ", ":", " --lib=", " -I")
 
 
 @st.composite

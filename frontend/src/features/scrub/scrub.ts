@@ -3,20 +3,24 @@
  * Port of app.js:2761-2767.
  */
 
+/**
+ * A credential-prefixed token. It starts where no letter or digit comes
+ * before it: `_` is a break (`KEY_sk-…` and `TOKEN_ark-…` are keys behind a
+ * variable name, which `\b` let through because `_` is a word character), a
+ * letter or a digit is not (`task-…`, `dark-…` and `benchmark-…` are words
+ * that end in a prefix).
+ */
+const CREDENTIAL_SHAPE =
+  /(?<![A-Za-z0-9])(?:sk|ark|api[_-]?key|access[_-]?token|refresh[_-]?token)[-_][A-Za-z0-9._-]{8,}\b/gi;
+
 export function publicText(value: unknown, limit = 180): string {
   let out = String(value == null ? "" : value);
   out = out
     .replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [redacted]")
-    .replace(
-      /\b(?:sk|ark|api[_-]?key|access[_-]?token|refresh[_-]?token)[-_][A-Za-z0-9._-]{8,}\b/gi,
-      "[redacted]",
-    )
+    .replace(CREDENTIAL_SHAPE, "[redacted]")
     .replace(/([?&](?:key|token|api_key)=)[^&#\s]+/gi, "$1[redacted]");
   return out.length > limit ? out.slice(0, Math.max(0, limit - 1)) + "…" : out;
 }
-
-const CREDENTIAL_SHAPE =
-  /\b(?:sk|ark|api[_-]?key|access[_-]?token|refresh[_-]?token)[-_][A-Za-z0-9._-]{8,}\b/gi;
 
 const CREDENTIAL_PREFIX = /^(?:sk|ark|api[_-]?key|access[_-]?token|refresh[_-]?token)[-_]/i;
 

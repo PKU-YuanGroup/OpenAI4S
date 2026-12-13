@@ -770,8 +770,49 @@ def domain_of(target: str) -> str:
         # Where the decoded text is no host, the reading is the one with
         # the escapes in it: no rule for a host matches that, and the
         # address check refuses a URL read two ways (:func:`reads_as`).
-        return _decoded_host(parts.netloc) or _norm(host)
-    return _norm(host)
+        return _decoded_host(parts.netloc) or _as_read(host)
+    return _as_read(host)
+
+
+def _as_read(host: str) -> str:
+    """:func:`_norm` of a request's host, read again until it reads the same.
+
+    A space left at an end by what :func:`_norm` cuts away (``org .`` ->
+    ``org ``) was read away by the next reading (``org``): the host a grant
+    was stored and listed under was not the host revoking it looked for.
+    What only such cutting leaves is spaces and dots, which no client dials.
+    A rule's pattern is read on its own (:func:`_named_host`), and not here.
+    """
+
+    named = _norm(host)
+    while named != named.strip():
+        # Each reading takes the space at an end away, and lengthens a name
+        # once at most (to its ASCII spelling), so this ends.
+        named = _norm(named)
+    return named
+
+
+def backslash_in_authority(target: str) -> bool:
+    """Whether the authority :func:`domain_of` reads in ``target`` holds a ``\\``.
+
+    A WHATWG client (a browser, Node, an agent's own fetch) ends the
+    authority of an http(s) URL at a backslash, as at a slash, and this
+    module's reading does not: ``https://attacker.example\\.ncbi.nlm.nih.gov/``
+    was checked as a name below ncbi.nlm.nih.gov, which the catalog allows,
+    and is a request to ``attacker.example`` there. No host is written with
+    one, so a target with one is refused by every guard: written as ``\\``,
+    as ``%5C`` (a client decodes the authority), or as a character the host's
+    reading folds to one (the full-width backslash, U+FF3C).
+    """
+
+    text = (target or "").strip()
+    if "://" not in text:
+        text = "//" + text
+    try:
+        netloc = urllib.parse.urlsplit(text).netloc
+    except ValueError:
+        netloc = text
+    return "\\" in urllib.parse.unquote(netloc) or "\\" in domain_of(target)
 
 
 def reads_as(url: str, host: str) -> bool:
@@ -1311,13 +1352,23 @@ def deny_readings(pattern: str) -> tuple[str, ...]:
       stored before a class was judged (R9-REV-5) and what a host, asked
       about in lower case, is matched by for a class typed in capitals;
     * and with its classes as typed and the text around them in lower
-      case: ``[!A-Z]*.Example.ORG`` denies ``x.example.org``.
+      case: ``[!A-Z]*.Example.ORG`` denies ``x.example.org``;
+    * and each of those without the dots at its end, as a name loses them,
+      where a letter or a digit is left: a glob keeps a dot after a
+      wildcard so that an allow is never wider (:func:`_glob_pattern`), and
+      ``*.example.*.`` denied no host. ``*.`` names none (item 14), and is
+      not read as ``*``, a deny of every host.
     """
 
     kept = deny_rule_pattern(pattern)
     read = [rule_pattern(pattern), kept]
     if not rule_names_host(kept):
         read += [_glob_pattern(kept, str.lower), _glob_pattern(kept, str)]
+    read += [
+        one.rstrip(".")
+        for one in read
+        if one.endswith(".") and any(ch.isalnum() for ch in one)
+    ]
     return tuple(read)
 
 
@@ -1622,6 +1673,11 @@ def _named_host(text: str) -> str:
         return ""
     try:
         parts = urllib.parse.urlsplit(text if separator else "//" + text)
+        if parts.netloc.endswith(":*") and not parts.netloc.endswith("::*"):
+            # A star for any port, as after a name (:func:`_is_port`). Its
+            # ``port`` raises on one: ``https://blocked.example:*`` named no
+            # host, and as a deny denied nothing.
+            parts = parts._replace(netloc=parts.netloc[:-2])
         named, _port = parts.hostname or "", parts.port
     except ValueError:
         return ""
@@ -2120,7 +2176,7 @@ def domain_in_allowlist(host_or_url: str, *, frame_id: str | None = None) -> boo
     """
 
     host = domain_of(host_or_url)
-    if not host:
+    if not host or backslash_in_authority(host_or_url):
         return False
     # The catalog answers first: a built-in host reads no session (R2-13).
     if _catalog_answers(host):
@@ -2129,6 +2185,23 @@ def domain_in_allowlist(host_or_url: str, *, frame_id: str | None = None) -> boo
     if _grant_answers(host, root, project):
         return True
     return _approved_by_rule(host, root, project)
+
+
+def _granted_as(domain: str) -> str:
+    """The host a grant of ``domain`` is stored, listed and taken back under.
+
+    Read until it reads the same again. Text that is no host (``[@org]``)
+    was stored as one reading (``@org``) and looked for, when revoked by the
+    host the list showed, as another (``org``): a grant nothing could take
+    back but a restart.
+    """
+
+    d = str(domain or "")
+    # Two readings settled every text measured (300,000 drawn texts of up to
+    # seven pieces of every kind); a third costs little and leaves a margin.
+    for _ in range(3):
+        d = domain_of(d) or _as_read(d)
+    return d
 
 
 def grant_domain(domain: str, *, origin: Mapping[str, Any] | None = None) -> str:
@@ -2141,7 +2214,7 @@ def grant_domain(domain: str, *, origin: Mapping[str, Any] | None = None) -> str
     R1-NET-13: with a session in ``origin`` the grant is bound to it, and an
     approval a saved allow rule already covers adds nothing (the rule is the
     grant). Without one it answers every caller, as an operator's grant."""
-    d = domain_of(domain) or _norm(domain)
+    d = _granted_as(domain)
     if not d:
         return d
     origin = origin or {}
@@ -2167,7 +2240,7 @@ def revoke_domain(domain: str) -> bool:
     is decided afresh.
 
     Returns whether ``domain`` was granted (R1-NET-5)."""
-    d = domain_of(domain) or _norm(domain)
+    d = _granted_as(domain)
     with _LOCK:
         present = d in _RUNTIME_GRANTS
         _RUNTIME_GRANTS.discard(d)
@@ -2190,7 +2263,7 @@ def revoke_session_grant(root_frame_id: str, domain: str) -> bool:
     """
 
     root = str(root_frame_id or "")
-    d = domain_of(domain) or _norm(domain)
+    d = _granted_as(domain)
     if not root or not d:
         return False
     with _LOCK:
@@ -2261,11 +2334,15 @@ def domain_allowed(host_or_url: str) -> bool:
     and `permissions.py` turns that into a Guardian hard deny plus a durable
     audit row. A scheme-bearing target with no host (``file:///abs/path``) is
     not an egress decision at all, so answering it with a denial names a
-    policy that never issued."""
+    policy that never issued.
+
+    That target is a ``file:`` URL and nothing else: any other in which no
+    host is read is not allowed. ``http://:8760/api/sessions`` read no host
+    and was allowed, and a client dials an empty host as this machine."""
     if egress_mode() != "allowlist":
         return True
     if not domain_of(host_or_url):
-        return True
+        return (host_or_url or "").strip().lower().startswith("file://")
     return domain_in_allowlist(host_or_url)
 
 
@@ -2454,7 +2531,9 @@ def ask_refusal(host: str, reason: str | None = None) -> str:
 
 def blocked_message(domain: str) -> str:
     """The proxy-403-style soft error an agent sees for a blocked domain."""
-    d = domain or "the target host"
+    if not domain:
+        return NO_ONE_HOST
+    d = domain
     return (
         f"proxy 403: outbound network access to {d!r} is blocked by the egress "
         f"allowlist (OPENAI4S_EGRESS=allowlist). This domain is not on the "
@@ -2480,6 +2559,15 @@ def _skill_refusal(host: str) -> str:
         return undeclared_destination_reason_for_frame(host)
     except Exception:  # noqa: BLE001 - the wording must not decide the refusal
         return f"skill host_only manifest does not declare destination {host!r}"
+
+
+#: Why a URL in which the rules read no one host is not requested.
+NO_ONE_HOST = (
+    "proxy 403: this URL names no host the egress allowlist can check (its "
+    "host is empty, or its authority holds a backslash, which some clients "
+    "read as the end of the host). Write the URL with its host, as "
+    "https://host/path."
+)
 
 
 def check_url(url: str) -> None:
@@ -2518,7 +2606,13 @@ def check_url(url: str) -> None:
     if egress_mode() != "allowlist":
         return
     host = domain_of(url)
-    if host and not domain_allowed(host):
+    if backslash_in_authority(url):
+        # A backslash ends the authority for another client than the one
+        # this reading follows.
+        raise EgressBlocked(NO_ONE_HOST)
+    # An empty host is asked about too: it is no host the rules allow, and a
+    # client dials it as this machine.
+    if not domain_allowed(host):
         raise EgressBlocked(blocked_message(host))
 
 
@@ -2537,7 +2631,11 @@ def command_domains(command: str) -> list[str]:
     out: list[str] = []
     for m in _URL_RE.finditer(command or ""):
         host = domain_of(m.group(0))
-        if host and host not in out:
+        if backslash_in_authority(m.group(0)):
+            host = ""
+        # A URL the rules read no one host in is kept as "", which they
+        # refuse (``domain_allowed``); left out, it was never checked.
+        if host not in out:
             out.append(host)
     return out
 

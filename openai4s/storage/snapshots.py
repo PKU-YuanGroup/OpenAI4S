@@ -164,16 +164,19 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _safe_relative(value: str) -> str:
+def _safe_relative(value: str, *, foreign: bool = False) -> str:
     """Return a normalized portable relative path or raise.
 
     Tree manifests are data that may later be imported.  They are therefore
-    treated as untrusted even when loaded from the local CAS.
+    treated as untrusted even when loaded from the local CAS.  A backslash
+    is an ordinary character of a POSIX file name, so a captured name and a
+    manifest this CAS stored keep it; only a manifest imported from
+    elsewhere (``foreign``) has it read as a Windows separator.
     """
 
     if not isinstance(value, str) or not value or "\x00" in value:
         raise ValueError("snapshot path must be a non-empty string")
-    path = PurePosixPath(value.replace("\\", "/"))
+    path = PurePosixPath(value.replace("\\", "/") if foreign else value)
     if path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
         raise ValueError(f"unsafe snapshot path: {value!r}")
     return path.as_posix()
@@ -303,7 +306,7 @@ class WorkspaceCAS:
                 )
         entries.sort(key=lambda item: item["path"])
         skipped.sort(key=lambda item: (item["path"], item["reason"]))
-        return self.put_tree(entries, skipped=skipped)
+        return self.put_tree(entries, skipped=skipped, foreign=False)
 
     def release_trees(
         self,
@@ -417,20 +420,24 @@ class WorkspaceCAS:
         entries: Iterable[Mapping[str, Any]],
         *,
         skipped: Iterable[Mapping[str, Any]] = (),
+        foreign: bool = True,
     ) -> WorkspaceTree:
+        """Store a manifest; ``foreign`` (the default) is one made elsewhere."""
+
         with self._lock:
-            return self._put_tree_locked(entries, skipped=skipped)
+            return self._put_tree_locked(entries, skipped=skipped, foreign=foreign)
 
     def _put_tree_locked(
         self,
         entries: Iterable[Mapping[str, Any]],
         *,
         skipped: Iterable[Mapping[str, Any]] = (),
+        foreign: bool = True,
     ) -> WorkspaceTree:
         normalized: list[TreeEntry] = []
         seen: set[str] = set()
         for raw in entries:
-            path = _safe_relative(str(raw.get("path") or ""))
+            path = _safe_relative(str(raw.get("path") or ""), foreign=foreign)
             if path in seen:
                 raise ValueError(f"duplicate snapshot path: {path}")
             seen.add(path)
@@ -492,8 +499,9 @@ class WorkspaceCAS:
             raise ValueError(f"invalid snapshot tree: {tree_id}") from error
         if not isinstance(raw, dict) or raw.get("version") != 1:
             raise ValueError(f"unsupported snapshot tree: {tree_id}")
+        # A manifest this CAS stored: its names are kept as written.
         rebuilt = self.put_tree(
-            raw.get("entries") or [], skipped=raw.get("skipped") or []
+            raw.get("entries") or [], skipped=raw.get("skipped") or [], foreign=False
         )
         if rebuilt["tree_id"] != tree_id:
             raise ValueError(f"snapshot tree checksum mismatch: {tree_id}")
@@ -614,22 +622,24 @@ class WorkspaceCAS:
         target = self._entry_map(self.get_tree(target_tree_id))
         for change in preview["writes"]:
             relative = _safe_relative(change["path"])
-            destination = (base / relative).resolve()
-            if base not in destination.parents:
+            if base not in (base / relative).resolve().parents:
                 raise ValueError(f"restore escaped workspace: {relative}")
             entry = target[relative]
+            # The resolved path is only the guard: writing it would follow a
+            # link whose target is inside ``base``.
             self._write_below(
                 base,
-                destination,
+                base / relative,
                 self.get_blob(entry["blob"]),
                 mode=entry["mode"],
             )
         for relative in preview["deletes"]:
-            destination = (base / _safe_relative(relative)).resolve()
-            if base not in destination.parents:
+            destination = base / _safe_relative(relative)
+            if base not in destination.resolve().parents:
                 raise ValueError(f"restore escaped workspace: {relative}")
             try:
-                # R1-ART-16: removed inside its folder, held and no-follow.
+                # R1-ART-16: removed inside its folder, held and no-follow,
+                # by the name the tree gives (a link there is what goes).
                 unlink_file_nofollow(base, destination.relative_to(base).parts)
             except FileNotFoundError:
                 pass
@@ -673,8 +683,8 @@ class WorkspaceCAS:
             relative = _safe_relative(str(entry.get("path") or ""))
             if wanted is not None and relative not in wanted:
                 continue
-            target = (base / relative).resolve()
-            if base not in target.parents and target != base:
+            resolved = (base / relative).resolve()
+            if base not in resolved.parents and resolved != base:
                 raise ValueError(f"materialize escaped destination: {relative}")
             mode = (
                 int(file_mode)
@@ -683,7 +693,7 @@ class WorkspaceCAS:
             )
             self._write_below(
                 base,
-                target,
+                base / relative,
                 self.get_blob(str(entry["blob"])),
                 mode=mode & 0o777,
             )
@@ -779,7 +789,7 @@ class WorkspaceCAS:
 
     @staticmethod
     def _write_below(base: Path, destination: Path, data: bytes, *, mode: int) -> None:
-        """Atomically replace ``destination``, a resolved path inside ``base``.
+        """Atomically replace ``destination``, ``base`` joined with a tree path.
 
         R1-ART-16: ``base`` is a workspace a kernel owns. The check that
         ``destination`` resolves inside it is made by the caller before this
@@ -787,7 +797,10 @@ class WorkspaceCAS:
         The write therefore goes through folders opened below ``base``
         without following a link and held (missing ones are made there), and
         the new file is renamed over the name inside the folder it was made
-        in, never by a path that could be redirected.
+        in, never by a path that could be redirected. ``destination`` is not
+        resolved: a resolved path has already followed any link inside
+        ``base``, so a link above the file stops the write and a link at its
+        name is replaced.
         """
         write_file_nofollow(
             base,

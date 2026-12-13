@@ -19,6 +19,7 @@ keychain, the network or the real data directory.
 from __future__ import annotations
 
 import itertools
+import json
 import os
 import re
 from urllib.parse import parse_qsl, urlsplit
@@ -86,9 +87,10 @@ def _strings_and_keys(value):
             yield from _strings_and_keys(item)
 
 
-def _same_shape(before, after):
+def _same_shape(before, after, secret):
     """Every list and object keeps its length, and each value that is not a
-    string is kept as it was."""
+    string is kept as it was -- except a number whose JSON text holds the
+    secret, which becomes a string."""
 
     if isinstance(before, str):
         return isinstance(after, str)
@@ -96,14 +98,23 @@ def _same_shape(before, after):
         return (
             isinstance(after, list)
             and len(after) == len(before)
-            and all(_same_shape(a, b) for a, b in zip(before, after))
+            and all(_same_shape(a, b, secret) for a, b in zip(before, after))
         )
     if isinstance(before, dict):
         return (
             isinstance(after, dict)
             and len(after) == len(before)
-            and all(_same_shape(a, b) for a, b in zip(before.values(), after.values()))
+            and all(
+                _same_shape(a, b, secret)
+                for a, b in zip(before.values(), after.values())
+            )
         )
+    if (
+        isinstance(before, (int, float))
+        and not isinstance(before, bool)
+        and secret in json.dumps(before)
+    ):
+        return isinstance(after, str)
     return after == before and type(after) is type(before)
 
 
@@ -115,15 +126,17 @@ def test_red_a_reflected_secret_is_scrubbed_from_every_string_and_key(drawn):
     secret, the redaction marker, ``#2`` and other text.
 
     The secret is in no string and no key of the answer; no field and no
-    item is dropped (keys that redact alike are kept apart); and redacting
-    the answer again changes nothing.
+    item is dropped (keys that redact alike are kept apart); a value that is
+    not a string is kept, unless it is a number whose JSON text holds the
+    secret, which is scrubbed as that text; and redacting the answer again
+    changes nothing.
     """
 
     secret, tree = drawn
     once = redact_reflected_secret(tree, secret)
     for text in _strings_and_keys(once):
         assert secret not in text, (secret, text)
-    assert _same_shape(tree, once)
+    assert _same_shape(tree, once, secret)
     assert redact_reflected_secret(once, secret) == once
 
 

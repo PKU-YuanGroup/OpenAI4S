@@ -20,8 +20,10 @@ interrupt job still allows raw networking so its private-PID evidence does not
 depend on network-namespace setup; that exception is why a green interrupt
 check is not this check. A raw-network override here is a hard failure.
 
-The four assertions are: outside write denied, raw network denied, workspace
-write allowed, child secret absent. The receipt the smoke prints names
+The five assertions are: outside write denied, raw network denied, workspace
+write allowed, child secret absent, and a credential written into a data
+directory after the worker started unreadable (other files written there
+readable). The receipt the smoke prints names
 ``backend=bubblewrap``, ``enforced=true``, ``self_test_passed=true``. The
 release quality receipt attests the check run at the frozen SHA
 (``ci-linux-sandbox-full``). The release workflow's own ``platform-checks``

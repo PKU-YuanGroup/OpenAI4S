@@ -445,6 +445,20 @@ def isolated_openai4s_home(tmp_path, monkeypatch):
     ):
         monkeypatch.delenv(native, raising=False)
     monkeypatch.setenv("OPENAI4S_DATA_DIR", str(tmp_path / "openai4s-data"))
+    # A bubblewrap sandbox creates the missing credential folders of the
+    # default ~/.openai4s too, and HOME is not moved here: a test building one
+    # would create them in the developer's real data dir.
+    from openai4s.security import sandbox as sandbox_mod
+
+    hold_credential_folders = sandbox_mod._hold_credential_folders
+
+    def hold_off_the_real_data_dir(data_dir):
+        if not _REAL_DATA_DIR_GUARD.covers(data_dir):
+            hold_credential_folders(data_dir)
+
+    monkeypatch.setattr(
+        sandbox_mod, "_hold_credential_folders", hold_off_the_real_data_dir
+    )
     monkeypatch.setenv("OPENAI4S_LLM_PROVIDER", "deepseek")
     monkeypatch.setenv("OPENAI4S_DEEPSEEK_API_KEY", "test-key")
     monkeypatch.setenv("OPENAI4S_LLM_API_KEY", "test-key")

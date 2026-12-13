@@ -210,6 +210,14 @@ def _sign(secret: bytes, payload: dict[str, Any]) -> str:
     return hmac.new(secret, message, hashlib.sha256).hexdigest()
 
 
+def _signature_matches(expected: str, presented: str) -> bool:
+    """Constant time, and total: `compare_digest` raises TypeError on a str
+    that is not ASCII, and a worker's handshake line is any JSON string."""
+    return hmac.compare_digest(
+        expected.encode("ascii"), str(presented).encode("utf-8", "surrogatepass")
+    )
+
+
 class BootstrapAuthority:
     """Issues credentials, verifies them once, and refuses stale epochs."""
 
@@ -412,7 +420,7 @@ class BootstrapAuthority:
         if self._fence_error is not None:
             raise BootstrapError(self._fence_error)
         expected = _sign(self._secret, credential.payload())
-        if not hmac.compare_digest(expected, credential.signature):
+        if not _signature_matches(expected, credential.signature):
             raise BootstrapError("credential signature does not verify")
         if credential.expires_at <= self._clock():
             raise BootstrapError("credential has expired")
@@ -443,7 +451,7 @@ class BootstrapAuthority:
             # Signature and expiry first, so a replay of a forged credential
             # is refused as forged rather than as replayed.
             expected = _sign(self._secret, credential.payload())
-            if not hmac.compare_digest(expected, credential.signature):
+            if not _signature_matches(expected, credential.signature):
                 raise BootstrapError("credential signature does not verify")
             if credential.expires_at <= self._clock():
                 raise BootstrapError("credential has expired")

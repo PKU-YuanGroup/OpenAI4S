@@ -61,6 +61,20 @@ _NOT_FOUND_BODY = b"This share is unavailable.\n"
 _STREAM_CHUNK = 1 << 20
 
 
+def _capped(digits: str, cap: int) -> int:
+    """``min(int(digits), cap)`` for a digit string of any length.
+
+    A visitor's ``Range`` is untrusted, and ``int`` refuses a string of more
+    than 4,300 digits with ValueError. Every position past ``cap`` (the
+    file's size) means the same thing to a range, so a longer number is
+    ``cap`` without being converted.
+    """
+    significant = digits.lstrip("0")
+    if len(significant) > len(str(cap)):
+        return cap
+    return min(int(significant or "0"), cap)
+
+
 class ShareRouter:
     def __init__(self, service: ShareService, assets: dict[str, bytes]) -> None:
         self.service = service
@@ -253,14 +267,14 @@ class ShareRouter:
         if start_s == "" and end_s == "":
             return None
         if start_s == "":
-            suffix = int(end_s)
+            suffix = _capped(end_s, size)
             if suffix == 0:
                 return None
             start = max(0, size - suffix)
             end = size - 1
         else:
-            start = int(start_s)
-            end = int(end_s) if end_s else size - 1
+            start = _capped(start_s, size)
+            end = _capped(end_s, size) if end_s else size - 1
         if start > end or start >= size:
             return None
         return start, min(end, size - 1)

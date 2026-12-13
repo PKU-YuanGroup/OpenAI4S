@@ -218,9 +218,16 @@ def redact_text(text: str) -> str:
     Needed specifically for the diagnostic bundle: a line some future code
     emits without knowing about redaction still has to be safe to share, and
     "the author should have used the structured logger" is not a control.
+
+    Words are split at any whitespace, and outside a URL a token is a run of
+    the characters `_looks_opaque` admits, whatever sets it off. Splitting at
+    the space character and trimming a list of punctuation kept a token after
+    a newline, a tab or an ideographic space, before `!`, `?` or `…`, and
+    after the `\\n` that `json.dumps` writes for a newline -- glued to its
+    neighbours, the word was not opaque.
     """
     out = []
-    for word in str(text).split(" "):
+    for word in _WHITESPACE.split(str(text)):
         # Punctuation commonly abuts a token in prose ("key=sk-…," / "(sk-…)").
         stripped = word.strip("\"'`,;:()[]{}<>")
         if stripped.startswith(("http://", "https://", "ws://", "wss://")):
@@ -235,11 +242,20 @@ def redact_text(text: str) -> str:
             # longer prints the token; an older log or a cell can still emit
             # that shape, and the redactor still has to catch it.
             out.append(word.replace(stripped, redact_url(stripped)))
-        elif stripped and _looks_opaque(stripped):
-            out.append(word.replace(stripped, f"<redacted:{fingerprint(stripped)}>"))
         else:
-            out.append(word)
-    return " ".join(out)
+            out.append(_TOKEN_RUN.sub(_redact_run, word))
+    return "".join(out)
+
+
+#: Whitespace kept as a separate piece, so the line is rebuilt as written.
+_WHITESPACE = re.compile(r"(\s+)")
+#: A maximal run of the characters `_looks_opaque` admits.
+_TOKEN_RUN = re.compile(r"[A-Za-z0-9\-_.+/=:]+")
+
+
+def _redact_run(match: re.Match[str]) -> str:
+    run = match.group(0)
+    return f"<redacted:{fingerprint(run)}>" if _looks_opaque(run) else run
 
 
 #: A home directory by *shape*, whoever owns it. `str.replace($HOME, "~")`
@@ -345,6 +361,25 @@ def _redact_fragment(fragment: str) -> str:
     return fragment
 
 
+def _credential_name(name: str) -> bool:
+    return any(bit in name.lower() for bit in CREDENTIAL_PARAMS)
+
+
+def _redact_after_semicolons(value: str) -> str:
+    """Fingerprint a credential-named ``name=value`` after a ``;``.
+
+    `parse_qsl` splits a query on ``&`` only, so ``?a=1;api_key=SECRET`` is
+    one parameter ``a``, and the secret rode through as its value -- though a
+    server that also splits on ``;`` reads it as ``api_key``.
+    """
+    pieces = value.split(";")
+    for index, piece in enumerate(pieces[1:], start=1):
+        name, sep, secret = piece.partition("=")
+        if sep and secret and _credential_name(name):
+            pieces[index] = f"{name}=<redacted:{fingerprint(secret)}>"
+    return ";".join(pieces)
+
+
 def redact_url(raw: str) -> str:
     """Return the URL with credential-bearing query parameters fingerprinted.
 
@@ -362,10 +397,10 @@ def redact_url(raw: str) -> str:
     # query by construction. The test for it is what found that.
     cleaned = []
     for name, value in parse_qsl(parts.query, keep_blank_values=True):
-        if value and any(bit in name.lower() for bit in CREDENTIAL_PARAMS):
+        if value and _credential_name(name):
             cleaned.append((name, f"<redacted:{fingerprint(value)}>"))
         else:
-            cleaned.append((name, value))
+            cleaned.append((name, _redact_after_semicolons(value)))
     rebuilt = urlunsplit(
         (
             parts.scheme,

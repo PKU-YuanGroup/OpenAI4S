@@ -16,7 +16,7 @@ from typing import Any, Mapping
 from urllib.parse import urlsplit
 
 from openai4s.config import Config, LLMConfig, is_placeholder_api_key
-from openai4s.endpoint_identity import normalize_endpoint
+from openai4s.endpoint_identity import display_endpoint
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,7 +207,9 @@ class OnboardingService:
         status = self.status()
         payload = status.as_dict()
         payload.pop("data_dir", None)
-        payload["base_url"] = normalize_endpoint(payload.get("base_url"))
+        # Shown, not compared: a value that is no absolute http(s) URL is
+        # shown as fixed text.
+        payload["base_url"] = display_endpoint(payload.get("base_url"))
         payload["has_api_key"] = bool(payload.get("has_api_key"))
         payload["outbound"] = 0
         payload["contacted"] = False

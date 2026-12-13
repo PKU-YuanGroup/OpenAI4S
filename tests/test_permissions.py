@@ -1333,11 +1333,65 @@ def test_installs_packages_answers_as_the_pattern_it_replaced():
     """The word-by-word reading gives the replaced pattern's answer on every
     command and rule text of a generated corpus: the examples above, the
     default rules, each pair of words under each separator (Unicode
-    whitespace included), and seeded random runs of words."""
-    from openai4s.storage.permissions import DEFAULT_PERMISSION_RULES, installs_packages
+    whitespace included), and seeded random runs of words.
+
+    A rule's pattern is read exactly as the pattern read it. A call is read
+    for what the shell makes of it, so it is compared with the pattern
+    widened seven ways: its verb may also be a word holding an expansion
+    (``pip insta*`` runs as ``pip install`` beside a file called
+    ``install``), a word holding one may stand for the manager when a verb
+    written out follows (``p?p install``) and it is no option nor the
+    value of one (``-C $repo``), a verb may end the command inside its word
+    (``npm ci;ls``), a manager's name a backquote follows inside its word
+    may take its verb from the command it runs (``pip`...`install``), a
+    manager's name may carry a suffix after a dot (``pip.exe``), it may be
+    glued to python's ``-m`` (``-mpip``), and between it and its verb an
+    option may take the next word as its value (``pip --retries 3
+    install``), after ``env`` or ``tool`` too. The corpus holds no ``$``, so
+    a backquote is its only expansion that can split a word."""
+    from openai4s.storage.permissions import (
+        _PACKAGE_MANAGER,
+        DEFAULT_PERMISSION_RULES,
+        installs_packages,
+    )
 
     fixture = Path(__file__).parent / "fixtures" / "package_install_pattern.json"
-    replaced = re.compile(json.loads(fixture.read_text("utf-8"))["pattern"])
+    pattern = json.loads(fixture.read_text("utf-8"))["pattern"]
+    replaced = re.compile(pattern)
+    verbs = "(?:install|add|sync|create|ci|i)(?=\\s|$)"
+    assert pattern.count(verbs) == 1
+    call_verbs = "(?:install|add|sync|create|ci|i)(?=[\\s;&|()]|$)"
+    expansion = "\\S*[`*?\\[${]"
+    managers = (
+        "(?:pip[\\d.]*|pipx|uv(?:\\s+pip)?|poetry|conda|mamba|micromamba|npm"
+        "|pnpm|yarn|gem|cargo|apt|apt-get|brew)"
+    )
+    command_word = "(?:^|[\\s;&|()`])(?:\\S*/)?(?:python[\\d.]*\\s+-m\\s+)?"
+    between = "(?:\\s+-\\S+)*\\s+(?:(?:env|tool)\\s+)?"
+    assert pattern.count(managers) == 1
+    assert pattern.count(command_word) == 1
+    assert pattern.count(between) == 1
+    # An option's value: not that of `-m` or of an option ending the command,
+    # and no word ending one itself; before `env` or `tool`, not that word.
+    valued = "(?!-m\\s)-[^\\s;&|()]+\\s+"
+    value = "(?:-(?=\\s|$)|[^\\s;&|()\\-][^\\s;&|()]*)"
+    options = f"(?:\\s+(?:-\\S+|{valued}(?!(?:env|tool)(?:\\s|$)){value}))*"
+    call_between = (
+        f"{options}\\s+(?:(?:env|tool)(?:\\s+(?:-\\S+|{valued}{value}))*\\s+)?"
+    )
+    call_pattern = (
+        pattern.replace(verbs, f"(?:{call_verbs}|{expansion})")
+        .replace(managers, managers + "(?:\\.[A-Za-z_][^\\s;&|()`/]*)?")
+        .replace(between, call_between)
+    )
+    expanded = re.compile(
+        call_pattern
+        + "|"
+        + call_pattern.replace(command_word, "(?:^|(?<=\\s))-[A-Za-ln-z]*m")
+        + "|(?:^|(?:^|\\s)(?:-m|-|[^\\s-]\\S*|-\\S*[;&|()]\\S*)\\s+)"
+        + f"(?!-){expansion}\\S*{call_between}{call_verbs}"
+        + f"|(?:^|(?<=[\\s;&|()`/]))(?:{_PACKAGE_MANAGER.pattern})`"
+    )
     corpus = [
         "pip install pydeseq2",
         "python -m pip --quiet install x",
@@ -1368,14 +1422,25 @@ def test_installs_packages_answers_as_the_pattern_it_replaced():
     for _ in range(20_000):
         words = rng.choices(_INSTALL_WORDS, k=rng.randint(1, 6))
         corpus.append("".join(word + rng.choice(_INSTALL_SEPARATORS) for word in words))
-    disagree = [
+    as_rules = [
         text
         for text in corpus
-        if installs_packages("bash", text) != (replaced.search(text) is not None)
+        if installs_packages("bash", text, rule_pattern=True)
+        != (replaced.search(text) is not None)
     ]
-    assert disagree == []
+    assert as_rules == []
+    as_calls = [
+        text
+        for text in corpus
+        if installs_packages("bash", text) != (expanded.search(text) is not None)
+    ]
+    assert as_calls == []
     installs = sum(installs_packages("bash", text) for text in corpus)
     assert 0 < installs < len(corpus), "the corpus needs both answers"
+    widened = sum(
+        installs_packages("bash", text) and not replaced.search(text) for text in corpus
+    )
+    assert widened > 0, "the corpus needs calls only the expansions make installs"
 
 
 @pytest.mark.parametrize(
