@@ -1060,6 +1060,10 @@ def test_a_command_bash_reads_as_an_install_is_an_install(words) -> None:
     ],
 )
 def test_reading_the_quotes_stays_linear(command: str) -> None:
+    # Each row takes twice as long when it is twice as long. The slowest takes
+    # 0.7 s on a laptop and took 2.6 s on a busy CI runner; the budget only
+    # has to tell that from a quadratic reading of 100,000-300,000 characters.
     started = time.perf_counter()
     installs_packages("bash", command)
-    assert time.perf_counter() - started < 2.0
+    elapsed = time.perf_counter() - started
+    assert elapsed < 5.0, f"{elapsed:.2f} s"
