@@ -1,0 +1,201 @@
+{
+  "host_groups": [
+    {
+      "id": "models",
+      "title": {"en": "Models", "zh": "模型"},
+      "items": ["llm", "judge", "current_model", "list_models"]
+    },
+    {
+      "id": "files",
+      "title": {"en": "Workspace files and shell", "zh": "工作区文件与 shell"},
+      "items": ["read_file", "write_file", "edit_file", "list_dir", "glob", "grep", "bash"]
+    },
+    {
+      "id": "project",
+      "title": {"en": "Project files", "zh": "项目文件"},
+      "items": [
+        "project_list_dir",
+        "project_read_file",
+        "project_glob",
+        "project_grep",
+        "project_import_file"
+      ]
+    },
+    {
+      "id": "artifacts",
+      "title": {"en": "Artifacts and results", "zh": "产物与结果"},
+      "items": [
+        "save_artifact",
+        "artifacts",
+        "artifact_path",
+        "artifact_marker",
+        "materialise_artifact",
+        "view_image",
+        "submit_output"
+      ]
+    },
+    {
+      "id": "web",
+      "title": {"en": "Web and literature", "zh": "网页与文献"},
+      "items": [
+        "web_search",
+        "web_fetch",
+        "web_fetch_many",
+        "web_download",
+        "resolve_doi",
+        "verify_dois",
+        "fetch_fulltext",
+        "request_network_access"
+      ]
+    },
+    {
+      "id": "skills",
+      "title": {"en": "Skills", "zh": "Skill"},
+      "items": ["search_skills", "load_skill", "skill"]
+    },
+    {
+      "id": "background",
+      "title": {"en": "Background execution", "zh": "后台执行"},
+      "items": ["exec_background", "exec_peek", "exec_wait", "exec_interrupt", "exec_list"]
+    },
+    {
+      "id": "delegation",
+      "title": {"en": "Delegation", "zh": "委派子智能体"},
+      "items": [
+        "delegate",
+        "collect",
+        "children",
+        "send_message",
+        "stop_child",
+        "delegation_stats",
+        "frames"
+      ]
+    },
+    {
+      "id": "planning",
+      "title": {"en": "Plans and todos", "zh": "计划与待办"},
+      "items": ["todo_write", "todo_read", "plan_update", "plan_read"]
+    },
+    {
+      "id": "segments",
+      "title": {"en": "Segments", "zh": "分段"},
+      "items": ["segment", "begin_segment", "resume_segment"]
+    },
+    {
+      "id": "remote",
+      "title": {"en": "Accelerators and remote models", "zh": "加速器与远程模型"},
+      "items": [
+        "accelerator_status",
+        "remote_gpu_status",
+        "register_remote_capability",
+        "stage_model_asset",
+        "fold",
+        "score_mutations"
+      ]
+    },
+    {
+      "id": "session",
+      "title": {"en": "Session", "zh": "会话"},
+      "items": ["capabilities", "get_user_email", "remember", "review_status"]
+    }
+  ],
+  "namespaces": [
+    "skills",
+    "query",
+    "lineage",
+    "science",
+    "compute",
+    "mcp",
+    "endpoints",
+    "credentials",
+    "app",
+    "env"
+  ],
+  "types": [
+    {"class": "openai4s.sdk.host:_Segment", "name": "Segment", "var": "seg"},
+    {"class": "openai4s.sdk.host:_SkillGuidance", "name": "SkillGuidance", "var": "guidance"},
+    {"class": "openai4s.sdk.host:_LineageEntry", "name": "LineageEntry", "var": "entry"},
+    {"class": "openai4s.sdk.compute:_ComputeInstance", "name": "ComputeInstance", "var": "c"},
+    {"class": "openai4s.sdk.compute:_ComputeJob", "name": "ComputeJob", "var": "job"},
+    {
+      "class": "openai4s.sdk.compute:SessionConcurrencyFull",
+      "name": "SessionConcurrencyFull",
+      "var": "error"
+    },
+    {"class": "openai4s.sdk.delegation:DelegationResult", "name": "DelegationResult", "var": "result"},
+    {"class": "openai4s.sdk.delegation:DelegationResults", "name": "DelegationResults", "var": "results"}
+  ],
+  "internal_classes": [],
+  "tool_groups": {
+    "capabilities": {
+      "en": "Capability discovery",
+      "zh": "能力发现",
+      "zh_description": "发现并激活按需披露的工具组。"
+    },
+    "core": {
+      "en": "Core",
+      "zh": "核心",
+      "zh_description": "工作区、运行环境和网页的基础操作。"
+    },
+    "skills": {
+      "en": "Skills",
+      "zh": "Skill",
+      "zh_description": "按需检索和加载 Skill。"
+    },
+    "dynamic": {
+      "en": "Dynamic tools",
+      "zh": "动态工具",
+      "zh_description": "会话内动态工具的生命周期，以及已激活工具的代理调用。"
+    },
+    "artifacts": {
+      "en": "Artifacts",
+      "zh": "产物",
+      "zh_description": "带版本的产物的查找与登记。"
+    },
+    "delegation": {
+      "en": "Delegation",
+      "zh": "委派",
+      "zh_description": "委派子智能体，并在运行中向它发消息。"
+    },
+    "data": {
+      "en": "Data and lineage",
+      "zh": "数据与血缘",
+      "zh_description": "对 Store 的只读查询、frame 历史和血缘。"
+    },
+    "science": {
+      "en": "Scientific databases",
+      "zh": "科学数据库",
+      "zh_description": "检索公开科学数据库，结果按统一 schema 返回。"
+    },
+    "background": {
+      "en": "Background execution",
+      "zh": "后台执行",
+      "zh_description": "长时间运行的后台执行与作业控制。"
+    },
+    "workflow": {
+      "en": "Plans and todos",
+      "zh": "计划与待办",
+      "zh_description": "待办清单和已批准计划的进度。"
+    },
+    "session": {
+      "en": "Session",
+      "zh": "会话",
+      "zh_description": "会话状态、检查点、分支和审批。"
+    },
+    "mcp": {
+      "en": "MCP connectors",
+      "zh": "MCP 连接器",
+      "zh_description": "发现和调用 MCP 连接器。"
+    },
+    "network": {
+      "en": "Network access",
+      "zh": "网络访问",
+      "zh_description": "需要用户批准的出站策略变更。"
+    },
+    "remote": {
+      "en": "Remote compute",
+      "zh": "远程计算",
+      "zh_description": "远程 GPU 能力的查看、登记和作业生命周期。"
+    }
+  }
+}

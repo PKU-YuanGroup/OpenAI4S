@@ -1277,15 +1277,26 @@ def test_a_call_a_thread_sends_after_its_cell_is_not_given_the_next_cell(tmp_pat
     worker's claim is still the failed Cell, the host is executing the next
     one, so the version is ``unattributed`` -- not the next Cell, whose
     verified evidence it would otherwise borrow.
+
+    The thread waits for the test to report that the Cell returned. A fixed
+    sleep only bet on it: when ``execute`` took longer than the sleep, the
+    call was read while the failed Cell was still executing and went to
+    that Cell, a different case from the one under test.
     """
 
     import time
 
     workspace, dispatcher, store, frame_id = _evidence_kernel_setup(tmp_path)
+    # The thread gives up without calling if the Cell never returns, so that
+    # failure reads as "the thread never sent its call" below.
     late = (
-        "import threading, time\n"
+        "import os, threading, time\n"
         "def later():\n"
-        "    time.sleep(0.3)\n"
+        "    deadline = time.time() + 20\n"
+        "    while not os.path.exists('bad-returned.flag'):\n"
+        "        if time.time() >= deadline:\n"
+        "            return\n"
+        "        time.sleep(0.02)\n"
         "    open('late.txt', 'w', encoding='utf-8').write('late')\n"
         "    open('late-called.flag', 'w').write('1')\n"
         "    host.save_artifact('late.txt')\n"
@@ -1302,6 +1313,7 @@ def test_a_call_a_thread_sends_after_its_cell_is_not_given_the_next_cell(tmp_pat
     )
     with Kernel(dispatcher=dispatcher, cwd=str(workspace)) as kernel:
         bad = kernel.execute(late, cell_id="cell-bad-thread")
+        (workspace / "bad-returned.flag").write_text("1")
         assert bad["error"]
         store.log_cell(frame_id=frame_id, code=late, result=bad, origin="delegate")
         deadline = time.monotonic() + 20
@@ -1809,6 +1821,90 @@ def test_kernel_children_start_with_default_sigint_even_when_spawner_ignores_it(
     finally:
         signal.signal(signal.SIGINT, old_int)
         signal.signal(signal.SIGQUIT, old_quit)
+
+
+_FORK_PROBE = """
+import os, signal, sys
+from openai4s.kernel.transport import PipeTransport
+
+forks = []
+os.register_at_fork(before=lambda: forks.append(1))
+
+
+def spawn():
+    command = [sys.executable, "-c", "print('up')"]
+    transport = PipeTransport(command, cwd=None, env=dict(os.environ))
+    try:
+        line = transport.read_line().strip()
+        transport.process.wait(timeout=30)
+    finally:
+        transport.close(graceful=False)
+    return "%s forks=%d" % (line, len(forks))
+
+
+signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+print(spawn())
+signal.signal(signal.SIGQUIT, signal.SIG_IGN)
+print(spawn())
+"""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX spawn path")
+def test_a_kernel_spawn_forks_its_spawner_only_to_undo_an_ignored_interrupt():
+    """The SIG_IGN reset above is not paid for by a spawner that ignores nothing.
+
+    The reset runs as a Popen `preexec_fn`, and a preexec_fn makes CPython
+    `fork()` the spawning process instead of taking its vfork path. That fork
+    copies the daemon's (or an xdist worker's) mappings, and under Linux's
+    default overcommit heuristic one writable private mapping larger than RAM
+    plus swap fails it with ENOMEM: CI's py3.14 row lost every test in
+    `test_h24_figure_capture_by_content` to it. A handler does not survive
+    exec anyway, so with neither signal ignored the hook changes nothing and
+    is left off.
+
+    The probe counts `os.register_at_fork(before=...)` calls in a fresh
+    interpreter: CPython runs them for a subprocess spawn exactly when a
+    preexec_fn is set. Its second spawn, under SIG_IGN, shows the count does
+    move when the reset is needed.
+    """
+    import subprocess
+
+    result = subprocess.run(
+        [sys.executable, "-c", _FORK_PROBE],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["up forks=0", "up forks=1"]
+
+
+_NO_SIGQUIT_PROBE = """
+import signal
+del signal.SIGQUIT
+import openai4s.kernel.transport as transport
+print([s.name for s in transport._INTERRUPT_SIGNALS])
+"""
+
+
+def test_the_kernel_transport_imports_where_sigquit_does_not_exist():
+    """Native Windows has no `signal.SIGQUIT`. The kernel package is still
+    imported there: `platform_support` refuses at the spawn path with a
+    message that names WSL2. A module-level `signal.SIGQUIT` turned that
+    refusal into an AttributeError at import time."""
+    import subprocess
+
+    result = subprocess.run(
+        [sys.executable, "-c", _NO_SIGQUIT_PROBE],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "['SIGINT']"
 
 
 def test_a_chunk_from_another_cell_is_not_this_cell_s_output(monkeypatch):
