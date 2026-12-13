@@ -272,6 +272,116 @@ def test_an_expansion_with_no_install_verb_after_it_stays_no_install(
     assert installs_packages("bash", command) is False
 
 
+#: Outside quotes, what an expansion inside a word makes is split at spaces
+#: (``$IFS`` holds three), so the manager and the verb may be one word as
+#: written: bash runs each of these as ``pip install requests`` (``m=pip``,
+#: ``v=install``).
+_GLUED_INSTALLS = (
+    "pip$IFS'install' requests",
+    "pip$IFS$v requests",
+    "pip${IFS}install requests",
+    "pip$(printf ' ')install requests",
+    "pip$(printf ' install') requests",
+    "pip`printf ' '`install requests",
+    "x=' '; pip${x}install requests",
+    "/usr/bin/pip$IFS'install' requests",
+    "$m$IFS'install' requests",
+    "${m}${IFS}install requests",
+)
+#: Code given inline that runs a package manager, its words held apart by the
+#: code's punctuation rather than by spaces.
+_CODE_INSTALLS = (
+    "python3 -c \"import os; os.system('pip install requests')\"",
+    'python3 -c \'import subprocess; subprocess.run(["pip", "install", "x"])\'',
+    'python3 -c "import subprocess, sys; subprocess.check_call('
+    "[sys.executable, '-m', 'pip', 'install', 'requests'])\"",
+    "node -e \"require('child_process').execSync('npm i left-pad')\"",
+)
+
+
+@pytest.mark.parametrize("command", _GLUED_INSTALLS + _CODE_INSTALLS)
+def test_an_install_glued_by_an_expansion_or_held_in_code_is_an_install(
+    command: str,
+) -> None:
+    assert installs_packages("bash", command) is True
+
+
+@pytest.mark.parametrize(
+    ("command", "pattern"),
+    [(command, "*") for command in _GLUED_INSTALLS + _CODE_INSTALLS]
+    + [
+        (command, pattern)
+        for command in _CODE_INSTALLS[:3]
+        for pattern in ("python3 *", "python3 -c *")
+    ]
+    + [(_CODE_INSTALLS[3], "node -e *")],
+)
+def test_the_allow_rule_that_covers_it_does_not_answer_it(
+    command: str, pattern: str
+) -> None:
+    """Each rule covers the command (it allows a sibling with no install), yet
+    the install still asks."""
+
+    repository = _repository()
+    repository.set_rule(scope="global", tool="bash", pattern=pattern, decision="allow")
+    sibling = command.split(" ", 2)[:2] + ["'print(1)'"] if " -" in command else ["ls"]
+    assert repository.resolve(tool="bash", pattern_input=" ".join(sibling)) == "allow"
+    assert repository.resolve(tool="bash", pattern_input=command) == "ask"
+
+
+@pytest.mark.skipif(_BASH is None, reason="no bash to compare against")
+def test_the_shell_splits_each_glued_install_into_pip_install() -> None:
+    """The oracle for the glued rows: bash itself hands back ``pip install
+    requests`` for each, and one word for the same text in quotes."""
+
+    script = "m=pip\nv=install\n" + "".join(
+        f"{setup}\nset -- {words}\nprintf '%s\\037' \"$@\"; printf '\\036'\n"
+        for setup, _, words in (c.rpartition("; ") for c in _GLUED_INSTALLS)
+    )
+    script += 'set -- pip"$IFS"install requests\nprintf \'%s\\037\' "$@"\n'
+    completed = subprocess.run(
+        [_BASH or "bash", "-c", script],
+        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=60,
+        check=True,
+    )
+    *records, quoted = completed.stdout.decode("utf-8").split("\x1e")
+    read = [record.split("\x1f")[:-1] for record in records]
+    assert len(read) == len(_GLUED_INSTALLS) == 10
+    assert [[Path(words[0]).name, *words[1:]] for words in read] == [
+        ["pip", "install", "requests"]
+    ] * len(read)
+    assert quoted.split("\x1f")[:-1] == ["pip \t\ninstall", "requests"]
+    assert installs_packages("bash", 'pip"$IFS"install requests') is False
+
+
+@pytest.mark.parametrize(
+    "command",
+    (
+        "make -j$(nproc) install",
+        "git --git-dir=$A/$B add x",
+        "git -C $HOME/$REPO add x",
+        "git -C $top'add' x",
+        "pip'$IFS'install x",
+        "echo 'a pip$IFS b'",
+        'echo "a pip$IFS b"',
+        'python3 -c "print(1 + 2)"',
+        'git commit -m "deps: update npm, add lint"',
+        "echo $HOME/x",
+    ),
+)
+def test_an_option_or_its_value_or_a_quoted_expansion_stays_no_install(
+    command: str,
+) -> None:
+    """An option is no manager, nor is its value; an expansion in quotes does
+    not split its word; and code that names no manager, like a quoted message
+    that is no code, is no install."""
+
+    assert installs_packages("bash", command) is False
+
+
 @pytest.mark.parametrize("pattern", ("pip *", "*", "uv pip *", "conda *"))
 def test_a_rule_pattern_reads_its_star_as_the_rule_wildcard(pattern: str) -> None:
     """In a rule ``*`` is the rule's wildcard, not a file name: such an allow
@@ -376,6 +486,12 @@ def test_a_command_bash_reads_as_an_install_is_an_install(words) -> None:
         "$(" * 100_000,
         "${" * 100_000,
         "$(x) " * 50_000,
+        "$x" * 100_000,
+        "`" * 100_000,
+        "'a" * 100_000,
+        "pip$" * 50_000,
+        "$x'install'" * 30_000,
+        " -c '" * 50_000,
     ],
     ids=[
         "empty-quotes",
@@ -387,6 +503,12 @@ def test_a_command_bash_reads_as_an_install_is_an_install(words) -> None:
         "open-substitutions",
         "open-parameters",
         "substitutions",
+        "parameters",
+        "backquotes",
+        "open-quotes",
+        "glued-managers",
+        "glued-verbs",
+        "inline-code",
     ],
 )
 def test_reading_the_quotes_stays_linear(command: str) -> None:

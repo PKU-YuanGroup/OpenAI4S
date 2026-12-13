@@ -1337,13 +1337,20 @@ def test_installs_packages_answers_as_the_pattern_it_replaced():
 
     A rule's pattern is read exactly as the pattern read it. A call is read
     for what the shell makes of it, so it is compared with the pattern
-    widened three ways: its verb may also be a word holding an expansion
+    widened four ways: its verb may also be a word holding an expansion
     (``pip insta*`` runs as ``pip install`` beside a file called
     ``install``), a word holding one may stand for the manager when a verb
-    written out follows (``p?p install``) and the word before it is no
-    option taking it as a value (``-C $repo``), and a verb may end the
-    command inside its word (``npm ci;ls``)."""
-    from openai4s.storage.permissions import DEFAULT_PERMISSION_RULES, installs_packages
+    written out follows (``p?p install``) and it is no option nor the
+    value of one (``-C $repo``), a verb may end the command inside its word
+    (``npm ci;ls``), and a manager's name a backquote follows inside its
+    word may take its verb from the command it runs (``pip`...`install``).
+    The corpus holds no ``$``, so a backquote is its only expansion that can
+    split a word."""
+    from openai4s.storage.permissions import (
+        _PACKAGE_MANAGER,
+        DEFAULT_PERMISSION_RULES,
+        installs_packages,
+    )
 
     fixture = Path(__file__).parent / "fixtures" / "package_install_pattern.json"
     pattern = json.loads(fixture.read_text("utf-8"))["pattern"]
@@ -1355,7 +1362,8 @@ def test_installs_packages_answers_as_the_pattern_it_replaced():
     expanded = re.compile(
         pattern.replace(verbs, f"(?:{call_verbs}|{expansion})")
         + "|(?:^|(?:^|\\s)(?:-m|-|[^\\s-]\\S*|-\\S*[;&|()]\\S*)\\s+)"
-        + f"{expansion}\\S*(?:\\s+-\\S+)*\\s+(?:(?:env|tool)\\s+)?{call_verbs}"
+        + f"(?!-){expansion}\\S*(?:\\s+-\\S+)*\\s+(?:(?:env|tool)\\s+)?{call_verbs}"
+        + f"|(?:^|(?<=[\\s;&|()`/]))(?:{_PACKAGE_MANAGER.pattern})`"
     )
     corpus = [
         "pip install pydeseq2",

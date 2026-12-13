@@ -767,14 +767,19 @@ _RUNS = [";", "(", ";/", "a;", " -x/pip", "`", "|/", "&&", " pip -x"]
 def test_installs_packages_answers_as_its_old_pattern_did_in_linear_time(
     command: str, run: str, tail: str
 ) -> None:
-    """A bash command is read as a package install exactly where the old
-    pattern found one, and one of 24 000 characters is read in well under a
-    second whatever it repeats.
+    """A rule's pattern is read as a package install exactly where the old
+    pattern found one, and a call wherever it found one -- a call is one in
+    more spellings too, those the shell makes into an install
+    (tests/test_sec_install_verb.py), compared with the widened pattern in
+    tests/test_permissions.py -- and one of 24 000 characters is read in well
+    under a second whatever it repeats.
 
     Generalises: b83b270c2.
     """
     expected = _PACKAGE_INSTALL_BEFORE.search(command) is not None
-    assert installs_packages("bash", command) == expected, command
+    assert installs_packages("bash", command, rule_pattern=True) == expected, command
+    if expected:
+        assert installs_packages("bash", command), command
     long = run * (24_000 // len(run)) + tail
     started = time.perf_counter()
     installs_packages("bash", long)
