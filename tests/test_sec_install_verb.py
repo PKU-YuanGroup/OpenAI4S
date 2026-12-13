@@ -419,6 +419,144 @@ def test_python_and_perl_read_the_code_glued_to_its_option() -> None:
         assert output(perl, "-eprint 'glued'") == "glued"
 
 
+#: Two strings of code joined into one command: ``+`` in python, JavaScript
+#: and ruby, ``.`` in perl and PHP, ``..`` in lua; wherever the code is
+#: given, after an option the code reading does not know as well
+#: (``node --eval``, ``php -r``).
+_JOINED_STRING_INSTALLS = (
+    "node --eval \"require('child_process').execSync('npm'+' i left-pad')\"",
+    'php -r \'system("pip"." install requests");\'',
+    'php -r \'system("pip" . " install requests");\'',
+    "python3 <<< \"import os; os.system('pip'+' install requests')\"",
+    "python3 -c \"import os; os.system('pi'+'p install requests')\"",
+    "python3 -c \"import os; os.system('pip' + ' install requests')\"",
+    'perl -e \'system("pip" . " install requests")\'',
+    'lua -e \'os.execute("pip".." install requests")\'',
+    # As the shell hands the code over: in ``$'...'`` and escaped
+    # (``test_the_shell_hands_over_the_joined_strings_as_code``).
+    r"python3 -c $'import os\nos.system(\'pi\'+\'p install requests\')'",
+    r"python3 -c import\ os\;os.system\(\"pi\"+\"p\ install\ requests\"\)",
+)
+#: A package manager named with a suffix after a dot, a module or a program,
+#: or glued to python's ``-m``
+#: (``test_python_runs_the_module_glued_to_m_and_joins_the_strings``).
+_NAMED_ANOTHER_WAY_INSTALLS = (
+    "python3 -m pip.__main__ install requests",
+    "python3 -m pip._internal.cli.main install requests",
+    "python3 -mpip install requests",
+    "python3 -Impip install requests",
+    "python3 -mpip._internal.cli.main install requests",
+    "pip.exe install requests",
+    "npm.cmd i left-pad",
+)
+
+
+@pytest.mark.parametrize(
+    "command", _JOINED_STRING_INSTALLS + _NAMED_ANOTHER_WAY_INSTALLS
+)
+def test_strings_joined_into_an_install_or_a_manager_named_another_way_install(
+    command: str,
+) -> None:
+    assert installs_packages("bash", command) is True
+
+
+@pytest.mark.parametrize(
+    ("command", "pattern", "sibling"),
+    [
+        (command, "*", "ls")
+        for command in _JOINED_STRING_INSTALLS + _NAMED_ANOTHER_WAY_INSTALLS
+    ]
+    + [
+        (command, "python3 *", "python3 -c 'print(1)'")
+        for command in _JOINED_STRING_INSTALLS + _NAMED_ANOTHER_WAY_INSTALLS
+        if command.startswith("python3")
+    ]
+    + [
+        (_JOINED_STRING_INSTALLS[0], "node *", "node --eval 'console.log(1)'"),
+        (_JOINED_STRING_INSTALLS[1], "php *", "php -r 'echo 1;'"),
+        (_JOINED_STRING_INSTALLS[2], "php *", "php -r 'echo 1;'"),
+        (_JOINED_STRING_INSTALLS[6], "perl *", "perl -e 'print 1'"),
+        (_JOINED_STRING_INSTALLS[7], "lua *", "lua -e 'print(1)'"),
+        (_NAMED_ANOTHER_WAY_INSTALLS[5], "pip.exe *", "pip.exe list"),
+        (_NAMED_ANOTHER_WAY_INSTALLS[6], "npm.cmd *", "npm.cmd ls"),
+    ],
+)
+def test_no_allow_rule_answers_joined_strings_or_a_manager_named_another_way(
+    command: str, pattern: str, sibling: str
+) -> None:
+    """Each rule allows the sibling, which installs nothing, yet the install
+    still asks."""
+
+    repository = _repository()
+    repository.set_rule(scope="global", tool="bash", pattern=pattern, decision="allow")
+    assert repository.resolve(tool="bash", pattern_input=sibling) == "allow"
+    assert repository.resolve(tool="bash", pattern_input=command) == "ask"
+
+
+def test_python_runs_the_module_glued_to_m_and_joins_the_strings() -> None:
+    """The oracle for those rows: python reads ``-mjson.tool`` as ``-m
+    json.tool``, a module after a dot, also at the end of ``-Im``; and
+    python and perl join the strings into the install."""
+
+    def output(*argv: str, stdin: str = "") -> str:
+        return subprocess.run(
+            list(argv),
+            input=stdin,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        ).stdout
+
+    assert output(sys.executable, "-mjson.tool", stdin="[1]") == "[\n    1\n]\n"
+    assert output(sys.executable, "-Imjson.tool", stdin="[1]") == "[\n    1\n]\n"
+    joined = output(sys.executable, "-c", "print('pi'+'p install requests')")
+    assert joined == "pip install requests\n"
+    perl = shutil.which("perl")
+    if perl is not None:
+        joined = output(perl, "-e", 'print "pip" . " install requests"')
+        assert joined == "pip install requests"
+
+
+@pytest.mark.parametrize(
+    "command",
+    (
+        "python3 -c \"print('pip' + 'x')\"",
+        "node -e \"console.log('npm' + ' list')\"",
+        'perl -e \'print "a" . "b"\'',
+        "jq '.\"npm\"' x.json",
+        "git add uv.lock poetry.lock",
+        "cat pip.conf",
+        "ls npm.cmd",
+        "find . -mtime -1 -name '*.py'",
+        "python3 -mjson.tool x.json",
+        "python3 -mmpip install x",
+        "cd build;-mpip install x",
+    ),
+)
+def test_joined_strings_and_dotted_names_that_install_nothing_stay_no_install(
+    command: str,
+) -> None:
+    """Joined strings that make no install, a lock file or a config named
+    after a manager, an option that starts with ``m``, a module that is no
+    manager's (``-mmpip`` runs ``mpip``) and a command named ``-mpip`` need
+    no card."""
+
+    assert installs_packages("bash", command) is False
+
+
+@pytest.mark.skipif(_BASH is None, reason="no bash to compare against")
+def test_the_shell_hands_over_the_joined_strings_as_code() -> None:
+    """The oracle for the last two joined rows: bash hands python the code
+    with its strings joined by ``+``."""
+
+    words = _bash_words(list(_JOINED_STRING_INSTALLS[-2:]))
+    assert [command[2] for command in words] == [
+        "import os\nos.system('pi'+'p install requests')",
+        'import os;os.system("pi"+"p install requests")',
+    ]
+
+
 @pytest.mark.parametrize(
     "command",
     (
@@ -626,6 +764,12 @@ def test_a_command_bash_reads_as_an_install_is_an_install(words) -> None:
         "', (" * 50_000,
         '", args = c("' * 10_000,
         "x=" * 100_000,
+        "'+'" * 60_000,
+        "' + " * 50_000,
+        "'.." * 60_000,
+        "pip" + ".a" * 100_000,
+        " -" + "I" * 100_000 + "mpip",
+        " -mpip" * 50_000,
     ],
     ids=[
         "empty-quotes",
@@ -648,6 +792,12 @@ def test_a_command_bash_reads_as_an_install_is_an_install(words) -> None:
         "string-separators",
         "named-separators",
         "assignments",
+        "joined-strings",
+        "spaced-joins",
+        "lua-joins",
+        "dotted-suffixes",
+        "glued-module-group",
+        "glued-modules",
     ],
 )
 def test_reading_the_quotes_stays_linear(command: str) -> None:

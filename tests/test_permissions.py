@@ -1337,15 +1337,16 @@ def test_installs_packages_answers_as_the_pattern_it_replaced():
 
     A rule's pattern is read exactly as the pattern read it. A call is read
     for what the shell makes of it, so it is compared with the pattern
-    widened four ways: its verb may also be a word holding an expansion
+    widened six ways: its verb may also be a word holding an expansion
     (``pip insta*`` runs as ``pip install`` beside a file called
     ``install``), a word holding one may stand for the manager when a verb
     written out follows (``p?p install``) and it is no option nor the
     value of one (``-C $repo``), a verb may end the command inside its word
-    (``npm ci;ls``), and a manager's name a backquote follows inside its
-    word may take its verb from the command it runs (``pip`...`install``).
-    The corpus holds no ``$``, so a backquote is its only expansion that can
-    split a word."""
+    (``npm ci;ls``), a manager's name a backquote follows inside its word
+    may take its verb from the command it runs (``pip`...`install``), a
+    manager's name may carry a suffix after a dot (``pip.exe``), and it may
+    be glued to python's ``-m`` (``-mpip``). The corpus holds no ``$``, so a
+    backquote is its only expansion that can split a word."""
     from openai4s.storage.permissions import (
         _PACKAGE_MANAGER,
         DEFAULT_PERMISSION_RULES,
@@ -1359,8 +1360,20 @@ def test_installs_packages_answers_as_the_pattern_it_replaced():
     assert pattern.count(verbs) == 1
     call_verbs = "(?:install|add|sync|create|ci|i)(?=[\\s;&|()]|$)"
     expansion = "\\S*[`*?\\[${]"
+    managers = (
+        "(?:pip[\\d.]*|pipx|uv(?:\\s+pip)?|poetry|conda|mamba|micromamba|npm"
+        "|pnpm|yarn|gem|cargo|apt|apt-get|brew)"
+    )
+    command_word = "(?:^|[\\s;&|()`])(?:\\S*/)?(?:python[\\d.]*\\s+-m\\s+)?"
+    assert pattern.count(managers) == 1
+    assert pattern.count(command_word) == 1
+    call_pattern = pattern.replace(verbs, f"(?:{call_verbs}|{expansion})").replace(
+        managers, managers + "(?:\\.[A-Za-z_][^\\s;&|()`/]*)?"
+    )
     expanded = re.compile(
-        pattern.replace(verbs, f"(?:{call_verbs}|{expansion})")
+        call_pattern
+        + "|"
+        + call_pattern.replace(command_word, "(?:^|(?<=\\s))-[A-Za-ln-z]*m")
         + "|(?:^|(?:^|\\s)(?:-m|-|[^\\s-]\\S*|-\\S*[;&|()]\\S*)\\s+)"
         + f"(?!-){expansion}\\S*(?:\\s+-\\S+)*\\s+(?:(?:env|tool)\\s+)?{call_verbs}"
         + f"|(?:^|(?<=[\\s;&|()`/]))(?:{_PACKAGE_MANAGER.pattern})`"

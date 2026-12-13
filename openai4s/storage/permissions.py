@@ -499,11 +499,36 @@ _R_INSTALL = re.compile(
 )
 
 
-def _names_package_manager(word: str) -> bool:
-    """``word`` ends in a package manager's name that is a command word."""
+#: In a call, where a manager's name may end before a suffix after a dot:
+#: python runs pip's own modules (``python3 -m pip.__main__``) and Windows
+#: the program ``pip.exe`` names. A dot before a digit is the version's
+#: (``pip3.11``).
+_DOTTED_SUFFIX = re.compile(r"\.[A-Za-z_]")
+#: python's ``-m`` with the module glued to it, alone or ending a group of
+#: one-letter options (``python3 -mpip``, ``python3 -Impip``): the module is
+#: the rest of the word after the group's first ``m``.
+_GLUED_MODULE = re.compile(r"-[A-Za-ln-z]*m")
+
+
+def _names_package_manager(word: str, *, call: bool = False) -> bool:
+    """``word`` ends in a package manager's name that is a command word.
+
+    In a call the name may also carry a suffix after a dot
+    (:data:`_DOTTED_SUFFIX`) or be glued to python's ``-m``
+    (:data:`_GLUED_MODULE`), or both: ``-mpip._internal.cli.main``.
+    """
 
     start = max(word.rfind(mark) for mark in _COMMAND_WORD_AFTER) + 1
-    return _PACKAGE_MANAGER.fullmatch(word, start) is not None
+    if _PACKAGE_MANAGER.fullmatch(word, start) is not None:
+        return True
+    if not call:
+        return False
+    glued = _GLUED_MODULE.match(word) if start == 0 else None
+    if glued is not None:
+        start = glued.end()
+    dot = _DOTTED_SUFFIX.search(word, start)
+    end = len(word) if dot is None else dot.start()
+    return _PACKAGE_MANAGER.fullmatch(word, start, end) is not None
 
 
 #: A code point written after a backslash in ANSI-C quoting (``$'...'``), in
@@ -787,6 +812,20 @@ _STRING_SEPARATOR = re.compile(
 _STRING_EDGE = re.compile(r"['\"=${]")
 
 
+#: Two strings of code joined into one, and what joins them: ``'pip' + '
+#: install x'`` (python, JavaScript, ruby), ``"pip" . " install x"`` (perl,
+#: PHP) and ``"pip" .. " install x"`` (lua).
+_STRINGS_JOINED = re.compile(r"['\"]\s*(?:\+|\.\.?)\s*['\"]")
+
+
+def _strings_joined(text: str) -> str:
+    """``text`` with each two strings of code that ``+``, ``.`` or ``..``
+    join written as one: ``'pi' + 'p install x'`` is ``'pip install x'``.
+    One pass over the text."""
+
+    return _STRINGS_JOINED.sub("", text)
+
+
 def _held_apart(text: str) -> str:
     """``text`` with each quote, each ``=`` and each comma between two quoted
     strings written as a space.
@@ -852,7 +891,7 @@ def _asks_to_install(command: str, *, call: bool = True) -> bool:
             state = "subcommand" if state == "manager" else "expanded subcommand"
         elif state in ("manager", "expanded") and option:
             pass  # an option between the manager and its verb
-        elif _names_package_manager(word):
+        elif _names_package_manager(word, call=call):
             state = "manager"
         else:
             state = (
@@ -1371,12 +1410,16 @@ def installs_packages(
     code it gives after ``-c`` or ``-e`` however that is spelled
     (:func:`_inline_code`: ``python3 -c"import os; os.system('pip install
     x')"``), and with the quotes and ``=`` that may hold a command's words
-    apart read as spaces (:func:`_held_apart`), so a command in a string of
-    code is found wherever the code is given, and so is one a variable holds
-    (``x='pip install y'; $x``). Only the command's text is read: what a
-    script it runs from a file does (``source install.sh``), or a name or a
-    command its code builds as it runs, is not, so an allow rule for a
-    command that runs code allows what that code does.
+    apart read as spaces (:func:`_held_apart`), also once each two strings
+    that ``+``, ``.`` or ``..`` join are one (:func:`_strings_joined`:
+    ``'pi'+'p install x'``). So a command in a string of code is found
+    wherever the code is given, and so is one a variable holds (``x='pip
+    install y'; $x``). In a call a manager's name may also carry a suffix
+    after a dot or be glued to python's ``-m`` (``pip.exe``, ``python3 -m
+    pip.__main__``, ``python3 -mpip``). Only the command's text is read:
+    what a script it runs from a file does (``source install.sh``), or a
+    name or a command its code builds as it runs, is not, so an allow rule
+    for a command that runs code allows what that code does.
     """
 
     if tool in ONCE_ONLY_TOOLS:
@@ -1390,6 +1433,7 @@ def installs_packages(
         readings += [_substitutions_as_words(text) for text in readings]
         readings += [_expansions_marked(command), _inline_code(command)]
         readings += [_held_apart(command), _held_apart(unquoted)]
+        readings += [_held_apart(_strings_joined(text)) for text in (command, unquoted)]
     return any(
         _asks_to_install(text, call=not rule_pattern)
         or _R_INSTALL.search(text) is not None
