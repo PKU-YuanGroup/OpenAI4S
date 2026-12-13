@@ -265,6 +265,14 @@ class _Query:
         df: bool = False,
         scope: str = "project",
     ) -> Any:
+        """Run one read-only SQL statement; returns a list of row dicts.
+
+        ``params`` binds the statement's placeholders and ``limit`` caps the
+        rows returned. ``df=True`` returns a pandas DataFrame when pandas is
+        importable in this kernel, else ``{"columns": [...], "rows": [...]}``.
+        The host derives what this session may read from the session itself;
+        ``scope`` is sent for compatibility and does not widen it.
+        """
         res = self._call(
             "query",
             [
@@ -301,6 +309,7 @@ class _SkillGuidance(dict):
     """
 
     def __getitem__(self, key: Any) -> Any:
+        """A slice returns that slice of ``content``; any other key is a dict lookup."""
         if isinstance(key, slice):
             content = self.get("content")
             return (content if isinstance(content, str) else "")[key]
@@ -324,6 +333,12 @@ class _Lineage:
         self._call = host_call
 
     def __getitem__(self, version_id: str) -> _LineageEntry:
+        """One version's lineage record: ``host.lineage[version_id]``.
+
+        Carries ``artifact_id``, ``filename``, ``checksum``, ``frame_id``,
+        ``producing_cell_id``, the producing cell's ``code`` and the ``inputs``
+        it read; keys are also readable as attributes.
+        """
         return _LineageEntry(self._call("lineage_get", [version_id]))
 
     def graph(
@@ -333,6 +348,12 @@ class _Lineage:
         max_depth: int | None = None,
         max_nodes: int | None = None,
     ) -> dict:
+        """Walk the lineage graph from one version: ``{root, nodes, edges}``.
+
+        ``direction="up"`` follows inputs, ``"down"`` follows what was derived
+        from it. The walk is always bounded: omitted, ``max_depth`` is 32 and
+        ``max_nodes`` 500. ``truncated: True`` is present when it stopped early.
+        """
         return self._call(
             "lineage_graph",
             [
@@ -353,6 +374,7 @@ class _Endpoints:
         self._call = host_call
 
     def list(self) -> list[dict]:
+        """Every registered endpoint record."""
         return self._call("endpoints_list", [])
 
     def free_port(self) -> int:
@@ -360,10 +382,20 @@ class _Endpoints:
         return self._call("endpoints_free_port", [])
 
     def register(self, name: str, **spec: Any) -> dict:
+        """Register or update an endpoint; returns ``{name, url, port, status}``.
+
+        An ``https://`` ``url`` is recorded as a remote endpoint. Anything else
+        is local: it gets a ``port`` (kept from the existing record, else a
+        free one), ``start``/``stop`` scripts and a ``live`` route (default
+        ``/health``). Re-registering an unchanged spec returns
+        ``changed: False``; a changed spec is stored as ``awaiting_approval``
+        with an ``approval`` block until it is approved.
+        """
         spec["name"] = name
         return self._call("endpoints_register", [spec])
 
     def status(self, name: str) -> dict:
+        """The stored record for one endpoint; an unknown name is an error."""
         return self._call("endpoints_status", [name])
 
     def probe(self, name: str) -> dict:
@@ -378,9 +410,14 @@ class _Credentials:
         self._call = host_call
 
     def set(self, name: str, value: str) -> dict:
+        """Store a secret in the session's in-memory vault.
+
+        Overwriting a name invalidates every outstanding lease for it.
+        """
         return self._call("credentials_set", [{"name": name, "value": value}])
 
     def get(self, name: str) -> str:
+        """Return a secret's value: one ``issue`` redeemed at once."""
         lease = self.issue(name)
         return self.redeem(lease["token"])["value"]
 
@@ -391,15 +428,26 @@ class _Credentials:
         purpose: str = "host credential access",
         ttl_seconds: float = 30.0,
     ) -> dict:
+        """Mint a single-use lease for a secret: ``{token, expires_in, ...}``.
+
+        The lease is bound to the action that asked for it and expires after
+        ``ttl_seconds`` (at most 300). The value is released only by `redeem`.
+        """
         return self._call(
             "credentials_issue",
             [{"name": name, "purpose": purpose, "ttl_seconds": ttl_seconds}],
         )
 
     def redeem(self, token: str) -> dict:
+        """Consume a lease and return ``{name, value, purpose}``.
+
+        A token works once, and only from the action it was issued to; an
+        unknown, expired or already used token is an error.
+        """
         return self._call("credentials_redeem", [token])
 
     def list(self) -> list[str]:
+        """Names of the stored secrets, never their values."""
         return self._call("credentials_list", [])
 
 
@@ -508,9 +556,16 @@ class _App:
         self._call = host_call
 
     def render(self, kind: str, payload: Any) -> dict:
+        """Add a tile to the session's app surface; returns ``{ok, tile_id}``.
+
+        A payload over 256,000 characters is refused, not truncated. The
+        session keeps its 200 most recent tiles; once older ones have been
+        dropped the result carries a ``dropped`` count.
+        """
         return self._call("app_render", [{"kind": kind, "payload": payload}])
 
     def tiles(self) -> list[dict]:
+        """The tiles this session currently keeps, oldest first."""
         return self._call("app_tiles", [])
 
 
@@ -525,6 +580,11 @@ class _Science:
         self._call = host_call
 
     def list_databases(self, domain: str = "all") -> dict:
+        """The searchable databases: ``{domain, count, databases}``.
+
+        ``domain`` is ``all``, ``biology``, ``chemistry``, ``literature``,
+        ``ml`` or ``physics``. Databases switched off in Settings are left out.
+        """
         return self._call("science_list_dbs", [{"domain": domain}])
 
     def search(
@@ -537,6 +597,14 @@ class _Science:
         filters: dict[str, Any] | None = None,
         timeout: float = 30.0,
     ) -> dict:
+        """Search one database; returns ``{results, next_cursor, provenance}``.
+
+        ``database`` is an id from `list_databases`. ``limit`` is 1-50, the
+        query at most 500 characters, ``timeout`` 1-120 seconds. Pass
+        ``next_cursor`` back as ``cursor`` for the next page. A filter the
+        database does not support is an error, not ignored. ``provenance``
+        records the source, the request URL and when it was retrieved.
+        """
         return self._call(
             "science_search",
             [
@@ -572,6 +640,7 @@ class _Segment:
         return self
 
     def observe(self, value: Any, *, kind: str = "observation") -> dict:
+        """Append an observation to this open phase's record."""
         if self._record is None:
             raise RuntimeError("segment is not active")
         return self._call(
@@ -587,6 +656,7 @@ class _Segment:
         )
 
     def set_output(self, value: Any) -> dict:
+        """Record this phase's output value."""
         if self._record is None:
             raise RuntimeError("segment is not active")
         return self._call(
@@ -602,17 +672,24 @@ class _Segment:
 
     @property
     def segment_id(self) -> str:
+        """Id of the phase; raises until the phase has been started."""
         if not isinstance(self._record, dict) or not self._record.get("segment_id"):
             raise RuntimeError("segment is not active")
         return str(self._record["segment_id"])
 
     @property
     def episode_id(self) -> str:
+        """Id of the episode the phase belongs to."""
         if not isinstance(self._record, dict) or not self._record.get("episode_id"):
             raise RuntimeError("segment is not active")
         return str(self._record["episode_id"])
 
     def close(self, status: str = "completed", *, error: str | None = None) -> dict:
+        """Close the phase with a final ``status``.
+
+        Leaving a ``with`` block closes it as ``completed``, or ``failed`` when
+        an exception escaped. ``open`` is not a closing status.
+        """
         result = self._call(
             "rl_segment_close",
             [
@@ -1019,6 +1096,7 @@ class _Host:
         return self._call("exec_interrupt", [exec_id])
 
     def exec_list(self) -> list[dict]:
+        """Recent backgrounded cells, running and finished, newest first."""
         return self._call("exec_list", [])
 
     # --- delegation (fan-out) --------------------------------------------
