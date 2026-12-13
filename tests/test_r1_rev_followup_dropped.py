@@ -80,12 +80,13 @@ def test_a_follow_up_dropped_before_it_ran_leaves_the_card_unresolved(
     _hold_turn_end(monkeypatch, runner, dropping)
 
     # The person drops the queued follow-up before it runs: the queue's
-    # "remove" is the exact cancel of that queued ticket. Either at once
-    # ("queued") or once the card already says "being checked" ("shown").
+    # "remove" is the exact cancel of that queued ticket. Either once
+    # `submit_message` has returned ("queued"), or as its findings are
+    # registered, when the card already says "being checked" and its worker
+    # has not started ("shown").
     original_submit = runner.submit_message
     original_register = runner.review_followups.register
     dropped: list[dict] = []
-    followups: dict[str, object] = {}
 
     def drop(job):
         dropped.append(
@@ -98,7 +99,6 @@ def test_a_follow_up_dropped_before_it_ran_leaves_the_card_unresolved(
     def submit(root, project, text, *args, **kwargs):
         job = original_submit(root, project, text, *args, **kwargs)
         if text.startswith("Review findings on your last answer"):
-            followups[job.request_id] = job
             if drop_at == "queued":
                 drop(job)
         return job
@@ -106,7 +106,14 @@ def test_a_follow_up_dropped_before_it_ran_leaves_the_card_unresolved(
     def register(request_id, meta):
         original_register(request_id, meta)
         if drop_at == "shown":
-            drop(followups[request_id])
+            # Inside `submit_message`, which has not returned the job yet.
+            drop(
+                next(
+                    job
+                    for job in list(runner._jobs.values())
+                    if job.request_id == request_id
+                )
+            )
 
     monkeypatch.setattr(runner, "submit_message", submit)
     monkeypatch.setattr(runner.review_followups, "register", register)

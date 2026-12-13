@@ -11030,7 +11030,8 @@ class SessionRunner:
 
         Queued behind this turn like any message, under its own request id;
         the follow-up's user row is labelled and its review card settled by
-        ``ReviewFollowups``. Best effort: a refusal leaves the card as it is.
+        ``ReviewFollowups``. Best effort: a refusal leaves the card as it is,
+        and a follow-up whose worker then fails to start settles it as not run.
         """
 
         meta = self.review_followups.plan(
@@ -11043,6 +11044,26 @@ class SessionRunner:
         )
         if meta is None:
             return
+        handed_over: list[str] = []
+
+        def hand_over(job: MessageJob) -> None:
+            # Before the worker exists. The turn takes its findings as it
+            # starts; registered after `submit_message` returned, they were
+            # about a millisecond late for a worker admitted at once, which
+            # then ran as a person's turn -- reviewed in full, its findings
+            # handed back again past the round cap, its card left "in
+            # progress".
+            # R1-REV-1: "in progress" is shown first, so a drop that settles
+            # the card cannot be overwritten by it.
+            self._best_effort(
+                "review_followup",
+                lambda: self.review_followups.started(
+                    self.store, emit, st.root_frame_id, meta
+                ),
+            )
+            self.review_followups.register(job.request_id, meta)
+            handed_over.append(job.request_id)
+
         token = set_correlation_id(new_correlation_id())
         try:
             job = self.submit_message(
@@ -11051,21 +11072,24 @@ class SessionRunner:
                 _followup_text(meta),
                 # R1-REV-7: the queue shows its label, not the instruction.
                 preview=_followup_preview(meta),
+                on_admitted=hand_over,
             )
         except Exception as error:  # noqa: BLE001 - the answer stands as is
             record_diagnostic(error, surface="review:followup")
+            if handed_over:
+                # Admitted, then its worker did not start: it never ran.
+                refused = handed_over[0]
+                self._best_effort(
+                    "review_followup",
+                    lambda: self.review_followups.settle_unrun(
+                        self.store, emit, st.root_frame_id, refused
+                    ),
+                )
             return
         finally:
             reset_correlation_id(token)
-        self._best_effort(
-            "review_followup",
-            lambda: self.review_followups.started(
-                self.store, emit, st.root_frame_id, meta
-            ),
-        )
-        # R1-REV-1: registered after "in progress" is shown, so a drop that
-        # settles it cannot be overwritten; one dropped already is settled here.
-        self.review_followups.register(job.request_id, meta)
+        # One dropped already is settled here; its own drop path may have
+        # settled it first, and the findings are taken only once.
         if job.done.is_set():
             self._best_effort(
                 "review_followup",

@@ -41,6 +41,24 @@ class _Client(gateway.WSConnection):
     def send_json(self, obj: dict) -> None:
         self.received.append(json.loads(json.dumps(obj)))
 
+    def close(self) -> None:
+        """Close, then join the writer thread the connection started.
+
+        From Python 3.13 a thread that ends unjoined keeps its stack mapped
+        until its handle is freed, and a client here sits in a reference
+        cycle (the watcher's check closes over the interleaver, whose
+        producers hold the hub, which holds the clients), so only the cyclic
+        collector frees it. 3.14's incremental collector does so late: in a
+        replay of CI's py3.14 row the worker that ran this file kept 34 GB of
+        the model checker's 4,312 writer stacks mapped, which glibc 2.43
+        merges into one accountable mapping. Under the kernel's default
+        overcommit heuristic a fork of a process holding one mapping larger
+        than RAM plus swap fails with ENOMEM, which is how that row lost
+        test_h24_figure_capture_by_content when it ran on the same worker.
+        """
+        super().close()
+        self._writer.join(timeout=10)
+
 
 def _subscribe(hub, client, since=0, epoch=None) -> None:
     hub.add(client)
