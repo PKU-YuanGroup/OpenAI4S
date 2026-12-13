@@ -47,7 +47,7 @@ fails on hardened and containerised hosts, and it would fail at *cell execution*
 time — long after the app looked like it had started successfully.
 ## Python versions
 
-The table describes `main` and 1.0.3. 1.0.2 and every
+The table describes `main`, 1.0.4 and 1.0.3. 1.0.2 and every
 release before it declare `requires-python >=3.10`.
 
 | Version | `requires-python` | Classifier | CI offline suite | DMG build | Ships in the container |

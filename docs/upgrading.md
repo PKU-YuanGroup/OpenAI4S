@@ -2,8 +2,11 @@
 
 [中文说明](upgrading_zh.md)
 
-An install that is already on 1.0.2 reads "Upgrading to 1.0.3" before the
-first start of 1.0.3. An install that is already on 1.0.1 reads "Upgrading
+An install that is already on 1.0.3 reads "Upgrading to 1.0.4" before the
+first start of 1.0.4; 1.0.4 adds no migration. An install that is already
+on 1.0.2 reads "Upgrading to 1.0.3" before the first start of 1.0.3; one
+that goes straight to 1.0.4 reads that section and "Upgrading to 1.0.4",
+and its first open migrates schema 45 to 52. An install that is already on 1.0.1 reads "Upgrading
 to 1.0.2" before the first start of 1.0.2; one that goes straight to 1.0.3
 reads that section and "Upgrading to 1.0.3", and its first open migrates
 schema 43 to 52. An install that is already on 1.0.0 reads
@@ -23,6 +26,145 @@ stored judge rows (see "Upgrading to 0.3.1"). Each release after 1.0.1 is
 tested on one upgrade path before it is published; "How a release tests the
 upgrade" at the end of this page says which data and which channel that covers
 and how to roll back.
+
+## Upgrading to 1.0.4 (schema 52, no migration)
+
+Stop the daemon (`openai4s stop`, then check `openai4s status`) and copy the
+whole data directory while nothing is running, including any
+`openai4s.db-wal` or `openai4s.db-journal` file:
+
+```bash
+cp -a ~/.openai4s ~/.openai4s-before-1.0.4
+```
+
+Where the data directory is, and what to back up for a container, is the same
+as in "Upgrading to 1.0.1" below.
+
+1.0.4 requires Python 3.11 or newer, as 1.0.3 does. For an existing PyPI
+installation, activate its environment and run
+`python -m pip install --upgrade "openai4s[science]==1.0.4"`. For a source
+checkout, `git fetch --tags && git checkout v1.0.4 && git submodule update --init third_party/OpenMHS`,
+then run `./setup.sh` again. The macOS app, the Linux and Windows packages
+and the container image bring their own Python.
+
+1.0.4 adds no migration. Its database is schema 52, as 1.0.3's is, so the
+first open of a 1.0.3 database runs no migration, adds no row to
+`schema_migrations` and makes no `.bak` copy. An
+`openai4s.db.pre-upgrade.bak` kept by the upgrade to 1.0.3 stays as it was.
+
+For the same reason, 1.0.3 does not refuse a database that 1.0.4 has opened:
+there is no `future_schema` refusal between them. Go back with the copy you
+made all the same, so that 1.0.3 never reads what 1.0.4 stored. Stop 1.0.4,
+move the upgraded directory aside (keep it: it is the only copy of anything
+created after the upgrade) and restore the copy:
+
+```bash
+mv ~/.openai4s ~/.openai4s-after-upgrade
+cp -a ~/.openai4s-before-1.0.4 ~/.openai4s
+```
+
+Install 1.0.3 again before anything opens the restored copy: for PyPI,
+`python -m pip install "openai4s[science]==1.0.3"`.
+
+What changes:
+
+- **Network requests.** `request_network_access` refuses a domain that
+  starts with a dot, such as `.example.org` (ask for `example.org`) or
+  `.com`, before any card is shown: a card is raised only where each answer
+  would remember the host it names. A deny typed as a URL with a wildcard
+  port (`https://blocked.example:*`), or as a glob that ends in the root's
+  dot, now denies the hosts it names under whichever tool name it is saved.
+  Before, saving it for `request_network_access` was refused as matching
+  nothing, and saved under `request_*` or `*` it denied nothing.
+- **Command approvals.** A saved wildcard allow for bash, such as the
+  `python3 -c *` the approval card offers, answers only a command that the
+  shell runs as one simple command. A command with a comment after it
+  (`python3 -c 1 # note`) or written with `$'…'` quoting now raises the card.
+  A rule for one exact command is unchanged. A package install is recognised
+  however its words are quoted (`pip "install" requests`), and it still asks
+  every time. A command is treated as an install too when the shell may make
+  its package manager or its verb from file names, a variable or a command's
+  output (`pip insta* requests`, `$(echo pip) install requests`), may split
+  one word into both (`pip$IFS'install' requests`), or when the verb ends the
+  command inside its word (`(npm ci)`); so is a package manager's command in
+  a string of code, however the code is given
+  (`python3 -c"import os; os.system('pip install requests')"`, a
+  here-document, a pipe into an interpreter), and one a variable holds
+  (`x='pip install requests'; $x`). So is an install whose words code writes
+  side by side, joins with `+`, `.` or `..`, or spells with escapes
+  (`os.system('pi' 'p install requests')`,
+  `os.system('pi'+'p install requests')`,
+  `php -r 'system("pip"." install requests");'`,
+  `os.system('pip\x20install requests')`), pip run by one of its
+  modules or with `-m` glued to it (`python3 -m pip.__main__ install
+  requests`, `python3 -mpip install requests`) or as `pip.exe`, and an install
+  after an option and its value (`pip --index-url https://pypi.org/simple
+  install requests`, `npm --prefix /tmp install left-pad`). An allow rule
+  such as `pip *` can still be saved. The check reads the command's
+  text, not what a script or code does as it runs: an allow rule for a
+  command that runs code (`python3 *`) allows what that code does. The
+  approval card no longer offers `source *` or `. *` to remember, as it
+  offers no `bash *`; a rule saved before stays.
+- **Remote compute.** An ssh alias whose user part starts with `-` is
+  refused, also when a job saved before the upgrade names it. A job's output
+  archive that cannot be extracted whole is refused, and nothing of it is
+  extracted.
+- **Sandbox.** Before it starts a bubblewrap Cell on Linux, the daemon
+  creates any missing `shares` and `cluster-workspaces` folder in each data
+  directory that exists (empty, owner only). The Cell sees each of those data
+  directories through an empty layer with only its entries that hold no
+  credential bound back, so it cannot read a credential written there after
+  it started; an entry that first appears at the top of a data directory
+  after the Cell started shows only once its kernel restarts. A data
+  directory that does not exist when the Cell starts, such as `~/.openai4s`
+  while `OPENAI4S_DATA_DIR` points elsewhere, is not created and has no
+  masks, as in 1.0.3: until its kernel restarts, the Cell can read what a
+  daemon started later on that directory writes there. A local kernel, R kernel, dynamic tool or package preinstall whose
+  workspace is a data directory's `cluster-workspaces` or `shares` folder, or
+  lies below one, is refused with `SandboxConfigurationError`, on macOS and
+  Linux alike. In a session whose workspace is under `cluster-workspaces`
+  (a session whose worker runs on a cluster) this refuses a dynamic tool,
+  which 1.0.3 ran.
+- **Model endpoints.** A model profile refuses a base URL that is not an
+  absolute `http://` or `https://` URL. `openai4s doctor` and the other places
+  that print a configured endpoint show `<unparseable endpoint>` for one they
+  cannot read, and never print its user name, password, query, fragment or
+  path parameters.
+- **Skills under an allowlist.** For a child agent limited to some Skills,
+  every Skill call that takes a name answers `no such skill` for a Skill
+  outside its list, the version tools `skill_status`, `skill_history` and
+  `rollback_skill_version` (`host.skills.status`, `.history` and `.rollback`
+  in a Cell) included. `search_skills` no longer hands over the recipe or
+  import line of a Skill whose load would be refused; the hit says why the
+  load is refused.
+- **Session packages.** A record that names a withheld file is exported
+  without its payload, however deeply the name is nested and however long the
+  text around it is. A workspace file whose name holds a backslash is left
+  out of a package and listed in the tree's `skipped`; checkpoints and
+  restores on macOS and Linux keep such a name as one file.
+- **What an API client sees change.** `POST /frames/{fid}/decision` answers a
+  decision of another conversation exactly as it answers an id that never
+  existed. A token with a non-ASCII character, in a header, in `?token=` or
+  in a cookie, is a mismatch (401) instead of an HTTP 500. In team mode, the
+  member whose personal area a file-area path is in is decided by the folder
+  the path reaches, not by its spelling; a path with a symlink loop or an
+  unknown `~user` answers 400. An expired share stops serving at its expiry
+  instead of at the next sweep, up to a minute later.
+- **Python Cells.** `host.stop_child(child_id)` stops the child. In 1.0.3 it
+  failed for every caller with
+  `host.stop_child error: 'str' object has no attribute 'get'`.
+- **Turns and review.** With automatic review on, a turn ends with its
+  answer, so the composer is free again at once; the Reviewer's verdict
+  settles the review card afterwards, and a daemon restart settles a card its
+  turn left running. The Reviewer, the memory capture and the context
+  summary ask the model for less thinking where its API has a setting that
+  lowers it; the agent's own calls keep the session's choice. On Volcengine
+  Ark, Medium effort works on doubao models (every call failed with
+  HTTP 400), and Low and the title call work on GLM models.
+- **Figures.** A kernel applies the figure style as matplotlib loads, so the
+  agent no longer loads the figure-style Skill before each figure. A key that
+  a loaded `matplotlibrc` names, or a value already changed from
+  matplotlib's default, keeps its value, and one set afterwards wins.
 
 ## Upgrading to 1.0.3 (schema 45 → 52)
 
