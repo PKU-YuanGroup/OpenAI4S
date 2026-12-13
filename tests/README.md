@@ -1017,7 +1017,7 @@ Every `test_*.py` file is listed below, with the reason the module exists rather
 | [`test_prop_storage_telemetry.py`](test_prop_storage_telemetry.py) | a payload goes out only under the identity it was sealed under |
 | [`test_prop_storage_update.py`](test_prop_storage_update.py) | the update probe accepts only what it staged |
 | [`test_sec_legacy_webui_text.py`](test_sec_legacy_webui_text.py) | Legacy web UI, run under node: a code span in a link target or alt text cannot end its attribute, and a key joined to a name by `_` is redacted. |
-| [`test_sec_bwrap_masks.py`](test_sec_bwrap_masks.py) | On Linux, a Cell cannot read credential folders created after it started. |
+| [`test_sec_bwrap_masks.py`](test_sec_bwrap_masks.py) | On Linux, a Cell cannot read a data directory's credentials, whenever they are written: a missing data directory is created, and each one is shown through an empty tmpfs with only its other entries bound back. Read by a model of bubblewrap's mount order, for every layout of the two data directories and the workspace, team roots, nested and symlinked data directories. |
 | [`test_sec_compute_ssh_alias.py`](test_sec_compute_ssh_alias.py) | No part of an ssh alias starts with `-`. |
 | [`test_sec_storage_query_views.py`](test_sec_storage_query_views.py) | The scoped-view cache does not survive a rollback or a failed rebuild. |
 | [`test_sec_update_tar_links.py`](test_sec_update_tar_links.py) | An update archive with a hard link to a link member is refused. |

@@ -1525,7 +1525,7 @@ def test_linux_sandbox_full_is_an_independent_enforce_job_without_raw_network():
     assert smoke.get("env") == {"OPENAI4S_KERNEL_SANDBOX": "enforce"}
     assert "OPENAI4S_KERNEL_ALLOW_RAW_NETWORK" not in (smoke.get("env") or {})
 
-    from harness.smoke.sandbox_boundary import EXPECTED
+    from harness.smoke.sandbox_boundary import EXPECTED, LATER_EXPECTED
     from scripts import release_gates
 
     names = {gate.name: gate.check_name for gate in release_gates.CHECK_SUITE_GATES}
@@ -1536,6 +1536,10 @@ def test_linux_sandbox_full_is_an_independent_enforce_job_without_raw_network():
         "outside_write_blocked": True,
         "subprocess_secret_absent": True,
         "workspace_write": True,
+    }
+    assert LATER_EXPECTED == {
+        "credentials_written_later_unreadable": True,
+        "data_written_later_readable": True,
     }
 
 

@@ -163,12 +163,14 @@ both. The tiers differ in what has been *proven*:
   until multiple scheduled greens plus a candidate SHA have passed
   (`PLATFORM_CHECKS_UNAVAILABLE`).
 
-Both smokes check the same four boundaries, from one shared implementation
+Both smokes check the same five boundaries, from one shared implementation
 ([`harness/smoke/sandbox_boundary.py`](../harness/smoke/sandbox_boundary.py)):
 a cell cannot write outside its workspace, cannot open a socket, can write
-inside its workspace, and cannot leak the daemon's credentials into a
-subprocess it spawns. They are shared rather than copied because two copies
-drift until one platform quietly stops checking what the other still does.
+inside its workspace, cannot leak the daemon's credentials into a
+subprocess it spawns, and cannot read a credential written into a data
+directory after it started, while other files written there stay readable.
+They are shared rather than copied because two copies drift until one
+platform quietly stops checking what the other still does.
 
 The separate
 [`linux_bwrap_interrupt.py`](../harness/smoke/linux_bwrap_interrupt.py) smoke is

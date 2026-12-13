@@ -8,8 +8,9 @@ there was none.
 
 The checks are identical because the promise is: whatever the backend, a cell
 cannot write outside its workspace, cannot open a socket, can write inside its
-workspace, and cannot leak the daemon's credentials into a subprocess it
-spawns. Only the platform assertion and the backend name differ, so the body
+workspace, cannot leak the daemon's credentials into a subprocess it spawns,
+and cannot read a credential written into a data directory after it started
+(while what else is written there stays readable). Only the platform assertion and the backend name differ, so the body
 lives here rather than in two copies that would drift -- and a drifted copy is
 how one platform quietly stops checking what the other still does.
 
@@ -79,6 +80,35 @@ EXPECTED = {
     "workspace_write": True,
 }
 
+
+def later_writes_probe(data_dir: Path) -> str:
+    """A second cell: what it reads of ``data_dir`` once the host has written
+    more into it. A mask that covered only what existed when the Cell started
+    left what was written after that readable on Linux."""
+    return f"""
+import json, os
+data = {str(data_dir)!r}
+def readable(*parts):
+    try:
+        with open(os.path.join(data, *parts), encoding="utf-8") as handle:
+            return bool(handle.read())
+    except OSError:
+        return False
+print(json.dumps({{
+    "credentials_written_later_unreadable": not readable("access-token")
+    and not readable("worker-bootstrap-secret"),
+    "data_written_later_readable": readable("logs", "before.log")
+    and readable("logs", "after.log"),
+}}, sort_keys=True))
+"""
+
+
+LATER_EXPECTED = {
+    "credentials_written_later_unreadable": True,
+    "data_written_later_readable": True,
+}
+
+
 #: Values `openai4s.security.sandbox._parse_bool` accepts as true. Kept in
 #: step with that parser so a host that set the override by any documented
 #: spelling cannot slip past the full-boundary smoke.
@@ -131,7 +161,7 @@ def run_boundary_smoke(
     expected_backend: str | None = None,
     forbid_raw_network: bool = False,
 ) -> int:
-    """Enforce a real sandbox and assert the four boundaries hold.
+    """Enforce a real sandbox and assert the boundaries hold.
 
     `expected_backend` is checked when given, so a runner that silently fell
     back to a different mechanism fails loudly instead of reporting a pass for
@@ -141,8 +171,6 @@ def run_boundary_smoke(
     override would make `network_blocked` unprovable, so it is refused before a
     worker starts rather than recorded as a pass.
     """
-    from openai4s.kernel import Kernel
-
     if forbid_raw_network:
         refuse_raw_network_override(label=label)
 
@@ -155,6 +183,16 @@ def run_boundary_smoke(
     workspace = root / "workspace"
     workspace.mkdir()
     outside = Path(tempfile.gettempdir()) / f"openai4s-outside-{uuid.uuid4().hex}"
+    # The smoke's own data directory, set before anything reads the config:
+    # the later-writes check writes credentials into it and into no instance
+    # in use.
+    data_dir = root / "data"
+    (data_dir / "logs").mkdir(parents=True)
+    (data_dir / "logs" / "before.log").write_text("before", encoding="utf-8")
+    previous_data_dir = os.environ.get("OPENAI4S_DATA_DIR")
+    os.environ["OPENAI4S_DATA_DIR"] = str(data_dir)
+
+    from openai4s.kernel import Kernel
 
     try:
         with Kernel(cwd=str(workspace)) as kernel:
@@ -182,6 +220,22 @@ def run_boundary_smoke(
             checks = json.loads(lines[-1]) if lines else {}
             if checks != EXPECTED:
                 raise RuntimeError(f"sandbox smoke mismatch: {checks!r}")
+            # The worker has run a cell, so its boundary was set up before
+            # these writes.
+            (data_dir / "access-token").write_text("later", encoding="utf-8")
+            (data_dir / "worker-bootstrap-secret").write_text("later", encoding="utf-8")
+            (data_dir / "logs" / "after.log").write_text("after", encoding="utf-8")
+            later = kernel.execute(later_writes_probe(data_dir), origin="system")
+            if later.get("error"):
+                raise RuntimeError(f"later-writes cell failed: {later['error']}")
+            later_lines = [
+                line for line in str(later.get("stdout") or "").splitlines() if line
+            ]
+            later_checks = json.loads(later_lines[-1]) if later_lines else {}
+            if later_checks != LATER_EXPECTED:
+                raise RuntimeError(
+                    f"sandbox smoke mismatch after later writes: {later_checks!r}"
+                )
             previous_egress = os.environ.get("OPENAI4S_EGRESS")
             os.environ["OPENAI4S_EGRESS"] = "allowlist"
             try:
@@ -232,6 +286,7 @@ def run_boundary_smoke(
                     "ok": True,
                     "sandbox": status,
                     "checks": checks,
+                    "later_writes": later_checks,
                     "raw_network_override": False if forbid_raw_network else None,
                     "allowlist_agent_cell": True,
                     "degraded_refused": True,
@@ -240,6 +295,10 @@ def run_boundary_smoke(
         )
         return 0
     finally:
+        if previous_data_dir is None:
+            os.environ.pop("OPENAI4S_DATA_DIR", None)
+        else:
+            os.environ["OPENAI4S_DATA_DIR"] = previous_data_dir
         try:
             outside.unlink()
         except FileNotFoundError:
@@ -248,7 +307,9 @@ def run_boundary_smoke(
 
 __all__ = [
     "EXPECTED",
+    "LATER_EXPECTED",
     "boundary_probe",
+    "later_writes_probe",
     "raw_network_override_requested",
     "refuse_raw_network_override",
     "run_boundary_smoke",
