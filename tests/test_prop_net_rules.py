@@ -771,7 +771,7 @@ def test_installs_packages_answers_as_its_old_pattern_did_in_linear_time(
     pattern found one, and a call wherever it found one -- a call is one in
     more spellings too, those the shell makes into an install
     (tests/test_sec_install_verb.py), compared with the widened pattern in
-    tests/test_permissions.py -- and one of 24 000 characters is read in well
+    tests/test_permissions.py -- and one of 48 000 characters is read in
     under a second whatever it repeats.
 
     Generalises: b83b270c2.
@@ -780,10 +780,16 @@ def test_installs_packages_answers_as_its_old_pattern_did_in_linear_time(
     assert installs_packages("bash", command, rule_pattern=True) == expected, command
     if expected:
         assert installs_packages("bash", command), command
-    long = run * (24_000 // len(run)) + tail
-    started = time.perf_counter()
-    installs_packages("bash", long)
-    assert time.perf_counter() - started < 0.2, (run, tail)
+    long = run * (48_000 // len(run)) + tail
+    # The fastest of up to three calls: on a busy CI runner one call that
+    # takes 0.015 s on a laptop once took 0.55 s. On a laptop the slowest run
+    # here takes 0.1 s, and the pattern this replaced takes 1.1 s to 8 s.
+    times: list[float] = []
+    while len(times) < 3 and (not times or times[-1] >= 1.0):
+        started = time.perf_counter()
+        installs_packages("bash", long)
+        times.append(time.perf_counter() - started)
+    assert min(times) < 1.0, (run, tail, times)
 
 
 # --------------------------------------------------------------------------- #
