@@ -577,6 +577,42 @@ _EXPANSIONS = ("$", "{")
 _CALL_EXPANSIONS = _EXPANSIONS + ("`", "*", "?", "[")
 
 
+#: Where a command ends inside a shell word: ``npm ci;ls``, ``(uv sync)``,
+#: ``npm i&&echo done``.
+_COMMAND_END = re.compile(r"[;&|()]")
+
+
+def _substitutions_as_words(command: str) -> str:
+    """``command`` with each ``$(...)`` and ``${...}``, nested ones within,
+    written as the one word ``$_``.
+
+    The shell replaces each with what it makes, so the spaces inside one
+    (``$(echo pip) install``) do not split the word that follows it from
+    the expansion. An unclosed one runs to the end. One pass over the text.
+    """
+
+    out: list[str] = []
+    closers: list[str] = []
+    index = 0
+    while index < len(command):
+        pair = command[index : index + 2]
+        if pair in ("$(", "${"):
+            if not closers:
+                out.append("$_")
+            closers.append(")" if pair == "$(" else "}")
+            index += 2
+            continue
+        char = command[index]
+        if not closers:
+            out.append(char)
+        elif char == "(" and closers[-1] == ")":
+            closers.append(")")
+        elif char == closers[-1]:
+            closers.pop()
+        index += 1
+    return "".join(out)
+
+
 def _asks_to_install(command: str, *, call: bool = True) -> bool:
     """A package manager's word, any options, then an install verb.
 
@@ -585,21 +621,42 @@ def _asks_to_install(command: str, *, call: bool = True) -> bool:
     of their own: their ``pip`` is a command word as well. A word there that
     the shell expands may be the verb (``_EXPANSIONS``, and for a ``call``
     rather than a rule's pattern ``_CALL_EXPANSIONS``).
+
+    In a call, a word the shell expands may also be the manager (``p?p``,
+    ``{pip,}``, ``$m``, ``$(echo pip)``, ``python3 -m $m``); after one, only
+    a verb written out is an install, so ``echo $a $b`` is not one. An
+    option's value is not one either (the ``"$REPO"`` of ``git -C "$REPO"
+    add``). And a verb may end the command inside its word (``npm ci;ls``,
+    ``(uv sync)``).
     """
 
     marks = _CALL_EXPANSIONS if call else _EXPANSIONS
     # "manager": after a manager's word and any options; "subcommand": after
-    # those and then `env` or `tool`; "": neither.
+    # those and then `env` or `tool`; "expanded" and "expanded subcommand":
+    # the same after a word the shell expands (a call only); "": none.
     state = ""
+    # The word before was an option that takes the next word as its value:
+    # not python's `-m`, and not one that ends the command (`-q;`).
+    after_option = False
     for word in command.split():
-        if state and (word in _INSTALL_VERBS or any(mark in word for mark in marks)):
+        verb = word in _INSTALL_VERBS or (
+            call and _COMMAND_END.split(word, 1)[0] in _INSTALL_VERBS
+        )
+        expands = any(mark in word for mark in marks)
+        if state in ("manager", "subcommand") and (verb or expands):
             return True
-        if state == "manager" and word in ("env", "tool"):
-            state = "subcommand"
-        elif state == "manager" and len(word) > 1 and word.startswith("-"):
-            continue  # an option between the manager and its verb
+        if state in ("expanded", "expanded subcommand") and verb:
+            return True
+        option = len(word) > 1 and word.startswith("-")
+        if state in ("manager", "expanded") and word in ("env", "tool"):
+            state = "subcommand" if state == "manager" else "expanded subcommand"
+        elif state in ("manager", "expanded") and option:
+            pass  # an option between the manager and its verb
+        elif _names_package_manager(word):
+            state = "manager"
         else:
-            state = "manager" if _names_package_manager(word) else ""
+            state = "expanded" if call and expands and not after_option else ""
+        after_option = option and word != "-m" and not _COMMAND_END.search(word)
     return False
 
 
@@ -1113,10 +1170,13 @@ def installs_packages(
     if tool != "bash":
         return False
     command = target or ""
+    readings = [command, _quotes_removed(command)]
+    if not rule_pattern:
+        readings += [_substitutions_as_words(text) for text in readings]
     return any(
         _asks_to_install(text, call=not rule_pattern)
         or _R_INSTALL.search(text) is not None
-        for text in (command, _quotes_removed(command))
+        for text in readings
     )
 
 

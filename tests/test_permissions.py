@@ -1335,11 +1335,14 @@ def test_installs_packages_answers_as_the_pattern_it_replaced():
     default rules, each pair of words under each separator (Unicode
     whitespace included), and seeded random runs of words.
 
-    A rule's pattern is read exactly as the pattern read it. A call also
-    takes a backquoted command or a pathname pattern for a possible verb
+    A rule's pattern is read exactly as the pattern read it. A call is read
+    for what the shell makes of it, so it is compared with the pattern
+    widened three ways: its verb may also be a word holding an expansion
     (``pip insta*`` runs as ``pip install`` beside a file called
-    ``install``), so it is compared with the pattern whose verb may also be
-    any word holding a backquote, ``*``, ``?`` or ``[``."""
+    ``install``), a word holding one may stand for the manager when a verb
+    written out follows (``p?p install``) and the word before it is no
+    option taking it as a value (``-C $repo``), and a verb may end the
+    command inside its word (``npm ci;ls``)."""
     from openai4s.storage.permissions import DEFAULT_PERMISSION_RULES, installs_packages
 
     fixture = Path(__file__).parent / "fixtures" / "package_install_pattern.json"
@@ -1347,7 +1350,13 @@ def test_installs_packages_answers_as_the_pattern_it_replaced():
     replaced = re.compile(pattern)
     verbs = "(?:install|add|sync|create|ci|i)(?=\\s|$)"
     assert pattern.count(verbs) == 1
-    expanded = re.compile(pattern.replace(verbs, f"(?:{verbs}|\\S*[`*?\\[])"))
+    call_verbs = "(?:install|add|sync|create|ci|i)(?=[\\s;&|()]|$)"
+    expansion = "\\S*[`*?\\[${]"
+    expanded = re.compile(
+        pattern.replace(verbs, f"(?:{call_verbs}|{expansion})")
+        + "|(?:^|(?:^|\\s)(?:-m|-|[^\\s-]\\S*|-\\S*[;&|()]\\S*)\\s+)"
+        + f"{expansion}\\S*(?:\\s+-\\S+)*\\s+(?:(?:env|tool)\\s+)?{call_verbs}"
+    )
     corpus = [
         "pip install pydeseq2",
         "python -m pip --quiet install x",

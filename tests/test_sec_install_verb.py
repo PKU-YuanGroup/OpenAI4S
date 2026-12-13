@@ -182,6 +182,96 @@ def test_the_shell_reads_a_globbed_verb_as_install_where_a_file_is_so_named(
     ] * 4
 
 
+#: Commands whose package manager the shell makes from a file name, a
+#: variable or a command's output: beside a file called ``pip`` (the globs)
+#: each runs ``pip install requests``.
+_EXPANDED_MANAGERS = (
+    "p?p install requests",
+    "pi[p] install requests",
+    "{pip,} install requests",
+    "$(echo pip) install requests",
+    "`echo pip` install requests",
+    "$(printf '%s' pip) install requests",
+    "${m:-pip} install requests",
+    "x=pip; $x install requests",
+    "python3 -m ${m:-pip} install requests",
+    "$m -q install requests",
+    "$c env create -f environment.yml",
+    "ls -l; $m install requests",
+)
+#: Commands whose install verb ends the command inside its word.
+_VERBS_ENDING_A_COMMAND = (
+    "(npm ci)",
+    "npm ci;ls",
+    "uv sync&&echo done",
+    "npm i|tee npm.log",
+)
+
+
+@pytest.mark.parametrize("command", _EXPANDED_MANAGERS + _VERBS_ENDING_A_COMMAND)
+def test_an_install_the_shell_spells_another_way_is_an_install(command: str) -> None:
+    assert installs_packages("bash", command) is True
+
+
+@pytest.mark.parametrize("command", _EXPANDED_MANAGERS + _VERBS_ENDING_A_COMMAND)
+def test_the_allow_everything_rule_does_not_answer_it(command: str) -> None:
+    repository = _repository()
+    repository.set_rule(scope="global", tool="bash", pattern="*", decision="allow")
+    assert repository.resolve(tool="bash", pattern_input=command) == "ask"
+
+
+@pytest.mark.skipif(_BASH is None, reason="no bash to compare against")
+def test_the_shell_reads_an_expanded_manager_as_pip_where_a_file_is_so_named(
+    tmp_path: Path,
+) -> None:
+    """The oracle for the manager rows that are one command: bash itself, in a
+    folder where a Cell made a file called ``pip``."""
+
+    (tmp_path / "pip").write_text("", encoding="utf-8")
+    commands = [c for c in _EXPANDED_MANAGERS if ";" not in c and " -" not in c]
+    commands = [c for c in commands if not c.startswith(("python3", "$c"))]
+    script = "unset m\n" + "".join(
+        f"set -- {command}\nprintf '%s\\037' \"$@\"; printf '\\036'\n"
+        for command in commands
+    )
+    completed = subprocess.run(
+        [_BASH or "bash", "-c", script],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=60,
+        check=True,
+    )
+    records = completed.stdout.decode("utf-8").split("\x1e")[:-1]
+    assert len(commands) == 7
+    assert [record.split("\x1f")[:-1] for record in records] == [
+        ["pip", "install", "requests"]
+    ] * len(commands)
+
+
+@pytest.mark.parametrize(
+    "command",
+    (
+        "awk '{print $1}' data.txt",
+        "echo $a $b",
+        "cp \"$src\" \"$dst\"",
+        "ls *.csv",
+        "for f in *.txt; do echo $f; done",
+        "echo $(date) done",
+        "printf '%s\\n' {a,b}",
+        "python3 -c 'print(1)' > out.txt",
+    ),
+)
+def test_an_expansion_with_no_install_verb_after_it_stays_no_install(
+    command: str,
+) -> None:
+    """After a word the shell expands only a verb written out is an install,
+    so commands made of expansions and arguments still need no card."""
+
+    assert installs_packages("bash", command) is False
+
+
 @pytest.mark.parametrize("pattern", ("pip *", "*", "uv pip *", "conda *"))
 def test_a_rule_pattern_reads_its_star_as_the_rule_wildcard(pattern: str) -> None:
     """In a rule ``*`` is the rule's wildcard, not a file name: such an allow
@@ -283,8 +373,21 @@ def test_a_command_bash_reads_as_an_install_is_an_install(words) -> None:
         "$'\\U" * 50_000,
         "pip " + "'-q' " * 40_000,
         "\\\n" * 100_000,
+        "$(" * 100_000,
+        "${" * 100_000,
+        "$(x) " * 50_000,
     ],
-    ids=["empty-quotes", "escaped-quotes", "hex", "unicode", "options", "joins"],
+    ids=[
+        "empty-quotes",
+        "escaped-quotes",
+        "hex",
+        "unicode",
+        "options",
+        "joins",
+        "open-substitutions",
+        "open-parameters",
+        "substitutions",
+    ],
 )
 def test_reading_the_quotes_stays_linear(command: str) -> None:
     started = time.perf_counter()
