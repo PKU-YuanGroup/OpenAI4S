@@ -118,12 +118,79 @@ def test_an_allow_rule_for_a_quoted_install_is_not_saved() -> None:
         'git -C "$REPO" add x',
         "python3 -c 'print(1)'",
         "echo 'pip' is a tool",
-        "pip *",
-        "*",
     ),
 )
 def test_what_is_no_install_stays_no_install(command: str) -> None:
     assert installs_packages("bash", command) is False
+
+
+#: Commands whose verb the shell makes from a file name or a command's
+#: output: in a folder holding a file called ``install`` the first four run
+#: as ``pip install requests``.
+_EXPANDED_INSTALLS = (
+    "pip insta* requests",
+    "pip ins[t]all requests",
+    "pip insta?l requests",
+    "pip * requests",
+    "pip `echo install` requests",
+    "uv pip insta* requests",
+    "python3 -m pip ins[t]all requests",
+    'pip "insta"* requests',
+)
+
+
+@pytest.mark.parametrize("command", _EXPANDED_INSTALLS)
+def test_a_verb_the_shell_expands_is_an_install(command: str) -> None:
+    assert installs_packages("bash", command) is True
+
+
+@pytest.mark.parametrize("command", _EXPANDED_INSTALLS)
+def test_a_standing_allow_does_not_answer_an_expanded_install(command: str) -> None:
+    repository = _repository()
+    manager = command.split()[0]
+    for pattern in ("*", f"{manager} *"):
+        repository.set_rule(
+            scope="global", tool="bash", pattern=pattern, decision="allow"
+        )
+    assert repository.resolve(tool="bash", pattern_input=command) == "ask"
+
+
+@pytest.mark.skipif(_BASH is None, reason="no bash to compare against")
+def test_the_shell_reads_a_globbed_verb_as_install_where_a_file_is_so_named(
+    tmp_path: Path,
+) -> None:
+    """The oracle for the glob rows: bash itself, in a folder where a Cell
+    made a file called ``install``."""
+
+    (tmp_path / "install").write_text("", encoding="utf-8")
+    script = "".join(
+        f"set -- {command}\nprintf '%s\\037' \"$@\"; printf '\\036'\n"
+        for command in _EXPANDED_INSTALLS[:4]
+    )
+    completed = subprocess.run(
+        [_BASH or "bash", "-c", script],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=60,
+        check=True,
+    )
+    records = completed.stdout.decode("utf-8").split("\x1e")[:-1]
+    assert [record.split("\x1f")[:-1] for record in records] == [
+        ["pip", "install", "requests"]
+    ] * 4
+
+
+@pytest.mark.parametrize("pattern", ("pip *", "*", "uv pip *", "conda *"))
+def test_a_rule_pattern_reads_its_star_as_the_rule_wildcard(pattern: str) -> None:
+    """In a rule ``*`` is the rule's wildcard, not a file name: such an allow
+    is still saved, and an install it would match still asks."""
+
+    assert installs_packages("bash", pattern, rule_pattern=True) is False
+    repository = _repository()
+    repository.set_rule(scope="global", tool="bash", pattern=pattern, decision="allow")
+    assert repository.resolve(tool="bash", pattern_input="pip install x") == "ask"
 
 
 def _bash_words(commands: list[str]) -> list[list[str]]:

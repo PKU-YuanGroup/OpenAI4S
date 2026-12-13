@@ -565,20 +565,34 @@ def _quotes_removed(command: str) -> str:
     return "".join(out)
 
 
-def _asks_to_install(command: str) -> bool:
+#: A word holding one of these is expanded by the shell before the command
+#: sees it (``${x:-install}``, ``{install,}``, ``$(...)``), so what it
+#: becomes may be the verb.
+_EXPANSIONS = ("$", "{")
+#: The same in a command that runs, where a backquoted command is replaced
+#: by its output and a pathname pattern (``insta*``, ``ins[t]all``,
+#: ``insta?l``, a bare ``*``) by the names of files in the working folder, a
+#: folder where a Cell can make one called ``install``. Not in a rule's
+#: pattern, where ``*`` is the rule's own wildcard.
+_CALL_EXPANSIONS = _EXPANSIONS + ("`", "*", "?", "[")
+
+
+def _asks_to_install(command: str, *, call: bool = True) -> bool:
     """A package manager's word, any options, then an install verb.
 
     The verb may follow ``env`` or ``tool`` (``conda env create``, ``uv tool
     install``). ``python -m pip install`` and ``uv pip install`` need nothing
     of their own: their ``pip`` is a command word as well. A word there that
-    the shell expands (``${x:-install}``, ``{install,}``) may be the verb.
+    the shell expands may be the verb (``_EXPANSIONS``, and for a ``call``
+    rather than a rule's pattern ``_CALL_EXPANSIONS``).
     """
 
+    marks = _CALL_EXPANSIONS if call else _EXPANSIONS
     # "manager": after a manager's word and any options; "subcommand": after
     # those and then `env` or `tool`; "": neither.
     state = ""
     for word in command.split():
-        if state and (word in _INSTALL_VERBS or "$" in word or "{" in word):
+        if state and (word in _INSTALL_VERBS or any(mark in word for mark in marks)):
             return True
         if state == "manager" and word in ("env", "tool"):
             state = "subcommand"
@@ -1075,8 +1089,11 @@ def keep_network_rules_report(
         )
 
 
-def installs_packages(tool: str, target: str = "") -> bool:
-    """True when a call (or a rule's pattern) installs packages.
+def installs_packages(
+    tool: str, target: str = "", *, rule_pattern: bool = False
+) -> bool:
+    """True when a call, or with ``rule_pattern`` a rule's pattern, installs
+    packages.
 
     Such a call asks every time: the approval card offers only "once", no
     standing allow rule is saved for it, and an existing one is ignored. A
@@ -1084,7 +1101,11 @@ def installs_packages(tool: str, target: str = "") -> bool:
 
     The command is read as written and as the shell reads its words
     (:func:`_quotes_removed`): a quoted verb (``pip "install" x``) was no
-    install, and a standing ``pip *`` allowed it.
+    install, and a standing ``pip *`` allowed it. In a call, a backquoted
+    command or a pathname pattern may be the verb too: ``pip insta* x`` is
+    ``pip install x`` once a Cell has made a file called ``install``, and a
+    standing ``pip *`` allowed it. In a rule's pattern ``*`` is the rule's
+    wildcard, so ``pip *`` stays a rule that can be saved.
     """
 
     if tool in ONCE_ONLY_TOOLS:
@@ -1093,7 +1114,8 @@ def installs_packages(tool: str, target: str = "") -> bool:
         return False
     command = target or ""
     return any(
-        _asks_to_install(text) or _R_INSTALL.search(text) is not None
+        _asks_to_install(text, call=not rule_pattern)
+        or _R_INSTALL.search(text) is not None
         for text in (command, _quotes_removed(command))
     )
 
@@ -1282,7 +1304,7 @@ class PermissionRuleRepository:
             sent = str(pattern)
             refusal = network_rule_refusal(sent, decision)
             pattern = stored(sent, decision)
-        if decision == "allow" and installs_packages(tool, pattern):
+        if decision == "allow" and installs_packages(tool, pattern, rule_pattern=True):
             raise InstallRuleRefused(INSTALL_RULE_REFUSAL)
         now = self._clock_ms()
         with self._lock:
