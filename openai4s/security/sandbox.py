@@ -416,30 +416,26 @@ def _instance_data_dirs() -> list[Path]:
 
 
 def _hold_credential_folders(data_dir: Path) -> None:
-    """Create ``data_dir`` and each of its credential folders that is missing.
+    """Create each missing credential folder of ``data_dir``, if it exists.
 
     bubblewrap hides a folder with an empty ``--tmpfs``, which it can mount
     only over a folder that exists when the Cell starts: under the read-only
     root it cannot create the mount point, so `_bwrap_read_masks` skips a
     missing one. ``shares`` and ``cluster-workspaces`` appear the first time a
     daemon uses them, and a Linux Cell started before that read every share
-    token and allocation credential written there afterwards. The data
-    directory itself is missing until its daemon first starts (the default
-    ``~/.openai4s`` while ``OPENAI4S_DATA_DIR`` points elsewhere), and a Cell
-    started before that read that daemon's token, database and signing
-    secret. An empty owner-only folder is what the daemon creates anyway, and
-    `_bwrap_data_directory_view` hides the folder once it exists. Seatbelt
-    needs none of this: its denies cover a path created later.
+    token and allocation credential written there afterwards. An empty
+    owner-only folder is what the daemon creates anyway. A data directory
+    that does not exist is left alone: making it would create the default
+    ``~/.openai4s`` for every run whose data directory is elsewhere, and a
+    run never touches the process default (`test_process_default_data_dir`).
+    So a Cell started before a data directory first exists can read what a
+    daemon then writes there, until its kernel restarts;
+    `_bwrap_data_directory_view` hides one that exists. Seatbelt needs none
+    of this: its denies cover a path created later.
     """
 
     if not data_dir.is_dir():
-        try:
-            os.mkdir(data_dir, 0o700)
-        except OSError:
-            # Its parent is missing too, and making parents would also make a
-            # mistyped OPENAI4S_DATA_DIR; or its parent is one this uid cannot
-            # write, where no same-uid daemon can create the folder either.
-            return
+        return
     for kind, raw in _instance_secret_entries(data_dir):
         if kind != "subpath":
             continue
@@ -455,8 +451,8 @@ def _hidden_data_directories() -> tuple[str, ...]:
     """The data directories a bubblewrap Cell sees without their credentials.
 
     Each one that exists, resolved, so a symlinked data directory is hidden
-    where the Cell opens it; `_hold_credential_folders` has made the missing
-    ones. See `_bwrap_data_directory_view`.
+    where the Cell opens it; a missing one is left alone (see
+    `_hold_credential_folders`). See `_bwrap_data_directory_view`.
     """
 
     hidden: list[str] = []

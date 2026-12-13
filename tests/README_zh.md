@@ -1015,7 +1015,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_prop_storage_telemetry.py`](test_prop_storage_telemetry.py) | 载荷只以封存时的身份发出 |
 | [`test_prop_storage_update.py`](test_prop_storage_update.py) | 更新探针只接受自己暂存的安装 |
 | [`test_sec_legacy_webui_text.py`](test_sec_legacy_webui_text.py) | 旧版 Web UI（在 node 下运行）：链接目标或替代文字里的代码片段不能截断所在属性；用 `_` 接在名称后的密钥会被打码。 |
-| [`test_sec_bwrap_masks.py`](test_sec_bwrap_masks.py) | Linux 上，数据目录的凭据不论何时写入，Cell 都读不到：缺失的数据目录会被创建，每个数据目录都以空 tmpfs 呈现，只把其中的其他条目挂回。用一个按 bubblewrap 挂载顺序解读 argv 的模型来判定，覆盖两个数据目录与工作区的所有布局、团队根目录、嵌套和符号链接的数据目录。 |
+| [`test_sec_bwrap_masks.py`](test_sec_bwrap_masks.py) | Linux 上，Cell 启动时已存在的数据目录，其凭据不论何时写入，Cell 都读不到：这样的数据目录都以空 tmpfs 呈现，只把其中的其他条目挂回；缺失的数据目录保持原样，不会被创建。用一个按 bubblewrap 挂载顺序解读 argv 的模型来判定，覆盖两个数据目录与工作区的所有布局、团队根目录、嵌套和符号链接的数据目录。 |
 | [`test_sec_compute_ssh_alias.py`](test_sec_compute_ssh_alias.py) | ssh 别名的任一部分都不得以 `-` 开头。 |
 | [`test_sec_storage_query_views.py`](test_sec_storage_query_views.py) | 受限视图缓存不跨回滚或失败的重建。 |
 | [`test_sec_update_tar_links.py`](test_sec_update_tar_links.py) | 拒绝含有指向链接成员的硬链接的更新归档。 |

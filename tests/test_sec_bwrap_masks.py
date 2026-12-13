@@ -9,19 +9,21 @@ The first half of this was the ``shares`` and ``cluster-workspaces`` folders,
 which appear the first time a daemon uses them: a Linux Cell started before
 that read every share token and allocation credential written there
 afterwards. The bubblewrap sandbox now creates each missing credential folder
-(owner-only, empty) before it builds the masks.
+of a data directory that exists (owner-only, empty) before it builds the masks.
 
-The second half is the files, and the data directory itself (Cursor's
-security review of PR #336). A data directory that does not exist yet -- the
-default ``~/.openai4s`` while ``OPENAI4S_DATA_DIR`` points elsewhere -- got no
-mask at all, so a Cell saw that daemon's access token, database and signing
-secret as soon as it first started; and a credential file written into an
-existing data directory after the Cell started (the database's WAL, the
-signing secret) had no mask either. Now a missing data directory is created
-(owner-only, empty), and the Cell sees each data directory through an empty
-``--tmpfs`` with only the entries that are not credentials bound back
-(`_bwrap_data_directory_view`), so a credential is not there whenever it is
-written.
+The second half is the files (Cursor's security review of PR #336): a
+credential file written into a data directory after the Cell started (the
+database's WAL, the signing secret) had no mask. Now the Cell sees each data
+directory through an empty ``--tmpfs`` with only the entries that are not
+credentials bound back (`_bwrap_data_directory_view`), so a credential is not
+there whenever it is written.
+
+A data directory that does not exist when the Cell starts -- the default
+``~/.openai4s`` while ``OPENAI4S_DATA_DIR`` points elsewhere -- is left alone,
+as before: a run whose data directory is elsewhere must not create it
+(`test_process_default_data_dir.py`). So a Cell started before a data
+directory first exists can read what a daemon then writes there, until its
+kernel restarts.
 
 Oracle: `_Cell` reads the argv the way bubblewrap applies it -- the last mount
 at a path or above it decides what the path shows, a bind shows the real path
@@ -300,9 +302,9 @@ def test_repro_a_share_folder_made_after_the_cell_started_is_masked(layout):
 
 
 def test_repro_credentials_written_after_the_cell_started_are_not_there(layout):
-    """Cursor's case: a Cell of one data directory, while the default
-    ``~/.openai4s`` does not exist yet and its daemon then starts, and while
-    its own daemon writes more credentials."""
+    """Cursor's case: a Cell whose own daemon writes more credentials after
+    it started. The default ``~/.openai4s``, which does not exist, is left
+    alone."""
 
     base, home, data = layout
     default = home / ".openai4s"
@@ -317,10 +319,8 @@ def test_repro_credentials_written_after_the_cell_started_are_not_there(layout):
 
     cell = _cell(workspace)
 
-    assert default.is_dir()
-    assert stat.S_IMODE(default.stat().st_mode) == 0o700
-    written = [*_write_credentials(default), *_write_credentials(data)]
-    for path in written:
+    assert not default.exists()
+    for path in _write_credentials(data):
         assert not cell.reads(path), path
     # What is not a credential is there as before, including what is
     # written into it later.
@@ -336,7 +336,6 @@ def test_repro_credentials_written_after_the_cell_started_are_not_there(layout):
     assert not cell.writes(data / "agent-workspaces" / "session-2")
     # The Cell writes nothing of its own into a data directory.
     assert not cell.can_create_in(data)
-    assert not cell.can_create_in(default)
 
 
 def test_an_entry_made_after_the_cell_started_is_not_there_until_the_next_kernel(
@@ -548,8 +547,9 @@ def test_sweep_every_layout_of_both_data_directories(layout):
     """Each data directory absent, empty, with the two folders, or with every
     credential and other entries; the workspace outside both, inside the
     configured one, or the home folder: 4 x 4 x 3 = 48 layouts. Whatever the
-    layout, every credential written after the Cell started is not there,
-    every other entry is, and nothing else is created."""
+    layout, a data directory that is missing stays missing; in one that
+    exists every credential written after the Cell started is not there,
+    every other entry is, and nothing but the two folders is created."""
 
     base, home, data = layout
     instances = (data, home / ".openai4s")
@@ -601,9 +601,10 @@ def test_sweep_every_layout_of_both_data_directories(layout):
         cell = _cell(workspace)
 
         for instance in instances:
-            # Created, owner-only, with only the two folders added to it.
-            assert instance.is_dir(), (chosen, where, instance)
-            added = _tree(instance) - before.get(instance, set())
+            if instance not in before:
+                assert not instance.exists(), (chosen, where, instance)
+                continue
+            added = _tree(instance) - before[instance]
             assert added <= set(_FOLDERS), (chosen, where, instance, added)
             for path in _write_credentials(instance):
                 assert not cell.reads(path), (chosen, where, path)
