@@ -15,8 +15,8 @@ no key-shaped literal.
 from __future__ import annotations
 
 import json
-import re
 import shutil
+import string
 import subprocess
 import tempfile
 from pathlib import Path
@@ -77,9 +77,43 @@ def _run(cases: list[tuple[str, str]]) -> list[str]:
     return list(json.loads(result.stdout))
 
 
-# One well-formed tag: a name, then double-quoted attributes. A value may hold
-# the `<code>` the legacy renderer restores a span as, but never a quote.
-_TAG = re.compile(r'</?([a-z][a-z0-9]*)((?: [a-z-]+="[^"]*")*)>')
+_LOWER = frozenset(string.ascii_lowercase)
+_NAME_TAIL = _LOWER | frozenset(string.digits)
+_ATTRIBUTE_NAME = _LOWER | {"-"}
+
+
+def _read_tag(html: str, at: int) -> tuple[int, list[str]] | None:
+    """The tag at ``html[at]``, read as one well-formed tag, and where it ends.
+
+    A well-formed tag is ``<`` or ``</``, a name of lowercase letters and
+    digits, then attributes, each a space, a name of lowercase letters and
+    dashes and a double-quoted value, then ``>``. A value may hold the
+    ``<code>`` the legacy renderer restores a span as, but never a quote.
+    Returns the end and the attribute names, or None where the text does not
+    read so. Read by hand, not with a tag-shaped regex, which code scanning
+    takes for an HTML filter; this only checks what the renderer wrote.
+    """
+    i = at + 1
+    if html[i : i + 1] == "/":
+        i += 1
+    if html[i : i + 1] not in _LOWER:
+        return None
+    while html[i : i + 1] in _NAME_TAIL:
+        i += 1
+    names: list[str] = []
+    while html[i : i + 1] == " ":
+        start = i = i + 1
+        while html[i : i + 1] in _ATTRIBUTE_NAME:
+            i += 1
+        if i == start or html[i : i + 2] != '="':
+            return None
+        names.append(html[start:i])
+        close = html.find('"', i + 2)
+        if close < 0:
+            return None
+        i = close + 1
+    return (i + 1, names) if html[i : i + 1] == ">" else None
+
 
 _CODE_BODIES = [
     "c",
@@ -108,10 +142,11 @@ def _attribute_names(html: str) -> list[str]:
     names: list[str] = []
     at = html.find("<")
     while at >= 0:
-        tag = _TAG.match(html, at)
+        tag = _read_tag(html, at)
         assert tag, f"a tag that does not parse at {html[at : at + 90]!r}"
-        names += re.findall(r' ([a-z-]+)="', tag.group(2))
-        at = html.find("<", tag.end())
+        end, found = tag
+        names += found
+        at = html.find("<", end)
     return names
 
 

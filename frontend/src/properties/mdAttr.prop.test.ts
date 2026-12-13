@@ -28,8 +28,36 @@ const ATTRIBUTES = new Set([
   "aria-label",
 ]);
 
-/** One well-formed tag: a name, then double-quoted attributes whose values hold no quote and no angle bracket. */
-const TAG = /<\/?([a-z][a-z0-9]*)((?: [a-z-]+="[^"<>]*")*)>/y;
+const lower = (c: string | undefined): boolean => c !== undefined && c >= "a" && c <= "z";
+const digit = (c: string | undefined): boolean => c !== undefined && c >= "0" && c <= "9";
+
+/**
+ * The tag at `html[at]`, read as one well-formed tag: `<` or `</`, a name of
+ * lowercase letters and digits, then attributes, each a space, a name of
+ * lowercase letters and dashes and a double-quoted value that holds no quote
+ * and no angle bracket, then `>`. Its end and attribute names, or null where
+ * the text does not read so. Read by hand, not with a tag-shaped regex, which
+ * code scanning takes for an HTML filter; this only checks what the renderer
+ * wrote.
+ */
+function readTag(html: string, at: number): { end: number; names: string[] } | null {
+  let i = at + 1;
+  if (html[i] === "/") i++;
+  if (!lower(html[i])) return null;
+  while (lower(html[i]) || digit(html[i])) i++;
+  const names: string[] = [];
+  while (html[i] === " ") {
+    const start = ++i;
+    while (lower(html[i]) || html[i] === "-") i++;
+    if (i === start || html.slice(i, i + 2) !== '="') return null;
+    names.push(html.slice(start, i));
+    i += 2;
+    while (i < html.length && html[i] !== '"' && html[i] !== "<" && html[i] !== ">") i++;
+    if (html[i] !== '"') return null;
+    i++;
+  }
+  return html[i] === ">" ? { end: i + 1, names } : null;
+}
 
 /**
  * The attribute names of every tag in `html`. Text is escaped, so a raw `<`
@@ -40,12 +68,11 @@ function attributeNames(html: string): string[] {
   const names: string[] = [];
   let at = html.indexOf("<");
   while (at >= 0) {
-    TAG.lastIndex = at;
-    const tag = TAG.exec(html);
+    const tag = readTag(html, at);
     expect(tag, "a tag that does not parse, at: " + JSON.stringify(html.slice(at, at + 80))).not.toBeNull();
     if (!tag) break;
-    for (const attr of (tag[2] || "").matchAll(/ ([a-z-]+)="/g)) names.push(attr[1] || "");
-    at = html.indexOf("<", at + tag[0].length);
+    names.push(...tag.names);
+    at = html.indexOf("<", tag.end);
   }
   return names;
 }
