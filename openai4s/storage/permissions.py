@@ -697,53 +697,113 @@ def _expansions_marked(command: str) -> str:
 #: Punctuation that inline code puts between the words of a command it runs:
 #: ``os.system('pip install x')``, ``run(["pip", "install", "x"])``.
 _CODE_PUNCTUATION = re.compile(r"[\"'()\[\]{},;:=+]")
-#: The options that take a line of code to run: ``python3 -c``, ``node -e``.
-_CODE_OPTIONS = ("-c", "-e")
+#: A word of one-letter options whose last takes the next word as a line of
+#: code to run: ``-c`` and ``-e``, or the same at the end of a group
+#: (``python3 -Ic``, ``perl -ne``).
+_CODE_OPTION = re.compile(r"-[A-Za-z]*[ce]")
+#: The same with the code glued to the option, as python and perl read it
+#: (``python3 -c'code'``, ``python3 -Ic"code"``, ``perl -e'code'``): the code
+#: is the rest of the word.
+_GLUED_CODE = re.compile(r"-[A-Za-z]*?[ce](?=.)", re.DOTALL)
+#: Where a word ends outside quotes, besides a blank: ``a;b``, ``(a)``.
+_WORD_ENDS = frozenset(";&|()<>")
 
 
-def _inline_code(command: str) -> str:
-    """The code ``command`` gives an interpreter in quotes after ``-c`` or
-    ``-e``, one string to a line, with the punctuation of code
-    (:data:`_CODE_PUNCTUATION`) written as spaces.
+def _shell_words(command: str) -> list[str]:
+    """The words of ``command`` as the shell splits it, each as written.
 
-    Such code may run a package manager, its words held apart by the code's
-    punctuation rather than by spaces. Other quoted text is left out: in a
-    commit message ``npm, add`` is prose. One pass over the text.
+    A word ends at a blank or one of :data:`_WORD_ENDS` outside quotes
+    (``-e/x;ci`` is two words); single quotes, double quotes, ``$'...'``
+    and a backslash keep what they hold in the word. Nothing is expanded.
+    One pass over the text.
     """
 
-    out: list[str] = []
+    words: list[str] = []
+    word: list[str] = []
     quote = ""
-    code = False  # the quoted string being read is code
-    word = ""  # the word being read, up to three characters
-    before = ""  # the word before it, the same way
     index = 0
     while index < len(command):
         char = command[index]
-        if quote:
-            if char == quote:
-                quote = ""
-                if code:
-                    out.append("\n")
-                code = False
-            elif char == "\\" and quote == '"' and index + 1 < len(command):
-                index += 1
-                if code:
-                    out.append(command[index])
-            elif code:
-                out.append(char)
-        elif char.isspace():
+        if not quote and (char.isspace() or char in _WORD_ENDS):
             if word:
-                before, word = word, ""
-        else:
-            if char in ("'", '"'):
-                quote = char
-                code = not word and before in _CODE_OPTIONS
-            elif char == "\\":
-                index += 1
-            if len(word) < 3:
-                word += char
+                words.append("".join(word))
+                word = []
+            index += 1
+            continue
+        if char == "\\" and quote != "'" and index + 1 < len(command):
+            word.append(command[index : index + 2])
+            index += 2
+            continue
+        word.append(char)
+        if quote:
+            quote = "" if char == quote[-1] else quote
+        elif char == "$" and command[index + 1 : index + 2] == "'":
+            word.append("'")
+            quote = "$'"
+            index += 1
+        elif char in ("'", '"'):
+            quote = char
         index += 1
-    return _CODE_PUNCTUATION.sub(" ", "".join(out))
+    if word:
+        words.append("".join(word))
+    return words
+
+
+def _inline_code(command: str) -> str:
+    """The code ``command`` gives an interpreter after ``-c`` or ``-e``, one
+    piece to a line, with the punctuation of code
+    (:data:`_CODE_PUNCTUATION`) written as spaces.
+
+    The option may stand alone (``-c 'code'``), end a group of one-letter
+    options (``-Ic 'code'``, ``-ne 'code'``) or have the code glued to it
+    (``-c'code'``, ``-Ic"code"``). The code is that word as the shell reads
+    it (:func:`_quotes_removed`), however it is quoted or escaped. Such
+    code may run a package manager, its words held apart by the code's
+    punctuation rather than by spaces. Other words are left out: in a commit
+    message ``npm, add`` is prose. One pass over the text.
+    """
+
+    out: list[str] = []
+    takes_code = False  # the word before is an option that takes code
+    for word in _shell_words(command):
+        if takes_code:
+            out.append(_quotes_removed(word))
+        glued = _GLUED_CODE.match(word)
+        if glued is not None:
+            out.append(_quotes_removed(word[glued.end() :]))
+        takes_code = _CODE_OPTION.fullmatch(word) is not None
+    return _CODE_PUNCTUATION.sub(" ", "\n".join(out))
+
+
+#: A comma between two strings of code, with what may open the second:
+#: ``'pip', 'install'``, ``"npm", ["i"`` (JavaScript), ``"pip", c("install"``
+#: and ``"pip", args = c("install"`` (R).
+_STRING_SEPARATOR = re.compile(
+    r"['\"]\s*,\s*(?:[\w.]+\s*=\s*)?(?:[\w.]*[(\[{]\s*)*['\"]"
+)
+#: A quote, or the ``=`` of an assignment, that may hold the words of a
+#: command apart from the text around them; and the ``$`` and ``{`` of a
+#: parameter, which with the quotes gone cannot be told from text.
+_STRING_EDGE = re.compile(r"['\"=${]")
+
+
+def _held_apart(text: str) -> str:
+    """``text`` with each quote, each ``=`` and each comma between two quoted
+    strings written as a space.
+
+    In code, the quotes of a string hold the words of a command
+    (``os.system('pip install x')``, ``run(["pip", "install", "x"])``), and
+    a variable may hold one to run later (``x='pip install y'; $x``). Read in
+    the command as written and with its quoting removed, this finds such a
+    command wherever the code is given: after ``-c`` however that is
+    spelled, after another option, in a here-document or a here-string, or
+    piped into an interpreter. Without its quotes this reading cannot tell
+    a parameter from text, so ``$`` and ``{`` are spaces too: the shell
+    runs ``pip"$IFS"install x`` as one word, and the other readings read the
+    parameters. One pass over the text for each pattern.
+    """
+
+    return _STRING_EDGE.sub(" ", _STRING_SEPARATOR.sub(" ", text))
 
 
 def _asks_to_install(command: str, *, call: bool = True) -> bool:
@@ -1306,12 +1366,16 @@ def installs_packages(
     standing ``pip *`` allowed it. In a rule's pattern ``*`` is the rule's
     wildcard, so ``pip *`` stays a rule that can be saved.
 
-    A call is read two more ways: with the expansions that may split a word
-    marked (:func:`_expansions_marked`: ``pip$IFS'install' x``), and as the
-    code it gives after ``-c`` or ``-e`` (:func:`_inline_code`: ``python3 -c
-    "import os; os.system('pip install x')"``). Only the command's text is
-    read: what a script it runs from a file does (``source install.sh``), or
-    a name its code builds as it runs, is not, so an allow rule for a
+    A call is read three more ways: with the expansions that may split a
+    word marked (:func:`_expansions_marked`: ``pip$IFS'install' x``), as the
+    code it gives after ``-c`` or ``-e`` however that is spelled
+    (:func:`_inline_code`: ``python3 -c"import os; os.system('pip install
+    x')"``), and with the quotes and ``=`` that may hold a command's words
+    apart read as spaces (:func:`_held_apart`), so a command in a string of
+    code is found wherever the code is given, and so is one a variable holds
+    (``x='pip install y'; $x``). Only the command's text is read: what a
+    script it runs from a file does (``source install.sh``), or a name or a
+    command its code builds as it runs, is not, so an allow rule for a
     command that runs code allows what that code does.
     """
 
@@ -1320,10 +1384,12 @@ def installs_packages(
     if tool != "bash":
         return False
     command = target or ""
-    readings = [command, _quotes_removed(command)]
+    unquoted = _quotes_removed(command)
+    readings = [command, unquoted]
     if not rule_pattern:
         readings += [_substitutions_as_words(text) for text in readings]
         readings += [_expansions_marked(command), _inline_code(command)]
+        readings += [_held_apart(command), _held_apart(unquoted)]
     return any(
         _asks_to_install(text, call=not rule_pattern)
         or _R_INSTALL.search(text) is not None

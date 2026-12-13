@@ -21,6 +21,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -330,6 +331,119 @@ def test_the_allow_rule_that_covers_it_does_not_answer_it(
     assert repository.resolve(tool="bash", pattern_input=command) == "ask"
 
 
+#: The code of ``-c`` or ``-e`` however the option is spelled: glued to it, at
+#: the end of a group of one-letter options, or in a word quoted in parts,
+#: escaped, or in ``$'...'``. Python and perl read each as code
+#: (``test_python_and_perl_read_the_code_glued_to_its_option``).
+_SPELLED_CODE_INSTALLS = (
+    "python3 -c\"import os; os.system('pip install requests')\"",
+    "python3 -Ic \"import os; os.system('pip'+' install requests')\"",
+    "python3 -Ic\"import os; os.system('pip'+' install requests')\"",
+    "perl -ne 'system(\"pip install requests\")'",
+    'python3 -c "import os;"\'os.system("pip"+" install requests")\'',
+    'python3 -c import\\ os\\;os.system\\(\\"pip\\"+\\"\\ install\\ requests\\"\\)',
+    'python3 -c $\'import os\\nos.system("pip"+" install requests")\'',
+)
+#: A command in a string of code given some other way: after another option,
+#: in a here-string, a pipe or a here-document, as a program's operand, or in
+#: R's ``system2``; and a command a variable holds.
+_CODE_ELSEWHERE_INSTALLS = (
+    "node --eval \"require('child_process').execSync('npm i left-pad')\"",
+    "python3 <<< \"import os; os.system('pip install requests')\"",
+    "echo \"import os; os.system('pip install requests')\" | python3",
+    "python3 - <<'EOF'\nimport subprocess\n"
+    'subprocess.run(["pip", "install", "requests"])\nEOF',
+    "awk 'BEGIN { system(\"pip install requests\") }'",
+    'Rscript -e \'system2("pip", c("install", "requests"))\'',
+    'Rscript -e \'system2("pip", args = c("install", "requests"))\'',
+    "x='pip install requests'; $x",
+    "x=pip\\ install; $x requests",
+)
+
+
+@pytest.mark.parametrize("command", _SPELLED_CODE_INSTALLS + _CODE_ELSEWHERE_INSTALLS)
+def test_code_that_runs_a_package_manager_is_an_install_however_it_is_given(
+    command: str,
+) -> None:
+    assert installs_packages("bash", command) is True
+
+
+@pytest.mark.parametrize(
+    ("command", "pattern", "sibling"),
+    [(command, "*", "ls") for command in _SPELLED_CODE_INSTALLS]
+    + [(command, "*", "ls") for command in _CODE_ELSEWHERE_INSTALLS]
+    + [
+        (command, "python3 *", "python3 -c 'print(1)'")
+        for command in _SPELLED_CODE_INSTALLS
+        if command.startswith("python3") and "$'" not in command
+    ]
+    + [
+        (_SPELLED_CODE_INSTALLS[3], "perl *", "perl -ne 'print'"),
+        (_CODE_ELSEWHERE_INSTALLS[0], "node *", "node --eval 'console.log(1)'"),
+        (_CODE_ELSEWHERE_INSTALLS[4], "awk *", "awk '{print $1}' data.txt"),
+        (_CODE_ELSEWHERE_INSTALLS[5], "Rscript *", "Rscript -e 'print(1)'"),
+        (_CODE_ELSEWHERE_INSTALLS[6], "Rscript *", "Rscript -e 'print(1)'"),
+    ],
+)
+def test_no_allow_rule_answers_code_that_installs(
+    command: str, pattern: str, sibling: str
+) -> None:
+    """Each rule allows the sibling, which installs nothing, yet the install
+    still asks."""
+
+    repository = _repository()
+    repository.set_rule(scope="global", tool="bash", pattern=pattern, decision="allow")
+    assert repository.resolve(tool="bash", pattern_input=sibling) == "allow"
+    assert repository.resolve(tool="bash", pattern_input=command) == "ask"
+
+
+def test_python_and_perl_read_the_code_glued_to_its_option() -> None:
+    """The oracle for the spellings: python runs the code glued to ``-c``,
+    also at the end of ``-Ic``, and perl the code glued to ``-e``."""
+
+    def output(*argv: str) -> str:
+        return subprocess.run(
+            list(argv),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+        ).stdout
+
+    assert output(sys.executable, "-I", "-cprint('glued')") == "glued\n"
+    assert output(sys.executable, "-Ic", "print('grouped')") == "grouped\n"
+    assert output(sys.executable, "-Icprint('both')") == "both\n"
+    perl = shutil.which("perl")
+    if perl is not None:
+        assert output(perl, "-eprint 'glued'") == "glued"
+
+
+@pytest.mark.parametrize(
+    "command",
+    (
+        "python3 -c \"print('pip')\"",
+        'grep -n "npm" package.json',
+        "jq '.[\"npm\"]' x.json",
+        "env FOO=bar npm run build",
+        'git commit -m "Use uv for envs" -m "docs only"',
+        "curl -d '{\"a\": 1}' https://example.org",
+        "docker run -e NODE_ENV=production img",
+        'export PATH="$HOME/.local/bin:$PATH"',
+        "python3 -Ic 'print(1)'",
+        "perl -ne 'print if /x/' f",
+        "python3 -c \"import json; print(json.load(open('package.json'))['name'])\"",
+    ),
+)
+def test_quoted_text_and_code_that_run_no_install_stay_no_install(
+    command: str,
+) -> None:
+    """A manager's name in quotes with no verb after it, an assignment, and
+    code that runs nothing, need no card."""
+
+    assert installs_packages("bash", command) is False
+
+
 @pytest.mark.skipif(_BASH is None, reason="no bash to compare against")
 def test_the_shell_splits_each_glued_install_into_pip_install() -> None:
     """The oracle for the glued rows: bash itself hands back ``pip install
@@ -507,6 +621,11 @@ def test_a_command_bash_reads_as_an_install_is_an_install(words) -> None:
         "pip$" * 50_000,
         "$x'install'" * 30_000,
         " -c '" * 50_000,
+        " -c" * 50_000,
+        " -" + "c" * 100_000,
+        "', (" * 50_000,
+        '", args = c("' * 10_000,
+        "x=" * 100_000,
     ],
     ids=[
         "empty-quotes",
@@ -524,6 +643,11 @@ def test_a_command_bash_reads_as_an_install_is_an_install(words) -> None:
         "glued-managers",
         "glued-verbs",
         "inline-code",
+        "code-options",
+        "option-groups",
+        "string-separators",
+        "named-separators",
+        "assignments",
     ],
 )
 def test_reading_the_quotes_stays_linear(command: str) -> None:
