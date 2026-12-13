@@ -630,6 +630,176 @@ def test_an_option_and_its_value_before_no_install_verb_stay_no_install(
     assert installs_packages("bash", command) is False
 
 
+#: Two strings of code side by side, which python and ruby read as one; and
+#: a string spelled with escapes, as python, perl, ruby, JavaScript, R, PHP
+#: and lua read them (``test_the_languages_read_the_strings_as_the_install``).
+_SIDE_BY_SIDE_INSTALLS = (
+    "python3 -c \"os.system('p' 'ip install requests')\"",
+    'python3 -c \'import os; os.system("pi" "p install requests")\'',
+    'python3 -c "import os; os.system(\'pi\' \\"p install requests\\")"',
+    "ruby -e \"system('pi' 'p install requests')\"",
+)
+_ESCAPED_INSTALLS = (
+    # As the shell hands it over from double quotes
+    # (``test_the_shell_hands_over_the_escape_and_splits_at_a_tab``).
+    "python3 -c \"os.system('pip\\\\x20install requests')\"",
+    "python3 -c 'import os; os.system(\"pip\\x20install requests\")'",
+    "python3 -c 'import os; os.system(\"\\x70ip install requests\")'",
+    "python3 -c 'import os; os.system(\"pip\\040install requests\")'",
+    "python3 -c 'import os; os.system(\"pip\\u0020install requests\")'",
+    "python3 -c 'import os; os.system(\"pip\\U00000020install requests\")'",
+    "python3 -c 'import os; os.system(\"pip\\N{SPACE}install requests\")'",
+    "python3 -c 'import os; os.system(\"pip\\tinstall requests\")'",
+    'node -e \'require("child_process").execSync("npm\\u{20}i left-pad")\'',
+    "perl -e 'system(\"pip\\x{20}install requests\")'",
+    "perl -e 'system(\"pip\\N{U+20}install requests\")'",
+    "ruby -e 'system(\"pip\\u{20}install requests\")'",
+    "Rscript -e 'system(\"pip\\x20install requests\")'",
+    "php -r 'system(\"pip\\x20install requests\");'",
+    "lua -e 'os.execute(\"pip\\32install requests\")'",
+    # The shell halves the backslashes of a here-document whose delimiter is
+    # not quoted (``test_the_shell_hands_over_the_escape_and_splits_at_a_tab``).
+    "python3 <<EOF\nimport os; os.system('pip\\\\x20install requests')\nEOF",
+)
+#: For each interpreter, a command a rule for it allows.
+_ALLOWED_SIBLINGS = {
+    "python3": "python3 -c 'print(1)'",
+    "ruby": "ruby -e 'print 1'",
+    "node": "node -e 'console.log(1)'",
+    "perl": "perl -e 'print 1'",
+    "Rscript": "Rscript -e 'cat(1)'",
+    "php": "php -r 'echo 1;'",
+    "lua": "lua -e 'print(1)'",
+}
+
+
+@pytest.mark.parametrize("command", _SIDE_BY_SIDE_INSTALLS + _ESCAPED_INSTALLS)
+def test_strings_side_by_side_or_escaped_into_an_install_install(command: str) -> None:
+    assert installs_packages("bash", command) is True
+
+
+@pytest.mark.parametrize(
+    ("command", "pattern", "sibling"),
+    [(command, "*", "ls") for command in _SIDE_BY_SIDE_INSTALLS + _ESCAPED_INSTALLS]
+    + [
+        (command, f"{command.split()[0]} *", _ALLOWED_SIBLINGS[command.split()[0]])
+        for command in _SIDE_BY_SIDE_INSTALLS + _ESCAPED_INSTALLS
+    ],
+)
+def test_no_allow_rule_answers_strings_side_by_side_or_escaped(
+    command: str, pattern: str, sibling: str
+) -> None:
+    """Each rule allows the sibling, which installs nothing, yet the install
+    still asks."""
+
+    repository = _repository()
+    repository.set_rule(scope="global", tool="bash", pattern=pattern, decision="allow")
+    assert repository.resolve(tool="bash", pattern_input=sibling) == "allow"
+    assert repository.resolve(tool="bash", pattern_input=command) == "ask"
+
+
+def test_the_languages_read_the_strings_as_the_install() -> None:
+    """The oracle for those rows: each language reads its strings side by
+    side, or its escapes, as the install. Python is checked everywhere; an
+    interpreter this machine lacks is left out (lua and PHP often are)."""
+
+    checks = {
+        sys.executable: (
+            "-c",
+            (
+                "print('pi' 'p install requests')",
+                "print(\"pi\" 'p install requests')",
+                "print('pip\\x20install requests')",
+                "print('\\x70ip install requests')",
+                "print('pip\\040install requests')",
+                "print('pip\\u0020install requests')",
+                "print('pip\\U00000020install requests')",
+                "print('pip\\N{SPACE}install requests')",
+                "print('pip\\tinstall requests'.split())",
+            ),
+        ),
+        "perl": (
+            "-e",
+            (
+                'print "pip\\x{20}install requests\\n"',
+                'print "pip\\N{U+20}install requests\\n"',
+            ),
+        ),
+        "ruby": (
+            "-e",
+            ("puts 'pi' 'p install requests'", 'puts "pip\\u{20}install requests"'),
+        ),
+        "node": ("-e", ('console.log("npm\\u{20}i left-pad")',)),
+        "Rscript": ("-e", ('cat("pip\\x20install requests\\n")',)),
+        "php": ("-r", ('echo "pip\\x20install requests\\n";',)),
+        "lua": ("-e", ('print("pip\\32install requests")',)),
+    }
+    checked = []
+    for program, (option, codes) in checks.items():
+        path = shutil.which(program)
+        if path is None:
+            continue
+        for code in codes:
+            read = subprocess.run(
+                [path, option, code],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=True,
+            ).stdout.strip()
+            assert read in (
+                "pip install requests",
+                "npm i left-pad",
+                "['pip', 'install', 'requests']",
+            ), (program, code, read)
+        checked.append(program)
+    assert sys.executable in checked
+
+
+@pytest.mark.skipif(_BASH is None, reason="no bash to compare against")
+def test_the_shell_hands_over_the_escape_and_splits_at_a_tab() -> None:
+    """The oracle for the first and the last escaped rows and the tab: from
+    double quotes, and from a here-document whose delimiter is not quoted,
+    bash hands python ``\\x20``, and it splits ``pip<tab>install`` into two
+    words, as the shell ``os.system`` runs would."""
+
+    words = _bash_words([_ESCAPED_INSTALLS[0], "pip\tinstall requests"])
+    assert words[0][2] == "os.system('pip\\x20install requests')"
+    assert words[1] == ["pip", "install", "requests"]
+    here = _ESCAPED_INSTALLS[-1].replace("python3", "cat", 1)
+    completed = subprocess.run(
+        [_BASH or "bash", "-c", here],
+        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert completed.stdout == "import os; os.system('pip\\x20install requests')\n"
+
+
+@pytest.mark.parametrize(
+    "command",
+    (
+        "python3 -c \"print('a' 'b')\"",
+        "python3 -c \"print('pip' 'x')\"",
+        "printf 'col\\tcol\\n'",
+        "echo -e 'pip\\x20list'",
+        "python3 -c 'print(\"\\x70ip freeze\")'",
+        "sed 's/\\x20/_/g' notes.txt",
+        "python3 -c 'print(\"\\N{NO SUCH NAME}\")'",
+        "python3 -c 'print(\"\\U00110000\")'",
+    ),
+)
+def test_strings_side_by_side_or_escaped_that_install_nothing_stay_no_install(
+    command: str,
+) -> None:
+    """Strings that make no install, escapes that make none, and escapes
+    that stand for no character need no card."""
+
+    assert installs_packages("bash", command) is False
+
+
 @pytest.mark.parametrize(
     "command",
     (
@@ -845,6 +1015,12 @@ def test_a_command_bash_reads_as_an_install_is_an_install(words) -> None:
         " -mpip" * 50_000,
         "pip" + " --x v" * 50_000,
         "conda env" + " -q v" * 50_000,
+        "'a' " * 50_000,
+        "\\" * 100_000,
+        "\\N{" * 50_000,
+        "\\N{" + "A" * 100_000,
+        "\\u{" * 50_000,
+        "\\777" * 50_000,
     ],
     ids=[
         "empty-quotes",
@@ -875,6 +1051,12 @@ def test_a_command_bash_reads_as_an_install_is_an_install(words) -> None:
         "glued-modules",
         "valued-options",
         "valued-options-after-env",
+        "side-by-side",
+        "backslashes",
+        "open-names",
+        "long-name",
+        "open-braces",
+        "digit-escapes",
     ],
 )
 def test_reading_the_quotes_stays_linear(command: str) -> None:

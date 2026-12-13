@@ -8,6 +8,7 @@ import ipaddress
 import json
 import re
 import sqlite3
+import unicodedata
 import uuid
 from typing import Any, Callable
 
@@ -814,16 +815,61 @@ _STRING_EDGE = re.compile(r"['\"=${]")
 
 #: Two strings of code joined into one, and what joins them: ``'pip' + '
 #: install x'`` (python, JavaScript, ruby), ``"pip" . " install x"`` (perl,
-#: PHP) and ``"pip" .. " install x"`` (lua).
-_STRINGS_JOINED = re.compile(r"['\"]\s*(?:\+|\.\.?)\s*['\"]")
+#: PHP) and ``"pip" .. " install x"`` (lua), or only space, as python and
+#: ruby read ``'pi' 'p install x'``.
+_STRINGS_JOINED = re.compile(r"['\"]\s*(?:(?:\+|\.\.?)\s*)?['\"]")
 
 
 def _strings_joined(text: str) -> str:
     """``text`` with each two strings of code that ``+``, ``.`` or ``..``
-    join written as one: ``'pi' + 'p install x'`` is ``'pip install x'``.
-    One pass over the text."""
+    join, or that stand side by side, written as one: ``'pi' + 'p install
+    x'`` and ``'pi' 'p install x'`` are ``'pip install x'``. One pass over
+    the text."""
 
     return _STRINGS_JOINED.sub("", text)
+
+
+#: An escape in a string of code, as python, perl, ruby, JavaScript, R, PHP
+#: and lua read it: ``\x20`` and ``\x{20}``, ``\u0020``, ``\u{20}`` and
+#: ``\U00000020``, ``\N{U+20}`` and ``\N{SPACE}``, up to three digits
+#: (octal, ``\040``; decimal in lua, ``\32``), and a letter that stands for
+#: white space (``\t``); after one backslash or two, which the shell halves
+#: in a here-document whose delimiter is not quoted.
+_STRING_ESCAPE = (
+    r"\\{1,2}(?:[xu]\{([0-9A-Fa-f]{1,8})\}|x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{4})"
+    r"|U([0-9A-Fa-f]{8})|N\{U\+([0-9A-Fa-f]{1,8})\}|N\{([A-Za-z0-9 -]{1,100})\}"
+    r"|([%s]{1,3})|([tnrvf]))"
+)
+#: That pattern with its digits octal, and decimal.
+_STRING_ESCAPES = {
+    False: re.compile(_STRING_ESCAPE % "0-7"),
+    True: re.compile(_STRING_ESCAPE % "0-9"),
+}
+_WHITE_SPACE_ESCAPES = {"t": "\t", "n": "\n", "r": "\r", "v": "\v", "f": "\f"}
+
+
+def _escapes_read(text: str, *, decimal: bool = False) -> str:
+    """``text`` with each escape in it (:data:`_STRING_ESCAPE`) written as
+    the character it stands for, its digits octal or, with ``decimal``,
+    decimal: ``'pip\\x20install x'`` is ``'pip install x'``. An escape that
+    stands for no character stays as it is. One pass over the text."""
+
+    def character(match: re.Match[str]) -> str:
+        *numbers, name, digits, letter = match.groups()
+        if letter is not None:
+            return _WHITE_SPACE_ESCAPES[letter]
+        if name is not None:
+            try:
+                return unicodedata.lookup(name)
+            except KeyError:
+                return match.group(0)
+        if digits is not None:
+            code = int(digits, 10 if decimal else 8)
+        else:
+            code = int(next(number for number in numbers if number is not None), 16)
+        return chr(code) if code <= 0x10FFFF else match.group(0)
+
+    return _STRING_ESCAPES[decimal].sub(character, text)
 
 
 def _held_apart(text: str) -> str:
@@ -1421,12 +1467,15 @@ def installs_packages(
     (:func:`_inline_code`: ``python3 -c"import os; os.system('pip install
     x')"``), and with the quotes and ``=`` that may hold a command's words
     apart read as spaces (:func:`_held_apart`), also once each two strings
-    that ``+``, ``.`` or ``..`` join are one (:func:`_strings_joined`:
-    ``'pi'+'p install x'``). So a command in a string of code is found
-    wherever the code is given, and so is one a variable holds (``x='pip
-    install y'; $x``). In a call a manager's name may also carry a suffix
-    after a dot or be glued to python's ``-m`` (``pip.exe``, ``python3 -m
-    pip.__main__``, ``python3 -mpip``). Only the command's text is read:
+    that ``+``, ``.`` or ``..`` join, or that stand side by side, are one
+    (:func:`_strings_joined`: ``'pi'+'p install x'``, ``'pi' 'p install
+    x'``), and once more with the escapes in its strings read
+    (:func:`_escapes_read`: ``'pip\\x20install x'``). So a command in a
+    string of code is found wherever the code is given, and so is one a
+    variable holds (``x='pip install y'; $x``). In a call a manager's name
+    may also carry a suffix after a dot or be glued to python's ``-m``
+    (``pip.exe``, ``python3 -m pip.__main__``, ``python3 -mpip``). Only the
+    command's text is read, its strings as their language reads them:
     what a script it runs from a file does (``source install.sh``), or a
     name or a command its code builds as it runs, is not, so an allow rule
     for a command that runs code allows what that code does.
@@ -1443,7 +1492,12 @@ def installs_packages(
         readings += [_substitutions_as_words(text) for text in readings]
         readings += [_expansions_marked(command), _inline_code(command)]
         readings += [_held_apart(command), _held_apart(unquoted)]
-        readings += [_held_apart(_strings_joined(text)) for text in (command, unquoted)]
+        strings = dict.fromkeys(
+            read
+            for text in (command, unquoted)
+            for read in (text, _escapes_read(text), _escapes_read(text, decimal=True))
+        )
+        readings += [_held_apart(_strings_joined(text)) for text in strings]
     return any(
         _asks_to_install(text, call=not rule_pattern)
         or _R_INSTALL.search(text) is not None
