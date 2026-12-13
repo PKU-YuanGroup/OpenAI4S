@@ -255,7 +255,7 @@ def test_the_shell_reads_an_expanded_manager_as_pip_where_a_file_is_so_named(
     (
         "awk '{print $1}' data.txt",
         "echo $a $b",
-        "cp \"$src\" \"$dst\"",
+        'cp "$src" "$dst"',
         "ls *.csv",
         "for f in *.txt; do echo $f; done",
         "echo $(date) done",
