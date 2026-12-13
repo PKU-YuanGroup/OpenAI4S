@@ -29,6 +29,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from openai4s.permissions import suggest_patterns
 from openai4s.storage.permissions import (
     InstallRuleRefused,
     PermissionRuleRepository,
@@ -380,6 +381,20 @@ def test_an_option_or_its_value_or_a_quoted_expansion_stays_no_install(
     that is no code, is no install."""
 
     assert installs_packages("bash", command) is False
+
+
+@pytest.mark.parametrize(
+    "command", ("source venv/bin/activate", ". ./env.sh", "source install.sh")
+)
+def test_remember_offers_no_prefix_rule_for_a_command_that_runs_a_script(
+    command: str,
+) -> None:
+    """``source *`` or ``. *`` would allow any script, and what a script does
+    is not read: remember offers the command itself or ``*``, as it does for
+    ``bash setup.sh``."""
+
+    assert suggest_patterns("bash", "bash setup.sh") == ["bash setup.sh", "*"]
+    assert suggest_patterns("bash", command) == [command, "*"]
 
 
 @pytest.mark.parametrize("pattern", ("pip *", "*", "uv pip *", "conda *"))
