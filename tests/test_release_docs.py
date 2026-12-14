@@ -669,7 +669,12 @@ def test_the_newest_upgrade_section_names_the_schema_this_tree_opens():
             for line in path.read_text(encoding="utf-8").splitlines()
             if line.startswith("## ")
         )
-        assert re.search(rf"schema \d+ → {current}[)）]$", newest), newest
+        # A release that adds no migration names the schema it shares with
+        # the release before it: "(schema 52, no migration)".
+        assert re.search(
+            rf"schema (\d+ → {current}|{current}(, no migration|，无迁移))[)）]$",
+            newest,
+        ), newest
 
 
 def test_the_101_section_matches_the_migrations_it_describes():
@@ -801,6 +806,92 @@ def test_the_103_section_matches_the_migrations_it_describes():
     assert "不支持降级" in chinese
     assert "refuses a schema 52 database" in english
     assert "遇到 schema 52 的数据库" in chinese
+
+
+TO_104_EN = "## Upgrading to 1.0.4 (schema 52, no migration)"
+TO_104_ZH = "## 升级到 1.0.4（schema 52，无迁移）"
+
+
+def test_the_104_section_matches_the_code_it_describes():
+    """1.0.4 adds no migration, and the section says what follows from that.
+    Each claim is read from the code that makes it true: the Store registers
+    no step above the 1.0.3 section's last one, a database opened a second
+    time gains no `schema_migrations` row and no `.bak` copy, and 1.0.3
+    refuses only a newer schema with `future_schema`. The install pins name
+    1.0.4 and the 1.0.3 it rolls back to. The names in its "What changes"
+    list are the ones the code answers with."""
+    import json
+    import sqlite3
+    import tempfile
+
+    from openai4s.endpoint_identity import UNPARSEABLE_ENDPOINT
+    from openai4s.security.sandbox import SandboxConfigurationError
+    from openai4s.storage.migrations import SCHEMA_VERSION, FutureSchemaError
+    from openai4s.store import Store
+    from openai4s.tools import skills as skill_tools
+    from openai4s.tools.network_access import RequestNetworkAccessTool
+
+    registered = {
+        int(number)
+        for number in re.findall(
+            r'^\s*(\d+): \(\s*"[a-z0-9_]+"',
+            (ROOT / "openai4s" / "store.py").read_text("utf-8"),
+            re.M,
+        )
+    }
+    assert SCHEMA_VERSION == 52 == max(registered)
+    assert TO_103_EN.endswith("→ 52)") and TO_103_ZH.endswith("→ 52）")
+
+    with tempfile.TemporaryDirectory() as directory:
+        db = Path(directory) / "openai4s.db"
+
+        def open_and_count() -> int:
+            store = Store(db)
+            close = getattr(store, "close", None)
+            if close is not None:
+                close()
+            connection = sqlite3.connect(db)
+            try:
+                return connection.execute(
+                    "SELECT COUNT(*) FROM schema_migrations"
+                ).fetchone()[0]
+            finally:
+                connection.close()
+
+        first = open_and_count()
+        assert open_and_count() == first
+        assert not list(Path(directory).glob("*.bak"))
+
+    english = " ".join(_section(UPGRADING, TO_104_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_104_ZH).split())
+    contract = json.loads(
+        (ROOT / "docs" / "response-contract.json").read_text(encoding="utf-8")
+    )["routes"]
+    assert r"/frames/([^/]+)/decision" in contract
+    tool_names = {getattr(value, "name", None) for value in vars(skill_tools).values()}
+    for name in ("skill_status", "skill_history", "rollback_skill_version"):
+        assert name in tool_names, name
+    skill_host = (ROOT / "openai4s" / "host" / "skills.py").read_text("utf-8")
+    assert 'f"no such skill: {name!r}"' in skill_host
+    worker = (ROOT / "openai4s" / "kernel" / "worker.py").read_text("utf-8")
+    assert "f\"host.{method} error: {resp['error']}\"" in worker
+    for text in (english, chinese):
+        assert "cp -a ~/.openai4s ~/.openai4s-before-1.0.4" in text
+        assert "cp -a ~/.openai4s-before-1.0.4 ~/.openai4s" in text
+        assert 'python -m pip install --upgrade "openai4s[science]==1.0.4"' in text
+        assert "git checkout v1.0.4" in text
+        assert 'python -m pip install "openai4s[science]==1.0.3"' in text
+        assert "`schema_migrations`" in text and "`.bak`" in text
+        assert "`openai4s.db.pre-upgrade.bak`" in text
+        assert f"`{FutureSchemaError.code}`" in text
+        assert f"`{RequestNetworkAccessTool.name}`" in text
+        assert f"`{SandboxConfigurationError.__name__}`" in text
+        assert f"`{UNPARSEABLE_ENDPOINT}`" in text
+        assert "`no such skill`" in text
+        assert "`POST /frames/{fid}/decision`" in text
+        for name in ("skill_status", "skill_history", "rollback_skill_version"):
+            assert f"`{name}`" in text, name
+        assert "`host.stop_child error: 'str' object has no attribute 'get'`" in text
 
 
 def _frozen_properties(route: str, *path: str) -> dict:
