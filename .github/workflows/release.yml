@@ -948,15 +948,20 @@ jobs:
     # A version number, once taken on an index, is taken forever, so this may
     # only run from a path where every check has already passed. In
     # `pypi_only` mode `attach` is deliberately skipped (there is no draft to
-    # stage onto), so the status functions replace the implicit success():
-    # every other needs-failure still blocks this job via !failure(), and
-    # attach is required to be either 'success' (publish) or exactly
-    # 'skipped' (pypi_only). A need GitHub cancelled passes both status
-    # functions (publish run 49301479964), so it is refused by name.
+    # stage onto), so the status functions replace the implicit success(),
+    # and the result accepted from each need is named: 'success', or for
+    # attach exactly 'skipped' under pypi_only. Any other result is refused,
+    # including one both status functions let through: in publish run
+    # 49301479964 a need GitHub cancelled passed them.
     if: >-
       !failure() && !cancelled() &&
-      !contains(needs.*.result, 'cancelled') &&
       (inputs.publish || inputs.pypi_only) &&
+      needs.freeze.result == 'success' && needs.guard.result == 'success' &&
+      needs.quality.result == 'success' && needs.build.result == 'success' &&
+      needs.macos-app.result == 'success' && needs.linux-app.result == 'success' &&
+      needs.linux-runtime-smoke.result == 'success' &&
+      needs.windows-package.result == 'success' &&
+      needs.windows-launcher.result == 'success' &&
       (needs.attach.result == 'success' || (inputs.pypi_only && needs.attach.result == 'skipped'))
     needs: [freeze, guard, quality, build, macos-app, linux-app, linux-runtime-smoke, windows-package, windows-launcher, attach]
     runs-on: ubuntu-latest
