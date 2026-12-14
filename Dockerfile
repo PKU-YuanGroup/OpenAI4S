@@ -39,7 +39,7 @@
 # `.github/workflows/ci.yml`'s offline matrix and in
 # `scripts/release_gates.py` CHECK_SUITE_GATES; `tests/test_platform_support.py`
 # reads this FROM line rather than restating the series.
-FROM python:3.14-slim-bookworm@sha256:9ab8d9c8514b44f90cf0029dd42fdd7e9e211e639c8b995304cc04568dee900f AS builder
+FROM python:3.15-slim-bookworm@sha256:703fe652e2a2e47adbeaad9e7513221004a80f013c7c2e01a5ddccf2854c43cc AS builder
 
 WORKDIR /src
 # The build backend first, in its own layer: it changes only when the pin in
@@ -53,7 +53,7 @@ RUN python -m pip wheel --no-cache-dir --no-deps --no-build-isolation \
         --wheel-dir /wheels /src
 
 # --- runtime stage -----------------------------------------------------------
-FROM python:3.14-slim-bookworm@sha256:9ab8d9c8514b44f90cf0029dd42fdd7e9e211e639c8b995304cc04568dee900f AS runtime
+FROM python:3.15-slim-bookworm@sha256:703fe652e2a2e47adbeaad9e7513221004a80f013c7c2e01a5ddccf2854c43cc AS runtime
 
 # `science` installs numpy/pandas/matplotlib/scikit-learn plus
 # openpyxl/statsmodels/seaborn so agent cells can do
