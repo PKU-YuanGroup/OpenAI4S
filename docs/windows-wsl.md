@@ -128,7 +128,7 @@ WSL 内重启后与 `OpenAI4S.cmd stop` 再启动后的数据读回，以及 sta
 验收在 Windows Server 2025 Datacenter（build 26100）、WSL 3.0.5 与 Ubuntu 24.04.5 上进行，对象是[发布运行 47628549137](https://github.com/PKU-YuanGroup/OpenAI4S/actions/runs/47628549137) 产出的 ZIP，bubblewrap 隔离强制启用，未使用模型凭据。
 1.0.4 的记录是
 [OpenAI4S-1.0.4-windows-x86_64-validation.json](https://github.com/PKU-YuanGroup/OpenAI4S/releases/download/v1.0.4/OpenAI4S-1.0.4-windows-x86_64-validation.json)。
-验收在 TBD-WINDOWS、WSL TBD-WSL 与 Ubuntu TBD-UBUNTU 上进行，对象是[发布运行 TBD-RUN-ID](https://github.com/PKU-YuanGroup/OpenAI4S/actions/runs/TBD-RUN-ID) 产出的 ZIP，bubblewrap 隔离强制启用，未使用模型凭据。<!-- TODO(1.0.4-publish): TBD-WINDOWS (edition and build), TBD-WSL and TBD-UBUNTU are host.windows, host.wsl and host.distro in OpenAI4S-1.0.4-windows-x86_64-validation.json; TBD-RUN-ID (link text and URL) is its candidate.workflow_run_id -->
+验收在 Windows Server 2025 Datacenter（build 26100）、WSL 3.0.5 与 Ubuntu 24.04.5 上进行，对象是[发布运行 49301479964](https://github.com/PKU-YuanGroup/OpenAI4S/actions/runs/49301479964) 产出的 ZIP，bubblewrap 隔离强制启用，未使用模型凭据。
 
 启动器会依次完成：
 
@@ -382,7 +382,7 @@ With no Windows host available, the full release waits. The procedure is in
 It ran on Windows Server 2025 Datacenter (build 26100) with WSL 3.0.5 and Ubuntu 24.04.5, against the ZIP from [release run 47628549137](https://github.com/PKU-YuanGroup/OpenAI4S/actions/runs/47628549137), with bubblewrap isolation enforced and no model credential.
 1.0.4's record is
 [OpenAI4S-1.0.4-windows-x86_64-validation.json](https://github.com/PKU-YuanGroup/OpenAI4S/releases/download/v1.0.4/OpenAI4S-1.0.4-windows-x86_64-validation.json).
-It ran on TBD-WINDOWS with WSL TBD-WSL and Ubuntu TBD-UBUNTU, against the ZIP from [release run TBD-RUN-ID](https://github.com/PKU-YuanGroup/OpenAI4S/actions/runs/TBD-RUN-ID), with bubblewrap isolation enforced and no model credential.<!-- TODO(1.0.4-publish): TBD-WINDOWS (edition and build), TBD-WSL and TBD-UBUNTU are host.windows, host.wsl and host.distro in OpenAI4S-1.0.4-windows-x86_64-validation.json; TBD-RUN-ID (link text and URL) is its candidate.workflow_run_id -->
+It ran on Windows Server 2025 Datacenter (build 26100) with WSL 3.0.5 and Ubuntu 24.04.5, against the ZIP from [release run 49301479964](https://github.com/PKU-YuanGroup/OpenAI4S/actions/runs/49301479964), with bubblewrap isolation enforced and no model credential.
 
 The ZIP carries the complete Linux application, so first installation is
 offline. The launcher refuses WSL1, performs a real bubblewrap namespace test,
