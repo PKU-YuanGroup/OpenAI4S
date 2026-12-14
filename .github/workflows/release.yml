@@ -350,8 +350,12 @@ jobs:
     name: Build the macOS app image (arm64)
     needs: [freeze, quality, platform-checks]
     # The DMG embeds a relocatable CPython plus the native science wheels, so it
-    # cannot be cross-built: this must run on an Apple Silicon runner.
-    runs-on: macos-15
+    # cannot be cross-built: a notarized build must run on an Apple Silicon
+    # runner. With macos_asset=omit, the default, the job builds nothing and
+    # only records the omission, so it runs on Linux: in publish run
+    # 49301479964 GitHub found no macOS runner for it within 15 minutes and
+    # cancelled it.
+    runs-on: ${{ inputs.macos_asset == 'notarized' && 'macos-15' || 'ubuntu-latest' }}
     timeout-minutes: 90
     # The `secrets` context is not available in a step-level `if`, so the
     # certificate's presence is surfaced here, at job level, where secrets are
@@ -947,9 +951,11 @@ jobs:
     # stage onto), so the status functions replace the implicit success():
     # every other needs-failure still blocks this job via !failure(), and
     # attach is required to be either 'success' (publish) or exactly
-    # 'skipped' (pypi_only).
+    # 'skipped' (pypi_only). A need GitHub cancelled passes both status
+    # functions (publish run 49301479964), so it is refused by name.
     if: >-
       !failure() && !cancelled() &&
+      !contains(needs.*.result, 'cancelled') &&
       (inputs.publish || inputs.pypi_only) &&
       (needs.attach.result == 'success' || (inputs.pypi_only && needs.attach.result == 'skipped'))
     needs: [freeze, guard, quality, build, macos-app, linux-app, linux-runtime-smoke, windows-package, windows-launcher, attach]
