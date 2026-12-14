@@ -2,9 +2,9 @@
   "format": "openai4s-windows-candidate",
   "schema_version": 1,
   "source_sha": "32c29187cc117ba3d4cb1c0f3fb6b0ec58d0f4fe",
-  "staged_on_draft": false,
+  "staged_on_draft": true,
   "version": "1.0.4",
-  "workflow_run_id": "49239116600",
+  "workflow_run_id": "49301479964",
   "zip": "OpenAI4S-1.0.4-windows-x86_64.zip",
-  "zip_sha256": "3ecdc185dce53e92b707e7f7db3f870d568ec649085238cddfa8ace2f947eef8"
+  "zip_sha256": "08db523e7205b126354f777bb4a50944ccc2edb6641c8f7964d4da3b12ec4b2c"
 }
