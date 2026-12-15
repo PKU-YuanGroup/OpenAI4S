@@ -1162,6 +1162,42 @@ def test_the_irreversible_pypi_upload_waits_for_every_other_required_job():
         )
 
 
+def test_the_pypi_upload_accepts_only_named_results_from_its_needs():
+    """`cancelled()` is true only when the whole run is cancelled.
+
+    A job GitHub cancelled passes `!failure() && !cancelled()`, while finalize
+    keeps the implicit success(). In publish run 49301479964 GitHub cancelled
+    macos-app (no runner), attach staged anyway and the PyPI job waited for
+    approval. Refusing one result by name lets every other one through, so
+    the condition is a conjunction that names the result accepted from each
+    need, and nothing else.
+    """
+    yaml = pytest.importorskip("yaml")
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "release.yml").read_text("utf-8")
+    )
+    pypi = workflow["jobs"]["pypi"]
+    condition = " ".join(str(pypi["if"]).split())
+    terms, depth, start = [], 0, 0
+    for i, char in enumerate(condition):
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth == 0 and condition.startswith(" && ", i):
+            terms.append(condition[start:i])
+            start = i + len(" && ")
+    terms.append(condition[start:])
+    assert "macos-app" in pypi["needs"]
+    expected = [
+        "!failure()",
+        "!cancelled()",
+        "(inputs.publish || inputs.pypi_only)",
+        *(f"needs.{need}.result == 'success'" for need in pypi["needs"][:-1]),
+        "(needs.attach.result == 'success' || (inputs.pypi_only"
+        " && needs.attach.result == 'skipped'))",
+    ]
+    assert pypi["needs"][-1] == "attach"
+    assert sorted(terms) == sorted(expected)
+
+
 def test_the_recovery_path_for_a_failed_flip_is_written_down():
     workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text("utf-8")
     pipeline = (ROOT / "scripts" / "release_pipeline.py").read_text("utf-8")
@@ -1192,6 +1228,22 @@ def test_release_workflow_macos_asset_defaults_to_omit_and_never_uploads_preview
     steps = macos["steps"]
     for step in steps:
         assert step.get("continue-on-error") is not True, step.get("name")
+
+    # Only a notarized build needs an Apple Silicon runner. Omitted, the job
+    # builds nothing, so it must not wait for one: in publish run 49301479964
+    # GitHub found no macOS runner for it within 15 minutes and cancelled it.
+    assert macos["runs-on"] == (
+        "${{ inputs.macos_asset == 'notarized' && 'macos-15' || 'ubuntu-latest' }}"
+    )
+    runs_when_omitted = {
+        "Reject an unknown macos_asset value",
+        "Omit the macOS asset rather than upload a preview DMG",
+    }
+    for step in steps:
+        if step.get("name") not in runs_when_omitted:
+            assert "inputs.macos_asset == 'notarized'" in str(
+                step.get("if") or ""
+            ), step.get("name")
 
     omit = next(
         step
