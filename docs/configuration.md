@@ -584,7 +584,7 @@ There is no count parameter; results are cut to the requested number and map
 to the usual title, URL and snippet, capped at 500 characters. A refused key
 (401), an account without credits (402), a refused request (403) or a rate
 limit (429, after the one retry every guarded GET makes when `Retry-After`
-is 10 s or less) hands over to the next switched-on engine, and when no engine
+is absent or 10 s or less) hands over to the next switched-on engine, and when no engine
 answers the result's note names the status, with the key removed. Clients that
 submit an engine list without `tinyfish` keep its saved on/off state.
 
@@ -597,7 +597,7 @@ TinyFish 一行保存 API Key（或设置 `TINYFISH_API_KEY`，或通过环境�
 `X-TF-Client-Name: OpenAI4S` 请求头，不含任何用户数据。不发送地区和语言，结果使用 TinySearch 默认的美国/英文。
 超过 2000 个字符（接口上限）的查询不会发送，直接交给下一个引擎。接口没有条数参数，结果按请求的条数截取，
 照常映射为标题、URL 和摘要，摘要截断为 500 个字符。key 被拒（401）、账户没有额度（402）、请求被拒（403）
-或限流（429；所有受保护的 GET 在 `Retry-After` 不超过 10 秒时会先重试一次）时交给下一个已开启的引擎；所有引擎都没有结果时，结果的 note 写明状态码（已去掉 key）。
+或限流（429；所有受保护的 GET 在没有 `Retry-After` 或其不超过 10 秒时会先重试一次）时交给下一个已开启的引擎；所有引擎都没有结果时，结果的 note 写明状态码（已去掉 key）。
 提交的引擎列表里没有 `tinyfish` 的旧客户端，会保留它已保存的开关状态。
 
 `OPENAI4S_KERNEL_SANDBOX` (`auto`) — `enforce` fails closed when Seatbelt or bubblewrap cannot prove the boundary; `auto` warns and continues unsandboxed; `off` disables the OS boundary. Under `OPENAI4S_EGRESS=allowlist`, Cell admission needs the enforced, self-tested, `network_policy=blocked` posture. `OPENAI4S_KERNEL_ALLOW_RAW_NETWORK=1` reports `raw_allowed` and is refused while allowlist is on.
