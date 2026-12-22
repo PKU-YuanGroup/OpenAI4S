@@ -1038,3 +1038,91 @@ def test_init_refuses_two_keys_on_one_stdin(tmp_path, monkeypatch, capsys):
     )
     assert code == 1
     assert "one key per run" in capsys.readouterr().err
+
+
+def test_tinyfish_counts_only_with_a_key_and_mirrors_it(tmp_path):
+    import os
+
+    st = _store(tmp_path)
+    only_tinyfish = {
+        "tavily": False,
+        "you": False,
+        "builtin": False,
+        "parallel": False,
+        "specstream": False,
+        "tinyfish": True,
+    }
+    order = list(webtools.AVAILABLE_SEARCH_ENGINES)
+    with pytest.raises(search_settings.SearchSettingsError, match="TinyFish"):
+        search_settings.save(st, order=order, enabled=only_tinyfish)
+    # Not a first-run choice, as in the wizard and `openai4s init --search`:
+    # it is set up from Settings → Network, and nothing is stored here.
+    assert "tinyfish" not in search_settings.SETUP_CHOICES
+    with pytest.raises(search_settings.SearchSettingsError, match="must be one of"):
+        search_settings.apply_setup_choice(st, "tinyfish", "tf-secret-value")
+    assert not search_settings.has_key(st, "tinyfish")
+    search_settings.set_key(st, "tinyfish", "tf-secret-value")
+    assert os.environ["TINYFISH_API_KEY"] == "tf-secret-value"
+    search_settings.choose_primary(st, "tinyfish")
+    view = search_settings.project(st)
+    assert view["order"][0] == "tinyfish"
+    assert "tf-secret-value" not in json.dumps(view)
+    engine = next(e for e in view["engines"] if e["id"] == "tinyfish")
+    assert engine["needs_key"] is True
+    assert engine["usable"] is True
+    assert engine["endpoint"] == "https://api.search.tinyfish.ai"
+    search_settings.save(st, order=order, enabled=only_tinyfish)
+    assert search_settings.engine_chain(st) == ("tinyfish",)
+
+
+def test_a_keyless_tinyfish_is_not_offered_on_the_quota_card(tmp_path):
+    st = _store(tmp_path)
+    broker = _Broker()
+    assert _confirm(st, broker, engines=("tinyfish", "builtin")) is None
+    assert [c["id"] for c in broker.gates[0]["choices"]] == ["builtin"]
+    search_settings.set_key(st, "tinyfish", "tf-test")
+    broker = _Broker()
+    _confirm(st, broker, engines=("tinyfish", "builtin"))
+    assert [c["id"] for c in broker.gates[0]["choices"]] == ["tinyfish", "builtin"]
+
+
+def test_route_saves_a_tinyfish_key_and_the_engine_becomes_usable(route):
+    status, body = route("POST", {"engine": "tinyfish", "api_key": "tf-route-secret"})
+    assert status == 200
+    engine = next(e for e in body["engines"] if e["id"] == "tinyfish")
+    assert engine["api_key_configured"] is True
+    assert engine["needs_key"] is True
+    assert engine["usable"] is False  # saved, but still switched off
+    assert "tf-route-secret" not in json.dumps(body)
+    status, body = route(
+        "PUT",
+        {
+            "order": ["tinyfish", "tavily", "you", "builtin", "parallel", "specstream"],
+            "enabled": {
+                "tavily": True,
+                "you": True,
+                "builtin": True,
+                "parallel": False,
+                "specstream": False,
+                "tinyfish": True,
+            },
+        },
+    )
+    assert status == 200 and body["order"][0] == "tinyfish"
+    engine = next(e for e in body["engines"] if e["id"] == "tinyfish")
+    assert engine["usable"] is True
+
+
+def test_route_refuses_removing_tinyfish_key_as_the_last_usable_engine(route):
+    # TinyFish needs its key as Tavily does, so removing it while it is the
+    # only usable engine is refused the same way.
+    only_tinyfish = {**_ONLY_TAVILY, "tavily": False, "tinyfish": True}
+    order = list(webtools.AVAILABLE_SEARCH_ENGINES)
+    route("POST", {"engine": "tinyfish", "api_key": "tf-route"})
+    status, _ = route("PUT", {"order": order, "enabled": only_tinyfish})
+    assert status == 200
+    status, body = route("POST", {"engine": "tinyfish", "clear_api_key": True})
+    assert status == 400 and "switch another engine on first" in body["error"]
+    _, body = route("GET")
+    tinyfish = next(e for e in body["engines"] if e["id"] == "tinyfish")
+    assert tinyfish["api_key_configured"] is True

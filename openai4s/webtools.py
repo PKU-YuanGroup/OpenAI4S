@@ -2247,7 +2247,7 @@ def _tinyfish_search(query: str, num_results: int, timeout: float) -> list[dict]
     with bound_headers({host: {"X-API-Key": key}}):
         raw, _final, _ctype = _http_get(
             url,
-            timeout=min(timeout, 15.0),
+            timeout=timeout,
             headers={
                 "Accept": "application/json",
                 "X-TF-Client-Name": _TINYFISH_CLIENT_NAME,
