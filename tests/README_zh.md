@@ -167,6 +167,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_analysis_skills.py`](test_analysis_skills.py) | 内置的分析类 Skill 在这里是真的被执行，不只是被列出来。它的数据审计能抓出分组泄漏，AUC 会处理并列，bootstrap 是确定性的。 |
 | `test_sidecar_replay.py` | 面板／DiD 共享重放的浮点容差、非有限值拒绝和预期拒绝计分。 |
 | [`test_did_analysis_skill.py`](test_did_analysis_skill.py) | 传统 DiD、事件研究联合协方差、安全安慰剂、分批／DDD 估计目标、独立聚类推断核对、输入拒绝与确定性审计导出。 |
+| [`test_raman_phase_identification_skill.py`](test_raman_phase_identification_skill.py) | 拉曼物相鉴定：RRUFF 文件头解析、多样品谱库、荧光背景下的单相识别、排除指定样品、带比例的两相混合物、单相与混合物模式、覆盖不足时拒绝以及窄范围标记。 |
 | [`test_is_research_skills.py`](test_is_research_skills.py) | IS 研究请求检索、包内参考资源读取、Python 配方语法及固定版本第三方许可证来源检查。 |
 | [`test_molecular_dynamics_skill.py`](test_molecular_dynamics_skill.py) | 在离线合成数据上执行 OpenMM/MDAnalysis 文档配方，覆盖分阶段模拟、轨迹时间、RMSF 和周期接触几何；可选依赖缺失时跳过执行。 |
 | [`test_is_survey_measurement.py`](test_is_survey_measurement.py) | 直接执行问卷计分配方，验证反向计分、原始数据保留、显式缺失策略、样本损失审计与非法输入拒绝。 |
