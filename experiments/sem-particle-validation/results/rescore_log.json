@@ -1,0 +1,31 @@
+{
+ "zeroshot": {
+  "rows": 459,
+  "reproduced": 459,
+  "not_reproduced": 0,
+  "missing_mask": 0,
+  "rows_changed_by_rescoring": 378
+ },
+ "groupcv": {
+  "rows": 459,
+  "reproduced": 459,
+  "not_reproduced": 0,
+  "missing_mask": 0,
+  "rows_changed_by_rescoring": 399
+ },
+ "npsize": {
+  "rows": 1056,
+  "reproduced": 1056,
+  "not_reproduced": 0,
+  "missing_mask": 0,
+  "rows_changed_by_rescoring": 1056
+ },
+ "fewshot": {
+  "rows": 1932,
+  "reproduced": 1057,
+  "not_reproduced": 875,
+  "missing_mask": 0,
+  "rows_changed_by_rescoring": 1057
+ },
+ "note": "rows_changed counts any changed field: on zeroshot/groupcv only diag_touching and diag_flags changed; on npsize/fewshot only the new outline_coverage_iou50 field was added (no score changed). fewshot rows with rescored=false (k=5) keep their archived values: their masks were overwritten by the k=10 run."
+}

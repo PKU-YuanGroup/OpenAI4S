@@ -9,3 +9,4 @@
 - `did-arxiv-replication/`：使用 panel-data-preprocessing Skill，将两篇 arXiv DiD 论文的方法与公开官方示例核对。详见[实验说明](did-arxiv-replication/README_zh.md)。
 - `panel-cleaning-synthetic/`：使用固定种子的随机面板，检验仅拟合基线的清理、编码、窗口准备与可视化事件发现，并与独立保留的生成真值核对。详见[实验说明](panel-cleaning-synthetic/README_zh.md)。
 - `did-skill-validation/`: 预设的合成 DiD、安慰剂、事件研究与衍生分析，独立核对聚类推断，并重复固定种子的模拟。 [实验说明](did-skill-validation/README_zh.md).
+- `sem-particle-validation/`：用 sem-particle-analysis Skill 分析 Aversa/NFFA 实例数据（153 张专家核验图；零样本与按拍摄批次分组的 3 折微调对比），并在 nPSize SEM（BAM、LNE）上做跨实验室检验（零样本、Aversa 训练模型、少样本模型，分别在加与不加明确边界水平时评估）。[实验说明](sem-particle-validation/README_zh.md)。
