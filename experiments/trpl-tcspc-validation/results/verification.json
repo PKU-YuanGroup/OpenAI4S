@@ -1,0 +1,87 @@
+{
+ "status": "complete",
+ "all_passed": true,
+ "skipped": [],
+ "checks": [
+  {
+   "name": "stage oxford: expected rows",
+   "passed": true,
+   "detail": "15 vs 15"
+  },
+  {
+   "name": "oxford: pile-up % equals the authors' column (1 decimal) on every curve they report",
+   "passed": true,
+   "detail": "11 curves"
+  },
+  {
+   "name": "oxford: raw and isotonic t(1/e) agree within 2 % when the peak has >= 3000 counts",
+   "passed": true,
+   "detail": "6 curves"
+  },
+  {
+   "name": "oxford: the low-count FAPbI3 top-side curves are flagged t_1e_definition_sensitive",
+   "passed": true,
+   "detail": "3 curves"
+  },
+  {
+   "name": "oxford: pile-up above 5 % is flagged",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "name": "stage bath: expected rows",
+   "passed": true,
+   "detail": "7 vs 7"
+  },
+  {
+   "name": "bath: tail fit selects the same number of components as the reference at every temperature",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "name": "bath: <tau>int and <tau>amp within 0.02 ns of the reference",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "name": "bath: reference t(1/e) inside the isotonic 95 % interval or within one 25 ps bin of it",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "name": "bath: no acquisition flags",
+   "passed": true,
+   "detail": ""
+  },
+  {
+   "name": "stage rate: expected rows",
+   "passed": true,
+   "detail": "4 vs 4"
+  },
+  {
+   "name": "rate: known-truth copy of the design is reportable, k2 within 10 % and inside the profile interval",
+   "passed": true,
+   "detail": "k2 7.55e-11 [7.234660629330972e-11, 7.750041320877014e-11]"
+  },
+  {
+   "name": "rate: measured_bulk is not reported as a k2 (verdict != reportable)",
+   "passed": true,
+   "detail": "misspecified, k2 1.56e-10, residual/noise 64.1"
+  },
+  {
+   "name": "rate: measured_transport is not reported as a k2 (verdict != reportable)",
+   "passed": true,
+   "detail": "misspecified, k2 1.35e-11, residual/noise 37.1"
+  },
+  {
+   "name": "rate: measured_traps is not reported as a k2 (verdict != reportable)",
+   "passed": true,
+   "detail": "misspecified, k2 1.43e-11, residual/noise 27.7"
+  },
+  {
+   "name": "rate: measured, trap model: every refit grid converged",
+   "passed": true,
+   "detail": "0.0185"
+  }
+ ]
+}

@@ -1,0 +1,114 @@
+[
+ {
+  "T_K": 290,
+  "t_1e_isotonic": 1.9135387135507727,
+  "t_1e_isotonic_ci95": [
+   1.795117530882722,
+   2.01977500429249
+  ],
+  "t_1e_raw": 1.83727204350944,
+  "integral_over_peak": 2.9308575924468925,
+  "n_components": 4,
+  "tau_int": 7.714695925925556,
+  "tau_amp": 3.7626830578489736,
+  "flags": [
+   "interval_uncalibrated"
+  ]
+ },
+ {
+  "T_K": 275,
+  "t_1e_isotonic": 1.62298285826449,
+  "t_1e_isotonic_ci95": [
+   1.470259811751321,
+   1.6343907329050829
+  ],
+  "t_1e_raw": 1.62298285826449,
+  "integral_over_peak": 2.3953014184397166,
+  "n_components": 4,
+  "tau_int": 6.1247580677322295,
+  "tau_amp": 2.8973704356825016,
+  "flags": [
+   "interval_uncalibrated"
+  ]
+ },
+ {
+  "T_K": 200,
+  "t_1e_isotonic": 2.0496942429884712,
+  "t_1e_isotonic_ci95": [
+   1.9273741951990753,
+   2.1942936112152513
+  ],
+  "t_1e_raw": 2.0484138007594397,
+  "integral_over_peak": 3.4831513958482465,
+  "n_components": 4,
+  "tau_int": 9.865399422663728,
+  "tau_amp": 4.40199569287498,
+  "flags": [
+   "interval_uncalibrated"
+  ]
+ },
+ {
+  "T_K": 150,
+  "t_1e_isotonic": 2.4319812234554137,
+  "t_1e_isotonic_ci95": [
+   2.168474627728948,
+   2.5004857530120623
+  ],
+  "t_1e_raw": 2.4307587050622996,
+  "integral_over_peak": 4.211533066132265,
+  "n_components": 4,
+  "tau_int": 11.731319091970514,
+  "tau_amp": 5.216305563629357,
+  "flags": [
+   "interval_uncalibrated"
+  ]
+ },
+ {
+  "T_K": 120,
+  "t_1e_isotonic": 2.3235317469670274,
+  "t_1e_isotonic_ci95": [
+   2.148960061298891,
+   2.5059946724842637
+  ],
+  "t_1e_raw": 2.303276572362498,
+  "integral_over_peak": 4.1676486633933445,
+  "n_components": 4,
+  "tau_int": 13.634380960915083,
+  "tau_amp": 5.407647475937637,
+  "flags": [
+   "interval_uncalibrated"
+  ]
+ },
+ {
+  "T_K": 100,
+  "t_1e_isotonic": 2.450947474113509,
+  "t_1e_isotonic_ci95": [
+   2.2640433047190975,
+   2.5229807320446063
+  ],
+  "t_1e_raw": 2.4096862375901136,
+  "integral_over_peak": 4.254001285553592,
+  "n_components": 4,
+  "tau_int": 12.817735833028195,
+  "tau_amp": 5.457602987458686,
+  "flags": [
+   "interval_uncalibrated"
+  ]
+ },
+ {
+  "T_K": 50,
+  "t_1e_isotonic": 1.9777987573156852,
+  "t_1e_isotonic_ci95": [
+   1.8462991573020078,
+   2.1316329879734903
+  ],
+  "t_1e_raw": 1.8825420069190855,
+  "integral_over_peak": 3.404230712385457,
+  "n_components": 4,
+  "tau_int": 11.862554300530716,
+  "tau_amp": 4.5345107512388925,
+  "flags": [
+   "interval_uncalibrated"
+  ]
+ }
+]
