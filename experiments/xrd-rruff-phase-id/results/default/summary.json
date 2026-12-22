@@ -1,0 +1,20 @@
+{
+ "variant": "default",
+ "n": 383,
+ "top1": 0.8459530026109661,
+ "top3": 0.9425587467362925,
+ "top5": 0.9634464751958225,
+ "task_score": 0.8942558746736292,
+ "top1_by_margin_quartile": [
+  0.51,
+  0.895,
+  0.979,
+  1.0
+ ],
+ "ambiguous_fraction": 0.1279373368146214,
+ "top1_if_ambiguous": 0.5102040816326531,
+ "top1_if_not_flagged": 0.9090909090909091,
+ "low_score_fraction": 0.2010443864229765,
+ "library_entries": 3009,
+ "library_skipped": 9
+}

@@ -1,0 +1,38 @@
+{
+ "note": "RRUFF powder XRD bulk zips as downloaded on 2026-11-28 (browser download; RRUFF updates these files). URLs follow the RRUFF 'zipped_data_files/powder' listing - confirm on rruff.info before downloading.",
+ "citation": "Lafuente B, Downs R T, Yang H, Stone N (2015) The power of databases: the RRUFF project. In: Highlights in Mineralogical Crystallography, T Armbruster and R M Danisi, eds. Berlin, Germany, W. De Gruyter, pp 1-30. doi:10.1515/9783110417104-003",
+ "licence": "RRUFF terms of use apply (not verified here: rruff.info returned 403). Data are not redistributed by this bundle.",
+ "files": [
+  {
+   "filename": "DIF.zip",
+   "url": "https://rruff.info/zipped_data_files/powder/DIF.zip",
+   "sha256": "856b4863f0d63f497c1d629472461d1d4093833d63bd0792242234704a678014",
+   "bytes": 8135320,
+   "members": 3053,
+   "extract": true,
+   "extract_to": "DIF"
+  },
+  {
+   "filename": "XY_RAW.zip",
+   "url": "https://rruff.info/zipped_data_files/powder/XY_RAW.zip",
+   "sha256": "d2242d3cbdad426f526801b308157ed8cf7355275071f293a25c7608e3f0d130",
+   "bytes": 92626710,
+   "members": 3044,
+   "extract": true,
+   "extract_to": "XY_RAW"
+  },
+  {
+   "filename": "XY_Processed.zip",
+   "url": "https://rruff.info/zipped_data_files/powder/XY_Processed.zip",
+   "sha256": "8dc57dfaa824e660a93599591095c2e96917f2d8378f224ef705c2c65c28eb66",
+   "bytes": 70567710,
+   "extract": false,
+   "extract_to": "XY_Processed"
+  }
+ ],
+ "split_queries": {
+  "filename": "split_queries.csv",
+  "sha256": "6da4b4f21d8df51affbdb4eb24d1f5f0ca54081b1160668965d6e421fd011108",
+  "rule": "measured Cu powder XY_RAW patterns (sample description Powder / Powder, cell from single crystal / Powder with trace corundum), one per mineral (last by name, RRUFF id, path), restricted to minerals that also have a DIF from a different RRUFF specimen; 383 queries"
+ }
+}

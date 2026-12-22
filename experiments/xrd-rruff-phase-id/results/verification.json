@@ -1,0 +1,89 @@
+{
+ "status": "complete",
+ "all_passed": true,
+ "skipped": [],
+ "n_checks": 20,
+ "n_failed": 0,
+ "checks": [
+  {
+   "ok": true,
+   "check": "split_queries.csv matches sources.json"
+  },
+  {
+   "ok": true,
+   "check": "default: n recomputed from predictions.csv (383.0000)"
+  },
+  {
+   "ok": true,
+   "check": "default: top1 recomputed from predictions.csv (0.8460)"
+  },
+  {
+   "ok": true,
+   "check": "default: top3 recomputed from predictions.csv (0.9426)"
+  },
+  {
+   "ok": true,
+   "check": "default: top5 recomputed from predictions.csv (0.9634)"
+  },
+  {
+   "ok": true,
+   "check": "default: kernel unchanged since the run"
+  },
+  {
+   "ok": true,
+   "check": "default: runner unchanged since the run"
+  },
+  {
+   "ok": true,
+   "check": "default: analysis offline"
+  },
+  {
+   "ok": true,
+   "check": "reference: n recomputed from predictions.csv (383.0000)"
+  },
+  {
+   "ok": true,
+   "check": "reference: top1 recomputed from predictions.csv (0.8355)"
+  },
+  {
+   "ok": true,
+   "check": "reference: top3 recomputed from predictions.csv (0.9295)"
+  },
+  {
+   "ok": true,
+   "check": "reference: top5 recomputed from predictions.csv (0.9478)"
+  },
+  {
+   "ok": true,
+   "check": "reference: kernel unchanged since the run"
+  },
+  {
+   "ok": true,
+   "check": "reference: runner unchanged since the run"
+  },
+  {
+   "ok": true,
+   "check": "reference: analysis offline"
+  },
+  {
+   "ok": true,
+   "check": "reference variant reproduces the archived workflow query by query (383/383)"
+  },
+  {
+   "ok": true,
+   "check": "default: rerun exits 0"
+  },
+  {
+   "ok": true,
+   "check": "default: 3/3 artifact hashes identical after rerun"
+  },
+  {
+   "ok": true,
+   "check": "reference: rerun exits 0"
+  },
+  {
+   "ok": true,
+   "check": "reference: 3/3 artifact hashes identical after rerun"
+  }
+ ]
+}
