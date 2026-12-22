@@ -4,7 +4,7 @@ These give the Code-as-Action agent the same online reach opencode's `websearch`
 and `webfetch` tools provide, implemented over the stdlib + (optionally) requests
 and BeautifulSoup, which the kernel ships preinstalled. No API key is required:
 search walks an ordered list of engines — Tavily (keyed), the You.com Search
-API (keyless free tier), opt-in Parallel (keyless) and SpecStream (keyed), and a chain of keyless scrapers (DuckDuckGo → Bing →
+API (keyless free tier), opt-in Parallel (keyless), SpecStream and TinyFish (keyed), and a chain of keyless scrapers (DuckDuckGo → Bing →
 DuckDuckGo lite → Mojeek) — with scholarly fast paths (a DOI resolves via
 Crossref, an arXiv id via the arXiv API); fetch downloads a URL and converts
 HTML to readable markdown/text.
@@ -2208,6 +2208,94 @@ def _specstream_search(query: str, num_results: int, timeout: float) -> list[dic
     return out
 
 
+_TINYFISH_URL = "https://api.search.tinyfish.ai"
+#: TinySearch refuses a longer ``query``; the next engine gets it instead.
+_TINYFISH_QUERY_MAX = 2000
+#: A fixed name, no user data, so TinyFish can tell this traffic apart.
+_TINYFISH_CLIENT_NAME = "OpenAI4S"
+_TINYFISH_STATUS = {
+    401: "API key rejected",
+    402: "no credits left on the account",
+    403: "request refused",
+    429: "rate limited",
+}
+
+
+def _tinyfish_key() -> str:
+    """TinyFish API key from ``TINYFISH_API_KEY``; a key saved in the
+    Search settings is mirrored into it, as for Tavily."""
+    return os.environ.get("TINYFISH_API_KEY", "").strip()
+
+
+def _tinyfish_search(query: str, num_results: int, timeout: float) -> list[dict]:
+    """TinySearch, TinyFish's web search API for agents
+    (https://docs.tinyfish.ai). Opt-in and keyed like SpecStream, and like it
+    raises on failure so the note can name the reason. A GET through
+    `_http_get`; the key rides in `bound_headers`, so it is sent to
+    ``api.search.tinyfish.ai`` only, and no redirect is followed. No
+    ``location``/``language`` is sent, so results use TinySearch's US/English
+    default. There is no count parameter; the list is cut here."""
+    key = _tinyfish_key()
+    if not key or timeout <= 0:
+        return []
+    if any(ch in key for ch in ("\r", "\n", "\x00")):
+        raise ValueError("TINYFISH_API_KEY contains a line break or NUL")
+    if len(query) > _TINYFISH_QUERY_MAX:
+        raise ValueError(f"query longer than {_TINYFISH_QUERY_MAX} characters")
+    url = _TINYFISH_URL + "?" + urllib.parse.urlencode({"query": query})
+    host = urllib.parse.urlsplit(_TINYFISH_URL).hostname or ""
+    with bound_headers({host: {"X-API-Key": key}}):
+        raw, _final, _ctype = _http_get(
+            url,
+            timeout=min(timeout, 15.0),
+            headers={
+                "Accept": "application/json",
+                "X-TF-Client-Name": _TINYFISH_CLIENT_NAME,
+            },
+            _max_redirects=0,
+        )
+    payload = json.loads(raw.decode("utf-8", "replace"))
+    rows = payload.get("results") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("TinyFish returned no results list")
+    out: list[dict] = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        url = r.get("url")
+        url = url.strip() if isinstance(url, str) else ""
+        if not url.startswith(("https://", "http://")):
+            continue
+        title, snippet = r.get("title"), r.get("snippet")
+        title = title.strip() if isinstance(title, str) else ""
+        snippet = snippet.strip() if isinstance(snippet, str) else ""
+        out.append({"title": title or url, "url": url, "snippet": snippet[:500]})
+        if len(out) >= num_results:
+            break
+    return out
+
+
+def _tinyfish_reason(error: BaseException, key: str) -> str:
+    """A short reason for the note: the HTTP status and what it means, else
+    the exception text, capped and with ``key`` removed."""
+    from openai4s.mcp_protocol import redact_reflected_secret
+
+    status = getattr(error, "code", None)
+    if not isinstance(status, int):
+        status = getattr(getattr(error, "response", None), "status_code", None)
+    if isinstance(status, int):
+        meaning = _TINYFISH_STATUS.get(status)
+        reason = f"HTTP {status}: {meaning}" if meaning else f"HTTP {status}"
+        with contextlib.suppress(Exception):
+            error.close()  # type: ignore[attr-defined]
+    else:
+        reason = str(error) or type(error).__name__
+    reason = redact_reflected_secret(reason, key)
+    if len(reason) > _SPECSTREAM_REASON_MAX:
+        reason = reason[: _SPECSTREAM_REASON_MAX - 1] + "…"
+    return reason
+
+
 _YOU_FREE_URL = "https://api.you.com/v1/agents/search"
 _YOU_KEYED_URL = "https://ydc-index.io/v1/search"
 _YOU_UA = "youdotcom-integration/pku-yuangroup-openai4s"
@@ -2301,17 +2389,22 @@ def _you_search(query: str, num_results: int, timeout: float) -> list[dict]:
 #: `openai4s.search_settings` stores the user's order and on/off choices.
 SEARCH_ENGINES = ("tavily", "you", "builtin")
 # Available in settings, but opt-in so working keyless defaults stay unchanged.
-AVAILABLE_SEARCH_ENGINES = SEARCH_ENGINES + ("parallel", "specstream")
+AVAILABLE_SEARCH_ENGINES = SEARCH_ENGINES + ("parallel", "specstream", "tinyfish")
 _ENGINE_LABELS = {
     "tavily": "Tavily",
     "you": "You.com",
     "parallel": "Parallel",
     "specstream": "SpecStream",
+    "tinyfish": "TinyFish",
     "builtin": "DuckDuckGo/Bing/Mojeek",
 }
 #: Engines that never answer without their own key, so they are not counted
 #: as runnable until one is set.
-_KEY_REQUIRED = {"tavily": _tavily_key, "specstream": _specstream_key}
+_KEY_REQUIRED = {
+    "tavily": _tavily_key,
+    "specstream": _specstream_key,
+    "tinyfish": _tinyfish_key,
+}
 #: The hosts each engine connects to. A loaded Skill's ``host_only`` manifest
 #: refuses every other host, so an engine none of whose hosts it declares
 #: cannot answer, and is not tried.
@@ -2338,6 +2431,8 @@ def _engine_hosts(engine: str) -> tuple[str, ...]:
         return (urllib.parse.urlsplit(ENDPOINT).hostname or "",)
     if engine == "specstream":
         return (urllib.parse.urlsplit(_SPECSTREAM_URL).hostname or "",)
+    if engine == "tinyfish":
+        return (urllib.parse.urlsplit(_TINYFISH_URL).hostname or "",)
     if engine == "builtin":
         return _BUILTIN_SEARCH_HOSTS
     return ()
@@ -2458,6 +2553,18 @@ def web_search(
                 failures.append(f"SpecStream: {_specstream_reason(error, key)}")
                 results = []
             source = "specstream"
+        elif engine == "tinyfish":
+            key = _tinyfish_key()
+            if not key:
+                continue
+            try:
+                results = _dedupe(
+                    _tinyfish_search(query, num_results, _req_timeout(deadline))
+                )
+            except Exception as error:  # noqa: BLE001 - any failure → next engine
+                failures.append(f"TinyFish: {_tinyfish_reason(error, key)}")
+                results = []
+            source = "tinyfish"
         elif engine == "builtin":
             results, source, note = _builtin_search(query, num_results, deadline)
         else:

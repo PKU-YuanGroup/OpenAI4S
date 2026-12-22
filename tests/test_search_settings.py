@@ -48,13 +48,14 @@ def _store(tmp_path):
 def test_a_fresh_install_keeps_the_pre_setting_chain(tmp_path):
     st = _store(tmp_path)
     assert search_settings.load(st) == {
-        "order": ["tavily", "you", "builtin", "parallel", "specstream"],
+        "order": ["tavily", "you", "builtin", "parallel", "specstream", "tinyfish"],
         "enabled": {
             "tavily": True,
             "you": True,
             "builtin": True,
             "parallel": False,
             "specstream": False,
+            "tinyfish": False,
         },
     }
     assert search_settings.engine_chain(st) == webtools.SEARCH_ENGINES
@@ -77,13 +78,14 @@ def test_a_row_from_another_version_is_repaired(tmp_path):
         json.dumps({"order": ["gone", "you", "you"], "enabled": {"you": False}}),
     )
     assert search_settings.load(st) == {
-        "order": ["you", "tavily", "builtin", "parallel", "specstream"],
+        "order": ["you", "tavily", "builtin", "parallel", "specstream", "tinyfish"],
         "enabled": {
             "tavily": True,
             "you": False,
             "builtin": True,
             "parallel": False,
             "specstream": False,
+            "tinyfish": False,
         },
     }
 
@@ -146,6 +148,7 @@ def test_specstream_counts_only_with_a_key_and_mirrors_it(tmp_path):
         "builtin": False,
         "parallel": False,
         "specstream": True,
+        "tinyfish": False,
     }
     order = list(webtools.AVAILABLE_SEARCH_ENGINES)
     with pytest.raises(search_settings.SearchSettingsError, match="SpecStream"):
@@ -179,28 +182,43 @@ def test_a_client_without_specstream_keeps_it_behind_the_engines_above_it(tmp_pa
         "builtin": True,
         "parallel": False,
         "specstream": True,
+        "tinyfish": False,
     }
     legacy_on = {"tavily": True, "you": True, "builtin": True, "parallel": False}
     search_settings.save(
         st,
-        order=["specstream", "you", "tavily", "builtin", "parallel"],
+        order=["specstream", "you", "tavily", "builtin", "parallel", "tinyfish"],
         enabled=every_on,
     )
     stored = search_settings.save(
         st, order=["builtin", "you", "tavily", "parallel"], enabled=legacy_on
     )
-    assert stored["order"] == ["specstream", "builtin", "you", "tavily", "parallel"]
+    assert stored["order"] == [
+        "specstream",
+        "builtin",
+        "you",
+        "tavily",
+        "parallel",
+        "tinyfish",
+    ]
     assert stored["enabled"]["specstream"] is True
     # Not its old index: behind every engine that outranked it, and no further.
     search_settings.save(
         st,
-        order=["tavily", "specstream", "you", "builtin", "parallel"],
+        order=["tavily", "specstream", "you", "builtin", "parallel", "tinyfish"],
         enabled=every_on,
     )
     stored = search_settings.save(
         st, order=["you", "builtin", "tavily", "parallel"], enabled=legacy_on
     )
-    assert stored["order"] == ["you", "builtin", "tavily", "specstream", "parallel"]
+    assert stored["order"] == [
+        "you",
+        "builtin",
+        "tavily",
+        "specstream",
+        "parallel",
+        "tinyfish",
+    ]
 
 
 def test_a_search_key_with_a_line_break_is_refused_before_it_is_stored(tmp_path):
@@ -512,6 +530,7 @@ _ONLY_TAVILY = {
     "builtin": False,
     "parallel": False,
     "specstream": False,
+    "tinyfish": False,
 }
 
 
@@ -778,13 +797,21 @@ def test_route_reports_the_list_and_keeps_the_tavily_fields(route):
     assert status == 200
     assert body["endpoint"] == "https://api.tavily.com/search"
     assert body["api_key_configured"] is False
-    assert body["order"] == ["tavily", "you", "builtin", "parallel", "specstream"]
+    assert body["order"] == [
+        "tavily",
+        "you",
+        "builtin",
+        "parallel",
+        "specstream",
+        "tinyfish",
+    ]
     assert [e["id"] for e in body["engines"]] == [
         "tavily",
         "you",
         "builtin",
         "parallel",
         "specstream",
+        "tinyfish",
     ]
     assert body["doubao_configured"] is False
 
@@ -800,13 +827,14 @@ def test_route_saves_a_specstream_key_and_the_engine_becomes_usable(route):
     status, body = route(
         "PUT",
         {
-            "order": ["specstream", "tavily", "you", "builtin", "parallel"],
+            "order": ["specstream", "tavily", "you", "builtin", "parallel", "tinyfish"],
             "enabled": {
                 "tavily": True,
                 "you": True,
                 "builtin": True,
                 "parallel": False,
                 "specstream": True,
+                "tinyfish": False,
             },
         },
     )
@@ -837,6 +865,7 @@ def test_route_saves_order_switches_and_a_you_key(route):
         "tavily",
         "parallel",
         "specstream",
+        "tinyfish",
     ]
     status, body = route("POST", {"engine": "you", "api_key": "ydc-route-secret"})
     assert status == 200

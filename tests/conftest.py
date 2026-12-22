@@ -517,6 +517,8 @@ def isolated_openai4s_home(tmp_path, monkeypatch):
         "YDC_API_KEY",
         # Likewise a real SpecStream key would reach api.specstream.ai.
         "SPECSTREAM_API_KEY",
+        # And a real TinyFish key would reach api.search.tinyfish.ai.
+        "TINYFISH_API_KEY",
     ):
         monkeypatch.delenv(var, raising=False)
     # The BYOC confinement self-test caches its verdict process-wide, keyed by

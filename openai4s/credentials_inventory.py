@@ -179,6 +179,7 @@ def inventory(store: Any, *, skills_dir: Any = None) -> list[dict[str, Any]]:
         ("tavily_api_key", "search", "Tavily API key"),
         ("you_api_key", "search", "You.com API key"),
         ("specstream_api_key", "search", "SpecStream API key"),
+        ("tinyfish_api_key", "search", "TinyFish API key"),
         ("ollama_web_api_key", "ollama_web", "Ollama web tools key"),
     ):
         rows.append(
