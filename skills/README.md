@@ -2,7 +2,7 @@
 
 [中文说明](README_zh.md)
 
-This tree exposes 617 bundled Skills: 56 curated OpenAI4S recipes plus the 561
+This tree exposes 618 bundled Skills: 57 curated OpenAI4S recipes plus the 561
 recipes in the pinned GPTomics/bioSkills collection. A Skill is a recipe—code
 plus the operational knowledge needed to run it—not a provider JSON Tool.
 Disclosure is progressive: curated Skills receive one summary line each, while
@@ -62,6 +62,7 @@ refuses to do:
 | [`raman-phase-identification/`](raman-phase-identification/) | Raman phase identification against a multi-specimen library: fluorescence baseline removal, ranking by best-matching specimen with margin-based confidence, and a data-driven 1-3 phase decision by NNLS plus unique-peak evidence with dev-calibrated thresholds; held-out top-1 0.779 on 670 measured RRUFF spectra (shipped mineral_spectra_analysis 0.397). |
 | [`trpl-decay-analysis/`](trpl-decay-analysis/) | TCSPC photoluminescence decays: pile-up, inter-pulse carry-over and background checks, t(1/e) by stated definition with Poisson-bootstrap intervals, Poisson-likelihood multi-exponential tail fits, and a global thin-film rate-equation fit that reports k2 only after grid-convergence, known-truth recovery and profile checks; validated on Oxford and Bath measured decays. |
 | [`sem-particle-analysis/`](sem-particle-analysis/) | SEM particle segmentation and sizing: info-bar removal, Cellpose-SAM (GPU) or a CPU fallback, regime diagnostics (particle size in px, crowding), an explicit model-independent edge level, nm size tables with bootstrap intervals, and few-shot fine-tuning on the researcher's own partially outlined images; validated with session-grouped CV on 153 Aversa scans and across labs on nPSize (BAM, LNE). |
+| [`xrd-phase-identification/`](xrd-phase-identification/) | Single-phase powder XRD identification against RRUFF DIF peak lists: d-spacing conversion to the query wavelength, ALS background, shift-tolerant correlation, ranked minerals with ambiguity / low-score flags; validated held-out on 383 measured RRUFF patterns. |
 | [`panel-data-preprocessing/`](panel-data-preprocessing/) | Profile-guided or researcher-chosen fit-only cleaning and category/text encoding, explicit panel construction, calendar/window audits and visual persistent-change discovery. Records imputation and distinguishes documented events, exposure transitions and exploratory candidates; estimates no causal effect. |
 | [`admet_genetic/`](admet_genetic/) | A genetic loop over seed SMILES, scored with RDKit descriptors, QED, SA-Score, and ADMET-AI. The sidecar ships no GA engine on purpose: mutation, crossover, filters, and scoring weights are yours to design for the objective at hand. Every logged candidate must carry the lineage that produced it. |
 | [`alphafold2/`](alphafold2/) | AF2 and AF2-Multimer through the ColabFold `colabfold_batch` runner, so a prediction is one FASTA and one command instead of a local database mount. The MSA comes from the public MMseqs2 server, which means the sequence is sent there. Proteins only. For ligands or nucleic acids, route to `boltz`, `chai1`, or `openfold3`. |

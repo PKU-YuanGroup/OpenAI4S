@@ -12,3 +12,4 @@
 - `raman-rruff-phase-id/`：在 670 条 RRUFF 实测 RAW 光谱（查询样品已从谱库删除）和 260 个由实测谱合成的两相、三相混合物上验证 raman-phase-identification Skill，并在相同文件上与已有的 mineral_spectra_analysis Skill 对比；阈值在单独的开发集上标定。[实验说明](raman-rruff-phase-id/README_zh.md)。
 - `trpl-tcspc-validation/`：用 trpl-decay-analysis Skill 分析 15 条 Oxford 实测 TCSPC 衰减曲线（脉冲叠加与作者值对比、τ(1/e) 的不同定义），7 个温度的 Bath 715 数据与独立参考实现对比，并在实验设计相同的已知真值数据上检验全局速率方程拟合。[实验说明](trpl-tcspc-validation/README_zh.md)。
 - `sem-particle-validation/`：用 sem-particle-analysis Skill 分析 Aversa/NFFA 实例数据（153 张专家核验图；零样本与按拍摄批次分组的 3 折微调对比），并在 nPSize SEM（BAM、LNE）上做跨实验室检验（零样本、Aversa 训练模型、少样本模型，分别在加与不加明确边界水平时评估）。[实验说明](sem-particle-validation/README_zh.md)。
+- `xrd-rruff-phase-id/`：用 xrd-phase-identification Skill 对 383 条 RRUFF 实测粉末 XRD 谱做留出物相鉴定，并检验混合物标记、做完整重跑验证。[实验说明](xrd-rruff-phase-id/README_zh.md)。
