@@ -10,3 +10,4 @@
 - `panel-cleaning-synthetic/`：使用固定种子的随机面板，检验仅拟合基线的清理、编码、窗口准备与可视化事件发现，并与独立保留的生成真值核对。详见[实验说明](panel-cleaning-synthetic/README_zh.md)。
 - `did-skill-validation/`: 预设的合成 DiD、安慰剂、事件研究与衍生分析，独立核对聚类推断，并重复固定种子的模拟。 [实验说明](did-skill-validation/README_zh.md).
 - `raman-rruff-phase-id/`：在 670 条 RRUFF 实测 RAW 光谱（查询样品已从谱库删除）和 260 个由实测谱合成的两相、三相混合物上验证 raman-phase-identification Skill，并在相同文件上与已有的 mineral_spectra_analysis Skill 对比；阈值在单独的开发集上标定。[实验说明](raman-rruff-phase-id/README_zh.md)。
+- `trpl-tcspc-validation/`：用 trpl-decay-analysis Skill 分析 15 条 Oxford 实测 TCSPC 衰减曲线（脉冲叠加与作者值对比、τ(1/e) 的不同定义），7 个温度的 Bath 715 数据与独立参考实现对比，并在实验设计相同的已知真值数据上检验全局速率方程拟合。[实验说明](trpl-tcspc-validation/README_zh.md)。
