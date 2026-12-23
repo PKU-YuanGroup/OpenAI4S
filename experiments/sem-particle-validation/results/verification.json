@@ -1,0 +1,132 @@
+{
+ "status": "complete",
+ "all_passed": false,
+ "skipped": [],
+ "checks": [
+  {
+   "name": "stage zeroshot: expected entries and image counts",
+   "passed": true,
+   "detail": "ok"
+  },
+  {
+   "name": "stage groupcv: expected entries and image counts",
+   "passed": true,
+   "detail": "ok"
+  },
+  {
+   "name": "stage npsize: expected entries and image counts",
+   "passed": true,
+   "detail": "ok"
+  },
+  {
+   "name": "stage fewshot: expected entries and image counts",
+   "passed": true,
+   "detail": "ok"
+  },
+  {
+   "name": "summary.json equals a fresh summary of the stage files",
+   "passed": true,
+   "detail": "ok"
+  },
+  {
+   "name": "Aversa: session-grouped fine-tuning scores >= 0.90 out of fold and >= 0.15 above zero-shot",
+   "passed": true,
+   "detail": "0.930 vs 0.712"
+  },
+  {
+   "name": "Aversa: fine-tuning holds on manual-only labels (>= 0.90)",
+   "passed": true,
+   "detail": "0.958"
+  },
+  {
+   "name": "Aversa: zero-shot fails below 10 px (F1 < 0.6) and fine-tuning recovers it (F1 >= 0.85)",
+   "passed": true,
+   "detail": "0.413 -> 0.920"
+  },
+  {
+   "name": "Aversa: edge level 0.2 reproduces the Aversa labels' size (|bias| <= 3 %) for the fine-tuned model",
+   "passed": true,
+   "detail": "-0.008"
+  },
+  {
+   "name": "nPSize BAM: zero-shot detects >= 97 % of outlined particles",
+   "passed": true,
+   "detail": "0.988"
+  },
+  {
+   "name": "nPSize BAM: the Aversa-trained model oversizes by > 6 % without the edge convention",
+   "passed": true,
+   "detail": "+0.087"
+  },
+  {
+   "name": "nPSize BAM: zeroshot with edge level 0.5 has |median size bias| <= 2 %",
+   "passed": true,
+   "detail": "-0.006"
+  },
+  {
+   "name": "nPSize BAM: aversa_ft with edge level 0.5 has |median size bias| <= 2 %",
+   "passed": true,
+   "detail": "-0.005"
+  },
+  {
+   "name": "nPSize LNE: zero-shot detects >= 97 % of outlined particles",
+   "passed": true,
+   "detail": "0.995"
+  },
+  {
+   "name": "nPSize LNE: the Aversa-trained model oversizes by > 6 % without the edge convention",
+   "passed": true,
+   "detail": "+0.129"
+  },
+  {
+   "name": "nPSize LNE: zeroshot with edge level 0.5 has |median size bias| <= 2 %",
+   "passed": true,
+   "detail": "+0.005"
+  },
+  {
+   "name": "nPSize LNE: aversa_ft with edge level 0.5 has |median size bias| <= 2 %",
+   "passed": true,
+   "detail": "+0.009"
+  },
+  {
+   "name": "few-shot BAM|10|fewshot_aversa_ft|edge0.5: |median size bias| <= 3 % and recall >= 0.95",
+   "passed": false,
+   "detail": "bias -0.007, recall 0.941"
+  },
+  {
+   "name": "few-shot BAM|10|fewshot_cpsam|edge0.5: |median size bias| <= 3 % and recall >= 0.95",
+   "passed": false,
+   "detail": "bias -0.008, recall 0.945"
+  },
+  {
+   "name": "few-shot BAM|5|fewshot_aversa_ft|edge0.5: |median size bias| <= 3 % and recall >= 0.95",
+   "passed": false,
+   "detail": "bias -0.007, recall 0.933"
+  },
+  {
+   "name": "few-shot BAM|5|fewshot_cpsam|edge0.5: |median size bias| <= 3 % and recall >= 0.95",
+   "passed": false,
+   "detail": "bias -0.008, recall 0.941"
+  },
+  {
+   "name": "few-shot LNE|10|fewshot_aversa_ft|edge0.5: |median size bias| <= 3 % and recall >= 0.95",
+   "passed": true,
+   "detail": "bias +0.004, recall 0.997"
+  },
+  {
+   "name": "few-shot LNE|10|fewshot_cpsam|edge0.5: |median size bias| <= 3 % and recall >= 0.95",
+   "passed": true,
+   "detail": "bias +0.005, recall 0.997"
+  },
+  {
+   "name": "few-shot LNE|5|fewshot_aversa_ft|edge0.5: |median size bias| <= 3 % and recall >= 0.95",
+   "passed": true,
+   "detail": "bias +0.003, recall 0.997"
+  },
+  {
+   "name": "few-shot LNE|5|fewshot_cpsam|edge0.5: |median size bias| <= 3 % and recall >= 0.95",
+   "passed": true,
+   "detail": "bias +0.002, recall 0.986"
+  }
+ ]
+}

@@ -1,0 +1,61 @@
+{
+ "description": "Independent reference workflow for Bath 715 (separately written script, not this Skill): t(1/e) on a Savitzky-Golay smoothed trace (25 ps bins), Poisson-likelihood tail fit from peak + 1 ns on 0.1 ns bins with BIC selection, integral/peak with pre-pulse background.",
+ "rows": [
+  {
+   "T_K": 290,
+   "t_1e_ns": 2.025,
+   "n_selected": 4,
+   "tau_int_ns": 7.716081164890208,
+   "tau_amp_ns": 3.76203483751962,
+   "integral_over_peak_ns": 2.983823238417005
+  },
+  {
+   "T_K": 275,
+   "t_1e_ns": 1.5750000000000002,
+   "n_selected": 4,
+   "tau_int_ns": 6.1242373460353425,
+   "tau_amp_ns": 2.897563994117077,
+   "integral_over_peak_ns": 2.309883989272483
+  },
+  {
+   "T_K": 200,
+   "t_1e_ns": 2.125,
+   "n_selected": 4,
+   "tau_int_ns": 9.869009938881224,
+   "tau_amp_ns": 4.403669532756196,
+   "integral_over_peak_ns": 3.422279066021661
+  },
+  {
+   "T_K": 150,
+   "t_1e_ns": 2.5,
+   "n_selected": 4,
+   "tau_int_ns": 11.729485767293925,
+   "tau_amp_ns": 5.21634307382731,
+   "integral_over_peak_ns": 4.14244413490994
+  },
+  {
+   "T_K": 120,
+   "t_1e_ns": 2.4250000000000003,
+   "n_selected": 4,
+   "tau_int_ns": 13.632720162073973,
+   "tau_amp_ns": 5.408074740756664,
+   "integral_over_peak_ns": 4.183468522344965
+  },
+  {
+   "T_K": 100,
+   "t_1e_ns": 2.475,
+   "n_selected": 4,
+   "tau_int_ns": 12.818901521442626,
+   "tau_amp_ns": 5.456963589470338,
+   "integral_over_peak_ns": 4.20522316315232
+  },
+  {
+   "T_K": 50,
+   "t_1e_ns": 2.075,
+   "n_selected": 4,
+   "tau_int_ns": 11.870062390752686,
+   "tau_amp_ns": 4.5357235484347465,
+   "integral_over_peak_ns": 3.555892029720474
+  }
+ ]
+}
