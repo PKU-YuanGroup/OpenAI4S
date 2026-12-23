@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "scope": "Synthetic single-phase identification, isostructural ambiguity, wavelength handling, the documented mixture limit and expected refusals. Known answers; no RRUFF data needed.",
+  "libraries": {
+    "common": [
+      {"name": "Alphaite", "id": "R000001", "d": [4.10, 3.20, 2.55, 2.05, 1.71, 1.52], "I": [100, 40, 60, 25, 30, 15]},
+      {"name": "Betaite", "id": "R000002", "d": [5.60, 3.85, 2.95, 2.40, 1.93, 1.62], "I": [70, 100, 35, 50, 20, 30]},
+      {"name": "Gammaite", "id": "R000003", "d": [6.80, 3.40, 2.72, 2.27, 1.84, 1.45], "I": [100, 20, 80, 45, 25, 10]},
+      {"name": "Deltaite", "id": "R000004", "d": [7.90, 4.45, 3.05, 2.61, 2.12, 1.77], "I": [40, 100, 70, 20, 55, 25], "wavelength": 0.70930}
+    ]
+  },
+  "cases": [
+    {"id": "single-phase-alpha", "pattern": {"phases": {"Alphaite": 1.0}, "shift": 0.08},
+     "expect": {"rank1": "Alphaite", "not_flags": ["ambiguous", "low_score"]}},
+    {"id": "single-phase-gamma-negative-shift", "pattern": {"phases": {"Gammaite": 1.0}, "shift": -0.2, "seed": 3},
+     "expect": {"rank1": "Gammaite", "not_flags": ["ambiguous"]}},
+    {"id": "mo-reference-matched-at-cu", "pattern": {"phases": {"Deltaite": 1.0}},
+     "expect": {"rank1": "Deltaite", "not_flags": ["ambiguous", "low_score"]}},
+    {"id": "high-background-low-counts", "pattern": {"phases": {"Betaite": 0.05}, "background": 2000, "seed": 7},
+     "expect": {"rank1": "Betaite"}},
+    {"id": "isostructural-pair-flagged",
+     "extra_entries": [{"name": "Alphaite-(Fe)", "id": "R000099", "d": [4.1164, 3.2128, 2.5602, 2.0582, 1.7168, 1.5261], "I": [100, 40, 60, 25, 30, 15]}],
+     "pattern": {"phases": {"Alphaite": 1.0}, "d_scale": 1.002},
+     "expect": {"rank1_in": ["Alphaite", "Alphaite-(Fe)"], "flags": ["ambiguous"]}},
+    {"id": "own-specimen-excluded-low-score", "pattern": {"phases": {"Betaite": 1.0}}, "exclude": ["R000002"],
+     "expect": {"rank1_in": ["Alphaite", "Gammaite", "Deltaite"], "flags": ["low_score"]}},
+    {"id": "two-phase-mixture-rank1-is-a-component", "note": "documented limit: mixtures are not flagged; rank1 is one component",
+     "pattern": {"phases": {"Alphaite": 1.0, "Gammaite": 1.0}},
+     "expect": {"rank1_in": ["Alphaite", "Gammaite"]}},
+    {"id": "refuse-too-few-points", "pattern": {"raw": {"x": [10, 11, 12, 13, 14], "y": [1, 2, 3, 2, 1]}},
+     "expect_error": {"type": "ValueError", "match": ">= 50"}},
+    {"id": "refuse-outside-grid", "pattern": {"phases": {"Alphaite": 1.0}, "start": 95, "stop": 130},
+     "expect_error": {"type": "ValueError", "match": "overlaps the grid"}},
+    {"id": "refuse-empty-library", "library": "common", "extra_entries": [],
+     "pattern": {"phases": {"Alphaite": 1.0}}, "query_wavelength": 0.05,
+     "expect_error": {"type": "ValueError", "match": "library is empty"}}
+  ]
+}

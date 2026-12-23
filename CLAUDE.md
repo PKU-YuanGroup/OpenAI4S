@@ -4,7 +4,7 @@ OpenAI4S is a scientific research agent: provider-native JSON tool calls are the
 
 ## Checking a change
 
-- `uv run python scripts/check_changes.py` runs the offline CI gates your diff needs: pre-commit (format, lint, strict mypy, the bilingual README pair every directory keeps), the parallel pytest suite, and the response captures, harness tier, frontend build or wheel build when you touched their inputs. `--dry-run` prints the plan.
+- `uv run python scripts/check_changes.py` runs the offline CI gates your diff needs: pre-commit (format, lint, strict mypy, the bilingual README pair every directory keeps), the credential scan, the parallel pytest suite, and the response captures, harness tier, frontend build or wheel build when you touched their inputs. `--dry-run` prints the plan.
 - While iterating, scope it: `uv run pytest tests/test_x.py -k name`.
 
 ## Judgment no check makes

@@ -1,0 +1,11 @@
+{
+ "kernel_sha256": "d8a1e3611e52801bd4011d610efe7b0cb860fae5404a71d63edccaf018e48d12",
+ "network_during_analysis": false,
+ "numpy": "2.5.0",
+ "platform": "Linux-5.14.0-570.161.1.el9_6.x86_64-x86_64-with-glibc2.34",
+ "python": "3.12.15",
+ "randomness": "none",
+ "runner_sha256": "333d52cedac6f730ab07911a4646d89c5ef869be637ce9bd829cf61beccc3e21",
+ "scipy": "1.18.0",
+ "split_sha256": "6da4b4f21d8df51affbdb4eb24d1f5f0ca54081b1160668965d6e421fd011108"
+}

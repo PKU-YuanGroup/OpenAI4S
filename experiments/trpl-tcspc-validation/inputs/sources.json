@@ -1,0 +1,13 @@
+{
+  "files": [
+    {"filename": "TRPL_Data.zip", "url": "https://zenodo.org/api/records/14231027/files/TRPL_Data.zip/content",
+     "md5": "59482de0ddf20827eefadcf999a677b0", "size": 287758393,
+     "record": "https://doi.org/10.5281/zenodo.14231027", "license": "CC-BY-4.0",
+     "citation": "Kober-Czerny, Dasgupta, Seo, Rombach, McMeekin, Jin, Snaith, PRX Energy 4, 013001 (2025)",
+     "members": "TRPL_Data/Seo_*.dat, *_fit-values_ode.txt, Seo_FAPI_nuts.csv, Seo_FAPI_nuts_data_norm.dat"}
+  ],
+  "optional_manual": [
+    {"filename": "20181102_TRPL_CsFA19312.dat", "url": "https://researchdata.bath.ac.uk/715/",
+     "note": "University of Bath research data 715 (Cs0.1FA0.9PbI3 variable-temperature TRPL, 25 ps bins). Download the TRPL .dat by hand into inputs/downloads/ to run the Bath stage."}
+  ]
+}

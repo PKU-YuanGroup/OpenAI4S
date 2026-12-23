@@ -1,0 +1,332 @@
+[
+ {
+  "sample": "Seo_FAPI1_Glass_OD0.0",
+  "file": "Seo_FAPI1_Glass_0.dat",
+  "peak_counts": 2230.0,
+  "pileup": 2.853965900667161,
+  "authors_pileup": 2.9,
+  "authors_t_1e": 38.0,
+  "raw_t_1e": 28.569546019083212,
+  "isotonic_t_1e": 28.79125095267855,
+  "raw_ci95": [
+   21.429203982236,
+   32.09303197004074
+  ],
+  "isotonic_ci95": [
+   21.829040859763914,
+   40.64405349554352
+  ],
+  "integral_over_peak": 309.57449752829797,
+  "flags": [
+   "interval_uncalibrated"
+  ]
+ },
+ {
+  "sample": "Seo_FAPI1_Glass_OD0.5",
+  "file": "Seo_FAPI1_Glass_1.dat",
+  "peak_counts": 1894.0,
+  "pileup": 3.1051253273475496,
+  "authors_pileup": 3.1,
+  "authors_t_1e": 22.0,
+  "raw_t_1e": 15.897255079650805,
+  "isotonic_t_1e": 15.897255079650805,
+  "raw_ci95": [
+   14.86122966814309,
+   16.921833818158458
+  ],
+  "isotonic_ci95": [
+   14.900713777223046,
+   17.281584731884447
+  ],
+  "integral_over_peak": 520.6518135738486,
+  "flags": [
+   "interval_uncalibrated"
+  ]
+ },
+ {
+  "sample": "Seo_FAPI1_Glass_OD1.0",
+  "file": "Seo_FAPI1_Glass_2.dat",
+  "peak_counts": 1688.0,
+  "pileup": 4.346231432239135,
+  "authors_pileup": null,
+  "authors_t_1e": null,
+  "raw_t_1e": 14.347203720637932,
+  "isotonic_t_1e": 14.421605030992168,
+  "raw_ci95": [
+   11.80322261236818,
+   16.485666710169298
+  ],
+  "isotonic_ci95": [
+   11.894162962145616,
+   17.074777024535845
+  ],
+  "integral_over_peak": 781.8320663256861,
+  "flags": [
+   "interval_uncalibrated"
+  ]
+ },
+ {
+  "sample": "Seo_FAPI1_Glass_OD1.5",
+  "file": "Seo_FAPI1_Glass_3.dat",
+  "peak_counts": 953.0,
+  "pileup": 2.7622247107129527,
+  "authors_pileup": null,
+  "authors_t_1e": null,
+  "raw_t_1e": 5.682254914590706,
+  "isotonic_t_1e": 5.682254914590706,
+  "raw_ci95": [
+   4.479665972238169,
+   6.575119212109967
+  ],
+  "isotonic_ci95": [
+   4.661535910116186,
+   6.575119212109967
+  ],
+  "integral_over_peak": 673.7996595724609,
+  "flags": [
+   "high_background",
+   "interval_uncalibrated"
+  ]
+ },
+ {
+  "sample": "Seo_FAPI1_Perov_OD0.0",
+  "file": "Seo_FAPI1_Perov_0.dat",
+  "peak_counts": 1334.0,
+  "pileup": 5.820007437709186,
+  "authors_pileup": 5.8,
+  "authors_t_1e": 584.0,
+  "raw_t_1e": 527.967185204326,
+  "isotonic_t_1e": 623.5525466465394,
+  "raw_ci95": [
+   359.6538402553758,
+   559.9844035315149
+  ],
+  "isotonic_ci95": [
+   574.841797902062,
+   660.8930211788382
+  ],
+  "integral_over_peak": 924.2330565676716,
+  "flags": [
+   "pileup",
+   "t_1e_definition_sensitive",
+   "interval_uncalibrated"
+  ]
+ },
+ {
+  "sample": "Seo_FAPI1_Perov_OD0.5",
+  "file": "Seo_FAPI1_Perov_1.dat",
+  "peak_counts": 618.0,
+  "pileup": 5.134883720930232,
+  "authors_pileup": 5.1,
+  "authors_t_1e": 890.0,
+  "raw_t_1e": 759.6307264095893,
+  "isotonic_t_1e": 1072.7479788485732,
+  "raw_ci95": [
+   442.65875977237886,
+   801.4620073192144
+  ],
+  "isotonic_ci95": [
+   904.2796775605827,
+   1262.118537432673
+  ],
+  "integral_over_peak": 1615.9022344294578,
+  "flags": [
+   "pileup",
+   "t_1e_definition_sensitive",
+   "interval_uncalibrated"
+  ]
+ },
+ {
+  "sample": "Seo_FAPI1_Perov_OD1.0",
+  "file": "Seo_FAPI1_Perov_2.dat",
+  "peak_counts": 601.0,
+  "pileup": 5.034785792749909,
+  "authors_pileup": 5.0,
+  "authors_t_1e": 1232.0,
+  "raw_t_1e": 1141.737769555646,
+  "isotonic_t_1e": 1569.1549439169198,
+  "raw_ci95": [
+   609.6739208078426,
+   1125.9190619174058
+  ],
+  "isotonic_ci95": [
+   1316.5321888459296,
+   1796.6402852745214
+  ],
+  "integral_over_peak": 2248.11519065625,
+  "flags": [
+   "pileup",
+   "t_1e_definition_sensitive",
+   "interval_uncalibrated"
+  ]
+ },
+ {
+  "sample": "Seo_SnO2_Glass_OD0.0",
+  "file": "Seo_SnO2_Glass_0.dat",
+  "peak_counts": 3583.0,
+  "pileup": 2.3867238485922058,
+  "authors_pileup": 2.4,
+  "authors_t_1e": 56.0,
+  "raw_t_1e": 50.57480187735345,
+  "isotonic_t_1e": 50.75513169478048,
+  "raw_ci95": [
+   41.703694927376624,
+   55.639401208904644
+  ],
+  "isotonic_ci95": [
+   44.51128206476484,
+   58.429373143095624
+  ],
+  "integral_over_peak": 103.21384409375518,
+  "flags": [
+   "interval_uncalibrated"
+  ]
+ },
+ {
+  "sample": "Seo_SnO2_Glass_OD0.5",
+  "file": "Seo_SnO2_Glass_1.dat",
+  "peak_counts": 3124.0,
+  "pileup": 2.796420581655481,
+  "authors_pileup": 2.8,
+  "authors_t_1e": 20.0,
+  "raw_t_1e": 13.822965155582391,
+  "isotonic_t_1e": 13.908295559282514,
+  "raw_ci95": [
+   12.810260652033929,
+   17.558636017987045
+  ],
+  "isotonic_ci95": [
+   13.048433303069443,
+   17.66062315138506
+  ],
+  "integral_over_peak": 158.9971136588742,
+  "flags": [
+   "interval_uncalibrated"
+  ]
+ },
+ {
+  "sample": "Seo_SnO2_Glass_OD1.0",
+  "file": "Seo_SnO2_Glass_2.dat",
+  "peak_counts": 1113.0,
+  "pileup": 1.0025993316004456,
+  "authors_pileup": null,
+  "authors_t_1e": null,
+  "raw_t_1e": 3.481023871195295,
+  "isotonic_t_1e": 3.481023871195295,
+  "raw_ci95": [
+   3.1412321496691242,
+   3.8087897554578793
+  ],
+  "isotonic_ci95": [
+   3.1586614878097437,
+   3.8087897554578793
+  ],
+  "integral_over_peak": 212.09720372245366,
+  "flags": [
+   "interval_uncalibrated"
+  ]
+ },
+ {
+  "sample": "Seo_Spiro_Glass_OD0.0",
+  "file": "Seo_Spiro_Glass_0.dat",
+  "peak_counts": 81234.0,
+  "pileup": 3.185,
+  "authors_pileup": 3.2,
+  "authors_t_1e": 16.0,
+  "raw_t_1e": 10.965554616479658,
+  "isotonic_t_1e": 10.965554616479658,
+  "raw_ci95": [
+   10.772333657704143,
+   11.096103250073558
+  ],
+  "isotonic_ci95": [
+   10.772333657704143,
+   11.096103250073558
+  ],
+  "integral_over_peak": 18.22883401399332,
+  "flags": []
+ },
+ {
+  "sample": "Seo_Spiro_Glass_OD0.5",
+  "file": "Seo_Spiro_Glass_1.dat",
+  "peak_counts": 22179.0,
+  "pileup": 0.605,
+  "authors_pileup": 0.6,
+  "authors_t_1e": 16.0,
+  "raw_t_1e": 10.86543065682228,
+  "isotonic_t_1e": 10.86543065682228,
+  "raw_ci95": [
+   10.50856190256392,
+   11.258055545317317
+  ],
+  "isotonic_ci95": [
+   10.50856190256392,
+   11.258055545317317
+  ],
+  "integral_over_peak": 24.94342019882523,
+  "flags": []
+ },
+ {
+  "sample": "Seo_Spiro_Glass_OD1.0",
+  "file": "Seo_Spiro_Glass_2.dat",
+  "peak_counts": 15759.0,
+  "pileup": 0.525,
+  "authors_pileup": null,
+  "authors_t_1e": null,
+  "raw_t_1e": 11.374162358581977,
+  "isotonic_t_1e": 11.374162358581977,
+  "raw_ci95": [
+   11.049232479426022,
+   11.813776920414186
+  ],
+  "isotonic_ci95": [
+   11.049232479426022,
+   11.813776920414186
+  ],
+  "integral_over_peak": 27.043356056084672,
+  "flags": []
+ },
+ {
+  "sample": "Seo_SnO2_Perov_OD0.0",
+  "file": "Seo_SnO2_Perov.dat",
+  "peak_counts": 784.0,
+  "pileup": 0.46563605885639786,
+  "authors_pileup": 0.5,
+  "authors_t_1e": 88.0,
+  "raw_t_1e": 73.60537165944638,
+  "isotonic_t_1e": 83.8052246904941,
+  "raw_ci95": [
+   54.7437670738722,
+   87.86540051931986
+  ],
+  "isotonic_ci95": [
+   72.52038977902491,
+   90.68908438387562
+  ],
+  "integral_over_peak": 123.96419086745486,
+  "flags": [
+   "t_1e_definition_sensitive",
+   "interval_uncalibrated"
+  ]
+ },
+ {
+  "sample": "Seo_Spiro_Perov_OD0.0",
+  "file": "Seo_Spiro_Perov.dat",
+  "peak_counts": 10553.0,
+  "pileup": 0.055,
+  "authors_pileup": 0.1,
+  "authors_t_1e": 6.0,
+  "raw_t_1e": 1.908765231232166,
+  "isotonic_t_1e": 1.908765231232166,
+  "raw_ci95": [
+   1.8777729386845579,
+   1.9483966050931991
+  ],
+  "isotonic_ci95": [
+   1.8777729386845579,
+   1.9483966050931991
+  ],
+  "integral_over_peak": 6.282976628262696,
+  "flags": []
+ }
+]

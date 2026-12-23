@@ -108,10 +108,10 @@ host.save_artifact(plot(frames))             # ...only "<DataFrame 100000×20>" 
 - **🤖 Agentic RL runtime** — an external trainer can drive OpenAI4S as its environment: it samples the policy, the agent executes with real tools and kernels, and `openai4s/rl` records an append-only Science Trajectory. Exports are deterministic JSON/JSONL/ATIF with byte hashes; rewards and costs stay separate versioned records, so re-scoring never rewrites execution history, and interrupted rollouts are reported rather than replayed.
 - **🐍 Pure-stdlib core** — the engine **and** the web server are stdlib-only (`http.server` + hand-rolled WebSocket, no framework, no deps). The LLM client speaks OpenAI / Anthropic / Gemini over `urllib` alone.
 - **🔌 One-line multi-provider** — `ark` (doubao · glm · kimi · deepseek), `stepfun` (Step Plan), official `chatgpt` · `openai_responses` · `claude` · `gemini`, and `ollama` (cloud or local), behind a single `host.llm`; switch from the UI.
-- **🔬 OpenMHS simulated lab** — a Lab tab for the OpenMHS market's 799 devices: 315 hardware devices on fake backends and 484 simulations, reached through native MHS tools or an MCP connector, with endpoint-enforced limits, e-stops and hash-chained receipts. 215 of the simulations can also run on their real upstream simulator in a container (`openai4s lab add <id> --backend sim` after `python3 -m mhs sim build <id>`). Installing, start/stop and e-stop stay human actions. → [OpenMHS guide](docs/openmhs.md)
+- **🔬 OpenMHS simulated lab** — a Lab tab for the OpenMHS market's 799 devices: 315 hardware devices on fake backends and 484 simulations, reached through native MHS tools or an MCP connector, with endpoint-enforced limits, e-stops and hash-chained receipts. 221 of the simulations can also run on their real upstream simulator in a container (`openai4s lab add <id> --backend sim` after `python3 -m mhs sim build <id>`). Installing, start/stop and e-stop stay human actions. → [OpenMHS guide](docs/openmhs.md)
 - **🖥️ Scientific workbench** — live streaming, versioned artifacts, provenance, an Action Timeline surface, and a **read-only-by-default Notebook**. An explicit developer flag enables multiline Python/R input against the shared kernels.
 - **🔐 Hardened local execution** — strict child-environment allowlists, durable approvals, one-shot generation-bound `host.bash` capabilities, and OS sandbox adapters (Seatbelt on macOS, bubblewrap on Linux) with visible degraded/fail-closed modes.
-- **🔬 614 bundled Skills** — 53 curated OpenAI4S recipes for GPU/model science, research workflows, and platform operations, plus all 561 recipes from the pinned MIT-licensed GPTomics/bioSkills collection. Skills are **recipes of code**, not JSON schemas; the large third-party collection is searched on demand and occupies only one always-on prompt line. User-authored Skills stay under the data directory and cannot shadow bundled trust.
+- **🔬 618 bundled Skills** — 57 curated OpenAI4S recipes for GPU/model science, research workflows, and platform operations, plus all 561 recipes from the pinned MIT-licensed GPTomics/bioSkills collection. Skills are **recipes of code**, not JSON schemas; the large third-party collection is searched on demand and occupies only one always-on prompt line. User-authored Skills stay under the data directory and cannot shadow bundled trust.
 - **☁️ BYOC remote compute** — with a configured, reachable provider, dispatch GPU jobs via `ssh:<alias>` or the bundled **NVIDIA NIM** integration. General remote compute remains a Prototype surface; `host.fold` uses a strict no-fabrication policy.
 - **🔗 Read-only session sharing** — publish a session as a snapshot anyone with the link can view and import, through a relay **you** run. The daemon never binds a public port; it dials out. Memories, permission state, and keys never leave, and residual secrets fail the publish closed. → [Web sharing](docs/webshare.md)
 - **🔎 Source-attributed retrieval** — ten normalized public-database connectors (Zenodo · UniProt · RCSB PDB · Ensembl · ChEMBL · PubChem · arXiv · OpenAlex · STRING · BindingDB), plus three behind a feature flag (ClinVar · PubMed · ClinicalTrials.gov). Retrieved records carry where they came from and when, without the API key that fetched them.
@@ -126,9 +126,9 @@ A capability map of the current tree — what is implemented and reachable, plan
 | plane | what's implemented |
 |---|---|
 | **Control & orchestration** | class-based native `Tool`s · append-only Action Ledger · plan/review with a durable state machine · context compaction that archives the raw slices it summarizes · concurrent sub-agent delegation (fanout 48, depth 4) a user can stop mid-flight · enforced Specialist allowlists a child cannot widen · MCP connectors · cross-session memory |
-| **Scientific execution** | persistent Python **and** R kernels · synchronous mid-cell `host` RPC · object-level data lineage · versioned artifacts · environment provenance recorded per kernel *generation*, never borrowed from the daemon · background execution · 614 Skills (53 curated + 561 pinned bioSkills) · a FIFO execution coordinator with ABA-safe watchdog recovery |
+| **Scientific execution** | persistent Python **and** R kernels · synchronous mid-cell `host` RPC · object-level data lineage · versioned artifacts · environment provenance recorded per kernel *generation*, never borrowed from the daemon · background execution · 618 Skills (57 curated + 561 pinned bioSkills) · a FIFO execution coordinator with ABA-safe watchdog recovery |
 | **Data & retrieval** | ten normalized public-database connectors (Zenodo · UniProt · RCSB PDB · Ensembl · ChEMBL · PubChem · arXiv · OpenAlex · STRING · BindingDB) plus three flag-gated ones (ClinVar · PubMed · ClinicalTrials.gov), whose records carry source and time · a nightly canary over three of them · Agent-Plan-keyed **Doubao Search Custom** as the primary web search · reorderable backups: Tavily, You.com, built-in keyless engines, opt-in anonymous Parallel, and opt-in keyed SpecStream · Ollama web search and fetch with their own key · managed DataPro professional-dataset search |
-| **Lab** | the OpenMHS submodule found automatically · a Lab tab with MHS/MCP device groups, live state, e-stop latches and receipt charts · a device market of 799 devices (315 hardware on fake backends, 484 simulations; 215 of the simulations also on their real upstream simulator) · `openai4s lab` (`setup`, `add`, `remove`, `search`, `show`, `list`, `status`, `up`, `down`, `reset`) · an auto-maintained **OpenMHS Lab** project |
+| **Lab** | the OpenMHS submodule found automatically · a Lab tab with MHS/MCP device groups, live state, e-stop latches and receipt charts · a device market of 799 devices (315 hardware on fake backends, 484 simulations; 221 of the simulations also on their real upstream simulator) · `openai4s lab` (`setup`, `add`, `remove`, `search`, `show`, `list`, `status`, `up`, `down`, `reset`) · an auto-maintained **OpenMHS Lab** project |
 | **Workbench** | live streaming · Action Timeline · read-only-by-default Notebook · branch fork/activate/revert · verified recovery with an explicit Partial/Failed state · `@file` references pinned to the version they name · 2D chemistry/genome/sequence/MSA/LaTeX renderers · Markdown and `.ipynb` export |
 | **Agentic RL** | external trainers drive the real agent loop · append-only Science Trajectory records · deterministic JSON/JSONL/ATIF (Harbor ATIF-v1.8) exports with byte hashes · per-decision training samples with prompt token IDs and loss masks · verifier, cost, admission, and budget ledgers kept separate from execution facts |
 | **Sharing & portability** | read-only session shares over an outbound relay you operate · quarantined portable Session packages · an optional Jupyter KernelSpec bridge onto the same kernels |
@@ -257,7 +257,7 @@ openai4s lab add labs/tiagocoutinho__julabo   # any id from https://mhs.openai4s
 openai4s serve                               # Lab tab → Device market → Install
 ```
 
-The `third_party/OpenMHS` submodule is found automatically (no `PYTHONPATH`), pinned at commit `9da319f316a2ba998af719bbd1b7e936d1d4eb8d`. The PyPI and desktop packages do not bundle OpenMHS: run `openai4s lab setup` once, with Git and access to GitHub, to fetch that same commit into `~/.openai4s/openmhs`. The market is 799 devices: 315 hardware devices on fake backends and 484 simulations. 215 of the simulations can also run on their real upstream simulator in a container (`openai4s lab add <id> --backend sim` after `python3 -m mhs sim build <id>`). A pass on a fake backend or on a simulator is not a hardware qualification; driving real hardware stays an explicit operator decision. Details: [OpenMHS guide](docs/openmhs.md).
+The `third_party/OpenMHS` submodule is found automatically (no `PYTHONPATH`), pinned at commit `a46540c3cb2328370cb1af418757cfa967c24b78`. The PyPI and desktop packages do not bundle OpenMHS: run `openai4s lab setup` once, with Git and access to GitHub, to fetch that same commit into `~/.openai4s/openmhs`. The market is 799 devices: 315 hardware devices on fake backends and 484 simulations. 221 of the simulations can also run on their real upstream simulator in a container (`openai4s lab add <id> --backend sim` after `python3 -m mhs sim build <id>`). A pass on a fake backend or on a simulator is not a hardware qualification; driving real hardware stays an explicit operator decision. Details: [OpenMHS guide](docs/openmhs.md).
 
 ### 🐳 Docker and Kubernetes
 
@@ -279,7 +279,7 @@ Release images pass `container_smoke.sh` before publication. Binding `0.0.0.0` i
 
 ### 🧩 Take the Skills anywhere (`npx`)
 
-The 614 bundled Skills are recipes — prose, code, and the operational knowledge to run them — and nothing about them is OpenAI4S-specific. The latest npm release, **`@pku-yuangroup/openai4s-skills@0.3.0`**, contains **604 Skills: 43 curated + 561 pinned bioSkills**. Install that fixed release with:
+The 618 bundled Skills are recipes — prose, code, and the operational knowledge to run them — and nothing about them is OpenAI4S-specific. The latest npm release, **`@pku-yuangroup/openai4s-skills@0.3.0`**, contains **604 Skills: 43 curated + 561 pinned bioSkills**. Install that fixed release with:
 
 ```bash
 npx @pku-yuangroup/openai4s-skills@0.3.0 install --all                  # v0.3.0: 43 curated Skills
@@ -289,16 +289,16 @@ npx @pku-yuangroup/openai4s-skills@0.3.0 list
 npx @pku-yuangroup/openai4s-skills@0.3.0 uninstall --all
 ```
 
-`npx @pku-yuangroup/openai4s-skills <command>` selects the latest npm release. To use the current repository catalog instead (614 Skills: 53 curated + 561 bioSkills), run directly from GitHub; this form follows the default branch:
+`npx @pku-yuangroup/openai4s-skills <command>` selects the latest npm release. To use the current repository catalog instead (618 Skills: 57 curated + 561 bioSkills), run directly from GitHub; this form follows the default branch:
 
 ```bash
-npx github:PKU-YuanGroup/OpenAI4S install --all                  # the 53 curated Skills
+npx github:PKU-YuanGroup/OpenAI4S install --all                  # the 57 curated Skills
 npx github:PKU-YuanGroup/OpenAI4S install --collection bioskills # the 561 pinned bioinformatics recipes
 ```
 
 Both sources use the same target and overwrite rules. `--target claude` writes to `~/.claude/skills`, `--target openai4s` to `<data_dir>/user-skills`, and `--dir <path>` anywhere you name; the resolved absolute path is printed before anything is written there, and `--dry-run` stops at that plan. Every installed file's SHA-256 goes into a manifest beside the Skills, so a reinstall refuses to overwrite a Skill you have edited or one it did not install, and an uninstall removes only files it wrote. Every curated Skill page and the collection root under [`skills/`](skills/) carry an **Install** section with their own name already filled in, so you can install from whichever page you landed on.
 
-If you already run OpenAI4S from this checkout, you already have all 614 — a bundled Skill takes precedence over a same-named one in your data directory. The command exists for the other direction.
+If you already run OpenAI4S from this checkout, you already have all 618 — a bundled Skill takes precedence over a same-named one in your data directory. The command exists for the other direction.
 
 ---
 
@@ -315,7 +315,7 @@ The canonical bilingual documentation is published at **[openai4s.org/docs](http
 | [**RL runtime**](openai4s/rl/README.md) | running OpenAI4S as an agentic-RL environment: the rollout lifecycle, JSONL trainer transport, trajectory exports, and training-data projection |
 | [**Backend extension guide**](docs/backend-extension-guide.md) | where new Tool classes, host services, repositories, and session behaviour belong |
 | [**Model backend bring-up**](docs/model-backend-bringup.md) | local/remote GPU selection, checkpoint staging, real-inference canary admission, and connector portability |
-| [**Skills**](docs/skills.md) | 53 curated Skills + 561 pinned bioSkills + how to write your own |
+| [**Skills**](docs/skills.md) | 57 curated Skills + 561 pinned bioSkills + how to write your own |
 | [**Skill development record**](docs/skill-development.md) | the empirical-analysis Skills developed here, their method choices, implementation and validation |
 | [**Research experiments**](experiments/README.md) | Separate data and results for bounded DiD worked-example replications using the panel preprocessing Skill |
 | [**Remote compute**](docs/compute.md) | BYOC GPU jobs, `host.fold`, auto-provisioning |
@@ -358,7 +358,7 @@ The canonical bilingual documentation is published at **[openai4s.org/docs](http
   an artifact's provenance can name an immutable one.
 - [x] A simulated instrument lab (`v1.0.0`): the OpenMHS submodule, a Lab tab,
   and a market of 799 devices (315 hardware devices on fake backends, 484
-  simulations). 215 of the simulations can also run on their real upstream
+  simulations). 221 of the simulations can also run on their real upstream
   simulator in a container, behind endpoint-enforced limits, e-stops and
   hash-chained receipts. A simulator pass is not a hardware qualification.
 - [x] Keyless `web_search` beyond DuckDuckGo: You.com's free tier and opt-in

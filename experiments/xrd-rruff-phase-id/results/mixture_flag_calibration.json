@@ -1,0 +1,23 @@
+{
+ "threshold_p95_single_correct": 0.7048,
+ "single_n": 383,
+ "single_flag_rate": 0.06788511749347259,
+ "single_wrong_flag_rate": 0.15254237288135594,
+ "mixture_n": 383,
+ "mixture_flag_rate": 0.08093994778067885,
+ "mixture_low_score_rate": 0.17232375979112272,
+ "mixture_flag_or_low_score": 0.24281984334203655,
+ "mixture_rank1_is_a_component": 0.8825065274151436,
+ "u_single_correct_quantiles": [
+  0.219,
+  0.313,
+  0.473,
+  0.705
+ ],
+ "u_mixture_quantiles": [
+  0.147,
+  0.229,
+  0.345,
+  0.499
+ ]
+}
