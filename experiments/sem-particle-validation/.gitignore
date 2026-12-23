@@ -1,0 +1,6 @@
+inputs/aversa
+inputs/npsize
+inputs/downloads/
+results/masks/
+results/models/
+__pycache__/
