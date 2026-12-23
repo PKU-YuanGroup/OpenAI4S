@@ -69,6 +69,6 @@ def test_deleting_a_session_deletes_its_usage_calls_and_turn_purposes(tmp_path):
     assert _rows(store, "llm_usage_calls", (kept, kept_child)) == 3
     assert _rows(store, "llm_turn_purposes", (kept, kept_child)) == 2
 
-    data = store.governance.personal_usage(since_ms=now - DAY, until_ms=now + 1000)
+    data = store.governance.personal_usage(since_ms=now - DAY)
     assert [row["session_id"] for row in data["sessions"]] == [kept]
     assert data["total"]["calls"] == 5  # kept: two agent turns, three side calls
