@@ -3,7 +3,7 @@
  * `openai4s-skills` -- install OpenAI4S's bundled Skills onto this machine.
  *
  *   npx @pku-yuangroup/openai4s-skills list                 # latest npm release
- *   npx @pku-yuangroup/openai4s-skills@0.2.0 install --all    # v0.2.0: 42 curated Skills
+ *   npx @pku-yuangroup/openai4s-skills@0.3.0 install --all    # v0.3.0: 43 curated Skills
  *   npx github:PKU-YuanGroup/OpenAI4S install --all
  *   npx github:PKU-YuanGroup/OpenAI4S install alphafold2 boltz --target claude
  *
@@ -53,10 +53,10 @@ const USAGE = `openai4s-skills ${packageVersion()} — install the OpenAI4S Skil
 
 USAGE
   npx @pku-yuangroup/openai4s-skills <command> [options]         # latest npm release
-  npx @pku-yuangroup/openai4s-skills@0.2.0 <command> [options]   # fixed npm release
+  npx @pku-yuangroup/openai4s-skills@0.3.0 <command> [options]   # fixed npm release
   npx github:${DEFAULT_REPO} <command> [options]   # repository default branch
 
-npm 0.2.0 includes 603 Skills: 42 curated + 561 bioSkills.
+npm 0.3.0 includes 604 Skills: 43 curated + 561 bioSkills.
 The GitHub form uses the repository catalog, which can differ from the npm release.
 
 COMMANDS

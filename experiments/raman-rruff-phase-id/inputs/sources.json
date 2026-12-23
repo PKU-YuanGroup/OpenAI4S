@@ -1,0 +1,21 @@
+{
+ "note": "RRUFF Raman bulk zip as downloaded on 2026-11-28. RRUFF updates these files; a different release gives different hashes and non-comparable results.",
+ "citation": "Lafuente B, Downs R T, Yang H, Stone N (2015) The power of databases: the RRUFF project. In: Highlights in Mineralogical Crystallography, T Armbruster and R M Danisi, eds. Berlin, Germany, W. De Gruyter, pp 1-30. doi:10.1515/9783110417104-003",
+ "licence": "RRUFF terms of use apply (not verified here). Data are not redistributed by this bundle.",
+ "files": [
+  {
+   "filename": "excellent_unoriented.zip",
+   "url": "https://www.rruff.net/zipped_data_files/raman/excellent_unoriented.zip",
+   "sha256": "a8bc6c4f86b11bda370f6fd17b23c1c8ac42bd590e98a6dfbce4dd62f928dfa7",
+   "bytes": 241864205,
+   "members": 11479,
+   "processed_members": 5854,
+   "extract_to": "excellent_unoriented"
+  }
+ ],
+ "split_queries": {
+  "filename": "split_queries.csv",
+  "sha256": "2a41080db4282f8d5d2b4f6496380b209e3f131a7560f5b68f54030d6bb0ba58",
+  "rule": "minerals of excellent_unoriented whose Processed spectra come from >= 2 distinct RRUFF ids (mineral name from ##NAMES, case/punctuation-insensitive); query = the RAW spectrum of the lexicographically last such id that has a RAW file; 670 queries. Library = every Processed spectrum of excellent_unoriented except all files of the 670 query ids (4670 spectra)."
+ }
+}

@@ -146,6 +146,16 @@ COUNT_SITES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         r"wheel 已经带上了全部 (\d+) 个 Skill",
         ("total",),
     ),
+    (
+        "tools/README.md",
+        r"current repository catalog \((\d+): (\d+) \+ (\d+)\)",
+        ("total", "curated", "collection"),
+    ),
+    (
+        "tools/README_zh.md",
+        r"当前仓库目录（(\d+)：(\d+) \+ (\d+)）",
+        ("total", "curated", "collection"),
+    ),
     ("docs/TODO.md", r"current source tree has (\d+)\s+Skills", ("total",)),
     (
         "docs/TODO_zh.md",

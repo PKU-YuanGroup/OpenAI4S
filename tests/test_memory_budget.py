@@ -252,7 +252,9 @@ def test_a_pasted_protocol_no_longer_fills_the_window(tmp_path):
     system prompt — about 150k tokens against a 262,144-token window, before
     the user had typed anything. The assertion is a fixed character count, not
     a multiple of the constants under test: expressing it in terms of the
-    budget is how the image-attachment tests ended up unable to fail.
+    budget is how the image-attachment tests ended up unable to fail. It counts
+    what the memories add to the prompt, not the whole prompt: that one grows
+    with every bundled Skill, and four new Skills once failed this test.
 
     Seeded through SQL rather than `add_memory`, because the write path now
     refuses a 10,000-character memory outright. These rows are still reachable
@@ -265,6 +267,14 @@ def test_a_pasted_protocol_no_longer_fills_the_window(tmp_path):
     store.set_setting("memory_enabled", "1")
     store.create_project(name="alpha", description="", context="")
     alpha = {p["name"]: p["project_id"] for p in store.list_projects()}["alpha"]
+
+    def prompt_chars() -> int:
+        state = runner._state(runner.create_session(alpha), alpha)
+        runner._seed_messages(state)
+        system = next(m for m in state.messages if m.get("role") == "system")
+        return len(str(system["content"]))
+
+    without_memories = prompt_chars()
     now = int(time.time() * 1000)
     with store._lock:
         for index in range(60):
@@ -283,10 +293,8 @@ def test_a_pasted_protocol_no_longer_fills_the_window(tmp_path):
             )
         store._conn.commit()
 
-    state = runner._state(runner.create_session(alpha), alpha)
-    runner._seed_messages(state)
-    system = next(m for m in state.messages if m.get("role") == "system")
-    assert len(str(system["content"])) < 60_000, "the old join was ~600,000 characters"
+    added = prompt_chars() - without_memories
+    assert 0 < added < 5_000, "the old join added ~600,000 characters"
 
 
 def test_the_agent_is_told_its_remembered_context_is_incomplete(tmp_path):
