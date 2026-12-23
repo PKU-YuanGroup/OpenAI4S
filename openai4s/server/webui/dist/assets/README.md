@@ -8,8 +8,8 @@ Committed output of `frontend/` (`npm run build`). The gateway serves this tree 
 
 | File | Responsibility |
 | --- | --- |
-| `CapabilityBadges-BG7zKXuy.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `CapabilityBadges-BfmP7li4.css` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
+| `CapabilityBadges-fBbz-JL4.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `KaTeX_AMS-Regular-BQhdFMY1.woff2` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `KaTeX_AMS-Regular-DMm9YOAa.woff` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `KaTeX_AMS-Regular-DRggAlZN.ttf` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
@@ -73,12 +73,12 @@ Committed output of `frontend/` (`npm run build`). The gateway serves this tree 
 | `en-By4waw_4.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `igv-entry-BMJrxEwp.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `index-BZtFnLYj.css` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
-| `index-I5W21UNw.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
+| `index-Bc6wRRDa.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `katex-DAboHUdD.css` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `katex-tZ1cVlMg.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
-| `mount-B1v3_YeI.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `mount-BMegcgm0.css` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
-| `mount-C1sNSkb3.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `mount-CevY-gZz.css` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
+| `mount-DQsom3g5.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
+| `mount-em8WCMGz.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `rolldown-runtime-BLXQ4ufn.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
 | `zh-Dd7Zk2d3.js` | Vite build output. Do not edit by hand; rebuild from `frontend/`. |
