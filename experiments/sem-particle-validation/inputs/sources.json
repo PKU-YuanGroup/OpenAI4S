@@ -1,0 +1,15 @@
+{
+  "aversa": {"record": "https://doi.org/10.5281/zenodo.23770920", "license": "CC-BY-4.0",
+             "citation": "SEM Nanoparticle Instance Segmentation Reference Data (295 scans of Aversa et al. 2018 NFFA images, expert-verified and single-pass instance masks)",
+             "files": [{"filename": "data.zip", "url": "https://zenodo.org/api/records/23770920/files/data.zip/content", "md5": "f3c5f12df8c7bd69f0c5dda04907f285"},
+                       {"filename": "metadata.csv", "url": "https://zenodo.org/api/records/23770920/files/metadata.csv/content", "md5": "dfccff5ba4cfc7d76d69b15bfc915a07"}]},
+  "npsize": {"records": ["https://doi.org/10.5281/zenodo.5577401", "https://doi.org/10.5281/zenodo.5578641", "https://doi.org/10.5281/zenodo.5578878"],
+             "license": "CC0-1.0", "citation": "EMPIR 17NRM04 nPSize public database: SEM images of BAM and LNE with particle outlines",
+             "files": [{"filename": "annotations.zip", "url": "https://zenodo.org/api/records/5577401/files/annotations.zip/content", "md5": "574184cc2de35491377f3607d8712d43"},
+                       {"filename": "BAM1.zip", "url": "https://zenodo.org/api/records/5578641/files/BAM1.zip/content", "md5": "8c63e027afc26672713c2237ffe92dc8"},
+                       {"filename": "BAM2.zip", "url": "https://zenodo.org/api/records/5578641/files/BAM2.zip/content", "md5": "f5b5f218443bb80802c20cd0510474ef"},
+                       {"filename": "BAM3.zip", "url": "https://zenodo.org/api/records/5578641/files/BAM3.zip/content", "md5": "8b83a7697c8deb55fcb5d7aa5e1ccd59"},
+                       {"filename": "LNE1.zip", "url": "https://zenodo.org/api/records/5578878/files/LNE1.zip/content", "md5": "03e3707747798d8d7fbaf4c8d560496e"},
+                       {"filename": "LNE2.zip", "url": "https://zenodo.org/api/records/5578878/files/LNE2.zip/content", "md5": "b84902633d3a6abbc43007cc0f679892"},
+                       {"filename": "LNE3.zip", "url": "https://zenodo.org/api/records/5578878/files/LNE3.zip/content", "md5": "ee4e3880a376d50692f2e7ea9dcf71c7"}]}
+}

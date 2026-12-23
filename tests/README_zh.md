@@ -169,6 +169,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_did_analysis_skill.py`](test_did_analysis_skill.py) | 传统 DiD、事件研究联合协方差、安全安慰剂、分批／DDD 估计目标、独立聚类推断核对、输入拒绝与确定性审计导出。 |
 | [`test_raman_phase_identification_skill.py`](test_raman_phase_identification_skill.py) | 拉曼物相鉴定：RRUFF 文件头解析、多样品谱库、荧光背景下的单相识别、排除指定样品、带比例的两相混合物、单相与混合物模式、覆盖不足时拒绝以及窄范围标记。 |
 | [`test_trpl_decay_analysis_skill.py`](test_trpl_decay_analysis_skill.py) | TRPL 衰减分析：PicoQuant 文件解析、脉冲叠加标记、τ(1/e) 真值回收与低计数偏差、上一脉冲残留／暗计数／截断的区分、双指数尾部回收、积分/峰值，以及速率方程拟合：在自身模型上可报告、模型不符标记、网格收敛检查。 |
+| [`test_sem_particle_analysis_skill.py`](test_sem_particle_analysis_skill.py) | SEM 颗粒分析（合成图像）：两种信息栏样式、传统分割、从膨胀或腐蚀的掩膜按边界水平恢复真实尺寸（亮颗粒与暗颗粒）、边界水平作为尺寸约定、图像类型标记、排除边缘颗粒的 nm 粒径表与自助法汇总、部分标注的合并与评分。 |
 | [`test_is_research_skills.py`](test_is_research_skills.py) | IS 研究请求检索、包内参考资源读取、Python 配方语法及固定版本第三方许可证来源检查。 |
 | [`test_molecular_dynamics_skill.py`](test_molecular_dynamics_skill.py) | 在离线合成数据上执行 OpenMM/MDAnalysis 文档配方，覆盖分阶段模拟、轨迹时间、RMSF 和周期接触几何；可选依赖缺失时跳过执行。 |
 | [`test_is_survey_measurement.py`](test_is_survey_measurement.py) | 直接执行问卷计分配方，验证反向计分、原始数据保留、显式缺失策略、样本损失审计与非法输入拒绝。 |
