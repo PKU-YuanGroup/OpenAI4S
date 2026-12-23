@@ -891,9 +891,9 @@ def test_the_linux_job_runs_the_installed_runtime_smoke_before_the_receipt():
         step for step in earlier if "actions/setup-node@" in str(step.get("uses") or "")
     ]
     assert len(setup_node) == 1, "the linux smoke job must set up Node exactly once"
-    # The YAML parser drops the trailing `# v7.1.0` comment, so pin the SHA the
+    # The YAML parser drops the trailing `# v7.2.0` comment, so pin the SHA the
     # comment names -- the same value as the three ci.yml setup-node steps.
-    assert "949feb2413d6458794dcd2491c4babbbce0c15c1" in str(setup_node[0].get("uses"))
+    assert "8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce" in str(setup_node[0].get("uses"))
     install_runs = "\n".join(str(step.get("run") or "") for step in earlier)
     assert "npm ci --ignore-scripts" in install_runs
     assert "playwright install --with-deps chromium" in install_runs

@@ -46,6 +46,8 @@ _MALFORMED = [
     "https://user:{m}@api.example.org:abc/v1",
     "https://user:{m}@:8443/v1",
     "https://[::1/v1?key={m}",
+    "https://api.example.org;key={m}",
+    "https://api.example.org;key={m}/v1",
 ]
 _WELL_FORMED = [
     "https://user:{m}@api.example.org/v1",
@@ -161,6 +163,7 @@ _URL_SHAPED = st.lists(_URL_PARTS, min_size=0, max_size=7).map("".join)
 @example(text="user:" + _MARKER + "@api.example.org/v1")
 @example(text="https://user:" + _MARKER + "@api.example.org:abc/v1")
 @example(text="https://api.example.org/v1;key=" + _MARKER)
+@example(text="https://api.example.org;key=" + _MARKER)
 @example(text="   ")
 def test_the_stored_endpoint_is_empty_or_an_absolute_http_url(text: str) -> None:
     try:
