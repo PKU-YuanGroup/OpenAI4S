@@ -68,11 +68,10 @@ _WIRES = st.sampled_from(["chatgpt", "claude", "gemini", "openai_responses"])
 def _usage(draw: Any) -> Any:
     """A usage value as some producer in the tree hands it on."""
 
-    raw = draw(_RAW, label="raw")
-    final = draw(st.booleans(), label="final")
+    raw = draw(_RAW)
+    final = draw(st.booleans())
     kind = draw(
-        st.sampled_from(["raw", "normalized", "measured", "unattested", "none"]),
-        label="kind",
+        st.sampled_from(["raw", "normalized", "measured", "unattested", "none"])
     )
     if kind == "raw":
         return RawUsage(raw, final=final)
@@ -82,7 +81,7 @@ def _usage(draw: Any) -> Any:
         value: Any = UsageMetrics(raw)
     else:
         value = normalize_usage(RawUsage(raw, final=final), draw(_WIRES))
-    value = with_unanswered_sends(value, draw(st.integers(0, 3), label="unanswered"))
+    value = with_unanswered_sends(value, draw(st.integers(0, 3)))
     return measured_usage(value) if kind == "measured" else value
 
 

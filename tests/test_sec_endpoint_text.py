@@ -96,6 +96,9 @@ PINNED = (
     "https://user:{m}@api.example.org@other.org/v1",
     "https://user:{m}@api.example.org\t/v1",
     "https://user:{m}@api.example.org/v1\n",
+    "https://api.example.org;key={m}",
+    "https://api.example.org;{m}/v1",
+    "https://api.example.org&key={m}/v1",
 )
 
 #: Spellings with no host the parser can find: each must print as fixed text.
@@ -104,6 +107,8 @@ MALFORMED = (
     "user:{m}@127.0.0.1:11434/v1",
     "https:user:{m}@127.0.0.1/v1",
     "https://user:{m}@127.0.0.1:abc/v1",
+    "https://127.0.0.1;key={m}",
+    "https://127.0.0.1;key={m}/v1",
 )
 
 
@@ -162,6 +167,7 @@ def test_a_pinned_spelling_prints_no_secret_part(template):
 @example(("https:/", "user:{m}@", "api.example.org", "", "/v1", "", "", "", "", ""))
 @example(("", "user:{m}@", "api.example.org", "", "/v1", "", "", "", "", ""))
 @example(("https://", "", "api.example.org", "", "/v1", ";key={m}", "", "", "", ""))
+@example(("https://", "", "api.example.org", "", "", ";{m}", "", "", "", ""))
 @example(
     ("https://", "user:{m}@", "api.example.org", ":abc", "/v1", "", "", "", "", "")
 )

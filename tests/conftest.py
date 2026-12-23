@@ -517,6 +517,8 @@ def isolated_openai4s_home(tmp_path, monkeypatch):
         "YDC_API_KEY",
         # Likewise a real SpecStream key would reach api.specstream.ai.
         "SPECSTREAM_API_KEY",
+        # And a real TinyFish key would reach api.search.tinyfish.ai.
+        "TINYFISH_API_KEY",
     ):
         monkeypatch.delenv(var, raising=False)
     # The BYOC confinement self-test caches its verdict process-wide, keyed by
@@ -755,7 +757,7 @@ def pytest_sessionfinish(session, exitstatus):
     recorder, destination = captured
     from openai4s.server import response_capture
 
-    # Split runs. Publish inside sessionfinish, before xdist's hookwrapper sends
+    # Split runs. Publish inside sessionfinish, before xdist's hook wrapper sends
     # `workerfinished`; pytest_unconfigure is too late, because a write failure
     # there occurs after the controller has already accepted exit status 0.
     worker_input = getattr(config, "workerinput", {})
@@ -771,10 +773,12 @@ def pytest_sessionfinish(session, exitstatus):
             )
         except Exception as error:
             # Xdist snapshots the original exit status before yielding to this
-            # hook and otherwise reports success even when share publication
-            # raises. Mutate the worker output it is about to send as well as
-            # the local session; assembly's expected-count check remains the
-            # independent backstop if the worker disappears entirely.
+            # hook, so mutate the worker output it is about to send as well as
+            # the local session. Do not raise once that is done: since 3.9 an
+            # exception here skips `workerfinished`, and the controller takes
+            # the worker for crashed, replaces it and exits 0. Assembly's
+            # expected-count check remains the independent backstop if the
+            # worker disappears entirely.
             message = (
                 f"response capture share for {worker} could not be published: "
                 f"{type(error).__name__}: {error}"
@@ -785,6 +789,7 @@ def pytest_sessionfinish(session, exitstatus):
             if isinstance(worker_output, dict):
                 worker_output["shouldfail"] = message
                 worker_output["exitstatus"] = int(pytest.ExitCode.INTERNAL_ERROR)
+                return
             raise
         return
     # The controller of a split run executes no tests, so its recorder is

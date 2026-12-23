@@ -142,6 +142,12 @@ constraint-dependencies = [
     "setuptools>=84.1.0",
     "urllib3>=2.8.0",
     "virtualenv>=21.14.9",
+    # Not advisories. Pertpy 1.0.3 imports `multipletests` from
+    # statsmodels.sandbox.stats.multicomp, which 0.15 removed. anndata 0.12.19
+    # declares pandas<3; without its floor the resolver takes 0.12.6, which
+    # predates that cap, to put pandas 3 on Python 3.11.
+    "statsmodels<0.15",
+    "anndata>=0.12.19",
 ]
 
 [tool.setuptools]
