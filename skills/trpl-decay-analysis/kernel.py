@@ -71,11 +71,24 @@ class Decay:
 _NUM = r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?"
 
 
+# header units -> the unit kept in ``meta`` (Hz, counts/s, ps)
+_UNITS = {
+    **{"khz": 1e3, "mhz": 1e6, "ghz": 1e9},
+    **{"kcps": 1e3, "mcps": 1e6},
+    **{"ns": 1e3, "us": 1e6},
+}
+
+
 def _header_number(text: str, key: str) -> float | None:
+    """The header value, or None when it is missing or holds a comma (decimal or thousands: ambiguous)."""
     m = re.search(
-        rf"^[ \t]*{re.escape(key)}[ \t]*:[ \t]*({_NUM})", text, flags=re.MULTILINE
+        rf"^[ \t]*{re.escape(key)}[ \t]*:[ \t]*({_NUM})(,?)[ \t]*([A-Za-z]*)",
+        text,
+        flags=re.MULTILINE,
     )
-    return float(m.group(1)) if m else None
+    if not m or m.group(2):
+        return None
+    return float(m.group(1)) * _UNITS.get(m.group(3).lower(), 1.0)
 
 
 def _row(line: str) -> tuple[float, float] | None:

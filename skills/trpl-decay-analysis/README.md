@@ -69,7 +69,7 @@ installer refuses to do:
   - All three models (bulk, transport, traps) are flagged `misspecified`: the residual is 64x, 37x and 28x the noise, so no k2 is reported.
   - The trap fit needed a 120-cell grid; the default 60 cells failed the grid check and was refined automatically.
   - Details: [experiments/trpl-tcspc-validation/REPORT.md](../../experiments/trpl-tcspc-validation/REPORT.md).
-- 53 offline unit tests, in `tests/test_trpl_decay_analysis_skill.py`, on synthetic decays with known answers.
+- 54 offline unit tests, in `tests/test_trpl_decay_analysis_skill.py`, on synthetic decays with known answers.
 
 ## Files
 

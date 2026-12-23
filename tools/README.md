@@ -14,7 +14,7 @@ this repository, and is deliberately kept out of
 
 | Directory | Responsibility |
 | --- | --- |
-| [`skills-installer/`](skills-installer/) | The `openai4s-skills` command — use `npx @pku-yuangroup/openai4s-skills@0.2.0 <command>` for the fixed npm release (603 Skills: 42 curated + 561 bioSkills), `npx @pku-yuangroup/openai4s-skills <command>` for the latest npm release, or `npx github:PKU-YuanGroup/OpenAI4S <command>` for the current repository catalog (604: 43 + 561). It copies the selected Skill library into Claude Code, an OpenAI4S data directory, or any directory the user names — with a manifest that makes uninstall exact and overwrite refuse by default. |
+| [`skills-installer/`](skills-installer/) | The `openai4s-skills` command — use `npx @pku-yuangroup/openai4s-skills@0.3.0 <command>` for the fixed npm release (604 Skills: 43 curated + 561 bioSkills), `npx @pku-yuangroup/openai4s-skills <command>` for the latest npm release, or `npx github:PKU-YuanGroup/OpenAI4S <command>` for the current repository catalog (618: 57 + 561). It copies the selected Skill library into Claude Code, an OpenAI4S data directory, or any directory the user names — with a manifest that makes uninstall exact and overwrite refuse by default. |
 
 ## Where this fits
 

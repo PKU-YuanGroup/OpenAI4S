@@ -507,6 +507,23 @@ def test_header_fields_do_not_run_over_the_line_end():
     assert "bin_width_mismatch" in K.analyze_decay(d, n_boot=0)["flags"]
 
 
+def test_header_units_scale_to_the_documented_ones():
+    rows = "\n".join(f"{i * 0.05:.2f} {i}" for i in range(20))
+
+    def meta(sync, rate, width):
+        head = (
+            f"Sync_Frequency : {sync}\nSignal_Rate : {rate}\nMeas_BinWidth : {width}\n"
+        )
+        return K.parse_picoquant_dat(head + rows).meta
+
+    m = meta("40 MHz", "12.5 kcps", "0.05 ns")
+    assert (m["sync_hz"], m["signal_cps"], m["bin_ps"]) == (40e6, 12500.0, 50.0)
+    m = meta("40000000", "12500 cps", "50 ps")
+    assert (m["sync_hz"], m["signal_cps"], m["bin_ps"]) == (40e6, 12500.0, 50.0)
+    # a comma could be a decimal or a thousands separator: unknown rather than a wrong rate
+    assert meta("40,5 MHz", "12500", "50")["sync_hz"] is None
+
+
 def test_missing_rates_are_flagged_and_can_be_given():
     rows = _text(lambda t, c: f"{t:.3f}\t{c}")
     flags = K.analyze_decay(K.read_two_column(rows), n_boot=0)["flags"]

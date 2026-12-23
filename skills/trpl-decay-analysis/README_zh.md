@@ -53,7 +53,7 @@ python3 -m zipfile -c trpl-decay-analysis.zip trpl-decay-analysis
   - 三个模型（体复合、输运、陷阱）都被判为 `misspecified`（模型与数据不符）：残差分别是噪声的 64、37、28 倍，所以不报告 k2；
   - 陷阱模型拟合需要 120 格的网格；默认 60 格没有通过网格检查，被自动加密；
   - 详见 [experiments/trpl-tcspc-validation/REPORT_zh.md](../../experiments/trpl-tcspc-validation/REPORT_zh.md)。
-- `tests/test_trpl_decay_analysis_skill.py` 中有 53 个离线单元测试，全部使用答案已知的合成衰减曲线。
+- `tests/test_trpl_decay_analysis_skill.py` 中有 54 个离线单元测试，全部使用答案已知的合成衰减曲线。
 
 ## 文件
 
