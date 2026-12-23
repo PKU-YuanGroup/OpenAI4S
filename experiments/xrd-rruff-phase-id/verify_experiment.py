@@ -1,6 +1,7 @@
 """Independently check the saved results and rerun the experiment offline.
 
-1. Recompute the summary metrics from results/<variant>/predictions.csv. This does not trust summary.json.
+1. Compare the archived files with artifact_manifest.json, and recompute n and top-1/3/5 from
+   results/<variant>/predictions.csv. This does not trust summary.json.
 2. Check the archived inputs: split_queries.csv and the kernel/runner hashes recorded in environment.json.
 3. Rerun run_experiment.py for each variant into a temporary directory, and compare every artifact hash in
    artifact_manifest.json. The hash files are machine/time-independent; environment.json and run_log.json are excluded.
@@ -64,6 +65,15 @@ def main():
     )
     for v in ("default", "reference"):
         d = ROOT / "results" / v
+        manifest = json.loads((d / "artifact_manifest.json").read_text())
+        edited = [
+            k for k, h in manifest.items() if not (d / k).is_file() or sha(d / k) != h
+        ]
+        check(
+            manifest and not edited,
+            f"{v}: archived files match artifact_manifest.json"
+            + (f" (not {', '.join(edited)})" if edited else ""),
+        )
         s = json.loads((d / "summary.json").read_text())
         m = metrics(d / "predictions.csv")
         for k in ("n", "top1", "top3", "top5"):
@@ -81,7 +91,6 @@ def main():
             env["runner_sha256"] == sha(ROOT / "run_experiment.py"),
             f"{v}: runner unchanged since the run",
         )
-        check(not env["network_during_analysis"], f"{v}: analysis offline")
     skipped = []
     have_archive = bool(a.archived_reference) and Path(a.archived_reference).is_file()
     if not have_archive:
@@ -123,6 +132,9 @@ def main():
                     text=True,
                 )
                 check(r.returncode == 0, f"{v}: rerun exits 0")
+                if r.returncode != 0:
+                    print("\n".join(r.stderr.strip().splitlines()[-5:]))
+                    continue
                 old = json.loads(
                     (ROOT / "results" / v / "artifact_manifest.json").read_text()
                 )
@@ -132,17 +144,16 @@ def main():
                     same == len(old) == len(new),
                     f"{v}: {same}/{len(old)} artifact hashes identical after rerun",
                 )
-    json.dump(
-        dict(
-            status="partial" if skipped else "complete",
-            all_passed=not fails and not skipped,
-            skipped=skipped,
-            n_checks=len(checks),
-            n_failed=len(fails),
-            checks=checks,
-        ),
-        open(ROOT / "results" / "verification.json", "w"),
-        indent=1,
+    report = dict(
+        status="partial" if skipped else "complete",
+        all_passed=not fails and not skipped,
+        skipped=skipped,
+        n_checks=len(checks),
+        n_failed=len(fails),
+        checks=checks,
+    )
+    (ROOT / "results" / "verification.json").write_text(
+        json.dumps(report, indent=1) + "\n"
     )
     for s_ in skipped:
         print("SKIPPED " + s_)

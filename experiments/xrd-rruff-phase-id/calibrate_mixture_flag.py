@@ -41,6 +41,9 @@ def main():
     ap.add_argument("--inputs", default=str(ROOT / "inputs"))
     ap.add_argument("--out", default=str(ROOT / "results"))
     a = ap.parse_args()
+    dest = Path(a.out) / "mixture_flag_calibration.json"
+    if dest.exists():
+        raise SystemExit(f"refusing to overwrite existing results in {dest}")
     spec = util.spec_from_file_location("xrd_kernel_cal", SKILL)
     K = util.module_from_spec(spec)
     sys.modules[spec.name] = K
@@ -123,8 +126,8 @@ def main():
             round(float(v), 3) for v in np.percentile(um, [5, 25, 50, 75])
         ],
     )
-    Path(a.out).mkdir(parents=True, exist_ok=True)
-    json.dump(res, open(Path(a.out) / "mixture_flag_calibration.json", "w"), indent=1)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(res, indent=1) + "\n")
     print(json.dumps(res, indent=1))
 
 

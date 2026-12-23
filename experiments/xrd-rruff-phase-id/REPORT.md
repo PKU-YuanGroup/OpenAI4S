@@ -29,7 +29,7 @@ brings those references back. No parameter was tuned on the queries. All other s
 original output query by query (383/383 identical rank-1 and top-5; |delta score| < 3e-6).
 
 **Confidence and flags (default variant).**
-- Top-1 by quartile of the rank1-rank2 margin, lowest to highest: 0.51 / 0.90 / 0.98 / 1.00.
+- Top-1 by quartile of the rank1-rank2 margin, lowest to highest: 0.51 / 0.89 / 0.98 / 1.00.
 - `ambiguous` (margin < 0.01) is raised for 12.8 % of queries. Top-1 within that group is 0.51, against 0.91 for unflagged queries.
 - `low_score` (< 0.5) is raised for 20 % of queries.
 
@@ -47,9 +47,9 @@ patterns of different minerals, with weights 0.3-0.7.
 
 ## Verification
 
-`verify_experiment.py` recomputes every summary metric from `predictions.csv` and checks the split, kernel and runner hashes.
-It also reruns both variants in a temporary directory and compares the artifact hashes, and checks query-level identity of the
-reference variant with the archived original output. Result: all 20 checks passed, status `complete`
+`verify_experiment.py` compares the archived files with their manifest, recomputes n and top-1/3/5 from `predictions.csv`, and
+checks the split, kernel and runner hashes. The other summary fields are covered by the rerun only. It also reruns both variants in a temporary directory and compares the artifact hashes, and checks query-level identity of the
+reference variant with the archived original output. Result with the kernel of the archived run: all 20 checks passed, status `complete`
 (`results/verification.json`). The 20th check compares with the original workflow's output, archived as
 `results/xrd_id_heldout.csv` (383 queries: rank-1 mineral, scores and top 5); without that file, or with `--skip-rerun`,
 the verifier reports status `partial` and exits 1 instead of passing.
@@ -58,7 +58,19 @@ After the first run the kernel was changed (the margin is computed from at least
 truncation; new flags `margin_unavailable` and `insufficient_signal`; a ValueError when exclusions remove every entry). Both
 variants were rerun: the predictions are byte-identical and the 20 checks pass. The reference variant's top-1 is 320/383
 (0.836), the default's 324/383 (0.846).
-The tests (`tests/test_xrd_phase_identification_skill.py`, 19 cases) and the harness scenarios
+
+After the archive was made, review found input-handling bugs in the kernel, and these are fixed without a rerun, because the RRUFF
+zips are not redistributed:
+- a descending or unsorted 2-theta axis passed to `identify` gave a wrong phase;
+- a DIF file without a name line was named after its table header (7 of the 383 default rows, 4 reference rows, at rank 3-5);
+- several DIF records in one text became one reference; Greek or Chinese names collapsed into one key;
+- decimal-comma files were misread; `exclude_specimens` ignored a bare string, `R040031-1` and lower case;
+- a reference with no reflection in the measured range scored 0 and could outrank real references.
+
+On synthetic patterns that need none of these fixes the output is identical before and after. The accuracy figures above should not
+change, because the seven mislabelled rows already rank the true mineral above the header line, but this is an expectation until
+both variants are rerun. The files hashed by the manifests also gained a final newline.
+The tests (`tests/test_xrd_phase_identification_skill.py`, 42 cases) and the harness scenarios
 (`harness/evals/xrd_phase_identification*`, 10 cases including refusals) are synthetic and offline.
 
 ## Limits and next steps

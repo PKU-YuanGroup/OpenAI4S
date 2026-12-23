@@ -52,7 +52,7 @@ installer refuses to do:
 | Wavelength | Every reflection is converted through its d-spacing to the query wavelength (Cu, Mo, ...). | The query wavelength must be supplied by the researcher. |
 | Query preprocessing | Interpolation onto a 0.02 deg grid, asymmetric-least-squares background removal inside the measured range, sqrt compression. | Very broad diffraction humps can be removed as background. |
 | Matching | Gaussian-broadened references (FWHM 0.25 deg); mean-centred correlation inside the measured range, maximised over a global +-0.3 deg shift. | No anisotropic cell change, sample displacement or texture model. |
-| Ranking and flags | Distinct mineral names; `ambiguous` (margin < 0.01), `low_score` (< 0.5), `narrow_range`; `exclude_specimens` for held-out tests. | The flags prompt a review. They are not verdicts. Mixtures are not detected (see the REPORT). |
+| Ranking and flags | Distinct mineral names; `ambiguous` (margin < 0.01), `low_score` (< 0.5), `narrow_range`, `margin_unavailable` (only one mineral to rank), `insufficient_signal` (nothing above the background, no candidates); `exclude_specimens` for held-out tests. | The flags prompt a review. They are not verdicts. Mixtures are not detected (see the REPORT). |
 
 ## Files
 

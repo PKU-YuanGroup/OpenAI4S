@@ -3,6 +3,7 @@
 Each case in xrd_phase_identification_cases.json defines a small DIF library (name, d-spacings, intensities,
 wavelength), a synthetic measured pattern (which entries, d-scale, zero shift, noise seed, background), and the
 expectation: the rank1 name, required/forbidden flags, or an expected refusal (exception type + message fragment).
+Needs numpy and scipy, which the core environment does not have; without them it exits 2 with that message.
 Usage: python -m harness.evals.xrd_phase_identification [--cases PATH]
 """
 
@@ -16,6 +17,7 @@ import sys
 from pathlib import Path
 
 DEFAULT_CASES_PATH = Path(__file__).with_name("xrd_phase_identification_cases.json")
+EXPECT_KEYS = {"rank1", "rank1_in", "flags", "not_flags"}
 
 
 def _kernel():
@@ -75,6 +77,10 @@ def _pattern(np, xrd, spec, lib_entries):
 def run_case(xrd, case, shared):
     import numpy as np
 
+    if "expect_error" not in case:
+        exp = case.get("expect") or {}
+        if not exp or set(exp) - EXPECT_KEYS:
+            return False, f"expect must use {sorted(EXPECT_KEYS)}, got {sorted(exp)}"
     lib_entries = shared[case.get("library", "common")] + case.get("extra_entries", [])
     try:
         entries = [
@@ -96,18 +102,24 @@ def run_case(xrd, case, shared):
         return ok, f"{type(exc).__name__}: {exc}"
     if "expect_error" in case:
         return False, "expected a refusal, got a result"
-    exp = case["expect"]
-    rank1 = res["candidates"][0]["name"]
+    rank1 = res["candidates"][0]["name"] if res["candidates"] else None
     ok = rank1 in exp.get("rank1_in", [exp.get("rank1", rank1)])
     ok &= all(f in res["flags"] for f in exp.get("flags", []))
     ok &= not any(f in res["flags"] for f in exp.get("not_flags", []))
-    return ok, f"rank1={rank1} margin={res['margin']:.3f} flags={res['flags']}"
+    margin = "none" if res["margin"] is None else f"{res['margin']:.3f}"
+    return ok, f"rank1={rank1} margin={margin} flags={res['flags']}"
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--cases", default=str(DEFAULT_CASES_PATH))
     a = ap.parse_args(argv)
+    try:
+        import numpy  # noqa: F401
+        import scipy  # noqa: F401
+    except ImportError as exc:
+        print(f"this eval needs numpy and scipy: {exc}", file=sys.stderr)
+        return 2
     spec = json.loads(Path(a.cases).read_text())
     xrd = _kernel()
     n_ok = 0
@@ -116,7 +128,7 @@ def main(argv=None):
         n_ok += ok
         print(f"{'PASS' if ok else 'FAIL'}  {case['id']:38s} {info}")
     print(f"{n_ok}/{len(spec['cases'])} scenarios passed")
-    return 0 if n_ok == len(spec["cases"]) else 1
+    return 0 if spec["cases"] and n_ok == len(spec["cases"]) else 1
 
 
 if __name__ == "__main__":

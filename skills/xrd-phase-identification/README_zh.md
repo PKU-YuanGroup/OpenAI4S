@@ -32,7 +32,7 @@ python3 -m zipfile -c xrd-phase-identification.zip xrd-phase-identification
 | 波长 | 每条反射都先换算成 d 值，再换算到查询谱所用的波长（Cu、Mo 等）。 | 查询谱的波长必须由研究人员提供。 |
 | 查询谱预处理 | 插值到 0.02° 网格；在实测范围内用非对称最小二乘法（ALS）扣除背景；再做开方压缩。 | 很宽的衍射包可能被当作背景扣掉。 |
 | 匹配 | 参考峰用高斯展宽（FWHM 0.25°）；在实测范围内计算去均值相关，并在 ±0.3° 的整体平移范围内取最大值。 | 不模拟各向异性的晶胞变化、样品位移和织构。 |
-| 排序与标记 | 按矿物名去重排序；给出以下标记：`ambiguous`（前两名差距小于 0.01）、`low_score`（第一名得分小于 0.5）、`narrow_range`（实测范围过窄）；用 `exclude_specimens` 做留出测试。 | 标记只提示需要复核，不是结论。无法识别混合物（见 REPORT_zh）。 |
+| 排序与标记 | 按矿物名去重排序；给出以下标记：`ambiguous`（前两名差距小于 0.01）、`low_score`（第一名得分小于 0.5）、`narrow_range`（实测范围过窄）、`margin_unavailable`（库中只有一种矿物可排序）、`insufficient_signal`（背景之上没有信号，不给候选）；用 `exclude_specimens` 做留出测试。 | 标记只提示需要复核，不是结论。无法识别混合物（见 REPORT_zh）。 |
 
 ## 文件
 

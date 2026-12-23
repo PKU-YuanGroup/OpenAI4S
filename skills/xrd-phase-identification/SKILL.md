@@ -44,24 +44,25 @@ res = xrd.identify(x, y, lib)            # exclude_specimens=[...] for held-out 
 res["candidates"][:3], res["margin"], res["flags"]
 ```
 
-`lib.skipped` lists the library files that could not be used: profile-only files and files with no reflection in range.
-Report how many were skipped. `identify` raises `ValueError` for fewer than 50 finite points, or for less than 10 deg of overlap
-with the grid. Report the refusal rather than padding the data.
+`lib.skipped` lists the library files that could not be used: profile-only files, files that hold several DIF records (split
+them first) and files with no reflection in range.
+Report how many were skipped. `identify` raises `ValueError` for fewer than 50 points, for non-finite values, or for less than
+10 deg of overlap with the grid. Report the refusal rather than padding the data.
 
 ## 3. Interpret the flags
 
 | flag | meaning | what to do |
 | --- | --- | --- |
 | `ambiguous` | rank1 - rank2 < 0.01 | Report the family and the top 3. Held-out top-1 is only 51 % in this group (13 % of queries) |
-| `low_score` | rank1 score < 0.5 | Consider a mixture, poor crystallinity, strong texture, or a phase missing from the library. Do not report a single answer as certain |
+| `low_score` | rank1 score < 0.5 | Check the wavelength first: a pattern from another X-ray tube usually scores low, though a simple structure with few lines may not. Then consider poor crystallinity, strong texture, or a phase missing from the library. It is no sign of a mixture: simulated mixtures raised it no more often than single phases (17 % against 20 %). Do not report a single answer as certain |
 | `narrow_range` | < 30 deg of measured overlap | Few reflections. Treat the match as tentative |
 | `margin_unavailable` | only one mineral could be ranked; `margin` is None | No comparison was possible. Do not call the match confident |
-| `insufficient_signal` | nothing above the background; no candidates | Check the file and the measurement; do not report a phase |
+| `insufficient_signal` | a constant pattern: nothing above the background; no candidates | Check the file and the measurement; do not report a phase. Pure noise still gets a ranking, with `low_score` |
 
 Mixtures are not flagged. On two-phase mixtures synthesised by adding measured RRUFF patterns, the score does not separate them from single phases, and neither does the intensity left unexplained by rank 1. Rank 1 is one component in 88 % of cases. If a mixture is plausible, say so and fit the top candidates jointly.
 
 Validated on 383 measured RRUFF Cu powder patterns, with the query specimen's own DIF removed: top-1 0.846, top-3 0.943,
-top-5 0.963. Top-1 by margin quartile, lowest to highest: 0.51 / 0.90 / 0.98 / 1.00. These are numbers for clean
+top-5 0.963. Top-1 by margin quartile, lowest to highest: 0.51 / 0.89 / 0.98 / 1.00. These are numbers for clean
 single-phase mineral powders, not for multiphase or nanocrystalline samples.
 
 ## 4. Limits (state them in the report)
@@ -69,5 +70,6 @@ single-phase mineral powders, not for multiphase or nanocrystalline samples.
 - Single phase only. Impurity peaks lower the score and can favour a reference with many lines.
 - Only a global 2-theta shift (+-0.3 deg) is searched. Anisotropic cell changes, sample-displacement errors (cos-theta
   dependent), preferred orientation and peak-shape variation are not modelled. The sqrt compression only softens texture.
-- Broad humps (amorphous or nanocrystalline material) can be removed as background. Re-check with a wider ALS window.
+- Broad humps (amorphous or nanocrystalline material) can be removed as background. When the measured peaks are much wider than
+  0.25 deg, rebuild the library with their width, `build_library(entries, wavelength=..., fwhm=1.0)`, and compare the scores.
 - Use a Rietveld or Le Bail refinement of the top candidates when the decision matters.

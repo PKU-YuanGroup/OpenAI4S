@@ -229,3 +229,169 @@ def test_lone_reference_empty_library_and_flat_pattern():
     x = np.arange(5, 90.0001, 0.01)
     flat = xrd.identify(x, np.full_like(x, 100.0), library())
     assert flat["candidates"] == [] and flat["flags"] == ["insufficient_signal"]
+
+
+def _score(res, name):
+    return next(c["score"] for c in res["candidates"] if c["name"] == name)
+
+
+def test_descending_and_unsorted_axes_give_the_ascending_result():
+    x, y = measured(*MINERALS["Betaite"])
+    lib = library()
+    expected = xrd.identify(x, y, lib)
+    assert xrd.identify(x[::-1], y[::-1], lib) == expected
+    o = np.r_[np.arange(4000, len(x)), np.arange(4000)]  # two scans joined out of order
+    assert xrd.identify(x[o], y[o], lib) == expected
+
+
+def test_shift_search_recovers_a_zero_shift_and_max_shift_bounds_it():
+    x, y = measured(*MINERALS["Betaite"], shift=0.28)
+    lib = library()
+    assert _score(xrd.identify(x, y, lib), "Betaite") > 0.85
+    unshifted = xrd.identify(x, y, lib, max_shift=0.0)
+    assert _score(unshifted, "Betaite") < 0.6
+
+
+def test_short_scan_is_flagged_narrow_range():
+    x, y = measured(*MINERALS["Betaite"])
+    m = (x >= 20) & (x <= 45)
+    assert "narrow_range" in xrd.identify(x[m], y[m], library())["flags"]
+    assert "narrow_range" not in xrd.identify(x, y, library())["flags"]
+
+
+def test_reference_without_a_reflection_in_the_measured_range_is_not_ranked():
+    out_of_range = dif_text("Farite", [1.2, 1.1], [100, 50])
+    lib = library(extra=[("Farite__R000050__x.txt", out_of_range)])
+    x, y = measured(*MINERALS["Betaite"])
+    m = (x >= 20) & (x <= 45)
+    names = [c["name"] for c in xrd.identify(x[m], y[m], lib)["candidates"]]
+    assert names[0] == "Betaite" and "Farite" not in names
+
+
+def test_query_wavelength_places_the_references():
+    d, i = MINERALS["Betaite"]
+    x = np.arange(5, 90.0001, 0.01)
+    y = np.full_like(x, 50.0)
+    for tt, inten in zip(xrd.two_theta_from_d(d, 0.7093), i):
+        y += 50 * inten * np.exp(-0.5 * ((x - tt) / 0.08) ** 2)
+    assert _score(xrd.identify(x, y, library(wavelength=0.7093)), "Betaite") > 0.8
+    assert "low_score" in xrd.identify(x, y, library())["flags"]
+
+
+def test_query_gets_the_compression_of_the_library():
+    x, y = measured(*MINERALS["Betaite"])
+    lib = library(power=1.0)
+    assert lib.power == 1.0
+    grid = xrd.make_grid()
+    v, _ = xrd.preprocess_pattern(x, y, grid, power=1.0)
+    raw, _ = xrd.preprocess_pattern(x, y, grid)
+    assert np.allclose(raw**2, v)  # the default is the square root
+    assert _score(xrd.identify(x, y, lib), "Betaite") > 0.8
+
+
+def test_read_xy_skips_headers_and_sorts():
+    x, y = xrd.read_xy(
+        "##NAMES=A\n##20 30\n10.0, 5\n9.0, 4\n\nheader row\n11.0 6\n##END=\n"
+    )
+    assert x.tolist() == [9, 10, 11] and y.tolist() == [4, 5, 6]
+
+
+@pytest.mark.parametrize(
+    "text, x, y",
+    [
+        ("20,5  100,3\n21,0\t90\n", [20.5, 21.0], [100.3, 90.0]),
+        ("20,50 1234\n21,00 1200\n", [20.5, 21.0], [1234.0, 1200.0]),
+        ("5.00,123.0\n5.01, 124\n", [5.0, 5.01], [123.0, 124.0]),
+        ("1,2\n3,4\n", [1.0, 3.0], [2.0, 4.0]),
+    ],
+)
+def test_read_xy_tells_decimal_commas_from_separators(text, x, y):
+    got = xrd.read_xy(text)
+    assert got[0].tolist() == x and got[1].tolist() == y
+
+
+def test_read_xy_refuses_thousands_separators():
+    with pytest.raises(ValueError, match="mix ',' and '.'"):
+        xrd.read_xy("20.5 1,234\n20.6 1,240\n")
+
+
+def test_dif_without_a_name_line_takes_the_file_name_prefix():
+    body = dif_text("X", *MINERALS["Betaite"]).split("\n", 2)[2]
+    text = "      CELL PARAMETERS:  4.9 4.9 5.4 90.0 90.0 120.0\n" + body
+    source = "Betaite__R000077-9__Powder__DIF_File__1.txt"
+    assert xrd.parse_dif(text, source=source).name == "Betaite"
+    # the archived reference workflow kept the header line as the name
+    legacy = xrd.parse_dif(text, source=source, parse_doublets=False)
+    assert legacy.name.startswith("CELL PARAMETERS")
+
+
+def test_text_with_several_dif_records_is_skipped_with_reason():
+    both = dif_text("Alphaite", *MINERALS["Alphaite"]) + dif_text(
+        "Betaite", *MINERALS["Betaite"]
+    )
+    lib = library(extra=[("amcsd.txt", both)])
+    assert "multiple records" in lib.skipped["amcsd.txt"]
+    assert "amcsd.txt" not in lib.sources
+
+
+def test_names_in_other_scripts_stay_distinct():
+    names = ["石英", "方解石", "α-quartz", "β-quartz", "quartz"]
+    assert len({xrd.normalize_name(n) for n in names}) == len(names)
+    assert xrd.normalize_name("Kröhnkite") == xrd.normalize_name("Krohnkite")
+
+
+@pytest.mark.parametrize(
+    "exclude", ["R000001", ["R000001-4"], ["r000001"], [" R000001 "]]
+)
+def test_exclude_specimens_accepts_the_usual_spellings(exclude):
+    x, y = measured(*MINERALS["Betaite"])
+    res = xrd.identify(x, y, library(), exclude_specimens=exclude)
+    assert "Betaite" not in [c["name"] for c in res["candidates"]]
+    unknown = xrd.identify(x, y, library(), exclude_specimens=["R999999", ""])
+    assert unknown["candidates"][0]["name"] == "Betaite"
+
+
+def test_harness_eval_passes_and_fails_closed(tmp_path, capsys):
+    import json
+
+    from harness.evals import xrd_phase_identification as ev
+
+    assert ev.main([]) == 0
+    shared = json.loads(ev.DEFAULT_CASES_PATH.read_text())["libraries"]
+    pattern = {"phases": {"Alphaite": 1.0}}
+    flat = {"raw": {"x": [5 + 0.05 * k for k in range(1700)], "y": [100] * 1700}}
+
+    def run(*cases):
+        path = tmp_path / "cases.json"
+        path.write_text(json.dumps({"libraries": shared, "cases": list(cases)}))
+        return ev.main(["--cases", str(path)])
+
+    assert run() == 1  # no case, no pass
+    assert run({"id": "typo", "pattern": pattern, "expect": {"rank_1": "B"}}) == 1
+    assert run({"id": "empty", "pattern": pattern, "expect": {}}) == 1
+    none = {"flags": ["insufficient_signal"]}
+    assert run({"id": "flat", "pattern": flat, "expect": none}) == 0
+
+
+def test_several_records_without_wavelength_lines_are_skipped_too():
+    cell = "      CELL PARAMETERS:  4.9 4.9 5.4 90.0 90.0 120.0"
+    both = "".join(
+        dif_text(n, *MINERALS[n]).replace("X-RAY WAVELENGTH:     1.541838", cell)
+        for n in ("Alphaite", "Betaite")
+    )
+    assert xrd.parse_dif(both, source="two.txt").kind == "multiple records"
+
+
+def test_a_byte_order_mark_is_ignored():
+    text = "\ufeff" + dif_text("Alphaite", *MINERALS["Alphaite"])
+    assert xrd.parse_dif(text, source="a.txt").name == "Alphaite"
+    assert xrd.read_xy("\ufeff10.0 5\n11.0 6\n")[0].tolist() == [10.0, 11.0]
+
+
+def test_identify_refuses_a_power_the_library_was_not_built_with():
+    lib = library()
+    x, y = measured(*MINERALS["Alphaite"])
+    same = xrd.identify(x, y, lib, power=lib.power)
+    assert same == xrd.identify(x, y, lib)
+    with pytest.raises(ValueError, match="power"):
+        xrd.identify(x, y, lib, power=1.0)

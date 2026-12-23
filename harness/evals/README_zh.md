@@ -11,7 +11,7 @@
 | [`sidecar_replay.py`](sidecar_replay.py) | 面板／DiD 重放共享的真实 sidecar 加载、有限数值比较（容差 1e-10）、预期拒绝计分、报告与 CLI 辅助函数。 |
 | [`did_analysis.py`](did_analysis.py) | 用已声明的合成代数对比和预期拒绝执行真实标准库 DiD sidecar；运行 `python -m harness.evals.did_analysis --json`。不宣称验证了模型／内核、视觉判断或真实研究的识别。 |
 | [`did_analysis_cases.json`](did_analysis_cases.json) | 版本化完整处理历史、预设传统／DDD／安慰剂结果，以及污染窗口、伪组、缺失／填补结果的拒绝和显式完整案例行为。 |
-| [`xrd_phase_identification.py`](xrd_phase_identification.py) | 用已知答案的合成 DIF 谱库和衍射谱执行真实的 XRD 物相鉴定 sidecar：背景／噪声／零点偏移下的单相、在 Cu 波长下匹配 Mo 参考谱、同结构矿物对、已记录的混合物局限以及输入拒绝；运行 `python -m harness.evals.xrd_phase_identification`。不宣称真实样品的准确率。 |
+| [`xrd_phase_identification.py`](xrd_phase_identification.py) | 用已知答案的合成 DIF 谱库和衍射谱执行真实的 XRD 物相鉴定 sidecar：背景／噪声／零点偏移下的单相、在 Cu 波长下匹配 Mo 参考谱、同结构矿物对、已记录的混合物局限以及输入拒绝；运行 `python -m harness.evals.xrd_phase_identification`（与其他 eval 不同，需要 numpy 和 scipy；装有它们的环境中由 `tests/test_xrd_phase_identification_skill.py` 执行）。不宣称真实样品的准确率。 |
 | [`xrd_phase_identification_cases.json`](xrd_phase_identification_cases.json) | 版本化的合成谱库（d 值、强度、波长）、衍射谱设定，以及预期的第一名、标记和拒绝。 |
 | [`panel_data.py`](panel_data.py) | 用版本化合成输入执行真实面板预处理 sidecar，计分显式拟合范围的清理、编码记录、面板转换、窗口可用性、持续突变、处理状态删失与预期拒绝。运行 `python -m harness.evals.panel_data --json`；不声称验证了模型、内核或视觉判断。 |
 | [`panel_data_cases.json`](panel_data_cases.json) | 二十二个独立声明预期结果的合成案例，包括 mean／median／KNN 清理、受保护列拒绝、填补窗口排除和孤立尖峰／趋势／断档不应成为事件的情况。不包含私有数据或外部事件查询。 |

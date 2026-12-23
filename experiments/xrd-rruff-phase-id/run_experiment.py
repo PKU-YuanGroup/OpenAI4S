@@ -40,6 +40,10 @@ def sha(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
 
+def dump(obj, path, **kw):
+    Path(path).write_text(json.dumps(obj, **kw) + "\n", encoding="utf-8")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--inputs", default=str(ROOT / "inputs"))
@@ -50,7 +54,7 @@ def main():
     import numpy as np
 
     out = Path(a.out) / a.variant
-    if out.exists() and any(out.iterdir()):
+    if out.exists() and any(p.suffix in (".json", ".csv") for p in out.iterdir()):
         raise SystemExit(f"refusing to overwrite existing results in {out}")
     out.mkdir(parents=True, exist_ok=True)
     rr = Path(a.inputs) / "rruff"
@@ -76,9 +80,9 @@ def main():
                 rruffid=q["rruffid"],
                 query_file=q["path"],
                 true=t,
-                pred1=names[0],
-                score1=round(r["candidates"][0]["score"], 6),
-                margin=round(r["margin"], 6),
+                pred1=names[0] if names else "",
+                score1=round(r["candidates"][0]["score"], 6) if names else 0.0,
+                margin=0.0 if r["margin"] is None else round(r["margin"], 6),
                 rank_true=names.index(t) + 1 if t in names else "",
                 flags=";".join(r["flags"]),
                 top5=";".join(names[:5]),
@@ -117,10 +121,8 @@ def main():
         library_entries=len(lib.names),
         library_skipped=len(lib.skipped),
     )
-    json.dump(summ, open(out / "summary.json", "w"), indent=1)
-    json.dump(
-        lib.skipped, open(out / "library_skipped.json", "w"), indent=1, sort_keys=True
-    )
+    dump(summ, out / "summary.json", indent=1)
+    dump(lib.skipped, out / "library_skipped.json", indent=1, sort_keys=True)
     env = dict(
         python=platform.python_version(),
         numpy=np.__version__,
@@ -132,16 +134,20 @@ def main():
         runner_sha256=sha(__file__),
         split_sha256=sha(Path(a.inputs) / "split_queries.csv"),
     )
-    json.dump(env, open(out / "environment.json", "w"), indent=1, sort_keys=True)
-    json.dump(dict(seconds=round(time.time() - t0)), open(out / "run_log.json", "w"))
+    dump(env, out / "environment.json", indent=1, sort_keys=True)
+    dump(dict(seconds=round(time.time() - t0)), out / "run_log.json")
     volatile = {
         "artifact_manifest.json",
         "environment.json",
         "run_log.json",
     }  # machine/time dependent
-    json.dump(
-        {p.name: sha(p) for p in sorted(out.iterdir()) if p.name not in volatile},
-        open(out / "artifact_manifest.json", "w"),
+    dump(
+        {
+            p.name: sha(p)
+            for p in sorted(out.iterdir())
+            if p.suffix in (".json", ".csv") and p.name not in volatile
+        },
+        out / "artifact_manifest.json",
         indent=1,
     )
     print(json.dumps(summ, indent=1))

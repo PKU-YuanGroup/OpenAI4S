@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 try:
@@ -39,7 +40,12 @@ _PEAK = re.compile(r"^\s+(\d+\.\d+)\s+(\d+\.\d+)\s+(\d+\.\d+)\s+-?\d+\s+-?\d+\s+
 _DOUBLET = re.compile(
     r"^\s+(\d+\.\d+)\s*/\s*(\d+\.\d+)\s+(\d+\.\d+)\s*/\s*(\d+\.\d+)\s+(\d+\.\d+)\s+-?\d+\s+-?\d+\s+-?\d+"
 )
-_WAVELENGTH = re.compile(r"X-RAY WAVELENGTH:\s*([\d.]+)")
+_WAVELENGTH = re.compile(r"X-RAY WAVELENGTH:\s*(\d+(?:\.\d+)?)")
+_CELL_LINE = re.compile(r"^\s*CELL PARAMETERS\b", re.I | re.M)
+_HEADER_LINE = re.compile(
+    r"^\s*(CELL PARAMETERS|SPACE GROUP|X-RAY WAVELENGTH|2-THETA)\b", re.I
+)
+_DECIMAL_COMMA = re.compile(r"[-+]?\d+,\d+(?:[eE][-+]?\d+)?")
 
 
 def _need_numpy():
@@ -48,15 +54,18 @@ def _need_numpy():
 
 
 def normalize_name(name: str) -> str:
-    """Case/punctuation-insensitive mineral key ("Bastnasite-(Ce)" == "bastnasite ce")."""
-    return re.sub(r"[^a-z0-9]", "", str(name).lower())
+    """Case/punctuation-insensitive mineral key ("Bastnasite-(Ce)" == "bastnasite ce"). Accents are ignored; letters
+    of other scripts are kept, so "α-quartz" and "β-quartz" (or two Chinese names) stay two minerals.
+    """
+    text = unicodedata.normalize("NFKD", str(name)).casefold()
+    return "".join(ch for ch in text if ch.isalnum())
 
 
 @dataclass
 class DifEntry:
     name: str
     wavelength: float | None
-    kind: str  # "peaks" | "doublet" | "profile" | "empty"
+    kind: str  # "peaks" | "doublet" | "profile" | "multiple records" | "empty"
     d: "np.ndarray"
     intensity: "np.ndarray"
     source: str = ""
@@ -69,11 +78,16 @@ def parse_dif(text: str, *, source: str = "", parse_doublets: bool = True) -> Di
     Standard lines `2THETA INTENSITY D H K L` are read. Kalpha1/Kalpha2 doublet lines (`t1 / t2  I1 / I2  d h k l`, 70
     RRUFF files) are read with the Kalpha1 intensity. `parse_doublets=False` reproduces the archived reference
     workflow, which silently dropped those files. Files that contain only a calculated profile and no peak table are
-    returned with kind "profile" and no peaks.
+    returned with kind "profile" and no peaks; so are texts that hold several DIF records (kind "multiple records":
+    split them first). A file that starts at its table header has no name line; the prefix of `source` is used then.
     """
     _need_numpy()
+    # A byte-order mark, also as latin1 shows it
+    text = text.removeprefix("\ufeff").removeprefix("\xef\xbb\xbf")
     lines = text.splitlines()
     name = next((ln.strip() for ln in lines if ln.strip()), "")
+    if parse_doublets and _HEADER_LINE.match(name):  # the name line is missing
+        name = source.split("__")[0] or name
     wl = _WAVELENGTH.search(text)
     d, inten, kind = [], [], "empty"
     for ln in lines:
@@ -97,6 +111,9 @@ def parse_dif(text: str, *, source: str = "", parse_doublets: bool = True) -> Di
         and sum(1 for ln in lines if re.match(r"^\s+\d+\.\d+\s+\d+\.\d+\s*$", ln)) > 100
     ):
         kind = "profile"
+    if max(len(_WAVELENGTH.findall(text)), len(_CELL_LINE.findall(text))) > 1:
+        # One reference built from the peaks of several minerals would match none of them, or the wrong one.
+        d, inten, kind = [], [], "multiple records"
     sid = re.search(r"__(R\d{6})", source) or re.search(r"\b(R\d{6})", text)
     return DifEntry(
         name=name,
@@ -109,15 +126,36 @@ def parse_dif(text: str, *, source: str = "", parse_doublets: bool = True) -> Di
     )
 
 
+def _decimal_comma(rows) -> bool:
+    """True when "20,5  100,3" means 20.5 and 100.3. Raises when commas and points are mixed inside the numbers."""
+    fields = [ln.split()[:2] for ln in rows]
+    fields = [
+        f
+        for f in fields
+        if len(f) == 2
+        and all(re.fullmatch(r"[-+]?[\d.,]*\d(?:[eE][-+]?\d+)?", v) for v in f)
+    ]
+    if not any(_DECIMAL_COMMA.fullmatch(v) for f in fields for v in f):
+        return False
+    if not any(_DECIMAL_COMMA.fullmatch(f[0]) for f in fields) or any(
+        "." in v or v.count(",") > 1 for f in fields for v in f
+    ):
+        raise ValueError(
+            "numbers mix ',' and '.': convert the file to plain decimal points first"
+        )
+    return True
+
+
 def read_xy(text: str):
     """Two-column pattern (2-theta, intensity); `##` header lines, blank lines and non-numeric rows are skipped.
     Comma or whitespace separated. The result is sorted by 2-theta."""
     _need_numpy()
     xs, ys = [], []
-    for ln in text.splitlines():
-        if ln.startswith("##") or not ln.strip():
-            continue
-        p = ln.replace(",", " ").split()
+    text = text.removeprefix("\ufeff")
+    rows = [ln for ln in text.splitlines() if ln.strip() and not ln.startswith("##")]
+    comma = _decimal_comma(rows)
+    for ln in rows:
+        p = ln.replace(",", "." if comma else " ").split()
         try:
             a, b = float(p[0]), float(p[1])
         except (ValueError, IndexError):
@@ -184,8 +222,14 @@ def preprocess_pattern(
     compress. Returns (vector, mask of grid points inside the measured range)."""
     _need_numpy()
     x, y = np.asarray(two_theta, float), np.asarray(intensity, float)
-    if len(x) < MIN_POINTS or not np.all(np.isfinite(x)) or not np.all(np.isfinite(y)):
+    if len(x) < MIN_POINTS:
         raise ValueError(f"pattern needs >= {MIN_POINTS} finite points")
+    bad = int(np.sum(~(np.isfinite(x) & np.isfinite(y))))
+    if bad:
+        raise ValueError(f"pattern has {bad} non-finite point(s); remove them first")
+    if np.any(np.diff(x) < 0):  # np.interp needs ascending 2-theta
+        o = np.argsort(x, kind="stable")
+        x, y = x[o], y[o]
     m = (grid >= x.min()) & (grid <= x.max())
     if m.sum() * (grid[1] - grid[0]) < MIN_RANGE_DEG:
         raise ValueError(
@@ -207,6 +251,9 @@ class Library:
     specimen_ids: list
     sources: list
     skipped: dict = field(default_factory=dict)  # source -> reason
+    power: float = (
+        DEFAULT_POWER  # compression applied to `matrix`; the query must get the same
+    )
 
 
 def build_library(
@@ -222,7 +269,7 @@ def build_library(
     grid = make_grid() if grid is None else grid
     rows, names, ids, srcs, skipped = [], [], [], [], {}
     for e in entries:
-        if e.kind in ("empty", "profile") or len(e.d) == 0:
+        if e.kind in ("empty", "profile", "multiple records") or len(e.d) == 0:
             skipped[e.source or e.name] = f"no peak table ({e.kind})"
             continue
         r = render_reference(e.d, e.intensity, grid, wavelength=wavelength, fwhm=fwhm)
@@ -242,12 +289,14 @@ def build_library(
         specimen_ids=ids,
         sources=srcs,
         skipped=skipped,
+        power=power,
     )
 
 
 def score_library(vector, mask, library: Library, *, max_shift=DEFAULT_MAX_SHIFT):
     """Best mean-centred correlation of every library row with the query, inside `mask`, over integer grid shifts
     of up to +-max_shift degrees. Mean-centring stops dense quasi-continuous references from matching everything.
+    A reference with no reflection in the measured range cannot be judged and gets -inf.
     """
     _need_numpy()
     step = library.grid[1] - library.grid[0]
@@ -268,7 +317,15 @@ def score_library(vector, mask, library: Library, *, max_shift=DEFAULT_MAX_SHIFT
         if nv == 0:
             continue
         best = np.maximum(best, (Lm @ vs) / (Ln * nv))
+    best[np.isinf(Ln)] = -np.inf
     return best
+
+
+def _specimen_key(value) -> str:
+    """ "r040031-1" and "R040031" are the same RRUFF specimen; other ids are only stripped and case-folded."""
+    text = str(value).strip()
+    m = re.match(r"R\d{6}(?!\d)", text, re.I)
+    return (m.group(0) if m else text).upper()
 
 
 def rank(scores, library: Library, *, top_k=10, exclude_specimens=()):
@@ -276,8 +333,12 @@ def rank(scores, library: Library, *, top_k=10, exclude_specimens=()):
     _need_numpy()
     sc = np.array(scores, float)
     if exclude_specimens:
-        ex = set(exclude_specimens)
-        sc[[i for i, s in enumerate(library.specimen_ids) if s in ex]] = -np.inf
+        if isinstance(exclude_specimens, str):
+            exclude_specimens = (exclude_specimens,)
+        ex = {_specimen_key(s) for s in exclude_specimens} - {""}
+        sc[
+            [i for i, s in enumerate(library.specimen_ids) if _specimen_key(s) in ex]
+        ] = -np.inf
     out, seen = [], set()
     for j in np.argsort(-sc, kind="stable"):
         key = normalize_name(library.names[j])
@@ -302,23 +363,28 @@ def identify(
     intensity,
     library: Library,
     *,
-    power=DEFAULT_POWER,
     max_shift=DEFAULT_MAX_SHIFT,
     top_k=10,
     exclude_specimens=(),
     ambiguous_margin=AMBIGUOUS_MARGIN,
     low_score=LOW_SCORE,
+    power=None,
 ):
     """End to end for one measured pattern. Returns the ranked candidates, the margin and the review flags.
 
     Flags are review prompts, not verdicts: "ambiguous" (rank1 - rank2 < ambiguous_margin, typically an isostructural or
-    solid-solution family), "low_score" (rank1 score < low_score: possibly a mixture, poor crystallinity, or a phase
+    solid-solution family), "low_score" (rank1 score < low_score: wrong wavelength, poor crystallinity, or a phase
     absent from the library), "narrow_range" (< 30 deg of overlap with the grid), "margin_unavailable" (only one
     mineral to rank; margin is None), "insufficient_signal" (nothing above the background; no candidates).
     Raises ValueError when exclude_specimens removes every reference entry.
     Two-phase mixtures are NOT detected: on measured RRUFF mixtures neither the score nor an unexplained-intensity
     statistic separates them from single phases (experiments/xrd-rruff-phase-id/calibrate_mixture_flag.py). For 88 % of
     the mixtures, rank1 is one of the two components."""
+    if power is not None and power != library.power:
+        raise ValueError(
+            f"the library was built with power={library.power}; build it again with power={power}"
+        )
+    power = library.power
     v, m = preprocess_pattern(two_theta, intensity, library.grid, power=power)
     assumptions = "single phase present in the library; isotropic peak shape; global zero shift only"
     scale = float(np.max(np.abs(np.asarray(intensity, float))))
@@ -338,7 +404,9 @@ def identify(
         exclude_specimens=exclude_specimens,
     )
     if not ranked:
-        raise ValueError("no reference entries left after exclude_specimens")
+        raise ValueError(
+            "no reference entries left after exclude_specimens and the measured range"
+        )
     margin = ranked[0]["score"] - ranked[1]["score"] if len(ranked) > 1 else None
     flags = []
     if margin is None:

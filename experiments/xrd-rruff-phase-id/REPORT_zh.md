@@ -23,7 +23,7 @@
 - reference 版本逐条复现了归档的原始输出：383/383 条的首选和前 5 名完全一致，得分差小于 3e-6。
 
 **置信度与标记（default 版本）**：
-- 按前两名得分差的四分位分组，首选命中率从低到高依次为 0.51、0.90、0.98、1.00。
+- 按前两名得分差的四分位分组，首选命中率从低到高依次为 0.51、0.89、0.98、1.00。
 - 12.8% 的查询被标为 `ambiguous`（得分差小于 0.01）。这一组的首选命中率只有 0.51，未被标记的查询为 0.91。
 - 20% 的查询被标为 `low_score`（得分小于 0.5）。
 
@@ -40,8 +40,8 @@
 
 ## 验证
 
-`verify_experiment.py` 做了以下检查，全部 20 项通过，状态为 `complete`，结果见 `results/verification.json`：
-- 从 `predictions.csv` 重新计算所有汇总指标；
+`verify_experiment.py` 做以下检查。用归档时的 kernel 运行，全部 20 项通过，状态为 `complete`，结果见 `results/verification.json`：
+- 把归档文件与 `artifact_manifest.json` 比对，并从 `predictions.csv` 重新计算 n 和 top-1/3/5（其余汇总字段只由重跑覆盖）；
 - 核对查询列表、内核和运行脚本的哈希；
 - 在临时目录里重跑两个版本，比对产物哈希；
 - 检查 reference 版本与归档原始输出逐条一致。
@@ -50,7 +50,16 @@
 
 第一次运行后修改了 kernel（先取至少两个候选算得分差再按 `top_k` 截断；新增标记 `margin_unavailable` 和 `insufficient_signal`；排除后谱库为空时报 ValueError）。两个版本都重跑了：预测结果逐字节相同，20 项检查全部通过。reference 版本首选命中 320/383（0.836），default 版本 324/383（0.846）。
 
-测试（`tests/test_xrd_phase_identification_skill.py`，19 项）和 harness 场景（`harness/evals/xrd_phase_identification*`，10 项，包含应当拒绝的情形）都用合成数据，全程离线。
+归档之后，评审又发现 kernel 在输入处理上有几处错误。这些错误已修复，但没有重跑，因为 RRUFF 压缩包不随仓库分发：
+- 直接传给 `identify` 的 2θ 轴若为降序或乱序，会给出错误的物相；
+- 没有名称行的 DIF 文件会以表头作为矿物名（default 版本 383 行中有 7 行，reference 版本有 4 行，排在第 3–5 名）；
+- 一个文本里的多条 DIF 记录被合成一条参考谱；希腊字母或中文名称会塌缩成同一个键；
+- 小数点为逗号的文件被误读；`exclude_specimens` 会忽略单个字符串、`R040031-1` 和小写写法；
+- 在测量范围内没有反射的参考谱得分为 0，可能排到真实参考谱之前。
+
+对不涉及这些修复的合成谱，修复前后的输出完全相同。上面的准确率预计不变，因为那 7 行里真实矿物本来就排在表头之前；但在两个版本重跑之前，这只是预期。清单中登记哈希的文件还补上了末尾换行。
+
+测试（`tests/test_xrd_phase_identification_skill.py`，42 项）和 harness 场景（`harness/evals/xrd_phase_identification*`，10 项，包含应当拒绝的情形）都用合成数据，全程离线。
 
 ## 局限与后续
 

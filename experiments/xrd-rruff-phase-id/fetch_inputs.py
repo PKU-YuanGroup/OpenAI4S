@@ -1,10 +1,10 @@
 """Prepare the RRUFF powder XRD inputs. This is the only step that touches files obtained from outside; analysis runs offline.
 
-RRUFF serves its bulk zips behind a browser check, so they cannot be fetched by script. Download these three files
-by hand into inputs/downloads/:
+RRUFF serves its bulk zips behind a browser check, so they cannot be fetched by script. Download these files by hand
+into inputs/downloads/:
   https://rruff.info/zipped_data_files/powder/DIF.zip
   https://rruff.info/zipped_data_files/powder/XY_RAW.zip
-  https://rruff.info/zipped_data_files/powder/XY_Processed.zip   (not used by the analysis; listed for completeness)
+  https://rruff.info/zipped_data_files/powder/XY_Processed.zip   (not used by the analysis; optional)
 This script checks their SHA-256 against the versions used for the archived results. RRUFF updates the zips, so a
 mismatch means a different database release: the results can still be produced, but they are not comparable.
 It then extracts DIF/ and XY_RAW/ into inputs/rruff/ and rejects any archive member that would escape that directory.
@@ -42,6 +42,8 @@ def main():
     for f in SOURCES["files"]:
         p = Path(a.downloads) / f["filename"]
         if not p.exists():
+            if not f["extract"]:
+                continue
             raise SystemExit(
                 f"missing {p}: download {f['url']} by hand (see docstring)"
             )
@@ -55,6 +57,10 @@ def main():
             print("WARNING", msg)
         if not f["extract"]:
             continue
+        if (dest / f["extract_to"]).exists():
+            raise SystemExit(
+                f"{dest / f['extract_to']} already exists: delete it first, so that two releases are never mixed"
+            )
         root = os.path.realpath(dest)
         with zipfile.ZipFile(p) as z:
             for n in z.namelist():
