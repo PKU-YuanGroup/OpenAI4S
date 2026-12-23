@@ -153,3 +153,16 @@ it("keeps a keyed SpecStream engine and describes its key state", () => {
     specstream: false,
   });
 });
+
+it("keeps a keyed TinyFish engine and describes its key state", () => {
+  const config = readSearchConfig({
+    engines: [
+      { id: "builtin", enabled: true, usable: true },
+      { id: "tinyfish", enabled: true, needs_key: true, accepts_key: true, api_key_configured: false, usable: false },
+    ],
+  });
+  expect(config.engines.map((e) => e.id)).toEqual(["builtin", "tinyfish"]);
+  const tinyfish = config.engines[1]!;
+  expect(engineDescription(tinyfish)).toMatch(/TinyFish/);
+  expect(engineDescription({ ...tinyfish, keyConfigured: true })).not.toEqual(engineDescription(tinyfish));
+});

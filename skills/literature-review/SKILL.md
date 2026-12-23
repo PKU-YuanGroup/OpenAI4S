@@ -32,6 +32,7 @@ capabilities:
       - ydc-index.io
       - mcp.parallel.ai
       - api.specstream.ai
+      - api.search.tinyfish.ai
       - duckduckgo.com
       - bing.com
       - mojeek.com

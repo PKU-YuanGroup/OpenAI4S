@@ -61,7 +61,7 @@ F-19 Customize 模态。十二个 tab、嵌套编辑层，以及 `vendors/` 卡�
 | [`NetworkGrants.focus.r4.test.tsx`](NetworkGrants.focus.r4.test.tsx) | R4-LEAD-3：点“撤销”之后键盘焦点留在列表里。`refocusAfterRevoke` 把焦点放到顶替被撤销那一行位置的行上（没有下一行就放到最后一行，被拒绝时回到原来那一行），一个按钮都不剩时放到“没有额外放行”的那句话或列表名称上；用户已经把焦点移到别处时不动。组件传入的是被点那一行在“撤销”按钮里的位置（按绘制顺序），并在列表重新读取之后才移焦点；按住按键产生的重复 keydown 不会再按下一行的按钮。R5-REV-8：组件测试按浏览器的方式绘制列表——状态改变后要到下一个微任务才重新绘制，处于禁用状态的“撤销”按钮拿不到焦点——所以不经定时器、立即移焦点的写法会让这些测试失败。 |
 | [`NotificationSettings.test.tsx`](NotificationSettings.test.tsx) | G-42：设置 -> 通用里有三个带标签的通知开关，点击时各自调用对应的设置函数。 |
 | [`PermissionsTab.tsx`](PermissionsTab.tsx) | 按作用域的审批规则。没有打开会话时读取 `GET /permissions`，只列出全局规则。每条规则写明工具的用途，标题下的摘要从全局规则读出。规则的决定是乐观更新，服务端拒绝时回到原值。团队成员看到全局规则被锁定、「恢复默认」不可用，并各自写明原因。PERM-3：每个作用域的规则按类别（读文件、写文件、联网、装包与环境……）分成可折叠的组，组标题写明这些规则的实际效果（全部允许 / 需要批准 / 全部拒绝 / 混合），工具名和模式在组内。PERM-1：装包规则不能设为允许，添加规则的表单会说明原因。 |
-| [`SearchEngines.tsx`](SearchEngines.tsx) | 「网络」页的搜索引擎顺序：豆包固定置顶，备用引擎可拖动或用箭头排序、可开关，并可保存或移除 Tavily / You.com / SpecStream key（与关闭开关一样，移除不能让可用引擎归零）；`readOnly` 时只显示列表，没有 key 输入框，也不能修改。 |
+| [`SearchEngines.tsx`](SearchEngines.tsx) | 「网络」页的搜索引擎顺序：豆包固定置顶，备用引擎可拖动或用箭头排序、可开关，并可保存或移除 Tavily / You.com / SpecStream / TinyFish key（与关闭开关一样，移除不能让可用引擎归零）；`readOnly` 时只显示列表，没有 key 输入框，也不能修改。 |
 | [`SettingsNav.tsx`](SettingsNav.tsx) | G-131：在关闭按钮旁提供前进 / 后退（设置打开期间访问过的分区，`sectionHistory`，关闭即清空，最多 50 个）和最大化（`settingsMaximized`，存在有保护的浏览器存储里）。 |
 | [`SettingsNav.test.tsx`](SettingsNav.test.tsx) | 历史的记录、截断和上限；前进/后退与关闭；弹窗头部的三个按钮；最大化及其记忆和存储不可用。 |
 | [`settings-nav.css`](settings-nav.css) | G-131：头部导航按钮和最大化后的弹窗。 |
