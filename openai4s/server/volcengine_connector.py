@@ -108,10 +108,10 @@ def _public_usage(payload: Mapping[str, Any]) -> dict[str, Any]:
                     "label": _text(period.get("label"), 24),
                     "reset_at": _text(period.get("reset_at"), 64),
                 }
-                for field in ("used", "total", "percent"):
-                    value = period.get(field)
+                for key in ("used", "total", "percent"):
+                    value = period.get(key)
                     if isinstance(value, (int, float)) and not isinstance(value, bool):
-                        row[field] = max(0, value)
+                        row[key] = max(0, value)
                 periods.append(row)
         error_code = _usage_error_code(item.get("error"))
         items.append(

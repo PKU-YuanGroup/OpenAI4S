@@ -6,7 +6,7 @@
 //
 //   OPENAI4S_FC_RUNS=5000 OPENAI4S_FC_SEED=random npm test --prefix frontend
 
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 type Env = Record<string, string | undefined>;
 const env: Env =
