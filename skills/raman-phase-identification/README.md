@@ -3,7 +3,7 @@
 [中文](README_zh.md)
 
 Names the mineral or crystalline phase(s) in a measured Raman spectrum from a library that keeps every reference specimen.
-It removes the fluorescence baseline, ranks minerals by their best-matching specimen with a calibrated confidence, and
+It removes the fluorescence baseline, ranks minerals by their best-matching specimen with a margin-based confidence, and
 decides from the data whether one, two or three phases are present. The recipe is in [SKILL.md](SKILL.md) and the
 reusable code is in [kernel.py](kernel.py).
 
@@ -70,7 +70,7 @@ the query specimens removed from the library, and 260 two- and three-phase mixtu
 - Mineral missing from the library: a warning in 48 % of cases (13 % false warnings); 29 % still get a confident answer.
 - Axis shifted by +5 cm^-1: `axis_offset` raised for 63 % (12 % false flags).
 - These are from the third of three runs on the same test split (7 of 9 checks pass); the REPORT gives all three.
-- Unit tests: 13 offline tests on synthetic spectra, in `tests/test_raman_phase_identification_skill.py`.
+- Unit tests: 32 offline tests on synthetic spectra, in `tests/test_raman_phase_identification_skill.py`.
 
 ## Files
 

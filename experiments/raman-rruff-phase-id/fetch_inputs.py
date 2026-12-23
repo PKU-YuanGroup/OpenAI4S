@@ -1,7 +1,7 @@
 """Prepare the RRUFF Raman input. This is the only step that touches a file obtained from outside; analysis runs offline.
 
 Download excellent_unoriented.zip (URL in inputs/sources.json) into inputs/downloads/ by hand or with
-    curl -L -o inputs/downloads/excellent_unoriented.zip https://www.rruff.net/zipped_data_files/raman/excellent_unoriented.zip
+    curl -L --create-dirs -o inputs/downloads/excellent_unoriented.zip https://www.rruff.net/zipped_data_files/raman/excellent_unoriented.zip
 This script checks its SHA-256 against the release used for the archived results. RRUFF updates the zip, so a mismatch
 means a different database release: results can still be produced, but they are not comparable.
 It then extracts the members into inputs/rruff/excellent_unoriented/ and rejects any member that would escape it.
@@ -48,6 +48,10 @@ def main():
                 )
             print("WARNING", msg)
         dest = ROOT / "inputs" / "rruff" / f["extract_to"]
+        if dest.exists() and any(dest.iterdir()):
+            raise SystemExit(
+                f"{dest} is not empty: delete it first, so that two releases are never mixed"
+            )
         dest.mkdir(parents=True, exist_ok=True)
         root = os.path.realpath(dest)
         with zipfile.ZipFile(p) as z:

@@ -2,6 +2,12 @@
  "status": "complete",
  "all_passed": false,
  "skipped": [],
+ "notes": [
+  "dev: kernel.py has changed since the run",
+  "dev: run_experiment.py has changed since the run",
+  "test: kernel.py has changed since the run",
+  "test: run_experiment.py has changed since the run"
+ ],
  "checks": [
   {
    "name": "dev: every stage has the expected number of rows",
@@ -49,7 +55,7 @@
    "detail": "1.67 vs 0.95"
   },
   {
-   "name": "absent: a missing-phase warning (unexplained_peaks or low_score) for >= 30 % of spectra whose mineral is not in the library, and >= 2x the rate when it is [dev 0.395 vs 0.125]",
+   "name": "absent: a missing-phase warning (unexplained_peaks or low_score) for >= 30 % of spectra whose mineral is not in the library, and >= 2x the rate when it is [dev 0.391 vs 0.121]",
    "passed": true,
    "detail": "0.484 vs 0.133"
   },

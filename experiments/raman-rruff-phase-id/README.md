@@ -13,12 +13,18 @@ the same files. Results and their scope are in [REPORT.md](REPORT.md).
 ## Run
 
 ```bash
-# download excellent_unoriented.zip into inputs/downloads/ (URL in inputs/sources.json), then
+mkdir -p inputs/downloads                           # put excellent_unoriented.zip there (URL in inputs/sources.json), then
 python fetch_inputs.py                              # checks SHA-256, extracts into inputs/rruff/
-python -P run_experiment.py --split dev --no-baseline-skill   # calibration split, about 15 min; refuses to overwrite (--out DIR)
-python -P run_experiment.py --split test           # held-out split, both Skills, about 1.5 h on one CPU
-python -P verify_experiment.py                     # summary + acceptance checks -> results/ (--results DIR); a missing stage fails
+python -P run_experiment.py --split dev --no-baseline-skill --out rerun/dev   # calibration split, about 15 min
+python -P run_experiment.py --split test --out rerun/test                     # held-out split, both Skills, about 1.5 h on one CPU
+python -P verify_experiment.py --results rerun     # summary + acceptance checks; exits 1: two accuracy targets fail (REPORT.md)
 ```
+
+`run_experiment.py` refuses to overwrite the archived `results/`. `python -P verify_experiment.py` alone checks that archive.
+
+**The archive is one step behind the kernel.** The results were produced by the `kernel.py` whose SHA-256 is recorded in
+`results/*/environment.json`. Input-handling fixes were made afterwards (listed in REPORT.md) and the RRUFF zip is needed to rerun
+them. The verifier compares the recorded hashes with the files and reports the difference as a note.
 
 Needs numpy and scipy; the comparison with mineral_spectra_analysis also needs pybaselines (see
 `requirements-analysis.txt`).

@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-用保留了每个参考样品的谱库，识别实测拉曼光谱中的矿物或晶相。它扣除荧光基线，按每种矿物最匹配的样品排序并给出标定过的置信度，再根据数据判断样品是一相、两相还是三相。操作流程见 [SKILL.md](SKILL.md)，可复用代码见 [kernel.py](kernel.py)。
+用保留了每个参考样品的谱库，识别实测拉曼光谱中的矿物或晶相。它扣除荧光基线，按每种矿物最匹配的样品排序并按得分差给出置信度，再根据数据判断样品是一相、两相还是三相。操作流程见 [SKILL.md](SKILL.md)，可复用代码见 [kernel.py](kernel.py)。
 
 ## 安装
 
@@ -45,7 +45,7 @@ python3 -m zipfile -c raman-phase-identification.zip raman-phase-identification
 - 矿物不在谱库中：48% 给出警告（误报 13%）；29% 仍给出高置信度答案。
 - 波数轴偏移 +5 cm⁻¹：63% 标记 `axis_offset`（误报 12%）。
 - 以上是同一测试集三次运行中的第 3 次（9 项检查通过 7 项）；报告列出了三次的结果。
-- 单元测试：`tests/test_raman_phase_identification_skill.py` 中有 13 个基于合成光谱的离线测试。
+- 单元测试：`tests/test_raman_phase_identification_skill.py` 中有 32 个基于合成光谱的离线测试。
 
 ## 文件
 

@@ -30,8 +30,8 @@ also proposed from references whose peaks sit on the residual's unexplained peak
 
 **Run 3 changes.**
 - *Measured range only.* NNLS and residuals use only the bins the query covers, with each reference renormalised to unit area there; before, a reference band outside the measured range counted as unexplained intensity. 13 of the 260 known-count mixture fits changed (mixtures cover only the range both sources share).
-- *Unknown phase.* `unexplained_strong_peaks` lists query peaks above 10 % of the strongest that no reported phase explains (no reference peak within 8 cm^-1); `unexplained_peaks` is raised at >= 3. Dev: with `low_score`, a warning on 12.5 % of spectra whose mineral is in the library and 39.5 % of those whose mineral is not.
-- *Axis offset.* `axis_offset_cm` is the shift (within +-10 cm^-1) that best aligns the query with its rank-1 reference; `axis_offset` is raised at >= 3 cm^-1. `max_shift_cm` (default 0) searches a global shift while scoring. On dev, a +5 cm^-1 offset lowers top-1 from 0.806 to 0.532 and `max_shift_cm` 6 restores it to 0.794, but on the calibrated RRUFF spectra the search lowers top-1 (0.802 at 3, 0.786 at 6), so it stays off by default.
+- *Unknown phase.* `unexplained_strong_peaks` lists query peaks above 10 % of the strongest that no reported phase explains (no reference peak within 8 cm^-1); `unexplained_peaks` is raised at >= 3. Dev: with `low_score`, a warning on 12.1 % of spectra whose mineral is in the library and 39.1 % of those whose mineral is not.
+- *Axis offset.* `axis_offset_cm` is how far the query sits above its rank-1 reference (best alignment within +-10 cm^-1; subtract it to correct the axis); `axis_offset` is raised at >= 3 cm^-1. `max_shift_cm` (default 0) searches a global shift while scoring. On dev, a +5 cm^-1 offset lowers top-1 from 0.806 to 0.532 and `max_shift_cm` 6 restores it to 0.794, but on the calibrated RRUFF spectra the search lowers top-1 (0.802 at 3, 0.786 at 6), so it stays off by default.
 
 ## Results on the test split
 
@@ -48,6 +48,7 @@ also proposed from references whose peaks sit on the residual's unexplained peak
 | 70:30: both phases exactly, auto mode | 0.19 | 0.17 | 0.09 | 0.03 |
 | **3 phases: phases found (of 3)** | **1.67** | 1.65 | 1.65 | 0.95 |
 | 3 phases: auto mode gives 3 phases | 0.40 | 0.27 | 0.18 | |
+| 3 phases: all three named exactly (number given / auto mode) | 0.13 / 0.03 | | | |
 | **Mineral absent from the library: warning** (`unexplained_peaks` or `low_score`) | **0.48** | | | |
 | same, mineral present (false warning) | 0.13 | | | |
 | mineral absent, `high` confidence and no warning (a confident wrong answer) | 0.29 | | | |
@@ -62,7 +63,7 @@ also proposed from references whose peaks sit on the residual's unexplained peak
 
 ## Acceptance checks
 
-Run 3: 7 of 9 pass (`results/verification.json`; runs 1 and 2: 5 of 7). **Two fail in all three runs:** the absolute
+Run 3: 7 of 9 pass (runs 1 and 2: 5 of 7). `results/verification.json` lists 11 checks, 9 passed: these nine and the two row counts below. **Two fail in all three runs:** the absolute
 targets for naming both phases exactly when the number of phases is known were set from the dev split (0.57 and 0.40)
 as >= 0.45 at 50:50 and >= 0.30 at 70:30. On the test split the values are 0.43 and 0.29 (runs 1-2: 0.42 and 0.27). Both
 are still 2.3x and 1.8x the shipped Skill (0.19 and 0.16), which the same checks also required. The thresholds were
@@ -70,13 +71,29 @@ not changed after any run. The two checks added before run 3 (missing-phase warn
 `axis_offset` >= 50 % at +5 cm^-1 and <= 15 % without offset) pass: 0.484 vs 0.133, and 0.633 / 0.118.
 The verifier also requires every stage with its expected row count; a missing stage fails unless `--allow-partial`.
 
+## Kernel fixes after run 3 (not rerun)
+
+Review found bugs that the archived run does not exercise. They are fixed in `kernel.py`; the RRUFF zip is not redistributed, so the
+results above are still those of the kernel recorded in `results/*/environment.json`:
+- `identify(config={"max_shift_cm": ...})` was ignored: the shift search read the library's configuration (the dev figures above set it
+  in `build_library`). The fits now also use the aligned query, and settings that shape the library are refused in `identify`;
+- a library with a single rankable mineral gave `high` confidence; it now gives `low` and `margin_unavailable`;
+- spectra measured in steps above 1 cm^-1 got false `unexplained_peaks` and false mixtures;
+- gaps in the measured range counted as covered; decimal commas and a byte-order mark were misread (a file that mixes decimal commas
+  and points is now refused, and listed under `skipped` in a library); Greek or Chinese names collapsed into
+  one key; `exclude_specimens` ignored a bare string; ties in the mixture search depended on the hash seed.
+
+On 60 synthetic queries with RRUFF-like steps (0.5-1 cm^-1) and names, the output before and after is identical. The figures above should
+therefore stay the same, but that is an expectation until the experiment is rerun.
+
 ## Limits
 
 - **Minor phases are hard.** At 70:30, auto mode reports a mixture for only 45 %, and the minor phase is often an isostructural partner of a library mineral. The phase-count decision is a screen, not a proof.
 - **Mixtures are synthetic sums of measured spectra.** Real mixtures add grain-size, focus and fluorescence effects and are harder.
 - **Fractions are of Raman intensity**, not mass or volume.
 - **A missing phase is often not noticed.** When the mineral is not in the library, 29 % of spectra still get a `high`-confidence answer with no warning, which is necessarily wrong. Report the top 3 and the flags, and treat any single answer as conditional on the library.
-- **The axis check is per spectrum and noisy** (12 % false flags). With several spectra from one instrument, use the median `axis_offset_cm`; if it is >= 3 cm^-1, calibrate the axis or set `max_shift_cm`.
+- **The axis check is per spectrum and noisy** (12 % false flags). With several spectra from one instrument, use the median `axis_offset_cm` of the `high`-confidence ones; if it is 3 cm^-1 or more in either direction, calibrate the axis or set `max_shift_cm`. The median underestimates: with a true +5 cm^-1 it is 3.0 over all spectra and 4.0 over the `high`-confidence ones.
+- **A reference with a shorter range than the query is compared as if it were zero outside it**, and can lose to a wrong mineral without a flag.
 - **Library coverage decides accuracy.** Most single-phase misses are isostructural or solid-solution partners, or minerals with only one other reference specimen.
 - RRUFF instruments only (514-785 nm lasers). Other spectrometers or ranges need their own check.
 - The validation covers matching and decomposition only; it does not test the full scenarios of the OpenAI4S paper (axis calibration workflows, missing phases in real samples, reaction monitoring, joint Raman-FTIR analysis).

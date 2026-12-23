@@ -24,6 +24,7 @@ import copy
 import io
 import os
 import re
+import unicodedata
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -75,6 +76,22 @@ CONFIG: dict[str, Any] = {
     "unexplained_min": 3,
 }
 
+# These settings shape the stored library features, so a query cannot use other values than its library.
+_FEATURE_KEYS = (
+    "grid_min",
+    "grid_max",
+    "grid_step",
+    "baseline_lam",
+    "baseline_p",
+    "baseline_niter",
+    "intensity_power",
+    "highpass_sigma",
+)
+
+
+_DECIMAL_COMMA = re.compile(r"[+-]?\d+,\d+(?:[eE][+-]?\d+)?")
+_NUMBER_LIKE = re.compile(r"[+-]?[\d.,]*\d(?:[eE][+-]?\d+)?")
+
 
 def default_config() -> dict[str, Any]:
     """Return a fresh copy of the configuration."""
@@ -103,8 +120,12 @@ def _np():
 
 
 def normalize_name(name: str) -> str:
-    """Case- and punctuation-insensitive mineral name ('Bastnasite-(Ce)' == 'bastnasite-Ce')."""
-    return re.sub(r"[^a-z0-9]", "", str(name).lower())
+    """Case- and punctuation-insensitive mineral name ('Bastnasite-(Ce)' == 'bastnasite-Ce').
+
+    Accents are ignored; letters of other scripts are kept, so two Chinese names, or 'α-quartz' and 'β-quartz', stay
+    two minerals."""
+    text = unicodedata.normalize("NFKD", str(name)).casefold()
+    return "".join(c for c in text if c.isalnum())
 
 
 # ---------------------------------------------------------------------------
@@ -112,8 +133,24 @@ def normalize_name(name: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _decimal_comma(lines) -> bool:
+    """True when "100,5<tab>12" means 100.5 and 12: decided once per file, from the first column. Raises when
+    the numbers mix decimal commas and points."""
+    cells = [re.split(r"[;\s]+", s)[:2] for s in lines]
+    cells = [c for c in cells if len(c) == 2 and all(map(_NUMBER_LIKE.fullmatch, c))]
+    if not any(_DECIMAL_COMMA.fullmatch(v) for c in cells for v in c):
+        return False
+    if not any(_DECIMAL_COMMA.fullmatch(c[0]) for c in cells) or any(
+        "." in v or v.count(",") > 1 for c in cells for v in c
+    ):
+        raise ValueError(
+            "numbers mix ',' and '.': convert the file to plain decimal points first"
+        )
+    return True
+
+
 def read_spectrum(text: str):
-    """Parse a two-column spectrum (comma, tab or space separated).
+    """Parse a two-column spectrum (comma, semicolon, tab or space separated; decimal commas are recognised).
 
     Lines starting with ``##KEY=value`` (RRUFF headers) are returned as metadata; other non-numeric
     lines are skipped. Returns ``(axis, intensity, meta)`` sorted by axis.
@@ -122,8 +159,9 @@ def read_spectrum(text: str):
     meta: dict[str, str] = {}
     xs: list[float] = []
     ys: list[float] = []
-    for line in text.splitlines():
-        s = line.strip()
+    lines = [line.strip() for line in text.lstrip("\ufeff").splitlines()]
+    comma = _decimal_comma(s for s in lines if s and not s.startswith("##"))
+    for s in lines:
         if not s:
             continue
         if s.startswith("##"):
@@ -131,7 +169,7 @@ def read_spectrum(text: str):
                 k, v = s[2:].split("=", 1)
                 meta[k.strip()] = v.strip()
             continue
-        parts = s.replace(",", " ").replace(";", " ").split()
+        parts = s.replace(",", "." if comma else " ").replace(";", " ").split()
         try:
             a, b = float(parts[0]), float(parts[1])
         except (ValueError, IndexError):
@@ -144,8 +182,9 @@ def read_spectrum(text: str):
 
 
 def mineral_from_filename(fname: str) -> str:
-    """Mineral token before the first ``__`` of a RRUFF file name."""
-    return os.path.basename(fname).split("__", 1)[0]
+    """Mineral token before the first ``__`` of a RRUFF file name (without ``.txt`` when there is no ``__``)."""
+    token = os.path.basename(fname).split("__", 1)[0]
+    return re.sub(r"\.txt$", "", token, flags=re.I)
 
 
 def specimen_from_filename(fname: str) -> str:
@@ -153,8 +192,10 @@ def specimen_from_filename(fname: str) -> str:
 
     Prefer the ``##RRUFFID`` header: some file names carry another id.
     """
-    parts = os.path.basename(fname).split("__")
-    return parts[1].split("-", 1)[0].split("_", 1)[0] if len(parts) > 1 else ""
+    parts = re.sub(r"\.txt$", "", os.path.basename(fname), flags=re.I).split("__")
+    if len(parts) < 2:
+        return parts[0]
+    return parts[1].split("-", 1)[0].split("_", 1)[0]
 
 
 # ---------------------------------------------------------------------------
@@ -201,6 +242,7 @@ class Features:
     linear: Any  # unit-area baseline-corrected intensity
     covered: Any  # bool mask of grid points inside the measured range
     coverage: float
+    native_step: float = 0.0  # median spacing of the measured axis (cm^-1)
 
 
 def preprocess(
@@ -221,10 +263,16 @@ def preprocess(
     axis, intensity = axis[o], intensity[o]
     grid = make_grid(cfg)
     covered = (grid >= axis.min()) & (grid <= axis.max())
+    step = float(np.median(np.diff(axis)))
+    # a grid point inside a hole of the measured axis is not covered
+    hi = np.clip(np.searchsorted(axis, grid), 1, axis.size - 1)
+    covered &= axis[hi] - axis[hi - 1] <= max(10.0, 5 * step)
     coverage = float(covered.mean())
     if coverage < cfg["min_coverage"]:
         return None
-    seg = np.interp(grid[covered], axis, intensity)
+    # the baseline runs over the whole range: joining the two sides of a hole would put a step into it
+    hull = (grid >= axis.min()) & (grid <= axis.max())
+    seg = np.interp(grid[hull], axis, intensity)
     seg = np.clip(
         seg
         - als_baseline(
@@ -232,9 +280,9 @@ def preprocess(
         ),
         0,
         None,
-    )
+    )[covered[hull]]
     area = float(seg.sum())
-    if area <= 0:
+    if not area > 0:
         return None
     lin = np.zeros(grid.size)
     lin[covered] = seg / area
@@ -248,7 +296,13 @@ def preprocess(
     n = float(np.linalg.norm(match))
     if n <= 0:
         return None
-    return Features(match=match / n, linear=lin, covered=covered, coverage=coverage)
+    return Features(
+        match=match / n,
+        linear=lin,
+        covered=covered,
+        coverage=coverage,
+        native_step=step,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -270,6 +324,7 @@ class Library:
     C: Any  # (n, grid) coverage masks, bool
     config: dict[str, Any]
     skipped: list[str] = field(default_factory=list)
+    steps: list[float] = field(default_factory=list)  # native axis step per row
 
     def __len__(self) -> int:
         return len(self.minerals)
@@ -298,7 +353,11 @@ def build_library(
             specimen, laser = it.get("specimen", source), str(it.get("laser", ""))
         else:
             source, text = it
-            ax, iv, meta = read_spectrum(text)
+            try:
+                ax, iv, meta = read_spectrum(text)
+            except ValueError:  # one unreadable file must not stop the library
+                skipped.append(os.path.basename(str(source)))
+                continue
             mineral = meta.get("NAMES") or mineral_from_filename(source)
             specimen = meta.get("RRUFFID") or specimen_from_filename(source)
             laser = meta.get("RAMAN WAVELENGTH", "")
@@ -320,6 +379,7 @@ def build_library(
         C=np.array([r[4].covered for r in rows], dtype=bool),
         config=cfg,
         skipped=skipped,
+        steps=[r[4].native_step for r in rows],
     )
 
 
@@ -361,15 +421,25 @@ def build_library_from_zip(
 # ---------------------------------------------------------------------------
 
 
+def _specimen_key(value) -> str:
+    """'r040031-1' and 'R040031' are the same RRUFF specimen; other ids are only stripped and case-folded."""
+    text = str(value).strip()
+    m = re.match(r"R\d{6}(?!\d)", text, re.I)
+    return (m.group(0) if m else text).upper()
+
+
 def score_spectra(
-    feat: Features, library: Library, exclude_specimens: Iterable[str] = ()
+    feat: Features,
+    library: Library,
+    exclude_specimens: Iterable[str] = (),
+    config: dict[str, Any] | None = None,
 ):
     """Cosine of the query's match features against every library spectrum (-inf if excluded).
 
     With ``max_shift_cm`` > 0 the query is also shifted by whole grid steps up to that offset and the best cosine
     per reference spectrum is kept (a global wavenumber calibration offset)."""
     np = _np()
-    cfg = library.config
+    cfg = library.config if config is None else {**library.config, **config}
     steps = int(round(cfg.get("max_shift_cm", 0) / cfg["grid_step"]))
     renorm = cfg["overlap_normalise"] and feat.coverage < 0.999
     M2 = (library.M.astype(np.float64) ** 2) if renorm else None
@@ -386,9 +456,13 @@ def score_spectra(
             sk = sk / np.sqrt(np.maximum(M2 @ cov.astype(float), 1e-12))
         s = sk if s is None else np.maximum(s, sk)
     s = np.asarray(s, float)
-    ex = set(exclude_specimens)
+    if isinstance(exclude_specimens, str):
+        exclude_specimens = (exclude_specimens,)
+    ex = {_specimen_key(sp) for sp in exclude_specimens} - {""}
     if ex:
-        s[[k for k, sp in enumerate(library.specimens) if sp in ex]] = -np.inf
+        s[[k for k, sp in enumerate(library.specimens) if _specimen_key(sp) in ex]] = (
+            -np.inf
+        )
     return s
 
 
@@ -456,7 +530,7 @@ def unexplained_strong_peaks(feat, library, scores, minerals, cfg) -> list[float
     within peak_tol_cm. Several of them suggest a phase missing from the library (or not reported).
     """
     np = _np()
-    qpk = find_peaks_cm(feat.linear, library.grid, feat.covered, cfg)
+    qpk = find_peaks_cm(feat.linear, library.grid, feat.covered, cfg, feat.native_step)
     if len(qpk) == 0:
         return []
     grid = np.asarray(library.grid, float)
@@ -479,8 +553,18 @@ def _mineral_explained(feat, library, scores, mineral, cfg) -> float:
     return round(float(_explained(q, _cols(library, js, feat.covered))[0]), 4)
 
 
-def find_peaks_cm(lin, grid, covered, config: dict[str, Any] | None = None):
-    """Peak positions (cm^-1) of a linear spectrum inside the covered range."""
+def find_peaks_cm(
+    lin,
+    grid,
+    covered,
+    config: dict[str, Any] | None = None,
+    native_step: float = 0.0,
+):
+    """Peak positions (cm^-1) of a linear spectrum inside the covered range.
+
+    ``native_step`` is the spacing of the measured axis. Neighbouring grid points of a coarser axis lie on one
+    interpolated line, so their difference says nothing about the noise; a longer lag is used then.
+    """
     np = _np()
     from scipy.signal import find_peaks
 
@@ -488,7 +572,9 @@ def find_peaks_cm(lin, grid, covered, config: dict[str, Any] | None = None):
     y = np.asarray(lin, float)[covered]
     if y.size < 5 or y.max() <= 0:
         return np.zeros(0)
-    noise = 1.4826 * float(np.median(np.abs(np.diff(y)))) or 1e-12
+    ratio = native_step / cfg["grid_step"]
+    lag = min(1 if ratio <= 1.001 else int(np.ceil(ratio)) + 1, y.size - 1)
+    noise = 1.4826 * float(np.median(np.abs(y[lag:] - y[:-lag]))) or 1e-12
     prom = max(cfg["peak_sigma"] * noise, cfg["peak_rel_height"] * float(y.max()))
     idx, _ = find_peaks(y, prominence=prom)
     return np.asarray(grid, float)[covered][idx]
@@ -498,7 +584,11 @@ def _ref_peaks(library: Library, j: int):
     cache = library.__dict__.setdefault("_peak_cache", {})
     if j not in cache:
         cache[j] = find_peaks_cm(
-            library.L[j], library.grid, library.C[j], library.config
+            library.L[j],
+            library.grid,
+            library.C[j],
+            library.config,
+            library.steps[j] if library.steps else 0.0,
         )
     return cache[j]
 
@@ -578,7 +668,7 @@ def fit_phases(
             covered=feat.covered,
             coverage=feat.coverage,
         )
-        rs = score_spectra(rf, library)
+        rs = score_spectra(rf, library, config=cfg)
         rs[~finite] = -np.inf
         out: list[str] = []
         for j in np.argsort(-rs, kind="stable")[: cfg["pool"] + 10]:
@@ -586,7 +676,7 @@ def fit_phases(
             if k not in base and k not in out and k in by_mineral:
                 out.append(k)
         if cfg["peak_partners"]:
-            rp = find_peaks_cm(resid, library.grid, feat.covered, cfg)
+            rp = find_peaks_cm(resid, library.grid, feat.covered, cfg, feat.native_step)
             if len(rp):
                 hits = []
                 for m, js in by_mineral.items():
@@ -615,7 +705,7 @@ def fit_phases(
         for m2 in partners(best1[1], best1[0][1]):
             cands.add(tuple(sorted((best1[1][0], m2))))
         if cands:
-            best2 = max(((fit(c), c) for c in cands), key=lambda t: t[0][0])
+            best2 = max(((fit(c), c) for c in sorted(cands)), key=lambda t: t[0][0])
             results.append(_pack(best2, library, results[-1]))
             if cfg["max_phases"] >= 3:
                 c3 = {
@@ -628,9 +718,11 @@ def fit_phases(
                     if m3 not in best2[1]
                 }
                 if c3:
-                    best3 = max(((fit(c), c) for c in c3), key=lambda t: t[0][0])
+                    best3 = max(
+                        ((fit(c), c) for c in sorted(c3)), key=lambda t: t[0][0]
+                    )
                     results.append(_pack(best3, library, results[-1]))
-    qpk = find_peaks_cm(feat.linear, library.grid, feat.covered, cfg)
+    qpk = find_peaks_cm(feat.linear, library.grid, feat.covered, cfg, feat.native_step)
     for r in results:
         refs = {
             normalize_name(p["mineral"]): np.concatenate(
@@ -726,10 +818,10 @@ def estimate_axis_offset(feat, library, j, cfg) -> tuple[float, float]:
     return best[0] * cfg["grid_step"], best[1] - (base or 0.0)
 
 
-def _finish_unexplained(out, feat, library, scores, cfg):
+def _finish_unexplained(out, feat, library, scores, cfg, aligned):
     np = _np()
     un = unexplained_strong_peaks(
-        feat, library, scores, [p_["mineral"] for p_ in out["phases"]], cfg
+        aligned, library, scores, [p_["mineral"] for p_ in out["phases"]], cfg
     )
     out["unexplained_strong_peaks"] = un
     if len(un) >= cfg["unexplained_min"]:
@@ -763,41 +855,65 @@ def identify(
     """
     if mode not in ("auto", "single", "mixture"):
         raise ValueError("mode must be 'auto', 'single' or 'mixture'")
+    np = _np()
     cfg = dict(library.config)
     if config:
+        fixed = sorted(
+            k for k in _FEATURE_KEYS if k in config and config[k] != library.config[k]
+        )
+        if fixed:
+            raise ValueError(
+                f"{', '.join(fixed)} shaped the library: pass config to build_library instead"
+            )
         cfg.update(config)
+    if cfg["max_phases"] not in (1, 2, 3):
+        raise ValueError("max_phases must be 1, 2 or 3")
+    values = np.asarray(intensity, float)
+    values = values[np.isfinite(values)]
+    if values.size == 0 or np.ptp(values) == 0:
+        raise ValueError("spectrum is empty: every intensity is missing or the same")
     feat = preprocess(axis, intensity, cfg)
     if feat is None:
         raise ValueError(
             f"spectrum covers less than {cfg['min_coverage']:.0%} of {cfg['grid_min']:.0f}-{cfg['grid_max']:.0f} cm^-1 "
             "or is empty after baseline removal"
         )
-    scores = score_spectra(feat, library, exclude_specimens)
+    scores = score_spectra(feat, library, exclude_specimens, cfg)
     cands = rank_minerals(scores, library, max(top_k, 2))
     if not cands:
         raise ValueError("no reference spectra left after exclusions")
-    margin = cands[0]["score"] - cands[1]["score"] if len(cands) > 1 else 1.0
-    confidence = (
-        "high"
-        if margin >= cfg["margin_high"]
-        else "moderate" if margin >= cfg["margin_moderate"] else "low"
-    )
+    # with one mineral left to rank there is nothing to compare it with
+    margin = cands[0]["score"] - cands[1]["score"] if len(cands) > 1 else None
+    if margin is None or margin < cfg["margin_moderate"]:
+        confidence = "low"
+    else:
+        confidence = "high" if margin >= cfg["margin_high"] else "moderate"
     flags: list[str] = []
     if cands[0]["score"] < cfg["low_score"]:
         flags.append("low_score")
         confidence = "low"
-    if margin < cfg["margin_moderate"]:
+    if margin is None:
+        flags.append("margin_unavailable")
+    elif margin < cfg["margin_moderate"]:
         flags.append("ambiguous")
     if feat.coverage < 0.9:
         flags.append("narrow_range")
     out: dict[str, Any] = {
         "mode": mode,
         "candidates": cands[:top_k],
-        "margin": round(float(margin), 4),
+        "margin": None if margin is None else round(float(margin), 4),
         "confidence": confidence,
         "flags": flags,
         "coverage": round(feat.coverage, 3),
     }
+    aligned = feat  # what the fits see: the query moved back by the offset that the score search allowed
+    if cfg["max_shift_cm"]:
+        best = int(np.argmax(np.where(np.isfinite(scores), scores, -np.inf)))
+        search = {**cfg, "offset_search_cm": cfg["max_shift_cm"]}
+        offset = estimate_axis_offset(feat, library, best, search)[0]
+        if offset:
+            moved = preprocess(np.asarray(axis, float) - offset, intensity, cfg)
+            aligned = feat if moved is None else moved
     one = [
         {
             "mineral": cands[0]["mineral"],
@@ -809,10 +925,10 @@ def identify(
         out["n_phases"] = 1
         out["phases"] = one
         out["explained"] = _mineral_explained(
-            feat, library, scores, cands[0]["mineral"], cfg
+            aligned, library, scores, cands[0]["mineral"], cfg
         )
-        return _finish_unexplained(out, feat, library, scores, cfg)
-    fits = fit_phases(feat, library, scores, cfg)
+        return _finish_unexplained(out, feat, library, scores, cfg, aligned)
+    fits = fit_phases(aligned, library, scores, cfg)
     out["fits"] = fits
     if mode == "mixture":
         chosen = fits[-1]
@@ -839,6 +955,6 @@ def identify(
         # (which may be a different mineral).
         out["phases"] = one
         out["explained"] = _mineral_explained(
-            feat, library, scores, cands[0]["mineral"], cfg
+            aligned, library, scores, cands[0]["mineral"], cfg
         )
-    return _finish_unexplained(out, feat, library, scores, cfg)
+    return _finish_unexplained(out, feat, library, scores, cfg, aligned)

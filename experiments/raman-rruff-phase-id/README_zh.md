@@ -11,12 +11,16 @@
 ## 运行
 
 ```bash
-# 把 excellent_unoriented.zip 下载到 inputs/downloads/（地址见 inputs/sources.json），然后
+mkdir -p inputs/downloads                           # 把 excellent_unoriented.zip 放进去（地址见 inputs/sources.json），然后
 python fetch_inputs.py                              # 校验 SHA-256，解压到 inputs/rruff/
-python -P run_experiment.py --split dev --no-baseline-skill   # 标定集，约 15 分钟；不会覆盖已有结果（--out DIR）
-python -P run_experiment.py --split test           # 留出测试集，两个 Skill，单 CPU 约 1.5 小时
-python -P verify_experiment.py                     # 汇总与验收检查 -> results/（--results DIR）；缺少阶段即失败
+python -P run_experiment.py --split dev --no-baseline-skill --out rerun/dev   # 标定集，约 15 分钟
+python -P run_experiment.py --split test --out rerun/test                     # 留出测试集，两个 Skill，单 CPU 约 1.5 小时
+python -P verify_experiment.py --results rerun     # 汇总与验收检查；以 1 退出：有两项准确率目标未达到（见 REPORT_zh.md）
 ```
+
+`run_experiment.py` 不会覆盖归档的 `results/`。单独运行 `python -P verify_experiment.py` 即检查归档结果。
+
+**归档结果比 kernel 落后一步。** 产生这些结果的 `kernel.py`，其 SHA-256 记录在 `results/*/environment.json` 中。此后又修复了输入处理方面的问题（清单见 REPORT_zh.md），而重跑需要 RRUFF 压缩包。验证脚本会比对记录的哈希与当前文件，并把差异作为提示列出。
 
 需要 numpy 和 scipy；与 mineral_spectra_analysis 对比时还需要 pybaselines（见 `requirements-analysis.txt`）。
 

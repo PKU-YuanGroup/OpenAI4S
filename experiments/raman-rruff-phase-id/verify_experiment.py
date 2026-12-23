@@ -6,6 +6,8 @@ the absent and axis checks were added before the third run.
 Every stage must be present with the expected row count (dev: 248 single + 100 + 100 + 60 mixtures + 248 absent + 248
 offset5; test: 670 + 100 + 100 + 60 + 670 + 670). A missing stage is a failed check unless --allow-partial is given; then status is "partial", the skipped
 checks are listed and all_passed is false.
+The kernel, runner and split hashes recorded in environment.json are compared with the files; a difference is reported as a note,
+because the records are then those of an earlier version.
 Writes <results>/summary.json and <results>/verification.json; exit code 1 on any failure.
 Usage: python -P verify_experiment.py [--results DIR] [--allow-partial]
 """
@@ -14,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import sys
 from importlib import util
@@ -93,13 +96,15 @@ def summarise(rows):
             s["by_confidence"] = {
                 c: dict(
                     n=sum(r["confidence"] == c for r in rs),
-                    top1=float(
-                        np.mean(
-                            [
-                                r["rank"][0] == r["truth"][0]
-                                for r in rs
-                                if r["confidence"] == c
-                            ]
+                    top1=(
+                        float(
+                            np.mean(
+                                [
+                                    r["rank"][0] == r["truth"][0]
+                                    for r in rs
+                                    if r["confidence"] == c
+                                ]
+                            )
                         )
                         if any(r["confidence"] == c for r in rs)
                         else None
@@ -158,10 +163,25 @@ def main():
     ap.add_argument("--allow-partial", action="store_true")
     a = ap.parse_args()
     R = Path(a.results)
-    summary, checks, skipped = {}, [], []
+    summary, checks, skipped, notes = {}, [], [], []
 
     def check(name, ok, detail):
         checks.append(dict(name=name, passed=bool(ok), detail=detail))
+
+    def compare_hashes(split):
+        env = R / split / "environment.json"
+        if not env.exists():
+            notes.append(f"{split}: no environment.json, versions unknown")
+            return
+        recorded = json.loads(env.read_text())
+        queries = f"split_{'queries' if split == 'test' else 'dev'}.csv"
+        for key, path in (
+            ("kernel_sha256", Path(spec.origin)),
+            ("runner_sha256", ROOT / "run_experiment.py"),
+            ("split_sha256", ROOT / "inputs" / queries),
+        ):
+            if recorded.get(key) != hashlib.sha256(path.read_bytes()).hexdigest():
+                notes.append(f"{split}: {path.name} has changed since the run")
 
     def present(split):
         f = R / split / "records.csv"
@@ -176,12 +196,17 @@ def main():
             k: sum(r["kind"] == k and not r.get("error") for r in rows)
             for k in EXPECTED[split]
         }
+        absent = [k for k, v in n.items() if v == 0]
+        if absent and a.allow_partial:
+            skipped.append(f"{split} split (no rows for {', '.join(absent)})")
+            return None
         check(
             f"{split}: every stage has the expected number of rows",
             n == EXPECTED[split],
             f"{n} vs {EXPECTED[split]}",
         )
-        return rows
+        compare_hashes(split)
+        return None if absent else rows
 
     dev = present("dev") or []
     if dev:
@@ -259,7 +284,7 @@ def main():
         ab, of = t["absent"], t["offset5"]
         check(
             "absent: a missing-phase warning (unexplained_peaks or low_score) for >= 30 % of spectra whose mineral is "
-            "not in the library, and >= 2x the rate when it is [dev 0.395 vs 0.125]",
+            "not in the library, and >= 2x the rate when it is [dev 0.391 vs 0.121]",
             ab["flag_missing_phase_warning"] >= 0.30
             and ab["flag_missing_phase_warning"] >= 2 * s["flag_missing_phase_warning"],
             f"{ab['flag_missing_phase_warning']:.3f} vs {s['flag_missing_phase_warning']:.3f}",
@@ -277,6 +302,7 @@ def main():
                 status="partial" if skipped else "complete",
                 all_passed=not skipped and all(c["passed"] for c in checks),
                 skipped=skipped,
+                notes=notes,
                 checks=checks,
             ),
             indent=1,
@@ -287,6 +313,8 @@ def main():
         print(("PASS " if c["passed"] else "FAIL ") + c["name"] + f"  [{c['detail']}]")
     for s in skipped:
         print("SKIPPED " + s)
+    for s in notes:
+        print("NOTE " + s)
     sys.exit(0 if not skipped and all(c["passed"] for c in checks) else 1)
 
 

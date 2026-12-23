@@ -57,6 +57,10 @@ def sha(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 
 
+def dump(obj, path, **kw):
+    Path(path).write_text(json.dumps(obj, **kw) + "\n", encoding="utf-8")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--split", choices=["test", "dev"], required=True)
@@ -258,7 +262,7 @@ def main():
         wr = csv.DictWriter(fh, keys)
         wr.writeheader()
         wr.writerows(rows)
-    json.dump(lib.skipped, open(out / "library_skipped.json", "w"), indent=1)
+    dump(lib.skipped, out / "library_skipped.json", indent=1)
     env = dict(
         python=platform.python_version(),
         numpy=np.__version__,
@@ -276,8 +280,8 @@ def main():
         ),
         config=lib.config,
     )
-    json.dump(env, open(out / "environment.json", "w"), indent=1, sort_keys=True)
-    json.dump(dict(seconds=round(time.time() - t0)), open(out / "run_log.json", "w"))
+    dump(env, out / "environment.json", indent=1, sort_keys=True)
+    dump(dict(seconds=round(time.time() - t0)), out / "run_log.json")
     print(f"done {time.time() - t0:.0f}s", flush=True)
 
 
