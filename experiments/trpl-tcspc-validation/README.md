@@ -15,7 +15,7 @@ decays. Results and their scope are in [REPORT.md](REPORT.md).
 ```bash
 python fetch_inputs.py                       # downloads TRPL_Data.zip (288 MB), checks MD5, extracts the Seo_* files
 python -P run_experiment.py --stages oxford,bath --out new_run   # minutes; refuses to overwrite existing stages
-python -P run_experiment.py --stages rate --out new_run          # hours on one CPU (about 10 rate-equation fits per model)
+python -P run_experiment.py --stages rate --out new_run          # hours on one CPU (10-30 rate-equation fits per model)
 python -P verify_experiment.py --results new_run                 # acceptance checks; a missing stage fails
 python -P coverage_simulation.py                                 # t(1/e) interval coverage on simulated decays
 ```

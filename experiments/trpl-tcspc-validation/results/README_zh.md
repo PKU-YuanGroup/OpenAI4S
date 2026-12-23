@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-`../run_experiment.py` 和 `../verify_experiment.py` 的存档输出。解读见 `../REPORT_zh.md`。
+`../run_experiment.py` 和 `../verify_experiment.py` 的存档输出。解读见 `../REPORT_zh.md`。这些文件由修正之前的 kernel 生成，修正清单见报告中的“存档运行之后的 kernel 修正”。
 
 ## 文件
 

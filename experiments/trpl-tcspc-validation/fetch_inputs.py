@@ -46,9 +46,13 @@ def main() -> None:
         if a.no_download:
             raise SystemExit(f"missing {p}; download {f['url']}")
         print(f"downloading {f['url']} ({f['size'] / 1e6:.0f} MB)")
-        urllib.request.urlretrieve(f["url"], p)
+        part = p.with_name(p.name + ".part")
+        urllib.request.urlretrieve(f["url"], part)
+        part.replace(p)  # an interrupted download must not look like the finished file
     if md5(p) != f["md5"]:
-        raise SystemExit(f"MD5 mismatch for {p}: not the archived Zenodo file")
+        raise SystemExit(
+            f"MD5 mismatch for {p}: not the archived Zenodo file; delete it and run again"
+        )
     dest = (ROOT / "inputs" / "oxford").resolve()
     dest.mkdir(parents=True, exist_ok=True)
     n = 0

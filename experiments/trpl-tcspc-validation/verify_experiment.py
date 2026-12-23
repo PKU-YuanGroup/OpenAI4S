@@ -40,32 +40,36 @@ def stage(name: str, n_expected, count):
     return data
 
 
-ox = stage("oxford", 15, len) or []
-with_auth = [r for r in ox if r["authors_pileup"] is not None]
-check(
-    "oxford: pile-up % equals the authors' column (1 decimal) on every curve they report",
-    all(round(r["pileup"], 1) == r["authors_pileup"] for r in with_auth),
-    f"{len(with_auth)} curves",
-)
-high = [r for r in ox if r["peak_counts"] >= 3000]
-check(
-    "oxford: raw and isotonic t(1/e) agree within 2 % when the peak has >= 3000 counts",
-    all(
-        abs(r["raw_t_1e"] - r["isotonic_t_1e"]) <= 0.02 * r["isotonic_t_1e"]
-        for r in high
-    ),
-    f"{len(high)} curves",
-)
-fapi_perov = [r for r in ox if "FAPI1_Perov" in r["sample"]]
-check(
-    "oxford: the low-count FAPbI3 top-side curves are flagged t_1e_definition_sensitive",
-    all("t_1e_definition_sensitive" in r["flags"] for r in fapi_perov),
-    f"{len(fapi_perov)} curves",
-)
-check(
-    "oxford: pile-up above 5 % is flagged",
-    all(("pileup" in r["flags"]) == (r["pileup"] > 5) for r in ox),
-)
+ox = stage("oxford", 15, len)
+if ox is not None:
+    with_auth = [r for r in ox if r["authors_pileup"] is not None]
+    check(
+        "oxford: pile-up % equals the authors' column (1 decimal) on every curve they report",
+        len(with_auth) == 11
+        and all(round(r["pileup"], 1) == r["authors_pileup"] for r in with_auth),
+        f"{len(with_auth)} curves",
+    )
+    high = [r for r in ox if r["peak_counts"] >= 3000]
+    check(
+        "oxford: raw and isotonic t(1/e) agree within 2 % when the peak has >= 3000 counts",
+        bool(high)
+        and all(
+            abs(r["raw_t_1e"] - r["isotonic_t_1e"]) <= 0.02 * r["isotonic_t_1e"]
+            for r in high
+        ),
+        f"{len(high)} curves",
+    )
+    fapi_perov = [r for r in ox if "FAPI1_Perov" in r["sample"]]
+    check(
+        "oxford: the low-count FAPbI3 top-side curves are flagged t_1e_definition_sensitive",
+        len(fapi_perov) == 3
+        and all("t_1e_definition_sensitive" in r["flags"] for r in fapi_perov),
+        f"{len(fapi_perov)} curves",
+    )
+    check(
+        "oxford: pile-up above 5 % is flagged",
+        bool(ox) and all(("pileup" in r["flags"]) == (r["pileup"] > 5) for r in ox),
+    )
 
 bath_rows = stage("bath", 7, len)
 if bath_rows is not None:
@@ -76,9 +80,11 @@ if bath_rows is not None:
             "rows"
         ]
     }
+    # a missing temperature has already failed the row count above
+    ref = {T: r for T, r in ref.items() if T in bath}
     check(
         "bath: tail fit selects the same number of components as the reference at every temperature",
-        all(bath[T]["n_components"] == ref[T]["n_selected"] for T in ref),
+        bool(ref) and all(bath[T]["n_components"] == ref[T]["n_selected"] for T in ref),
     )
     check(
         "bath: <tau>int and <tau>amp within 0.02 ns of the reference",
@@ -149,6 +155,7 @@ for name, ok, detail in checks:
         },
         indent=1,
     )
+    + "\n"
 )
 for st in skipped:
     print("SKIPPED stage " + st)

@@ -3,6 +3,7 @@
 [中文](README_zh.md)
 
 Archived output of `../run_experiment.py` and `../verify_experiment.py`. The interpretation is in `../REPORT.md`.
+These files were made by the kernel before the fixes listed there under "Kernel fixes after the archived run".
 
 ## Files
 

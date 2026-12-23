@@ -1,13 +1,14 @@
 """Validate the trpl-decay-analysis Skill on measured TCSPC data.
 
 Stages (results/<stage>.json):
-  oxford  11 PicoQuant decays of FAPbI3, SnO2/FAPbI3 and Spiro/FAPbI3 half-stacks (Zenodo 14231027). Pile-up % against
+  oxford  15 PicoQuant decays of FAPbI3, SnO2/FAPbI3 and Spiro/FAPbI3 half-stacks (Zenodo 14231027). Pile-up % against
           the authors' per-curve column; t(1/e) by definition (isotonic, raw first crossing) with Poisson-bootstrap
           intervals against the authors' tau_1/e; flags.
   bath    optional: Bath 715 Cs0.1FA0.9PbI3, 7 temperatures, 25 ps bins: flags, t(1/e), tail fit (start 1 ns, 0.1 ns bins).
   rate    global rate-equation assessment on the FAPbI3 set (2 fluences x 2 faces): a known-truth copy of the design
           (trap model at the authors' posterior medians, 10 % noise), and the measured curves with the bulk, transport
-          and trap models. Slow: about 1-3 h per trap-model assessment on one CPU.
+          and trap models. Slow: about 1 h on one CPU (trap model on the copy 40 min, on
+          the measured curves 15 min).
 Each stage refuses to overwrite an existing <out>/<stage>.json; write a fresh run to a new directory with --out and
 check it with verify_experiment.py --results DIR. A stage whose input is absent writes nothing, and the verifier then
 reports it missing.
@@ -57,6 +58,9 @@ def stage_oxford():
     files = sorted(glob.glob(str(OX / "Seo_*_[0-9].dat"))) + sorted(
         glob.glob(str(OX / "Seo_*_Perov.dat"))
     )
+    if not files:
+        print("oxford: input absent, skipped (run fetch_inputs.py)")
+        return None
     for f in files:
         d = K.parse_picoquant_dat(open(f, encoding="latin1").read())
         r = K.analyze_decay(d, n_boot=100)
@@ -161,6 +165,9 @@ def oxford_film():
 
 
 def stage_rate():
+    if not (OX / "Seo_FAPI_nuts_data_norm.dat").exists():
+        print("rate: input absent, skipped (run fetch_inputs.py)")
+        return None
     curves, d_cm, alpha = oxford_film()
     out = {}
     true = dict(
@@ -206,9 +213,16 @@ def stage_rate():
             f"{out[tag]['seconds']} s",
             flush=True,
         )
-        (OUT / "rate.json").write_text(json.dumps(out, indent=1, default=float))
+        dump("rate.partial", out)  # rate.json is written when all fits are done
     out["true_synthetic"] = true
     return out
+
+
+def dump(stage: str, res) -> None:
+    (OUT / f"{stage}.json").write_text(json.dumps(res, indent=1, default=float) + "\n")
+
+
+STAGES = {"oxford": stage_oxford, "bath": stage_bath, "rate": stage_rate}
 
 
 def main() -> None:
@@ -220,13 +234,17 @@ def main() -> None:
     OUT = Path(a.out)
     OUT.mkdir(parents=True, exist_ok=True)
     stages = a.stages.split(",")
+    unknown = [st for st in stages if st not in STAGES]
+    if unknown:
+        raise SystemExit(f"unknown stages {unknown}; choose from {list(STAGES)}")
     clash = [st for st in stages if (OUT / f"{st}.json").exists()]
     if clash:
         raise SystemExit(f"refusing to overwrite {clash} in {OUT}; use --out NEW_DIR")
     for st in stages:
-        res = {"oxford": stage_oxford, "bath": stage_bath, "rate": stage_rate}[st]()
+        res = STAGES[st]()
         if res is not None:
-            (OUT / f"{st}.json").write_text(json.dumps(res, indent=1, default=float))
+            dump(st, res)
+            (OUT / f"{st}.partial.json").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

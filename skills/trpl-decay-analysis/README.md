@@ -50,7 +50,7 @@ installer refuses to do:
 
 | Step | Behaviour | Boundary |
 | --- | --- | --- |
-| Reading | PicoQuant `.dat` exports (header: sync rate, signal rate, bin width), or two-column text. | Other vendors: export two columns and give the rates. |
+| Reading | PicoQuant `.dat` exports (header: sync rate, signal rate, bin width), or two-column text. | Other vendors: export two columns and give the rates (`sync_hz`, `signal_cps`). Decimal commas are read. A time axis that is not evenly spaced is refused. |
 | Acquisition checks | Pile-up % = signal / sync rate. Pre-pulse window: decaying (inter-pulse carry-over) vs flat and high (dark counts). Truncated decay. | Flags prompt a review. They do not correct the data. |
 | Model-free metrics | t(1/e) by a monotone (isotonic) fit, the raw first crossing, or smoothing, each with a Poisson-bootstrap 95 % interval. Integral/peak. | No IRF deconvolution. |
 | Tail fit | Poisson maximum likelihood, 1-4 exponentials plus a background, chosen by BIC (Δ > 10). ⟨τ⟩int, ⟨τ⟩amp, bootstrap errors, sensitivity to the start time. | The start must lie after the IRF. |
@@ -60,16 +60,16 @@ installer refuses to do:
 
 - **Bath 715 (Cs0.1FA0.9PbI3, 7 temperatures, 25 ps bins):**
   - The tail fit reproduces an independent reference implementation: same component count, and ⟨τ⟩ within 0.02 ns.
-  - The reference t(1/e) values fall inside the isotonic intervals.
+  - The reference t(1/e) values fall inside the isotonic intervals, or within one 25 ps bin of them (290 K).
 - **Oxford FAPbI3 / SnO2 / Spiro half-stacks** (Zenodo 14231027, Kober-Czerny et al. 2025, 15 curves):
   - Pile-up % matches the authors' column on all 11 curves they report.
   - Isotonic and raw t(1/e) agree on high-count curves. The 4 low-count slow curves are flagged `t_1e_definition_sensitive`.
-- **Known-truth recovery** with the Oxford design (2 fluences x 2 faces, trap model, 10 % noise): k2 is recovered within 1.3 %, and the 95 % profile interval covers the truth.
+- **Known-truth recovery** with the Oxford design (2 fluences x 2 faces, trap model, 10 % noise): k2 is recovered within 1.3 %, and the 95 % profile interval covers the truth. This and the rows below come from the kernel before the fixes listed in the report.
 - **The Oxford measured curves:**
   - All three models (bulk, transport, traps) are flagged `misspecified`: the residual is 64x, 37x and 28x the noise, so no k2 is reported.
   - The trap fit needed a 120-cell grid; the default 60 cells failed the grid check and was refined automatically.
   - Details: [experiments/trpl-tcspc-validation/REPORT.md](../../experiments/trpl-tcspc-validation/REPORT.md).
-- 15 offline unit tests, in `tests/test_trpl_decay_analysis_skill.py`, on synthetic decays with known answers.
+- 53 offline unit tests, in `tests/test_trpl_decay_analysis_skill.py`, on synthetic decays with known answers.
 
 ## Files
 

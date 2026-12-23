@@ -14,7 +14,7 @@
 ```bash
 python fetch_inputs.py                       # 下载 TRPL_Data.zip（288 MB），校验 MD5，解出 Seo_* 文件
 python -P run_experiment.py --stages oxford,bath --out new_run   # 几分钟；不会覆盖已有阶段
-python -P run_experiment.py --stages rate --out new_run          # 单个 CPU 上需要数小时（每个模型约 10 次速率方程拟合）
+python -P run_experiment.py --stages rate --out new_run          # 单个 CPU 上需要数小时（每个模型 10–30 次速率方程拟合）
 python -P verify_experiment.py --results new_run                 # 验收检查；缺少阶段即失败
 python -P coverage_simulation.py                                 # 在模拟衰减曲线上检验 t(1/e) 区间覆盖率
 ```
