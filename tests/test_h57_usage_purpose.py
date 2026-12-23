@@ -50,7 +50,9 @@ def _agent_call(store, frame, turn, model, usage, at):
 
 
 def _report(store, now):
-    return store.governance.personal_usage(since_ms=now - 6 * DAY, until_ms=now + 1000)
+    # No `until_ms`: the report then ends at the store's own clock, the one that
+    # dated the calls, so none is left out however slowly they were recorded.
+    return store.governance.personal_usage(since_ms=now - 6 * DAY)
 
 
 def test_every_call_is_split_by_purpose_and_the_tables_agree(tmp_path):
@@ -143,9 +145,7 @@ def test_a_team_member_sees_only_their_own_side_calls(tmp_path):
     record_session_llm_usage(store, mine, _usage(10, 1), purpose="title")
     record_session_llm_usage(store, theirs, _usage(20, 2), purpose="title")
 
-    alice = store.governance.personal_usage(
-        since_ms=now - DAY, until_ms=now + 1000, user_id="u-alice"
-    )
+    alice = store.governance.personal_usage(since_ms=now - DAY, user_id="u-alice")
     assert alice["total"]["calls"] == 1
     assert alice["purposes"] == [
         {**alice["purposes"][0], "purpose": "title", "fresh_input": 10}
