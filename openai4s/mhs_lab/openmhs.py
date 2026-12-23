@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 #: The OpenMHS commit this OpenAI4S version is tested with (the submodule gitlink).
-PINNED_REF = "a46540c3cb2328370cb1af418757cfa967c24b78"
+PINNED_REF = "dcf2719f6cb3e241a5a5012a2749b900a8abd4ab"
 REPO_URL = "https://github.com/PKU-YuanGroup/OpenMHS"
 SUBMODULE = Path("third_party") / "OpenMHS"
 _SDK = Path("MHS") / "sdk" / "src"

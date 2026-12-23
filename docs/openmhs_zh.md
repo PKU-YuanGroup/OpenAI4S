@@ -15,7 +15,7 @@ openai4s serve                               # 打开 Notebook 旁边的“实�
 ```
 
 `--recursive` 会拉取 `third_party/OpenMHS` 子模块，固定在 OpenMHS 提交
-`a46540c3cb2328370cb1af418757cfa967c24b78`，即本版本测试过的提交。OpenAI4S
+`dcf2719f6cb3e241a5a5012a2749b900a8abd4ab`，即本版本测试过的提交。OpenAI4S
 会自动找到它：不用设置 `PYTHONPATH`，也不用手写设置文件。`openai4s lab add`
 以 fake 后端安装设备、启动实验室（3 台内置演示设备加上你安装的设备）、注册连接器。
 智能体的指令仍走平时的主机权限策略。
@@ -24,7 +24,7 @@ openai4s serve                               # 打开 Notebook 旁边的“实�
 用 `pip` 安装的 OpenAI4S？`openai4s lab setup` 会把同一个提交下载到
 `~/.openai4s/openmhs`（实验室面板里的 **一键准备 OpenMHS** 按钮也一样）：下载约 35 MB，
 落盘约 150 MB。没有 git 时，下载
-<https://github.com/PKU-YuanGroup/OpenMHS/archive/a46540c3cb2328370cb1af418757cfa967c24b78.tar.gz>，
+<https://github.com/PKU-YuanGroup/OpenMHS/archive/dcf2719f6cb3e241a5a5012a2749b900a8abd4ab.tar.gz>，
 解压后把 `OPENAI4S_OPENMHS` 指到那个目录。其他 `lab` 命令不会悄悄下载：`search`、`show`、`add` 和 `up` 在终端里先询问，
 在脚本里直接拒绝，只有加 `--yes` 才下载。在工作台里，其余都是一次点击：实验室标签页 →
 **设备市场** → **安装**。
