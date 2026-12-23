@@ -17,7 +17,7 @@ from openai4s.config import (
     provider_env_api_key,
 )
 from openai4s.datapro import is_agent_plan_endpoint
-from openai4s.endpoint_identity import normalize_endpoint
+from openai4s.endpoint_identity import host_is_plain, normalize_endpoint
 from openai4s.llm.capabilities import (
     CAPABILITY_PROBE_MAX_TOKENS,
     CAPABILITY_PROBE_TOOL,
@@ -1516,7 +1516,7 @@ class ModelProfileService:
             host, _port = parts.hostname, parts.port
         except ValueError:
             raise ModelProfileError(refusal) from None
-        if parts.scheme.lower() not in {"http", "https"} or not host:
+        if parts.scheme.lower() not in {"http", "https"} or not host_is_plain(host):
             raise ModelProfileError(refusal)
         return normalize_endpoint(text)
 

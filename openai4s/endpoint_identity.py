@@ -34,6 +34,7 @@ __all__ = [
     "UNPARSEABLE_ENDPOINT",
     "display_endpoint",
     "endpoint_sha256",
+    "host_is_plain",
     "normalize_endpoint",
 ]
 
@@ -41,6 +42,16 @@ __all__ = [
 #: this module can take apart. Fixed text on purpose: anything derived from
 #: such an input can still hold the credential the parser did not find.
 UNPARSEABLE_ENDPOINT = "<unparseable endpoint>"
+
+#: RFC 3986 lets these into a host, but no DNS name or IP address holds one. A
+#: path parameter typed with no path before it (`https://host;key=...`) parses
+#: as part of the host, so a host with one of these can carry a credential.
+_HOST_SUB_DELIMS = frozenset("!$&'()*+,;=")
+
+
+def host_is_plain(host: str | None) -> bool:
+    """True for a host that is only a host, with no parameters stuck to it."""
+    return bool(host) and _HOST_SUB_DELIMS.isdisjoint(host or "")
 
 
 def normalize_endpoint(url: str | None) -> str:
@@ -86,7 +97,8 @@ def display_endpoint(url: str | None) -> str:
     port, and fixed text for anything else. A text the parser cannot take
     apart is exactly one whose userinfo it may not have found
     (`https:/user:pass@host`, `user:pass@host`), and a port that is not a
-    number makes it raise, so nothing derived from such a text is shown.
+    number makes it raise, so nothing derived from such a text is shown. The
+    same goes for a host with a parameter in it (`https://host;key=...`).
     """
     text = str(url or "").strip()
     if not text:
@@ -96,7 +108,9 @@ def display_endpoint(url: str | None) -> str:
         parts.port  # noqa: B018 - raises ValueError for a port that is not one
     except ValueError:
         return UNPARSEABLE_ENDPOINT
-    if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+    if parts.scheme.lower() not in {"http", "https"}:
+        return UNPARSEABLE_ENDPOINT
+    if not host_is_plain(parts.hostname):
         return UNPARSEABLE_ENDPOINT
     return normalize_endpoint(text)
 
