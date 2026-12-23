@@ -66,7 +66,9 @@ def main() -> None:
         "folds": [sorted(f) for f in folds],
     }
     (ROOT / "results").mkdir(exist_ok=True)
-    (ROOT / "results" / "session_folds.json").write_text(json.dumps(out, indent=1))
+    (ROOT / "results" / "session_folds.json").write_text(
+        json.dumps(out, indent=1) + "\n"
+    )
     print({k: v for k, v in out.items() if k != "folds"})
 
 

@@ -115,7 +115,7 @@ def main() -> None:
         s["fewshot_baseline_zeroshot_same_images"] = partial_summary(
             base, ("train_lab", "k", "method", "variant")
         )
-    (R / "summary.json").write_text(json.dumps(s, indent=1))
+    (R / "summary.json").write_text(json.dumps(s, indent=1) + "\n")
     for part, d in s.items():
         for k, v in d.items():
             print(

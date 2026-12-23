@@ -12,8 +12,8 @@ completeness checks added after the first run (each stage present with the expec
 
 **Rescoring after the first run.** Two scoring defects were found after the first run: instance matching was not one-to-one
 (a particle split into two equal halves gave F1 = 1.33), and the touching fraction counted only one member of each
-touching pair. Both are fixed in the kernel. `rescore.py` reloaded the saved masks, first confirmed that the archived
-kernel reproduces every archived row, then rescored with the fixed kernel (`results/rescore_log.json`):
+touching pair. Both are fixed in the kernel. `rescore.py` reloaded the saved masks, first confirmed that the kernel of
+that run reproduces every archived row whose mask was kept, then rescored with the fixed kernel (`results/rescore_log.json`):
 - **No score changed** on any of the 3031 rows that could be rescored (Aversa 918, nPSize 1056, few-shot 1057). The
   875 few-shot rows of the k = 5 runs keep their archived values: their masks were overwritten by the k = 10 run of the
   same image, so they could not be rescored. `summary.json` is unchanged.
@@ -64,11 +64,22 @@ Per lab, k = 5 or 10 random images (partial outlines merged with zero-shot insta
 
 **The 4 BAM checks fail** (recall >= 0.95 was required). The size bias is within 1 %, but few-shot fine-tuning is below zero-shot plus the edge on the same images. For separated particles of >= 10 px, fine-tuning does not help; SKILL.md now says to fine-tune only for `small_particles` or `crowded`.
 
+## Kernel fixes after the archived run (not rerun)
+
+The archived rows were made before these fixes. The image data and masks are not in the repository, so the runs could not be repeated; please rerun them. On synthetic 8-bit grey images (contrast 60-90 grey levels, noise sd 2-10), `refine_boundary` gave identical labels before and after the fixes in 120 of 120 runs. Particles about as faint as the noise can differ.
+
+- `refine_boundary` measures the plateau on the original intensities. The 8-bit conversion of colour, 16-bit and float images clipped the brightest 0.5 % and made sparse particles up to 50 % too large. The validation images were read as 8-bit grey, so they are not affected.
+- `refine_boundary` keeps a small particle that lies inside a larger one, keeps the segmentation's edge where there is no contrast instead of shrinking the particle to a few pixels, and warns how many particles kept that edge.
+- `info_bar_rows` no longer takes a one-pixel separator line for the whole bar, or a saturated image for a bar. This can change the masked rows of a few images.
+- `particle_table` can exclude particles cut by the bar. `merge_partial_labels` no longer drops unannotated neighbours of an outlined particle; this changes the labels of the few-shot runs.
+- `segment_classical` no longer reports hundreds of particles on empty or very sparse fields, and no longer needs scikit-image: the watershed is now written in numpy/scipy. It has not been compared with the scikit-image version itself.
+
 ## Limits
 
 - Two annotation conventions and three labs. Other detectors (in-lens, BSE), charging or thin shells move the plateau, so check overlays.
-- nPSize outlines only isolated particles; it does not test crowded scenes.
+- nPSize outlines only isolated particles; it does not test crowded scenes. Fine-tuning on as few as 5-10 images is therefore untested for crowded fields: the group-CV models saw 176-177 scans. The nPSize results do not record the flags of `diagnose`.
+- `segment_classical` was not run on any of these images.
 - The flags are a screen, not a quality check. On Aversa, 14 of the 20 images with an annotated median below 10 px were
   flagged `small_particles` and 5 more `few_particles` / `no_particles`; one image with no flag had F1 = 0 (scan
-  L2_00f4f3df56e9b433826d81425f07daa1: larger, wrong objects, predicted median 16 px). Review overlays even when no flag is raised.
+  L2_00f4f3df56e9b433826d81425f07daa1: larger, wrong objects, predicted median 16 px). Of the 49 images without a flag, 4 have F1 below 0.5 and 14 below 0.8. Review overlays even when no flag is raised.
 - The fine-tuned Aversa score is 0.930 here and 0.940 in the development run (different fold assignment and GPU nondeterminism); differences of 0.01 are not meaningful.

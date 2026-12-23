@@ -7,15 +7,15 @@
     + few-shot fine-tuning on the researcher's own labelled images (partial labels allowed)
     + scoring against full or partial (metrology-style) annotations
 
-Imports are stdlib-only at module level; numpy / scipy / scikit-image / cellpose are imported at
-call time so the skill can be discovered and compile-checked without them. scikit-image is needed only by the
-classical CPU fallback (segment_classical); cellpose only by the Cellpose-SAM path.
+Imports are stdlib-only at module level; numpy / scipy / cellpose are imported at call time so the skill can be
+discovered and compile-checked without them. cellpose is needed only by the Cellpose-SAM path.
 """
 
 from __future__ import annotations
 
 import inspect
 import math
+import warnings
 from typing import Any
 
 BOUNDARY_LEVEL = 0.5  # half-way edge: matches metrology outlines (nPSize, BAM/LNE)
@@ -39,6 +39,11 @@ def _ndi():
     return ndimage
 
 
+def _dilate(mask, n: int):
+    """binary_dilation where n = 0 means none; scipy's iterations=0 repeats until nothing changes."""
+    return _ndi().binary_dilation(mask, iterations=n) if n > 0 else mask
+
+
 # ---------------------------------------------------------------------------
 # Image handling
 # ---------------------------------------------------------------------------
@@ -46,16 +51,19 @@ def _ndi():
 
 def info_bar_rows(img) -> Any:
     """Boolean per row: rows of a burned-in information bar (scale bar, kV, WD, mag).
-    Two layouts: a near-white band (rows > 60 % saturated; image content may continue below it), and,
-    when there is none, a bottom panel: the first hard edge in the row-mean profile of the lowest third
-    (step > 15 grey levels) followed by uniform black or white fill rows; it runs to the last row.
+    Two layouts: a near-white band (8 rows to a quarter of the image that are > 60 % saturated; image content may
+    continue below it), and a bottom panel: the first hard edge in the row-mean profile of the lowest third
+    (step > 15 grey levels) followed by uniform black fill rows, or white ones when there is no band; it runs to the
+    last row. Fewer saturated rows are a frame or separator line, more are bright image content.
     """
     np = _np()
     ndi = _ndi()
-    img = np.asarray(img)
-    bar = ndi.binary_dilation((img >= 240).mean(axis=1) > 0.6, iterations=1)
-    if bar.any():
-        return bar
+    img = to_grey_uint8(img)
+    white = (img >= 240).mean(axis=1) > 0.6
+    bar = np.zeros(white.size, bool)
+    if 8 <= white.sum() <= white.size // 4:
+        bar = ndi.binary_dilation(white, iterations=1)
+    band = bar.any()
     r = img.mean(axis=1)
     h = img.shape[0]
     lo = h * 2 // 3
@@ -63,17 +71,32 @@ def info_bar_rows(img) -> Any:
         lo + 1 + np.nonzero(np.abs(np.diff(r[lo:])) > 15)[0]
     ):  # first hard edge followed by uniform fill rows
         fill = r[k : k + 8]
-        if len(fill) >= 3 and ((fill < 15).all() or (fill > 240).all()):
+        black = (fill < 15).all()
+        if band:  # below a band, dark image content is noisy; a panel is not
+            black = black and img[k : k + 3].std() < 1
+        if len(fill) >= 3 and (black or ((fill > 240).all() and not band)):
             bar[k:] = True
             break
     return bar
 
 
-def to_grey_uint8(img) -> Any:
+def _grey(img) -> Any:
+    """2-D intensities on the input's own scale; alpha is dropped and 8-bit colour stays 8-bit."""
     np = _np()
     a = np.asarray(img)
     if a.ndim == 3:
-        a = a[..., :3].mean(axis=2)
+        a8 = a.dtype == np.uint8
+        a = a[..., 0] if a.shape[2] < 3 else a[..., :3].mean(axis=2)
+        if a8:
+            a = np.rint(a).astype(np.uint8)
+    if a.ndim != 2 or (a.dtype.kind == "f" and not np.isfinite(a).all()):
+        raise ValueError("expected one finite 2-D (or H x W x channels) image")
+    return a
+
+
+def to_grey_uint8(img) -> Any:
+    np = _np()
+    a = _grey(img)
     if a.dtype != np.uint8:
         lo, hi = np.percentile(a, [0.5, 99.5])
         a = np.clip((a - lo) / max(hi - lo, 1e-9) * 255, 0, 255)
@@ -112,15 +135,36 @@ def segment_cpsam(img, model, bar=None, batch_size: int = 32) -> Any:
     return m
 
 
+def _split_touching(m, ds, h, step=0.25):
+    """Distance-map watershed with h-maxima markers (numpy/scipy only)."""
+    np = _np()
+    ndi = _ndi()
+    r = ds - h
+    while True:  # grey reconstruction of ds - h under ds
+        nxt = np.minimum(ndi.grey_dilation(r, size=3), ds)
+        if np.array_equal(nxt, r):
+            break
+        r = nxt
+    lab, _ = ndi.label(m & (ds - r >= h - 1e-9), structure=np.ones((3, 3)))
+    cross = ndi.generate_binary_structure(2, 1)
+    for t in np.arange(ds.max(), -step, -step):  # flood from the peaks down
+        open_ = m & (ds >= t)
+        while True:
+            new = open_ & (lab == 0)
+            grown = ndi.grey_dilation(lab, footprint=cross) if new.any() else lab
+            new &= grown > 0
+            if not new.any():
+                break
+            lab[new] = grown[new]
+    return lab
+
+
 def segment_classical(img, bar=None, h_frac: float = 0.2) -> Any:
     """CPU fallback: flattened background, noise-adaptive smoothing, polarity by skewness, Otsu or
     median + 4 MAD, hole filling, distance-transform watershed (h-maxima markers). Sparse, well-separated
     particles only; on dense or textured images use segment_cpsam."""
     np = _np()
     ndi = _ndi()
-    from skimage.morphology import h_maxima
-    from skimage.segmentation import watershed
-
     img = to_grey_uint8(img)
     bar = info_bar_rows(img) if bar is None else bar
     x = img.astype(float)
@@ -131,9 +175,10 @@ def segment_classical(img, bar=None, h_frac: float = 0.2) -> Any:
     ]
     f = x - bg
     est = (x - ndi.gaussian_filter(x, 2))[~bar].std()
-    g = ndi.gaussian_filter(
-        f, float(np.interp(est, [3, 8, 15, 25], [0.7, 1.0, 1.5, 2.5]))
-    )
+    s = float(np.interp(est, [3, 8, 15, 25], [0.7, 1.0, 1.5, 2.5]))
+    g = ndi.gaussian_filter(f, s)
+    res = (x - ndi.gaussian_filter(x, 2))[~bar]
+    noise = 1.4826 * np.median(abs(res - np.median(res))) / (2 * math.sqrt(math.pi) * s)
     v = g[~bar]
     if np.mean((v - v.mean()) ** 3) < 0:
         g, v = -g, -v
@@ -142,7 +187,8 @@ def segment_classical(img, bar=None, h_frac: float = 0.2) -> Any:
     w = np.cumsum(h)
     mm = np.cumsum(h * c)
     t = c[np.argmax((mm[-1] * w / w[-1] - mm) ** 2 / np.maximum(w * (w[-1] - w), 1))]
-    if (v > t).mean() > 0.5:
+    # Otsu splits pure noise in half: without two classes further apart than the noise, use the outlier rule
+    if (v > t).mean() > 0.5 or v[v > t].mean() - v[v <= t].mean() < 4 * noise:
         med = np.median(v)
         t = med + 4 * 1.4826 * np.median(abs(v - med))
     m = ndi.binary_opening(ndi.binary_fill_holes(g > t), iterations=1)
@@ -157,8 +203,12 @@ def segment_classical(img, bar=None, h_frac: float = 0.2) -> Any:
     d = ndi.distance_transform_edt(m)
     r_typ = float(np.median(ndi.maximum(d, lab0, range(1, n0 + 1))))
     ds = ndi.gaussian_filter(d, 1.0)
-    markers, _ = ndi.label(h_maxima(ds, max(0.5, h_frac * r_typ)))
-    lab = watershed(-ds, markers, mask=m)
+    h_min = max(0.5, h_frac * r_typ)
+    lab = np.zeros_like(lab0)
+    for i, sl in enumerate(ndi.find_objects(lab0), start=1):  # per region: far faster
+        part = lab0[sl] == i
+        split = _split_touching(part, np.where(part, ds[sl], 0.0), h_min)
+        lab[sl][split > 0] = split[split > 0] + lab.max()
     miss = m & (lab == 0)
     if miss.any():
         ol, _ = ndi.label(miss)
@@ -174,11 +224,11 @@ def segment_classical(img, bar=None, h_frac: float = 0.2) -> Any:
 def diagnose(labels) -> dict[str, Any]:
     """Image regime from a first-pass segmentation: median ECD (px), particle count, fraction of
     particles touching another. Flags: ``small_particles`` (median ECD < 10 px: zero-shot misses most
-    particles, F1 0.41 on Aversa vs 0.91 after fine-tuning), ``crowded`` (> 30 % touching),
+    particles, F1 0.41 on Aversa vs 0.92 after fine-tuning), ``crowded`` (> 30 % touching),
     ``few_particles`` (< 20; size statistics are wide)."""
     np = _np()
     ndi = _ndi()
-    lab = np.asarray(labels)
+    lab = np.asarray(labels).astype(np.int64)
     ids = np.unique(lab)
     ids = ids[ids > 0]
     out: dict[str, Any] = {
@@ -218,14 +268,22 @@ def refine_boundary(
     background + level x (plateau - background), within the instance dilated by ``grow`` px, not
     claimed by another instance. ``level`` is the convention: 0.5 (half-way) matched nPSize metrology
     outlines (size bias +0.5 %); 0.2 matched the Aversa annotations (-1 %). Detection is not changed.
+    A particle with no free background ring (neighbours closer than about 4 px) or no contrast to it keeps the edge
+    of the segmentation; a warning gives the number.
     """
     np = _np()
     ndi = _ndi()
-    img = to_grey_uint8(img)
     lab = np.asarray(labels).astype(np.int32)
-    g = ndi.gaussian_filter(img.astype(float), 1.0)
+    x = _grey(img).astype(
+        float
+    )  # not stretched to 8 bit: clipping would lower the plateau
+    g = ndi.gaussian_filter(x, 1.0)
+    res = x - ndi.gaussian_filter(x, 2)
+    # noise left after Gaussian(1)
+    noise = 1.4826 * np.median(abs(res - np.median(res))) / (2 * math.sqrt(math.pi))
     out = np.zeros_like(lab)
     H, W = lab.shape
+    kept = 0
     p = ring[1] + 2
     for i, sl in enumerate(ndi.find_objects(lab), start=1):
         if sl is None:
@@ -238,31 +296,38 @@ def refine_boundary(
         other = (L > 0) & ~m
         tgt = out[y0:y1, x0:x1]
         rg = (
-            ndi.binary_dilation(m, iterations=ring[1])
-            & ~ndi.binary_dilation(m, iterations=ring[0])
+            _dilate(m, ring[1])
+            & ~_dilate(m, ring[0])
             & ~ndi.binary_dilation(other, iterations=2)
         )
         if rg.sum() < 10 or m.sum() < 4:
             tgt[m & (tgt == 0)] = i
+            kept += 1
             continue
         bg = np.median(G[rg])
         inside = G[m]
         bright = np.median(inside) >= bg
-        thr = bg + level * (
-            (np.percentile(inside, 90) if bright else np.percentile(inside, 10)) - bg
-        )
-        cand = (
-            ndi.binary_dilation(m, iterations=grow)
-            & ~other
-            & ((G >= thr) if bright else (G <= thr))
-        )
+        plateau = np.percentile(inside, 90 if bright else 10)
+        if abs(plateau - bg) <= 3 * noise:  # no edge between the ring and the interior
+            tgt[m & (tgt == 0)] = i
+            kept += 1
+            continue
+        thr = bg + level * (plateau - bg)
+        cand = _dilate(m, grow) & ~other & ((G >= thr) if bright else (G <= thr))
         cc, n = ndi.label(cand)
         if n == 0:
             tgt[m & (tgt == 0)] = i
+            kept += 1
             continue
         ov = np.bincount(cc[m], minlength=n + 1)
         ov[0] = 0
-        tgt[ndi.binary_fill_holes(cc == ov.argmax()) & (tgt == 0)] = i
+        tgt[ndi.binary_fill_holes(cc == ov.argmax()) & ~other & (tgt == 0)] = i
+    if kept:
+        warnings.warn(
+            f"refine_boundary: {kept} of {np.unique(lab[lab > 0]).size} particles keep the segmentation's own edge "
+            "(no free background ring, or no contrast to it); their size does not follow level",
+            stacklevel=2,
+        )
     return out
 
 
@@ -272,11 +337,14 @@ def refine_boundary(
 
 
 def particle_table(
-    labels, pixel_size_nm: float | None = None, exclude_border: bool = True
+    labels, pixel_size_nm: float | None = None, exclude_border: bool = True, bar=None
 ) -> list[dict[str, float]]:
     """Per particle: area, ECD, major/minor axis (from second moments, as for an ellipse of equal moments), aspect
-    ratio, solidity (area / convex-hull area of the pixel squares); px, and nm when the pixel size is given.
-    Particles touching the image border are excluded by default (their size is truncated). numpy/scipy only.
+    ratio, length and width (maximum and minimum Feret diameter), solidity (area / convex-hull area of the pixel
+    squares); px, and nm when the pixel size is given.
+    Particles touching the image border are excluded by default (their size is truncated); so are particles cut by the
+    information bar when its rows (``info_bar_rows``) are passed as ``bar``. Labels under MIN_AREA_PX (12 px) are left
+    out as noise. numpy/scipy only.
     """
     np = _np()
     ndi = _ndi()
@@ -288,6 +356,9 @@ def particle_table(
         if exclude_border
         else set()
     )
+    if exclude_border and bar is not None and np.any(bar):
+        near = ndi.binary_dilation(np.asarray(bar, bool), iterations=2)
+        border |= set(np.unique(lab[near]).tolist()) - {0}
     corners = np.array([[-0.5, -0.5], [-0.5, 0.5], [0.5, -0.5], [0.5, 0.5]])
     rows = []
     for i, sl in enumerate(ndi.find_objects(lab), start=1):
@@ -303,9 +374,16 @@ def particle_table(
         ev = np.sort(np.linalg.eigvalsh(cov))[::-1]
         pts = (np.column_stack([yy, xx])[:, None, :] + corners[None]).reshape(-1, 2)
         try:
-            hull = ConvexHull(pts).volume
+            hull = ConvexHull(pts)
+            area_hull, pts = hull.volume, pts[hull.vertices]
         except Exception:
-            hull = float(area)
+            area_hull = float(area)
+        # Feret diameters: extent of the hull along each direction; the smallest is normal to a hull edge
+        edge = np.roll(pts, -1, axis=0) - pts
+        edge = edge[np.hypot(*edge.T) > 0]
+        normal = np.column_stack([-edge[:, 1], edge[:, 0]]) / np.hypot(*edge.T)[:, None]
+        width = float(np.ptp(pts @ normal.T, axis=0).min())
+        length = float(np.hypot(*(pts[:, None] - pts[None]).transpose(2, 0, 1)).max())
         major, minor = 4 * math.sqrt(max(ev[0], 0)), 4 * math.sqrt(max(ev[1], 0))
         d = dict(
             label=int(i),
@@ -313,8 +391,10 @@ def particle_table(
             ecd_px=float(2 * math.sqrt(area / math.pi)),
             major_px=float(major),
             minor_px=float(minor),
+            length_px=length,
+            width_px=width,
             aspect=float(major / max(minor, 1e-9)),
-            solidity=float(min(1.0, area / max(hull, 1e-9))),
+            solidity=float(min(1.0, area / max(area_hull, 1e-9))),
         )
         if pixel_size_nm:
             d.update(
@@ -322,6 +402,8 @@ def particle_table(
                 area_nm2=d["area_px"] * pixel_size_nm**2,
                 major_nm=d["major_px"] * pixel_size_nm,
                 minor_nm=d["minor_px"] * pixel_size_nm,
+                length_nm=length * pixel_size_nm,
+                width_nm=width * pixel_size_nm,
             )
         rows.append(d)
     return rows
@@ -366,16 +448,39 @@ def size_summary(
 # ---------------------------------------------------------------------------
 
 
+def _check_instances(annotated) -> None:
+    """Warn about a binary mask: one label value on several separate regions counts as one particle."""
+    np = _np()
+    lab = np.asarray(annotated)
+    if np.unique(lab[lab > 0]).size == 1:
+        n = _ndi().label(lab > 0)[1]
+        if n > 1:
+            warnings.warn(
+                f"the annotation has one label on {n} separate regions and is taken as one particle; give every "
+                "particle its own integer, for example with scipy.ndimage.label",
+                stacklevel=3,
+            )
+
+
 def merge_partial_labels(annotated, model_labels, margin: int = 2) -> Any:
-    """Training labels from a partial annotation: the researcher's outlines plus the model's instances that do
-    not touch an annotated particle (otherwise unannotated particles would be taught as background).
+    """Training labels from a partial annotation: the researcher's outlines plus the model's instances of the other
+    particles (otherwise unannotated particles would be taught as background). An instance is taken as the model's
+    version of an outlined particle, and dropped, when more than a quarter of it lies inside an outline, more than
+    half of it within ``margin`` px of one, or it covers at least half of one. A close neighbour stays. ``annotated`` needs a different integer per particle.
     """
     np = _np()
-    ndi = _ndi()
+    _check_instances(annotated)
     gt = np.asarray(annotated).astype(np.int32)
     z = np.asarray(model_labels).astype(np.int32)
-    touch = np.unique(z[ndi.binary_dilation(gt > 0, iterations=margin)])
-    keep = np.where((z > 0) & ~np.isin(z, touch), z, 0)
+    size = np.bincount(z.ravel())
+    covered = np.bincount(z[_dilate(gt > 0, margin)], minlength=size.size)
+    inside = np.bincount(z[gt > 0], minlength=size.size)
+    drop = set(np.nonzero((covered > 0.5 * size) | (inside > 0.25 * size))[0].tolist())
+    for i in np.unique(gt[gt > 0]):
+        under = np.bincount(z[gt == i], minlength=size.size)
+        drop |= set(np.nonzero(under[1:] >= 0.5 * (gt == i).sum())[0] + 1)
+    drop = np.array(sorted(drop), dtype=np.int64)
+    keep = np.where((z > 0) & ~np.isin(z, drop), z, 0)
     return np.where(gt > 0, gt + keep.max(), keep).astype(np.int32)
 
 
@@ -418,10 +523,14 @@ def finetune_cpsam(
         min_train_masks=1,
         nimg_per_epoch=nimg_per_epoch,
     )
+    want = {k: v for k, v in want.items() if v is not None}
     sig = inspect.signature(train.train_seg).parameters
-    out = train.train_seg(
-        model.net, **{k: v for k, v in want.items() if k in sig and v is not None}
-    )
+    unknown = sorted(set(want) - set(sig))
+    if (
+        unknown
+    ):  # a renamed option would otherwise fall back to cellpose's default unnoticed
+        warnings.warn(f"this cellpose version does not take {unknown}", stacklevel=2)
+    out = train.train_seg(model.net, **{k: v for k, v in want.items() if k in sig})
     return str(out[0] if isinstance(out, (tuple, list)) else out)
 
 
@@ -445,6 +554,7 @@ def score_full(gt, pred) -> dict[str, float]:
     """Exhaustive annotation: pixel Dice, instance F1 at IoU >= 0.5 (one-to-one matching), counts and median ECD
     (interior particles)."""
     np = _np()
+    _check_instances(gt)
     g = np.asarray(gt).astype(np.int64).ravel()
     p = np.asarray(pred).astype(np.int64).ravel()
     sel = (g > 0) & (p > 0)
@@ -482,6 +592,7 @@ def score_partial(gt, pred) -> dict[str, Any]:
     median-ECD bias of the one-to-one matched particles.
     """
     np = _np()
+    _check_instances(gt)
     gt = np.asarray(gt).astype(np.int64)
     pr = np.asarray(pred).astype(np.int64)
     P, cands = [], []

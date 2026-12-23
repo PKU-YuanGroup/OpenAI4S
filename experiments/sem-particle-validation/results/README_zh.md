@@ -13,5 +13,5 @@
 | `aversa_model.json` | 用全部 Aversa 图像微调的模型位置，相对于本目录。 |
 | `npsize.json`、`fewshot.json` | 每张 nPSize 图像、每种方法和边界处理：在勾画颗粒上的 IoU 0.5 召回率、平均 IoU、ECD 误差和偏差。 |
 | `summary.json` | `../analyze.py` 的输出。 |
-| `rescore_log.json` | 每个阶段：被存档 kernel 复现、并用修正后 kernel 重新打分的行数；见 `../REPORT_zh.md`。 |
+| `rescore_log.json` | 每个阶段：被存档 kernel 复现、并用修正后 kernel 重新打分的行数；见 `../REPORT_zh.md`。其中的 `note` 是手工添加的。 |
 | `verification.json` | 验收检查及每项是否通过。 |

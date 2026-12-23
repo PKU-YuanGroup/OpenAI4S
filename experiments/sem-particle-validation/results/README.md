@@ -13,5 +13,5 @@ Archived output of the experiment scripts. Masks (`masks/`) and model weights (`
 | `aversa_model.json` | Location of the model fine-tuned on all Aversa scans, relative to this folder. |
 | `npsize.json`, `fewshot.json` | Per nPSize image, method and edge variant: recall at IoU 0.5, mean IoU, ECD error and bias over the outlined particles. |
 | `summary.json` | Output of `../analyze.py`. |
-| `rescore_log.json` | Per stage: rows reproduced by the archived kernel and rescored with the fixed kernel; see `../REPORT.md`. |
+| `rescore_log.json` | Per stage: rows reproduced by the archived kernel and rescored with the fixed kernel; see `../REPORT.md`. The `note` was added by hand. |
 | `verification.json` | The acceptance checks and whether each passed. |

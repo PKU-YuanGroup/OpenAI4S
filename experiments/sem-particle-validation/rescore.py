@@ -4,8 +4,8 @@ Why: the first scoring matched instances many-to-one at IoU >= 0.5 and counted o
 For every row of results/<stage>.json this reloads the saved mask, recomputes the raw / edge0.2 / edge0.5 variants and
 scores them with the current kernel (one-to-one matching, both touching members counted).
 
-A mask file is named <method>__<scan>, so a scan scored in several few-shot runs (k = 5 and 10) keeps only the mask of
-the last run. Each row is first rescored with the archived kernel (--old-kernel); only rows whose archived numbers are
+In the archived run a mask file was named <method>__<scan>, so a scan scored in several few-shot runs (k = 5 and 10)
+kept only the mask of the last run; run_gpu.py now adds _k<k> to the few-shot names, and both names are read. Each row is first rescored with the archived kernel (--old-kernel); only rows whose archived numbers are
 reproduced use the saved mask. Rows whose mask was overwritten keep their archived values and are listed in
 rescore_log.json with reproduced=false.
 
@@ -68,14 +68,17 @@ def main():
         cache, n_rep, n_changed, missing = {}, 0, 0, []
         new_rows = [None] * len(rows)
         order = sorted(
-            range(len(rows)), key=lambda i: (rows[i]["method"], rows[i]["scan_id"])
+            range(len(rows)),
+            key=lambda i: (rows[i]["method"], rows[i]["scan_id"], rows[i].get("k", 0)),
         )
         for i in order:  # grouped by mask, so only one image is held in memory
             r = rows[i]
-            key = (r["method"], r["scan_id"])
+            key = (r["method"], r["scan_id"], r.get("k"))
             if key not in cache:
                 cache.clear()
-                f = RES / "masks" / f"{r['method']}__{r['scan_id']}.npz"
+                f = G.mask_path(*key)
+                if not f.exists():  # masks of the archived run, saved without k
+                    f = G.mask_path(*key[:2])
                 if not f.exists():
                     cache[key] = None
                 else:
@@ -105,7 +108,7 @@ def main():
             nr["rescored"] = True
             n_changed += any(not same(r.get(k), nr[k]) for k in nr if k != "rescored")
             new_rows[i] = nr
-        (out / f"{stage}.json").write_text(json.dumps(new_rows, indent=1))
+        (out / f"{stage}.json").write_text(json.dumps(new_rows, indent=1) + "\n")
         log[stage] = dict(
             rows=len(rows),
             reproduced=n_rep,
@@ -114,7 +117,7 @@ def main():
             rows_changed_by_rescoring=n_changed,
         )
         print(stage, log[stage], flush=True)
-    (out / "rescore_log.json").write_text(json.dumps(log, indent=1))
+    (out / "rescore_log.json").write_text(json.dumps(log, indent=1) + "\n")
 
 
 if __name__ == "__main__":

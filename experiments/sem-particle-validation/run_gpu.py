@@ -3,12 +3,12 @@
   zeroshot  Cellpose-SAM zero-shot on the 153 expert-verified Aversa scans.
   groupcv   3-fold session-grouped fine-tuning (results/session_folds.json): each fold trains on the other folds' scans
             (all tiers, 10 % held aside for monitoring) and scores its own expert-verified scans (out-of-fold).
-  aversa    one model fine-tuned on all 295 Aversa scans (used as the "pretrained elsewhere" model on nPSize).
+  aversa    one model fine-tuned on the 295 Aversa scans, 10 % held aside (used as the "pretrained elsewhere" model on nPSize).
   npsize    nPSize SEM (other labs, instruments, materials): zero-shot and the Aversa model.
   fewshot   researcher-style fine-tuning on nPSize: per lab, k = 5 or 10 random images (partial outlines merged with
             zero-shot instances), init = cpsam or the Aversa model; scored on that lab's other images.
 Every prediction is scored raw and after refine_boundary at levels 0.2 and 0.5.
-Masks go to results/masks/, models to results/models/, scores to results/<stage>.json.
+Masks go to results/masks/ (few-shot masks per k), models to results/models/, scores to results/<stage>.json.
 Usage (GPU): python -P run_gpu.py --stages zeroshot,groupcv | aversa,npsize,fewshot
 """
 
@@ -53,6 +53,11 @@ def np_pair(s: str):
     ).astype(np.int32)
 
 
+def mask_path(tag: str, scan_id: str, k=None) -> Path:
+    """One file per run: the few-shot runs with k = 5 and 10 score many of the same images."""
+    return RES / "masks" / f"{tag}{'' if k is None else f'_k{k}'}__{scan_id}.npz"
+
+
 def variants(img, lab):
     yield "raw", lab
     for lv in LEVELS:
@@ -65,7 +70,7 @@ def score_aversa(model, ids, tag, extra=None):
         img = av_img(s)
         gt = av_lab(s)
         lab = K.segment_cpsam(img, model)
-        np.savez_compressed(RES / "masks" / f"{tag}__{s}.npz", lab=lab)
+        np.savez_compressed(mask_path(tag, s), lab=lab)
         d = K.diagnose(lab)
         for v, m in variants(img, lab):
             out.append(
@@ -90,7 +95,7 @@ def score_npsize(model, ids, tag, extra=None):
     for s in ids:
         img, gt = np_pair(s)
         lab = K.segment_cpsam(img, model)
-        np.savez_compressed(RES / "masks" / f"{tag}__{s}.npz", lab=lab)
+        np.savez_compressed(mask_path(tag, s, (extra or {}).get("k")), lab=lab)
         for v, m in variants(img, lab):
             out.append(
                 dict(
@@ -173,6 +178,7 @@ def main() -> None:
             )
             (RES / "aversa_model.json").write_text(
                 json.dumps({"checkpoint": str(Path(ck).resolve().relative_to(RES))})
+                + "\n"
             )
             res = None
         elif st == "npsize":
@@ -222,7 +228,7 @@ def main() -> None:
         else:
             raise SystemExit(f"unknown stage {st}")
         if res is not None:
-            (RES / f"{st}.json").write_text(json.dumps(res, default=float))
+            (RES / f"{st}.json").write_text(json.dumps(res, default=float) + "\n")
         print(f"stage {st} done in {time.time() - t0:.0f}s", flush=True)
 
 

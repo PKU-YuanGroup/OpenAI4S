@@ -22,6 +22,7 @@ R = Path(args.results)
 S = json.loads((R / "summary.json").read_text())
 checks: list[tuple[str, bool, str]] = []
 skipped: list[str] = []
+complete: set[str] = set()  # stages with every expected entry
 
 
 def check(name: str, ok: bool, detail: str) -> None:
@@ -67,6 +68,8 @@ for stage, exp in EXPECTED.items():
             check(f"stage {stage} present", False, "missing from summary.json")
         continue
     counts = {k: v.get("n", v.get("n_images")) for k, v in got.items()}
+    if counts == exp:
+        complete.add(stage)
     check(
         f"stage {stage}: expected entries and image counts",
         counts == exp,
@@ -92,17 +95,15 @@ if analyze.load("fewshot"):
     fresh["fewshot"] = analyze.partial_summary(
         analyze.load("fewshot"), ("train_lab", "k", "method", "variant")
     )
-stale = [k for k, v in fresh.items() if json.loads(json.dumps(v)) != S.get(k)]
+stale = [k for k, v in fresh.items() if json.loads(json.dumps(v)) != (S.get(k) or {})]
 check(
     "summary.json equals a fresh summary of the stage files",
     not stale,
     f"stale: {stale}" if stale else "ok",
 )
-if any(x in skipped for x in ("zeroshot", "groupcv", "npsize")):
-    S = {}
-
-if S:
-    z, g, n = S["zeroshot"], S["groupcv"], S["npsize"]
+# thresholds need a stage with all its entries; an incomplete one has already failed above
+if {"zeroshot", "groupcv"} <= complete:
+    z, g = S["zeroshot"], S["groupcv"]
     check(
         "Aversa: session-grouped fine-tuning scores >= 0.90 out of fold and >= 0.15 above zero-shot",
         g["raw|all"]["score"] >= 0.90
@@ -124,6 +125,8 @@ if S:
         abs(g["edge0.2|all"]["median_ecd_bias"]) <= 0.03,
         f"{g['edge0.2|all']['median_ecd_bias']:+.3f}",
     )
+if "npsize" in complete:
+    n = S["npsize"]
     for labn in ("BAM", "LNE"):
         check(
             f"nPSize {labn}: zero-shot detects >= 97 % of outlined particles",
@@ -142,14 +145,14 @@ if S:
                 abs(b) <= 0.02,
                 f"{b:+.3f}",
             )
-    if "fewshot" in S:
-        for k, v in S["fewshot"].items():
-            if k.endswith("edge0.5"):
-                check(
-                    f"few-shot {k}: |median size bias| <= 3 % and recall >= 0.95",
-                    abs(v["median_image_bias"]) <= 0.03 and v["recall_iou50"] >= 0.95,
-                    f"bias {v['median_image_bias']:+.3f}, recall {v['recall_iou50']:.3f}",
-                )
+if "fewshot" in complete:
+    for k, v in S["fewshot"].items():
+        if k.endswith("edge0.5"):
+            check(
+                f"few-shot {k}: |median size bias| <= 3 % and recall >= 0.95",
+                abs(v["median_image_bias"]) <= 0.03 and v["recall_iou50"] >= 0.95,
+                f"bias {v['median_image_bias']:+.3f}, recall {v['recall_iou50']:.3f}",
+            )
 for name, ok, d in checks:
     print(("PASS " if ok else "FAIL ") + name + f"  [{d}]")
 (R / "verification.json").write_text(
@@ -162,6 +165,7 @@ for name, ok, d in checks:
         },
         indent=1,
     )
+    + "\n"
 )
 for st in skipped:
     print("SKIPPED stage " + st)

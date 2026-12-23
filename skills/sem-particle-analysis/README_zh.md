@@ -29,10 +29,10 @@ python3 -m zipfile -c sem-particle-analysis.zip sem-particle-analysis
 | 步骤 | 做法 | 边界 |
 | --- | --- | --- |
 | 信息栏 | 去掉图上烧入的信息栏：一种是接近白色的横条（横条下方可能还有图像内容），另一种是填充均匀的底部面板 | 其他样式的信息栏，请在调用前先裁掉 |
-| 实例分割 | Cellpose-SAM，在原始分辨率下运行（需要 GPU）；CPU 备选方案为背景校平、自适应阈值、距离变换分水岭 | CPU 备选方案只适用于稀疏、彼此分开的颗粒 |
+| 实例分割 | Cellpose-SAM，在原始分辨率下运行（需要 GPU）；CPU 备选方案为背景校平、自适应阈值、距离变换分水岭 | CPU 备选方案只适用于稀疏、彼此分开的颗粒，而且只在合成图像上测试过 |
 | 诊断 | 计算颗粒的中位等效圆直径（像素）、相互接触的颗粒比例、颗粒数，据此给出 `small_particles`、`crowded`、`few_particles` 标记 | 用来判断零样本结果是否可信、是否需要微调 |
 | 边界约定 | `refine_boundary(level)` 把每个颗粒的边界取在局部亮度剖面上"背景 + level ×（颗粒平台 − 背景）"处 | 它固定的是一种约定，不是真实边界；荷电光晕和边缘增亮会改变颗粒平台的亮度 |
-| 测量 | 每个颗粒的面积、等效圆直径、长短轴、长宽比、凸度，单位为像素和 nm；排除碰到图像边缘的颗粒；给出中位数、平均值、D10、D90 及自助法置信区间 | 测的是二维投影 |
+| 测量 | 每个颗粒的面积、等效圆直径、长度和宽度（Feret 直径）、等效椭圆长短轴、长宽比、凸度，单位为像素和 nm；排除碰到图像边缘的颗粒；给出中位数、平均值、D10、D90 及自助法置信区间 | 测的是二维投影；传入 `bar` 后，被信息栏截断的颗粒也会排除 |
 | 微调 | 用研究者自己的图像对 Cellpose-SAM 做少样本微调；只勾画了部分颗粒时，与零样本分割出的其余颗粒合并成训练标签 | 需要 GPU；5–10 张图约 15 分钟 |
 | 评分 | 完整标注时用 Dice、IoU 0.5 下的 F1、颗粒数、中位粒径；只标了部分颗粒时逐个已标注颗粒评分 | |
 
@@ -41,6 +41,7 @@ python3 -m zipfile -c sem-particle-analysis.zip sem-particle-analysis
 - **Aversa/NFFA 数据**（Zenodo 23770920，153 张专家核验图；根据信息栏识别出 33 个拍摄批次）：
   - 零样本总分 0.71；
   - 按拍摄批次分组做 3 折微调，折外总分 0.93，在纯人工标注上为 0.958；
+  - `diagnose` 没有给出任何标记的 49 张图上，零样本 F1 平均 0.84，但其中 4 张低于 0.5，所以每次都要检查叠加图；
   - 颗粒小于 10 像素时，零样本基本失效（F1 0.41）。放大图像不能解决（开发阶段放大 3 倍后为 0.47），微调可以（0.92）。
 - **nPSize**（Zenodo 5577401/5578641/5578878；BAM 和 LNE 两家机构，176 张 SEM 图，12 种材料，共勾画 5216 个颗粒）：
   - 零样本的颗粒检出率为 0.99；
@@ -49,7 +50,8 @@ python3 -m zipfile -c sem-particle-analysis.zip sem-particle-analysis
 - **边界水平对应的是标注者的习惯：**`level=0.2` 与 Aversa 的标注一致（偏差 −0.8%），0.5 与 nPSize 的标注一致。
 - **nPSize 上的少样本微调**（同一机构的 5 或 10 张图）：加 0.5 边界后粒径偏差在 1% 以内，但 BAM 的召回率为 0.93–0.945，低于预设的 0.95，也低于同一批图上的零样本结果（0.96）；LNE 通过（0.99–1.00）。颗粒分散时，零样本加边界判据就够了。
 - 完整重跑见 [experiments/sem-particle-validation](../../experiments/sem-particle-validation/README_zh.md)。
-- 单元测试：`tests/test_sem_particle_analysis_skill.py` 中有 13 个基于合成图像的离线测试。
+- 存档的验证结果是在最后一批 kernel 修正之前运行的，见其 [REPORT_zh.md](../../experiments/sem-particle-validation/REPORT_zh.md) 的“存档运行之后的 kernel 修正”。
+- 单元测试：`tests/test_sem_particle_analysis_skill.py` 中有 27 个基于合成图像的离线测试。
 
 ## 文件
 
@@ -60,5 +62,5 @@ python3 -m zipfile -c sem-particle-analysis.zip sem-particle-analysis
 
 ## 依赖
 
-- numpy 和 scipy，在调用时才导入；scikit-image 只在经典方法备选路径中使用；
-- 使用 Cellpose-SAM 时需要 Cellpose >= 4 和 CUDA GPU，模型权重在首次使用时下载。
+- numpy 和 scipy，在调用时才导入；
+- 使用 Cellpose-SAM 时需要 Cellpose >= 4、它的预训练权重和 CUDA GPU。请通过 `host.compute` 在 GPU 主机上运行：权重在首次使用时下载，而分析 kernel 没有网络。

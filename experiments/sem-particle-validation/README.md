@@ -21,6 +21,8 @@ python -P analyze.py                            # CPU -> results/summary.json
 python -P verify_experiment.py                  # acceptance checks; a missing stage fails (--results DIR, --allow-partial)
 ```
 
+The stage results are committed, so `run_gpu.py` refuses to overwrite them unless you add `--force`.
+
 Needs numpy, scipy, pillow, h5py, scikit-image and Cellpose >= 4 with a CUDA GPU.
 
 ## Files
@@ -31,7 +33,7 @@ Needs numpy, scipy, pillow, h5py, scikit-image and Cellpose >= 4 with a CUDA GPU
 | `sessions.py` | Groups the Aversa scans into acquisition sessions from the info-bar text and assigns whole sessions to 3 folds. |
 | `run_gpu.py` | The five GPU stages; every segmentation, fine-tuning and score comes from the Skill kernel. |
 | `analyze.py` | Summaries by method, edge level, label tier and particle-size band. |
-| `rescore.py` | CPU: rescores the saved masks with the current kernel after checking that the archived kernel reproduces each row (`results/rescore_log.json`). |
+| `rescore.py` | CPU: rescores the saved masks with the current kernel after checking that an older kernel (`--old-kernel`) reproduces each row. The kernel used for `results/rescore_log.json` was not kept in the repository. |
 | `verify_experiment.py` | Acceptance criteria (see REPORT.md). |
 | `REPORT.md`, `REPORT_zh.md` | Results and their scope. |
 | `.gitignore` | Keeps the inputs, masks, model weights and caches out of git. |

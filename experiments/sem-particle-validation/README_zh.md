@@ -20,6 +20,8 @@ python -P analyze.py                            # CPU -> results/summary.json
 python -P verify_experiment.py                  # 验收检查；缺少阶段即失败（--results DIR、--allow-partial）
 ```
 
+各阶段的结果已经提交在仓库里，所以 `run_gpu.py` 不加 `--force` 时拒绝覆盖。
+
 需要 numpy、scipy、pillow、h5py、scikit-image，以及 Cellpose >= 4 和 CUDA GPU。
 
 ## 文件
@@ -30,7 +32,7 @@ python -P verify_experiment.py                  # 验收检查；缺少阶段即
 | `sessions.py` | 根据信息栏文字把 Aversa 图像分成拍摄批次，并把整个批次分到 3 折中。 |
 | `run_gpu.py` | 五个 GPU 步骤；所有分割、微调和评分都由 Skill 的 kernel 完成。 |
 | `analyze.py` | 按方法、边界水平、标注等级和粒径区间汇总。 |
-| `rescore.py` | CPU：先确认存档 kernel 能逐条复现存档结果，再用当前 kernel 对保存的掩膜重新打分（`results/rescore_log.json`）。 |
+| `rescore.py` | CPU：先确认旧 kernel（`--old-kernel`）能逐条复现存档结果，再用当前 kernel 对保存的掩膜重新打分。生成 `results/rescore_log.json` 时用的旧 kernel 没有保留在仓库里。 |
 | `verify_experiment.py` | 验收标准（见 REPORT_zh.md）。 |
 | `REPORT.md`、`REPORT_zh.md` | 结果及其适用范围。 |
 | `.gitignore` | 不让输入数据、掩膜、模型权重和缓存进入 git。 |

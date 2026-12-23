@@ -37,9 +37,13 @@ def get(f: dict, dl: Path, offline: bool) -> Path:
         if offline:
             raise SystemExit(f"missing {p}; download {f['url']}")
         print("downloading", f["url"])
-        urllib.request.urlretrieve(f["url"], p)
+        part = p.with_name(p.name + ".part")
+        urllib.request.urlretrieve(f["url"], part)
+        os.replace(
+            part, p
+        )  # an interrupted download must not look like the finished file
     if md5(p) != f["md5"]:
-        raise SystemExit(f"MD5 mismatch: {p}")
+        raise SystemExit(f"MD5 mismatch: {p}; delete it and run again")
     return p
 
 
