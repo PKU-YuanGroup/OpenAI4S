@@ -158,21 +158,25 @@ def _check_changes():
     return module
 
 
+#: The gates no change can skip.
+EVERY_CHANGE = ["pre-commit", "source-security", "pytest"]
+
+
 @pytest.mark.parametrize(
     ("paths", "expected"),
     [
         ([], []),
-        (["openai4s/storage/metadata.py"], ["pre-commit", "pytest"]),
-        (["tests/test_kernel.py"], ["pre-commit", "pytest"]),
+        (["openai4s/storage/metadata.py"], EVERY_CHANGE),
+        (["tests/test_kernel.py"], EVERY_CHANGE),
         (
             ["openai4s/server/gateway.py"],
-            ["pre-commit", "pytest", "response-contract", "response-schemas"],
+            [*EVERY_CHANGE, "response-contract", "response-schemas"],
         ),
-        (["openai4s/host_dispatch.py"], ["pre-commit", "pytest", "harness-pr"]),
-        (["harness/scenarios/x.json"], ["pre-commit", "pytest", "harness-pr"]),
-        (["frontend/src/app.tsx"], ["pre-commit", "pytest", "frontend"]),
-        (["pyproject.toml"], ["pre-commit", "pytest", "release-artifacts"]),
-        (["skills/x/SKILL.md"], ["pre-commit", "pytest", "release-artifacts"]),
+        (["openai4s/host_dispatch.py"], [*EVERY_CHANGE, "harness-pr"]),
+        (["harness/scenarios/x.json"], [*EVERY_CHANGE, "harness-pr"]),
+        (["frontend/src/app.tsx"], [*EVERY_CHANGE, "frontend"]),
+        (["pyproject.toml"], [*EVERY_CHANGE, "release-artifacts"]),
+        (["skills/x/SKILL.md"], [*EVERY_CHANGE, "release-artifacts"]),
     ],
 )
 def test_check_changes_runs_the_gates_a_change_can_turn_red(paths, expected):

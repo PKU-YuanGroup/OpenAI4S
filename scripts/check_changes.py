@@ -43,6 +43,13 @@ GATES: tuple[Gate, ...] = (
         ("uv", "run", "pre-commit", "run", "--all-files"),
         (ALWAYS,),
     ),
+    # CI runs this on every pull request; a test fixture shaped like a real key
+    # turns it red.
+    Gate(
+        "source-security",
+        ("uv", "run", "python", "scripts/source_secret_scan.py"),
+        (ALWAYS,),
+    ),
     # An agent that knows only this script's name tends to start it under a
     # 10-minute command limit, and loses the run when the suite is killed.
     Gate(
