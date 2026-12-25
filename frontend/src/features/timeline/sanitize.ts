@@ -1108,11 +1108,14 @@ function optionalCount(value: unknown): number | undefined {
 function sanitizeComputeTask(raw: unknown): ComputeTask {
   const task = asRecord(raw);
   const outputs = asRecord(task.outputs);
+  // Releasing a job writes only `termination_reason`. Its `reason` is still
+  // the last one from before, such as a cancel that was not confirmed.
+  const released = task.termination_reason === "handle_closed";
   return {
     job_id: publicText(task.job_id, 120),
     provider: publicText(task.provider, 64),
     status: publicText(task.status, 32) || "unknown",
-    reason: publicText(task.reason || task.termination_reason, 500),
+    reason: publicText((!released && task.reason) || task.termination_reason, 500),
     live: !!task.live,
     terminal: !!task.terminal,
     updated_at: Number(task.updated_at) || 0,

@@ -24,6 +24,7 @@ import {
   resetComputeTasks,
 } from "./island";
 import { localDateTime } from "../chrome/dom";
+import { errorPrefix } from "../sessions/chrome";
 import { isChildFrame } from "../sessions/frameKind";
 import { S } from "./s";
 import type { ComputeTaskFilter, ComputeTasks, ComputeTasksView } from "./types";
@@ -133,6 +134,8 @@ class FakeEl {
 
 /** #dock-timeline, for the tests that look at the panel inside the Timeline. */
 let timelineRoot: FakeEl | null = null;
+/** #composer-hint, for the tests that look at what stands on the status line. */
+let statusLine: FakeEl | null = null;
 let frames: (() => void)[] = [];
 
 /** Run the repaints that are due, as the browser's next frame would. */
@@ -144,10 +147,12 @@ function runFrames(): void {
 
 function installDom(): void {
   timelineRoot = null;
+  statusLine = null;
   vi.stubGlobal("document", {
     createElement: (tag: string) => new FakeEl(tag),
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
+    getElementById: (id: string) => (id === "composer-hint" ? statusLine : null),
     querySelector: (selector: string) => (selector === "#dock-timeline" ? timelineRoot : null),
     querySelectorAll: () => [],
     activeElement: null,
@@ -730,7 +735,10 @@ describe("a refresh or a cancel updates the row it was for", () => {
     hints = [];
     dialog.asked = [];
     dialog.answer = () => true;
+    statusLine = new FakeEl("div");
     vi.stubGlobal("hint", (text: string, warning?: boolean) => {
+      // The real one says "Error" before a warning.
+      statusLine!.textContent = text && warning ? errorPrefix() + text : text;
       hints.push({ text, warning: !!warning });
     });
     timelineRoot = new FakeEl("div");
@@ -954,51 +962,67 @@ describe("a refresh or a cancel updates the row it was for", () => {
     expect(shown()[1]).toBe("job-2 unknown on on");
   });
 
-  for (const late of [
-    { name: "answers 'running'", reply: (service: Service) => refreshed(service, "job-3", { status: "running" }) },
-    { name: "fails", reply: () => refused(502, "refresh_failed", "remote compute refresh failed") },
-  ]) {
-    it(`a refresh that ${late.name} after the cancel was confirmed is too late to matter`, async () => {
-      const service = fakeService({ f: jobs(ORIGINAL) });
-      await open("all", 2);
-      service.act = (verb, jobId) => (verb === "refresh" ? late.reply(service) : cancelled(service, jobId));
-      const lateRefresh = service.hold(isPost);
-      click(buttonOf("refresh", "job-3"));
-      await flush();
-      click(buttonOf("cancel", "job-3"));
-      await settle();
-      expect(shown()[2]).toBe("job-3 cancelled - -");
-      lateRefresh();
-      await settle();
-      expect(shown()[2]).toBe("job-3 cancelled - -");
-      expect(heldData().live_count).toBe(3);
-      expect(hints).toEqual([{ text: computeRecordsT("compute.cancelled", "job-3"), warning: false }]);
-    });
-  }
+  // One page of "In flight" is read as a whole, so a job that ended is not in
+  // it any more; with two pages its row is kept, and left out when drawn.
+  const LISTS: { filter: ComputeTaskFilter; pages: number; jobId: string }[] = [
+    { filter: "all", pages: 2, jobId: "job-3" },
+    { filter: "live", pages: 2, jobId: "job-3" },
+    { filter: "live", pages: 1, jobId: "job-2" },
+  ];
+  /** The row as it must stand once the job has ended: gone under "In flight". */
+  const rowsOf = (jobId: string) => shown().filter((row) => row.startsWith(jobId + " "));
 
-  for (const late of [
-    { name: "an unconfirmed cancel", reply: (service: Service) => unconfirmed(service, "job-3", "remote_unreachable") },
-    { name: "a 503", reply: () => refused(503, "compute_record_unavailable", "unavailable") },
-    { name: "a lost connection", reply: () => new TypeError("Failed to fetch") },
-  ]) {
-    it(`${late.name} does not question an end that a refresh has shown meanwhile`, async () => {
-      const service = fakeService({ f: jobs(ORIGINAL) });
-      await open("all", 2);
-      // Its bytes are written now, while the job is still running.
-      service.act = () => late.reply(service);
-      const answered = service.hold(isPost);
-      click(buttonOf("cancel", "job-3"));
-      await settle();
-      service.act = (_verb, jobId) => refreshed(service, jobId, { status: "succeeded" });
-      click(buttonOf("refresh", "job-3"));
-      await settle();
-      expect(shown()[2]).toBe("job-3 succeeded - -");
-      answered();
-      await settle();
-      expect(shown()[2]).toBe("job-3 succeeded - -");
-      const ended = { text: "Job job-3 has ended: completed.", warning: false };
-      expect(hints).toEqual([ended, ended]);
-    });
+  for (const { filter, pages, jobId } of LISTS) {
+    const where = `${pages} loaded of "${filter}"`;
+    for (const late of [
+      { name: "answers 'running'", reply: (service: Service) => refreshed(service, jobId, { status: "running" }) },
+      { name: "fails", reply: () => refused(502, "refresh_failed", "remote compute refresh failed") },
+      { name: "never answers", reply: () => new TypeError("Failed to fetch") },
+    ]) {
+      it(`a refresh that ${late.name} after the cancel was confirmed is too late to matter, ${where}`, async () => {
+        const service = fakeService({ f: jobs(ORIGINAL) });
+        await open(filter, pages);
+        service.act = (verb, id) => (verb === "refresh" ? late.reply(service) : cancelled(service, id));
+        const lateRefresh = service.hold(isPost);
+        click(buttonOf("refresh", jobId));
+        await flush();
+        click(buttonOf("cancel", jobId));
+        await settle();
+        const ended = filter === "all" ? [`${jobId} cancelled - -`] : [];
+        expect(rowsOf(jobId)).toEqual(ended);
+        lateRefresh();
+        await settle();
+        expect(rowsOf(jobId)).toEqual(ended);
+        expect(heldData().live_count).toBe(filter === "live" && pages === 1 ? 2 : 3);
+        expect(hints).toEqual([{ text: computeRecordsT("compute.cancelled", jobId), warning: false }]);
+      });
+    }
+
+    for (const late of [
+      { name: "an unconfirmed cancel", reply: (service: Service) => unconfirmed(service, jobId, "remote_unreachable") },
+      { name: "a 503", reply: () => refused(503, "compute_record_unavailable", "unavailable") },
+      { name: "a lost connection", reply: () => new TypeError("Failed to fetch") },
+    ]) {
+      it(`${late.name} does not question an end that a refresh has shown meanwhile, ${where}`, async () => {
+        const service = fakeService({ f: jobs(ORIGINAL) });
+        await open(filter, pages);
+        // Its bytes are written now, while the job is still running.
+        service.act = () => late.reply(service);
+        const answered = service.hold(isPost);
+        click(buttonOf("cancel", jobId));
+        await settle();
+        service.act = (_verb, id) => refreshed(service, id, { status: "succeeded" });
+        click(buttonOf("refresh", jobId));
+        await settle();
+        const row = filter === "all" ? [`${jobId} succeeded - -`] : [];
+        expect(rowsOf(jobId)).toEqual(row);
+        answered();
+        await settle();
+        expect(rowsOf(jobId)).toEqual(row);
+        const ended = { text: `Job ${jobId} has ended: completed.`, warning: false };
+        expect(hints).toEqual([ended, ended]);
+      });
+    }
   }
 
   it("an answer older than the list read while it was on its way does not replace the row", async () => {
@@ -1050,40 +1074,40 @@ describe("a refresh or a cancel updates the row it was for", () => {
       verb: "cancel",
       reply: (service) => cancelled(service, "job-1"),
       warning: false,
-      en: "Job job-1 was cancelled, and the remote confirmed it.",
-      zh: "远程任务 job-1 已取消，远端已确认。",
+      en: "The remote confirmed that job job-1 is no longer running. It is recorded as cancelled.",
+      zh: "远端已确认远程任务 job-1 不再运行，记录为已取消。",
     },
     {
       name: "202, the remote is unreachable",
       verb: "cancel",
       reply: (service) => unconfirmed(service, "job-1", "remote_unreachable"),
       warning: true,
-      en: "The remote could not be reached, so the cancellation of job job-1 was not confirmed. The job may still be running and billing.",
-      zh: "联系不上远端，远程任务 job-1 的取消未获确认，任务可能仍在运行并计费。",
+      en: "The remote could not be reached, so the cancellation of job job-1 was not confirmed. The job may still be running and billing. Refresh it later, or stop it on the remote itself.",
+      zh: "联系不上远端，远程任务 job-1 的取消未获确认，任务可能仍在运行并计费。请稍后刷新，或直接在远端停止它。",
     },
     {
       name: "202, the provider cannot cancel",
       verb: "cancel",
       reply: (service) => unconfirmed(service, "job-1", "provider_cancel_unsupported"),
       warning: true,
-      en: "The compute provider does not support cancelling job job-1 from here. The job may still be running and billing.",
-      zh: "运行远程任务 job-1 的计算服务不支持从这里取消，任务可能仍在运行并计费。",
+      en: "The compute provider does not support cancelling job job-1 from here. The job may still be running and billing. Stop it in the provider's own console.",
+      zh: "运行远程任务 job-1 的计算服务不支持从这里取消，任务可能仍在运行并计费。请到该计算服务自己的控制台停止它。",
     },
     {
       name: "202, the remote did not say that it stopped",
       verb: "cancel",
       reply: (service) => unconfirmed(service, "job-1", "receipt_unconfirmed"),
       warning: true,
-      en: "The remote did not confirm that job job-1 has stopped. The job may still be running and billing.",
-      zh: "远端没有确认远程任务 job-1 已停止，任务可能仍在运行并计费。",
+      en: "The remote did not confirm that job job-1 has stopped. The job may still be running and billing. Refresh it later, or stop it on the remote itself.",
+      zh: "远端没有确认远程任务 job-1 已停止，任务可能仍在运行并计费。请稍后刷新，或直接在远端停止它。",
     },
     ...["a_reason_added_later", undefined].map((reason) => ({
       name: `202, reason ${reason}`,
       verb: "cancel" as const,
       reply: (service: Service) => unconfirmed(service, "job-1", reason),
       warning: true,
-      en: "The cancellation of job job-1 was not confirmed. The job may still be running and billing.",
-      zh: "远程任务 job-1 的取消未获确认，任务可能仍在运行并计费。",
+      en: "The cancellation of job job-1 was not confirmed. The job may still be running and billing. Refresh it later, or stop it on the remote itself.",
+      zh: "远程任务 job-1 的取消未获确认，任务可能仍在运行并计费。请稍后刷新，或直接在远端停止它。",
     })),
     {
       // The job can end while the kill is failing: the answer is 202, and the
@@ -1140,8 +1164,8 @@ describe("a refresh or a cancel updates the row it was for", () => {
         verb,
         reply: () => refused(404, "not_found", "no such job job-1"),
         warning: true,
-        en: "No usable record of job job-1 was found in this session. That does not mean the job has stopped.",
-        zh: "在本会话中找不到远程任务 job-1 的可用记录，这不代表任务已经停止。",
+        en: "No usable record of job job-1 was found. That does not mean the job has stopped. Check it on the remote itself.",
+        zh: "找不到远程任务 job-1 的可用记录，这不代表任务已经停止。请直接在远端查看。",
       },
       {
         name: `503 for a ${verb}`,
@@ -1149,8 +1173,8 @@ describe("a refresh or a cancel updates the row it was for", () => {
         reply: () =>
           refused(503, "compute_record_unavailable", "compute task records are temporarily unavailable"),
         warning: true,
-        en: "Job job-1 cannot be checked right now. It may still be running and billing.",
-        zh: "暂时无法核实远程任务 job-1，任务可能仍在运行并计费。",
+        en: "Job job-1 cannot be checked right now. It may still be running and billing. Try again later.",
+        zh: "暂时无法核实远程任务 job-1，任务可能仍在运行并计费。请稍后再试。",
       },
     ]),
     {
@@ -1166,16 +1190,16 @@ describe("a refresh or a cancel updates the row it was for", () => {
       verb: "cancel",
       reply: () => new TypeError("Failed to fetch"),
       warning: true,
-      en: "The cancellation of job job-1 was not confirmed. The job may still be running and billing.",
-      zh: "远程任务 job-1 的取消未获确认，任务可能仍在运行并计费。",
+      en: "The cancellation of job job-1 was not confirmed. The job may still be running and billing. Refresh it later, or stop it on the remote itself.",
+      zh: "远程任务 job-1 的取消未获确认，任务可能仍在运行并计费。请稍后刷新，或直接在远端停止它。",
     },
     {
       name: "a refresh that no answer came to",
       verb: "refresh",
       reply: () => new TypeError("Failed to fetch"),
       warning: true,
-      en: "The state of job job-1 was not confirmed. The job may still be running and billing.",
-      zh: "远程任务 job-1 的状态未获确认，任务可能仍在运行并计费。",
+      en: "The state of job job-1 was not confirmed. The job may still be running and billing. Refresh it again later.",
+      zh: "远程任务 job-1 的状态未获确认，任务可能仍在运行并计费。请稍后再次刷新。",
     },
   ];
 
@@ -1272,6 +1296,19 @@ describe("a refresh or a cancel updates the row it was for", () => {
     expect(textOf(rowOf("job-8"))).toContain("Cancelled when the session released its remote compute.");
   });
 
+  it("a released job says that it was released, not what was written on it before", async () => {
+    const service = fakeService({ f: jobs(["job-1", "job-2"]) });
+    // Releasing writes only `termination_reason`; `reason` stays from before.
+    service.write("job-1", { reason: CANCEL_NOTE });
+    service.write("job-1", { status: "cancelled", termination_reason: "handle_closed" });
+    // A failure writes both, and there the reason is the one to read.
+    service.write("job-2", { status: "failed", reason: "exit code 137", termination_reason: "outputs_unverified" });
+    await open("all");
+    expect(textOf(rowOf("job-1"))).toContain("Cancelled when the session released its remote compute.");
+    expect(textOf(rowOf("job-1"))).not.toContain("may still be running");
+    expect(textOf(rowOf("job-2"))).toContain("exit code 137");
+  });
+
   it("adds the service's own words to a refusal it has no sentence for, without credentials", async () => {
     const service = fakeService({ f: jobs(ORIGINAL) });
     await open("all");
@@ -1319,6 +1356,181 @@ describe("a refresh or a cancel updates the row it was for", () => {
     release();
     await reading;
     expect(S._workbenchLoading).toBeNull();
+  });
+
+  // -------------------------------------------------------------------------
+  // A warning that the list answers
+  // -------------------------------------------------------------------------
+
+  const NOT_CONFIRMED = "The cancellation of job job-1 was not confirmed. The job may still be running and billing. Refresh it later, or stop it on the remote itself.";
+  /** The service does it and writes it down; only the answer is lost. */
+  const lostAnswer = (service: Service) => (verb: Verb, jobId: string) => {
+    if (verb === "cancel") cancelled(service, jobId);
+    else service.write(jobId, { status: "succeeded" });
+    return new TypeError("Failed to fetch");
+  };
+
+  const SETTLED: { filter: ComputeTaskFilter; verb: Verb; said: string }[] = [
+    { filter: "all", verb: "cancel", said: "Job job-1 has ended: cancelled." },
+    { filter: "all", verb: "refresh", said: "Job job-1 has ended: completed." },
+    ...(["cancel", "refresh"] as const).map((verb) => ({
+      filter: "live" as const,
+      verb,
+      said: "Job job-1 is no longer in flight. The list under All shows how it ended.",
+    })),
+  ];
+  for (const { filter, verb, said } of SETTLED) {
+    it(`a ${verb} whose answer was lost is not left in doubt once "${filter}" shows its end`, async () => {
+      const service = fakeService({ f: jobs(["job-1", "job-2"]) });
+      await open(filter);
+      service.act = lostAnswer(service);
+      const listed = service.hold(isListing);
+      click(buttonOf(verb, "job-1"));
+      await settle();
+      // Said at once: the list may take long to come, or not come at all.
+      expect(hints).toHaveLength(1);
+      expect(hints[0]!.warning).toBe(true);
+      listed();
+      await settle();
+      expect(rowsOf("job-1")).toEqual(filter === "live" ? [] : [expect.stringMatching(/ - -$/)]);
+      expect(hints.slice(1)).toEqual([{ text: said, warning: false }]);
+      expect(service.posts()).toHaveLength(1);
+      // Said once, however often the list is read after that.
+      await loadComputeTasks("f");
+      expect(hints).toHaveLength(2);
+      if (filter === "all") return;
+      // "All" is where the sentence sends the user, and there it is known.
+      click(findAction(panelNow(), "compute-filter-all"));
+      await settle();
+      expect(hints.slice(2)).toEqual([
+        { text: `Job job-1 has ended: ${verb === "cancel" ? "cancelled" : "completed"}.`, warning: false },
+      ]);
+    });
+  }
+
+  it("keeps the warning until a list has been read, and then follows that list", async () => {
+    const service = fakeService({ f: jobs(["job-1", "job-2"]) });
+    await open("live");
+    const list = service.list;
+    service.list = () => refused(503, "compute_record_unavailable", "unavailable");
+    service.act = lostAnswer(service);
+    click(buttonOf("cancel", "job-1"));
+    await settle();
+    expect(hints).toEqual([{ text: NOT_CONFIRMED, warning: true }]);
+    service.list = list;
+    await speak("zh");
+    click(findAction(panelNow(), "compute-retry"));
+    await settle();
+    expect(hints.slice(1)).toEqual([
+      { text: "远程任务 job-1 已不在进行中，它的结局见「全部」列表。", warning: false },
+    ]);
+  });
+
+  it("keeps the warning while more jobs are in flight than the page holds", async () => {
+    const service = fakeService({ f: jobs(ORIGINAL) });
+    await open("live");
+    // Newer jobs push the row off the first page; it is still running.
+    const list = service.list;
+    service.list = (fid, state, cursor) => {
+      const reply = list(fid, state, cursor) as { body: { tasks: Job[] } };
+      reply.body.tasks = jobs(["job-8", "job-9"]);
+      return reply;
+    };
+    service.act = () => new TypeError("Failed to fetch");
+    click(buttonOf("cancel", "job-1"));
+    await settle();
+    expect(shown()).toEqual(["job-8 running on on", "job-9 running on on"]);
+    expect(hints).toEqual([{ text: NOT_CONFIRMED, warning: true }]);
+  });
+
+  it("does not take a job for ended because a list of every job leaves it out", async () => {
+    const rows = jobs(["job-1", "job-2"]);
+    const service = fakeService({ f: rows });
+    await open("all");
+    service.act = () => {
+      rows.shift(); // the record is gone, which says nothing about the job
+      return new TypeError("Failed to fetch");
+    };
+    click(buttonOf("cancel", "job-1"));
+    await settle();
+    expect(shown()).toEqual(["job-2 running on on"]);
+    expect(hints).toEqual([{ text: NOT_CONFIRMED, warning: true }]);
+  });
+
+  it("does not judge a job by the list of another session", async () => {
+    const service = fakeService({ f: jobs(["job-1"]), g: jobs(["job-7"]) });
+    await open("live");
+    service.act = () => new TypeError("Failed to fetch");
+    click(buttonOf("cancel", "job-1"));
+    await settle();
+    // Attaching a file on the home page opens a new session without a reset.
+    S.currentId = "g";
+    await open("live");
+    expect(shown()).toEqual(["job-7 running on on"]);
+    expect(hints.map((said) => said.text)).toEqual([NOT_CONFIRMED, "In the session you left: " + NOT_CONFIRMED]);
+    expect(hints.every((said) => said.warning)).toBe(true);
+  });
+
+  it("takes back its warning about a job when the next refresh of it is answered", async () => {
+    const service = fakeService({ f: jobs(["job-1", "job-2"]) });
+    await open("all");
+    service.act = () => new TypeError("Failed to fetch");
+    click(buttonOf("refresh", "job-1"));
+    await settle();
+    expect(statusLine!.textContent).toContain("job-1 was not confirmed");
+    service.act = (_verb, jobId) => refreshed(service, jobId, {});
+    click(buttonOf("refresh", "job-2"));
+    await settle();
+    expect(statusLine!.textContent).toContain("job-1 was not confirmed");
+    click(buttonOf("refresh", "job-1"));
+    await settle();
+    expect(statusLine!.textContent).toBe("");
+    expect(shown()).toEqual(["job-1 running on on", "job-2 running on on"]);
+  });
+
+  it("leaves the status line alone when something else stands there by then", async () => {
+    const service = fakeService({ f: jobs(["job-1", "job-2"]) });
+    await open("all");
+    service.act = () => new TypeError("Failed to fetch");
+    click(buttonOf("refresh", "job-1"));
+    await settle();
+    statusLine!.textContent = "Message not sent";
+    service.act = (_verb, jobId) => refreshed(service, jobId, {});
+    click(buttonOf("refresh", "job-1"));
+    await settle();
+    expect(statusLine!.textContent).toBe("Message not sent");
+  });
+
+  for (const filter of ["all", "live"] as const) {
+    it(`says how a job ended when a list was read before the refresh was answered, under "${filter}"`, async () => {
+      const service = fakeService({ f: jobs(["job-1", "job-2"]) });
+      await open(filter);
+      service.act = (_verb, jobId) => refreshed(service, jobId, { status: "failed" });
+      const late = service.hold(isPost);
+      click(buttonOf("refresh", "job-1"));
+      await settle();
+      await loadComputeTasks("f");
+      expect(rowsOf("job-1")).toEqual(filter === "live" ? [] : ["job-1 failed - -"]);
+      expect(hints).toEqual([]);
+      late();
+      await settle();
+      expect(hints).toEqual([{ text: "Job job-1 has ended: failed.", warning: false }]);
+    });
+  }
+
+  it("does not write over what another part of the page has said since", async () => {
+    const service = fakeService({ f: jobs(["job-1", "job-2"]) });
+    await open("all");
+    service.act = lostAnswer(service);
+    const listed = service.hold(isListing);
+    click(buttonOf("cancel", "job-1"));
+    await settle();
+    statusLine!.textContent = "Message not sent";
+    listed();
+    await settle();
+    expect(shown()[0]).toBe("job-1 cancelled - -");
+    expect(statusLine!.textContent).toBe("Message not sent");
+    expect(hints).toEqual([{ text: NOT_CONFIRMED, warning: true }]);
   });
 
   // -------------------------------------------------------------------------
@@ -1414,7 +1626,7 @@ describe("a refresh or a cancel updates the row it was for", () => {
     body: { outcome: "cancel_confirmed", task: task(jobId, { status: "cancelled", live: false }) },
   });
   const VIEW_CHANGED =
-    "The answer for job job-1 came back after you left its list, so the result is not confirmed here. Check the job in that list.";
+    "The answer for job job-1 came back after you left its list, so the result is not confirmed here. The list under All in its session shows the job.";
 
   it("an answer that comes back in another session leaves that session alone", async () => {
     const service = fakeService({ f: jobs(ORIGINAL), g: jobs(["job-7", "job-1"]) });
@@ -1455,8 +1667,8 @@ describe("a refresh or a cancel updates the row it was for", () => {
         {
           text:
             lang === "en"
-              ? "In the session you left: The remote did not confirm that job job-1 has stopped. The job may still be running and billing."
-              : "在你离开的会话中：远端没有确认远程任务 job-1 已停止，任务可能仍在运行并计费。",
+              ? "In the session you left: The remote did not confirm that job job-1 has stopped. The job may still be running and billing. Refresh it later, or stop it on the remote itself."
+              : "在你离开的会话中：远端没有确认远程任务 job-1 已停止，任务可能仍在运行并计费。请稍后刷新，或直接在远端停止它。",
           warning: true,
         },
       ]);
@@ -1541,6 +1753,64 @@ describe("a refresh or a cancel updates the row it was for", () => {
     expect(service.listings().at(-1)).toContain("state=live");
     expect(hints).toEqual([{ text: VIEW_CHANGED, warning: false }]);
     expect(service.posts()).toHaveLength(1);
+  });
+
+  for (const read of ["before", "after"] as const) {
+    it(`an answer that comes back ${read === "before" ? "after" : "before"} another list has shown the end says how the job ended`, async () => {
+      const service = fakeService({ f: jobs(["job-1", "job-2"]) });
+      await open("live");
+      service.act = (_verb, jobId) => cancelled(service, jobId);
+      const late = service.hold(isPost);
+      click(buttonOf("cancel", "job-1"));
+      await settle();
+      const listed = service.hold(isListing);
+      click(findAction(panelNow(), "compute-filter-all"));
+      await flush();
+      (read === "before" ? [listed, late] : [late, listed]).forEach((release) => release());
+      await settle();
+      expect(shown()[0]).toBe("job-1 cancelled - -");
+      expect(hints.at(-1)).toEqual({ text: computeRecordsT("compute.cancelled", "job-1"), warning: false });
+      expect(service.posts()).toHaveLength(1);
+    });
+  }
+
+  it("a failure is told in the language chosen while the request was on its way", async () => {
+    const service = fakeService({ f: jobs(ORIGINAL) });
+    await open("all");
+    service.act = () => new TypeError("Failed to fetch");
+    for (const verb of ["refresh", "cancel"] as const) {
+      await speak("en");
+      const late = service.hold(isPost);
+      click(buttonOf(verb, "job-1"));
+      await settle();
+      await speak("zh");
+      late();
+      await settle();
+    }
+    expect(hints.map((said) => said.text)).toEqual([
+      "远程任务 job-1 的状态未获确认，任务可能仍在运行并计费。请稍后再次刷新。",
+      "远程任务 job-1 的取消未获确认，任务可能仍在运行并计费。请稍后刷新，或直接在远端停止它。",
+    ]);
+  });
+
+  it("a record missing in the session that was left is not said to be missing in this one", async () => {
+    const service = fakeService({ f: jobs(ORIGINAL), g: [] });
+    await open("all");
+    service.act = () => refused(404, "not_found", "no such job job-1");
+    const late = service.hold(isPost);
+    click(buttonOf("cancel", "job-1"));
+    await settle();
+    resetComputeTasks();
+    S.currentId = "g";
+    await open("all");
+    late();
+    await settle();
+    expect(hints).toEqual([
+      {
+        text: "In the session you left: No usable record of job job-1 was found. That does not mean the job has stopped. Check it on the remote itself.",
+        warning: true,
+      },
+    ]);
   });
 
   it("the filter chosen last stays pressed while its first page is read, and can be left again", async () => {
@@ -1728,6 +1998,25 @@ describe("a refresh or a cancel updates the row it was for", () => {
     expect(textOf(panelNow())).not.toContain(computeRecordsT("compute.recordsNone"));
     await speak("zh");
     expect(textOf(panelNow())).toContain("本会话没有进行中的远程任务。");
+  });
+
+  it("does not say that nothing is in flight beside a count that says otherwise", async () => {
+    const service = fakeService({ f: jobs(["job-1"]) });
+    await open("live");
+    const list = service.list;
+    service.act = (_verb, jobId) => cancelled(service, jobId);
+    service.list = () => refused(503, "compute_record_unavailable", "unavailable");
+    click(buttonOf("cancel", "job-1"));
+    await settle();
+    // The total is the service's own number, from before the cancel.
+    expect(shown()).toEqual([]);
+    expect(textOf(panelNow())).toContain("1 in flight in this session");
+    expect(textOf(panelNow())).not.toContain(computeRecordsT("compute.recordsNoneLive"));
+    service.list = list;
+    click(findAction(panelNow(), "compute-retry"));
+    await settle();
+    expect(textOf(panelNow())).toContain("0 in flight in this session");
+    expect(textOf(panelNow())).toContain(computeRecordsT("compute.recordsNoneLive"));
   });
 
   // -------------------------------------------------------------------------

@@ -430,6 +430,15 @@ type ComputeTasksScope = { fid: string; state: ComputeTaskFilter };
 let computeTasksScope: ComputeTasksScope | null = null;
 /** Counts what was written into the list, so an answer knows it was overtaken. */
 let computeTasksWrites = 0;
+/**
+ * How each job ended that a list or an answer has shown as ended here, for
+ * this session. A job never leaves its end state, so this also holds once the
+ * row is gone, as it is from "In flight".
+ */
+const computeTasksEnds = new Map<string, string>();
+type ComputeWord = { text: string; warning: boolean };
+/** What the status line was last told about a job, and what it would be told now. */
+let computeTaskSaid: (ComputeWord & { jobId: string; again: () => ComputeWord }) | null = null;
 /** Jobs with a request on its way. A repaint builds new buttons from these. */
 const computeRefreshInFlight = new Set<string>();
 const computeCancelInFlight = new Set<string>();
@@ -480,7 +489,12 @@ export function resetComputeTasks(): void {
   computeTasksLoadingMore = false;
   computeTasksMoreError = "";
   computeTasksScope = null;
+  computeTasksEnds.clear();
   S.computeTasks = null;
+}
+
+function noteComputeTaskEnds(tasks: ComputeTask[]): void {
+  for (const task of tasks) if (computeTaskEnded(task)) computeTasksEnds.set(task.job_id, task.status);
 }
 
 function computeTasksSectionKey(): string {
@@ -565,6 +579,8 @@ async function readComputeTasks(
       pages,
       at: Date.now(),
     };
+    noteComputeTaskEnds(data.tasks);
+    reviseComputeTaskWord();
   } catch (error) {
     if (seq !== computeTasksSeq || fid !== S.currentId) return;
     const view = computeTasksForCurrent();
@@ -3786,23 +3802,46 @@ function kernelNetworkText(policy: unknown, notStarted: boolean, egressProxy?: u
   return workbenchT("wb.security.net.unknown");
 }
 
-/** Put an answered job into the list on screen. Returns its row as it now stands. */
-function applyComputeTask(
-  jobId: string,
-  task: ComputeTask | null,
-  overlapped: boolean,
-): ComputeTask | null {
+/** Put an answered job into the list on screen, on whichever page its row is. */
+function applyComputeTask(task: ComputeTask, overlapped: boolean): void {
+  noteComputeTaskEnds([task]);
   const view = computeTasksForCurrent();
   const held = view && heldComputeTasks(view.fid, view.state);
-  if (!view || !held) return task;
-  const data = task ? updateComputeTask(held.data, task, overlapped) : held.data;
-  if (data !== held.data) {
-    computeTasksWrites += 1;
-    S.computeTasks =
-      view.status === "ok" ? { ...view, data } : { ...view, stale: { ...held, data } };
-    scheduleComputeTasksRender();
-  }
-  return data.tasks.find((row) => row.job_id === jobId) || task;
+  if (!view || !held) return;
+  const data = updateComputeTask(held.data, task, overlapped);
+  if (data === held.data) return;
+  computeTasksWrites += 1;
+  S.computeTasks =
+    view.status === "ok" ? { ...view, data } : { ...view, stale: { ...held, data } };
+  scheduleComputeTasksRender();
+}
+
+/** Whether every job that the service counts as in flight is listed, and this one is not. */
+function computeTaskLeftFlight(jobId: string): boolean {
+  const view = computeTasksForCurrent();
+  return (
+    view?.status === "ok" &&
+    view.state === "live" &&
+    view.data.live_count === view.data.total_live_count &&
+    !view.data.tasks.some((row) => row.job_id === jobId)
+  );
+}
+
+/** Whether the status line still says what this panel last put there; `hint` puts "Error" before a warning. */
+function computeTaskWordStands(): boolean {
+  const shown = document.getElementById("composer-hint")?.textContent || "";
+  return !!computeTaskSaid && shown.endsWith(computeTaskSaid.text);
+}
+
+/**
+ * A list was read: put right what was said about a job before it, such as a
+ * warning that a job may still be running once the list shows how it ended.
+ */
+function reviseComputeTaskWord(): void {
+  const now = computeTaskSaid?.again();
+  if (!computeTaskSaid || !now?.text || now.text === computeTaskSaid.text) return;
+  if (computeTaskWordStands()) hint(now.text, now.warning);
+  computeTaskSaid = { ...computeTaskSaid, ...now };
 }
 
 /** Where a refresh or cancel was sent from, and what had been written by then. */
@@ -3814,38 +3853,60 @@ type ComputeTaskOrigin = { id: string; scope: ComputeTasksScope | null; writes: 
  * action itself is never repeated.
  *
  * `task` is the job as answered, or `null` when the answer proves nothing
- * about it. `say` gets the end state on record, or "", and returns what to
- * tell the user, or "". Once the user has left that list, the answer changes
- * no row and claims no result, but a job that may still be running is reported
- * all the same.
+ * about it. `say` gets the end state that is known, or "", and returns what to
+ * tell the user, or ""; `news` is false for an end that was known before and
+ * that this answer does not name. What the open session's lists have shown
+ * about the job goes before the answer. Once the user has left the list the
+ * request was sent from, the answer changes no row and claims no result, but
+ * a request that was refused, lost or not confirmed is reported all the same.
  */
 async function settleComputeTask(
   jobId: string,
   from: ComputeTaskOrigin,
   task: ComputeTask | null,
-  say: (ended: string) => string,
+  say: (ended: string, news: boolean) => string,
 ): Promise<void> {
+  const answered = task && computeTaskEnded(task) ? task.status : "";
+  const word = (news: boolean): ComputeWord => {
+    const here = from.id === S.currentId;
+    const ended = (here && computeTasksEnds.get(jobId)) || "";
+    const text = say(ended || answered, news);
+    if (!text || ended) return { text, warning: false };
+    const job = shortRuntime(jobId);
+    if (answered) return { text: computeRecordsT("compute.viewChanged", job), warning: false };
+    if (!here) return { text: computeRecordsT("compute.otherSession", text), warning: true };
+    if (computeTaskLeftFlight(jobId))
+      return { text: computeRecordsT("compute.leftFlight", job), warning: false };
+    return { text, warning: true };
+  };
   const here = from.id === S.currentId;
-  const sameList = here && !!from.scope && from.scope === computeTasksScope;
-  const known = sameList ? applyComputeTask(jobId, task, from.writes !== computeTasksWrites) : task;
-  const ended = known && computeTaskEnded(known) ? known.status : "";
-  let text = say(ended);
-  if (text && ended && !sameList) text = computeRecordsT("compute.viewChanged", shortRuntime(jobId));
-  else if (text && !here) text = computeRecordsT("compute.otherSession", text);
-  if (text) hint(text, !ended);
+  const news = !!answered || !computeTasksEnds.has(jobId);
+  if (task && here && from.scope && from.scope === computeTasksScope)
+    applyComputeTask(task, from.writes !== computeTasksWrites);
+  const now = word(news);
+  if (now.text) {
+    hint(now.text, now.warning);
+    computeTaskSaid = here ? { ...now, jobId, again: () => word(true) } : null;
+  } else if (computeTaskSaid?.warning && computeTaskSaid.jobId === jobId) {
+    // The row says it all: an earlier "not confirmed" would read as if this
+    // request had failed too.
+    if (computeTaskWordStands()) hint("");
+    computeTaskSaid = null;
+  }
   // A session that was left is read when it is opened again. Without a usable
   // answer only the list is read, on its own: a workbench read of one part
   // would discard a full one that is still running.
   if (here) await (task ? loadWorkbenchState(from.id, true) : loadComputeTasks(from.id));
 }
 
-/** Why there is no usable answer; `unconfirmed` is the sentence for every other reason. */
+/** Why there is no usable answer; `unconfirmed` names the sentence for every other reason. */
 function computeFailureText(error: unknown, jobId: string, unconfirmed: string): string {
+  const job = shortRuntime(jobId);
   // Nothing came back at all: the browser's own words for that help nobody.
-  if (!(error instanceof ApiError)) return unconfirmed;
-  if (error.status === 404) return computeRecordsT("compute.noRecord", shortRuntime(jobId));
-  if (error.status === 503) return computeRecordsT("compute.notChecked", shortRuntime(jobId));
-  return unconfirmed + " — " + publicText(apiErrorText(error), 240);
+  if (!(error instanceof ApiError)) return computeRecordsT(unconfirmed, job);
+  if (error.status === 404) return computeRecordsT("compute.noRecord", job);
+  if (error.status === 503) return computeRecordsT("compute.notChecked", job);
+  return computeRecordsT(unconfirmed, job) + " — " + publicText(apiErrorText(error), 240);
 }
 
 async function refreshComputeTask(jobId: string, button: HTMLButtonElement): Promise<void> {
@@ -3857,24 +3918,20 @@ async function refreshComputeTask(jobId: string, button: HTMLButtonElement): Pro
   scheduleComputeTasksRender();
   try {
     let task: ComputeTask | null = null;
-    let failure = computeRecordsT("compute.refreshUnconfirmed", shortRuntime(jobId));
+    let error: unknown = null;
     try {
       const answer = await api(`/frames/${id}/compute/tasks/${encodeURIComponent(jobId)}/refresh`, {
         method: "POST",
         body: "{}",
       });
       task = computeTaskAnswer(answer, jobId);
-    } catch (error) {
-      failure = computeFailureText(error, jobId, failure);
+    } catch (caught) {
+      error = caught;
     }
-    const found = !!task && computeTaskEnded(task);
-    await settleComputeTask(jobId, from, task, (ended) => {
-      if (!ended) return task ? "" : failure;
-      // Under "In flight" the row goes, so say why; a job that the list already
-      // showed as ended needs no word.
-      return found
-        ? computeRecordsT("compute.ended", shortRuntime(jobId), computeStatusText(ended))
-        : "";
+    await settleComputeTask(jobId, from, task, (ended, news) => {
+      if (!ended) return task ? "" : computeFailureText(error, jobId, "compute.refreshUnconfirmed");
+      // Under "In flight" the row goes, so say why.
+      return news ? computeRecordsT("compute.ended", shortRuntime(jobId), computeStatusText(ended)) : "";
     });
   } finally {
     computeRefreshInFlight.delete(jobId);
@@ -3905,24 +3962,23 @@ async function cancelComputeTask(jobId: string, button: HTMLButtonElement): Prom
   scheduleComputeTasksRender();
   try {
     let answer: ComputeCancelAnswer | null = null;
-    let failure = "";
+    let error: unknown = null;
     try {
       answer = (await api(`/frames/${id}/compute/tasks/${encodeURIComponent(jobId)}/cancel`, {
         method: "POST",
         body: JSON.stringify({ confirm: true }),
       })) as ComputeCancelAnswer | null;
-    } catch (error) {
+    } catch (caught) {
       // "Already ended" is a 409, which `api()` throws with the job in its body.
-      const body = error instanceof ApiError ? (error.body as ComputeCancelAnswer | null) : null;
+      const body = caught instanceof ApiError ? (caught.body as ComputeCancelAnswer | null) : null;
       if (body && body.outcome === "already_terminal") answer = body;
-      else {
-        const unconfirmed = computeRecordsT("compute.cancelUnconfirmed", shortRuntime(jobId));
-        failure = computeFailureText(error, jobId, unconfirmed);
-      }
+      else error = caught;
     }
     const { outcome, reason, task } = answer || {};
     await settleComputeTask(jobId, from, computeTaskAnswer(task, jobId), (ended) =>
-      failure && !ended ? failure : computeCancelText(shortRuntime(jobId), ended, outcome, reason),
+      error && !ended
+        ? computeFailureText(error, jobId, "compute.cancelUnconfirmed")
+        : computeCancelText(shortRuntime(jobId), ended, outcome, reason),
     );
   } finally {
     computeCancelInFlight.delete(jobId);
@@ -4017,9 +4073,10 @@ function appendComputeTaskPage(
     ),
   );
   panel.appendChild(summary);
-  if (!visible.length && !(data.has_more && data.next_cursor)) {
-    // Only a successful read may claim there is no remote task, and under
-    // "In flight" the session may well have some that ended.
+  if (!visible.length && !data.total_live_count && !(data.has_more && data.next_cursor)) {
+    // Only a successful read may claim there is no remote task, never beside
+    // a total that says otherwise, and under "In flight" the session may well
+    // have some that ended.
     panel.appendChild(
       el(
         "div",

@@ -45,26 +45,28 @@ const COPY: CopyTable = {
     "compute.cancel": "Cancel remote job",
     "compute.cancelConfirm":
       "Cancel this remote job? If the remote does not confirm, it may still be running and billing.",
-    "compute.cancelled": "Job {0} was cancelled, and the remote confirmed it.",
+    "compute.cancelled": "The remote confirmed that job {0} is no longer running. It is recorded as cancelled.",
     "compute.alreadyCancelled": "Job {0} had already been cancelled earlier.",
     "compute.alreadyEnded": "Job {0} had already ended ({1}), so nothing was cancelled.",
     "compute.ended": "Job {0} has ended: {1}.",
     "compute.unconfirmed.remote_unreachable":
-      "The remote could not be reached, so the cancellation of job {0} was not confirmed. The job may still be running and billing.",
+      "The remote could not be reached, so the cancellation of job {0} was not confirmed. The job may still be running and billing. Refresh it later, or stop it on the remote itself.",
     "compute.unconfirmed.provider_cancel_unsupported":
-      "The compute provider does not support cancelling job {0} from here. The job may still be running and billing.",
+      "The compute provider does not support cancelling job {0} from here. The job may still be running and billing. Stop it in the provider's own console.",
     "compute.unconfirmed.receipt_unconfirmed":
-      "The remote did not confirm that job {0} has stopped. The job may still be running and billing.",
+      "The remote did not confirm that job {0} has stopped. The job may still be running and billing. Refresh it later, or stop it on the remote itself.",
     "compute.cancelUnconfirmed":
-      "The cancellation of job {0} was not confirmed. The job may still be running and billing.",
+      "The cancellation of job {0} was not confirmed. The job may still be running and billing. Refresh it later, or stop it on the remote itself.",
     "compute.refreshUnconfirmed":
-      "The state of job {0} was not confirmed. The job may still be running and billing.",
+      "The state of job {0} was not confirmed. The job may still be running and billing. Refresh it again later.",
     "compute.noRecord":
-      "No usable record of job {0} was found in this session. That does not mean the job has stopped.",
+      "No usable record of job {0} was found. That does not mean the job has stopped. Check it on the remote itself.",
     "compute.notChecked":
-      "Job {0} cannot be checked right now. It may still be running and billing.",
+      "Job {0} cannot be checked right now. It may still be running and billing. Try again later.",
+    "compute.leftFlight":
+      "Job {0} is no longer in flight. The list under All shows how it ended.",
     "compute.viewChanged":
-      "The answer for job {0} came back after you left its list, so the result is not confirmed here. Check the job in that list.",
+      "The answer for job {0} came back after you left its list, so the result is not confirmed here. The list under All in its session shows the job.",
     "compute.otherSession": "In the session you left: {0}",
   },
   zh: {
@@ -98,22 +100,23 @@ const COPY: CopyTable = {
     "compute.reason.released": "会话释放远程计算资源时一并取消。",
     "compute.cancel": "取消远程任务",
     "compute.cancelConfirm": "要取消这个远程任务吗？如果远端没有确认，任务可能仍在运行并计费。",
-    "compute.cancelled": "远程任务 {0} 已取消，远端已确认。",
+    "compute.cancelled": "远端已确认远程任务 {0} 不再运行，记录为已取消。",
     "compute.alreadyCancelled": "远程任务 {0} 此前已经取消。",
     "compute.alreadyEnded": "远程任务 {0} 此前已结束（{1}），这次没有取消任何任务。",
     "compute.ended": "远程任务 {0} 已结束：{1}。",
     "compute.unconfirmed.remote_unreachable":
-      "联系不上远端，远程任务 {0} 的取消未获确认，任务可能仍在运行并计费。",
+      "联系不上远端，远程任务 {0} 的取消未获确认，任务可能仍在运行并计费。请稍后刷新，或直接在远端停止它。",
     "compute.unconfirmed.provider_cancel_unsupported":
-      "运行远程任务 {0} 的计算服务不支持从这里取消，任务可能仍在运行并计费。",
+      "运行远程任务 {0} 的计算服务不支持从这里取消，任务可能仍在运行并计费。请到该计算服务自己的控制台停止它。",
     "compute.unconfirmed.receipt_unconfirmed":
-      "远端没有确认远程任务 {0} 已停止，任务可能仍在运行并计费。",
-    "compute.cancelUnconfirmed": "远程任务 {0} 的取消未获确认，任务可能仍在运行并计费。",
-    "compute.refreshUnconfirmed": "远程任务 {0} 的状态未获确认，任务可能仍在运行并计费。",
-    "compute.noRecord": "在本会话中找不到远程任务 {0} 的可用记录，这不代表任务已经停止。",
-    "compute.notChecked": "暂时无法核实远程任务 {0}，任务可能仍在运行并计费。",
+      "远端没有确认远程任务 {0} 已停止，任务可能仍在运行并计费。请稍后刷新，或直接在远端停止它。",
+    "compute.cancelUnconfirmed": "远程任务 {0} 的取消未获确认，任务可能仍在运行并计费。请稍后刷新，或直接在远端停止它。",
+    "compute.refreshUnconfirmed": "远程任务 {0} 的状态未获确认，任务可能仍在运行并计费。请稍后再次刷新。",
+    "compute.noRecord": "找不到远程任务 {0} 的可用记录，这不代表任务已经停止。请直接在远端查看。",
+    "compute.notChecked": "暂时无法核实远程任务 {0}，任务可能仍在运行并计费。请稍后再试。",
+    "compute.leftFlight": "远程任务 {0} 已不在进行中，它的结局见「全部」列表。",
     "compute.viewChanged":
-      "远程任务 {0} 的结果返回时，你已离开它所在的列表，这里无法确认结果。请在该列表中查看任务状态。",
+      "远程任务 {0} 的结果返回时，你已离开它所在的列表，这里无法确认结果。请在它所属会话的「全部」列表中查看。",
     "compute.otherSession": "在你离开的会话中：{0}",
   },
 };
