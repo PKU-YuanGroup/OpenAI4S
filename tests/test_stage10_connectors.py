@@ -9,7 +9,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlparse
 
 import pytest
 
@@ -290,6 +290,232 @@ def test_empty_429_and_schema_drift_are_honest():
         ScienceConnectorService(fetch=limited, stage10=True).search(
             "clinicaltrials", "melanoma", limit=1
         )
+
+
+#: A details row that is not there at all.
+_ABSENT = object()
+#: The four ways a paper's details can be missing (a null is not a mapping).
+_NO_DETAILS = {
+    "no row": _ABSENT,
+    "null row": None,
+    "row that is text": "cannot get document summary",
+    "empty row": {},
+    "error row": {"uid": "0", "error": "cannot get document summary"},
+}
+_no_details = pytest.mark.parametrize(
+    "instead", list(_NO_DETAILS.values()), ids=list(_NO_DETAILS)
+)
+
+
+class _PubMed:
+    """NCBI holding ``total`` papers (PMIDs 101, 102, ...), paged as asked."""
+
+    def __init__(self, total=9, instead=None):
+        self.pmids = [str(101 + index) for index in range(total)]
+        #: pmid -> what is sent instead of its details.
+        self.instead = dict(instead or {})
+        self.asked: list[tuple[str, dict[str, str]]] = []
+
+    def __call__(self, url, fmt, timeout, max_chars):
+        parsed = urlparse(url)
+        query = dict(parse_qsl(parsed.query))
+        endpoint = parsed.path.rsplit("/", 1)[-1]
+        assert query["db"] == "pubmed", url
+        self.asked.append((endpoint, query))
+        if endpoint == "esearch.fcgi":
+            start = int(query["retstart"])
+            page = self.pmids[start : start + int(query["retmax"])]
+            return json.dumps(
+                {"esearchresult": {"count": str(len(self.pmids)), "idlist": page}}
+            )
+        assert endpoint == "esummary.fcgi", url
+        rows = {
+            pmid: self.instead.get(
+                pmid,
+                {
+                    "uid": pmid,
+                    "title": f"Paper {pmid}",
+                    "source": "J Test",
+                    "elocationid": f"doi: 10.0000/{pmid}",
+                },
+            )
+            for pmid in query["id"].split(",")
+        }
+        kept = {pmid: row for pmid, row in rows.items() if row is not _ABSENT}
+        return json.dumps({"result": {"uids": list(rows), **kept}})
+
+
+def _pubmed_page(ncbi, **options):
+    return ScienceConnectorService(fetch=ncbi, stage10=True).search(
+        "pubmed", "BRCA2", **{"limit": 3, **options}
+    )
+
+
+def _ids(page):
+    return [row["id"] for row in page["results"]]
+
+
+def _nothing_cached():
+    with stage10_mod._CACHE_LOCK:
+        return not stage10_mod._CACHE
+
+
+@pytest.mark.stubbed_backend
+@_no_details
+def test_a_pubmed_page_keeps_what_came_back_and_counts_what_did_not(instead):
+    """Nine hits, three on the page, the middle one without its details."""
+    ncbi = _PubMed(total=9, instead={"102": instead})
+    page = _pubmed_page(ncbi)
+
+    assert ncbi.asked[-1][1]["id"] == "101,102,103"
+    assert _ids(page) == ["101", "103"]
+    assert page["count"] == 2
+    # The next page starts after the ids asked for, not after the rows kept.
+    assert page["next_cursor"] == "3"
+    assert page["note"] == (
+        "3 PubMed records requested for this page, 2 returned, 1 missing: the "
+        "search matched it but PubMed sent no details for it. To check again, "
+        "repeat the search with the same query, filters and limit, and cursor '0'"
+    )
+    assert _nothing_cached()
+
+    # The details turn up: the same request gets all three, without the note.
+    ncbi.instead.clear()
+    repaired = _pubmed_page(ncbi)
+    assert _ids(repaired) == ["101", "102", "103"]
+    assert repaired["next_cursor"] == "3"
+    assert "note" not in repaired
+
+    # A complete page is cached as before.
+    asked = len(ncbi.asked)
+    assert _ids(_pubmed_page(ncbi)) == ["101", "102", "103"]
+    assert len(ncbi.asked) == asked
+
+
+@pytest.mark.stubbed_backend
+@_no_details
+def test_a_pubmed_page_with_no_details_at_all_is_an_error_a_repeat_can_clear(instead):
+    ncbi = _PubMed(total=9, instead=dict.fromkeys(("101", "102", "103"), instead))
+    with pytest.raises(ScienceConnectorError) as refused:
+        _pubmed_page(ncbi)
+    assert str(refused.value) == (
+        "PubMed matched papers but sent no details for this page (3 records "
+        "requested, 0 returned); this is not an empty result -- to check again, "
+        "repeat the search with the same query, filters and limit, and cursor '0'"
+    )
+    assert _nothing_cached()
+
+    # Repeated as the message says to, cursor included.
+    ncbi.instead.clear()
+    assert _ids(_pubmed_page(ncbi, cursor="0")) == ["101", "102", "103"]
+
+
+@pytest.mark.stubbed_backend
+def test_the_missing_pubmed_counts_read_right_for_one_and_for_several():
+    # Counted from the ids asked for: one hit on a page of up to three.
+    one = _PubMed(total=1, instead={"101": {}})
+    with pytest.raises(ScienceConnectorError, match=r"\(1 record requested, 0 ret"):
+        _pubmed_page(one)
+
+    # Two missing, each in its own way.
+    several = _PubMed(total=9, instead={"101": {}, "103": _ABSENT})
+    page = _pubmed_page(several)
+    assert _ids(page) == ["102"]
+    assert page["note"].startswith(
+        "3 PubMed records requested for this page, 1 returned, 2 missing: the "
+        "search matched them but PubMed sent no details for them. "
+    )
+
+
+@pytest.mark.stubbed_backend
+def test_a_later_pubmed_page_names_the_cursor_it_started_from():
+    ncbi = _PubMed(total=8, instead={"105": _ABSENT, "107": {}})
+    middle = _pubmed_page(ncbi, cursor="3")
+    assert ncbi.asked[-1][1]["id"] == "104,105,106"
+    assert _ids(middle) == ["104", "106"]
+    assert middle["next_cursor"] == "6"
+    assert middle["note"].startswith("3 PubMed records requested for this page, 2 ")
+    assert middle["note"].endswith("cursor '3'")
+
+    # The last page holds two of the three it may, one without its details.
+    last = _pubmed_page(ncbi, cursor="6")
+    assert _ids(last) == ["108"]
+    assert last["next_cursor"] is None
+    assert last["note"].startswith(
+        "2 PubMed records requested for this page, 1 returned, 1 missing: "
+    )
+    assert last["note"].endswith("cursor '6'")
+
+    ncbi.instead = dict.fromkeys(("104", "105", "106"), {})
+    with pytest.raises(ScienceConnectorError, match=r"cursor '3'$"):
+        _pubmed_page(ncbi, cursor="3")
+
+    # The cursor each message names is the one that gets the page back.
+    ncbi.instead.clear()
+    assert _ids(_pubmed_page(ncbi, cursor="3")) == ["104", "105", "106"]
+
+
+@pytest.mark.stubbed_backend
+@pytest.mark.parametrize("total", [0, 2])
+def test_a_pubmed_page_is_not_short_of_papers_that_do_not_exist(total):
+    """No hits at all, and fewer hits than the limit, are complete answers."""
+    ncbi = _PubMed(total=total)
+    page = _pubmed_page(ncbi)
+    assert (page["count"], page["next_cursor"]) == (total, None)
+    assert _ids(page) == ncbi.pmids
+    assert "note" not in page
+    # Details are asked for only when there is a paper to describe.
+    asked = ["esearch.fcgi"] + (["esummary.fcgi"] if total else [])
+    assert [endpoint for endpoint, _query in ncbi.asked] == asked
+    # ...and both are cached.
+    assert _ids(_pubmed_page(ncbi)) == ncbi.pmids
+    assert len(ncbi.asked) == len(asked)
+
+
+@pytest.mark.stubbed_backend
+@pytest.mark.parametrize(
+    ("row", "title"),
+    [
+        ({"title": "", "source": "J Test", "elocationid": "doi: 10.0000/x"}, "102"),
+        ({"title": "No DOI", "source": "J Test", "articleids": []}, "No DOI"),
+        ({"title": "No journal", "elocationid": "doi: 10.0000/x"}, "No journal"),
+        ({"uid": "102"}, "102"),
+        ({"title": "Blank error", "error": " "}, "Blank error"),
+        ({"title": "Null error", "error": None}, "Null error"),
+    ],
+    ids=["title", "doi", "journal", "all but the id", "blank error", "null error"],
+)
+def test_a_pubmed_record_that_lacks_a_field_is_still_a_record(row, title):
+    ncbi = _PubMed(total=3, instead={"102": row})
+    page = _pubmed_page(ncbi)
+    assert _ids(page) == ["101", "102", "103"]
+    assert page["results"][1]["title"] == title
+    assert "note" not in page
+    assert not _nothing_cached()
+
+
+@pytest.mark.stubbed_backend
+@pytest.mark.parametrize(
+    "summary",
+    [
+        {"error": "API rate limit exceeded", "count": "11"},
+        {"result": ["not", "a", "mapping"]},
+        ["not", "a", "mapping"],
+    ],
+    ids=["no result", "result is a list", "answer is a list"],
+)
+def test_a_broken_pubmed_details_answer_is_still_a_schema_error(summary):
+    """The whole answer is unusable: not a page whose papers are missing."""
+    ncbi = _PubMed()
+
+    def fetch(url, *args):
+        found = ncbi(url, *args)
+        return json.dumps(summary) if "esummary" in url else found
+
+    with pytest.raises(ScienceConnectorError) as refused:
+        _pubmed_page(fetch)
+    assert str(refused.value) == "PubMed returned an unexpected summary schema"
+    assert _nothing_cached()
 
 
 def test_clinicaltrials_and_pubmed_normalize(tmp_path):
