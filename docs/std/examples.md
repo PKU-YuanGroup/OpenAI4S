@@ -418,9 +418,18 @@ handles = host.delegate(
     [{"title": f"QC {s}", "task": f"Run FastQC on data/{s}.fastq.gz and report the per-base quality summary."} for s in ("S1", "S2", "S3")],
     wait=False,
 )
-results = host.collect([h["child_id"] for h in handles], timeout=1800)
-for r in results:
-    print(r["title"], r["status"], r["task_status"])
+# No child_ids: collect every direct child, waiting at most 30 minutes in total.
+results = host.collect(timeout=1800)
+print(results)  # one row per child
+summaries = [r["output"] for r in results if r.get("task_status") == "completed"]
+```
+
+```python
+# Wait up to ten more minutes, but only for the children that have not finished.
+unfinished = [r["child_id"] for r in results if r.get("status") in ("pending", "running")]
+# If all of them have finished, the list is empty. An empty list collects
+# nothing and returns at once; it does not mean "every child".
+print(host.collect(unfinished, timeout=600))
 ```
 
 ## host.children
