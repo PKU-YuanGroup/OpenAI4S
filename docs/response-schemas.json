@@ -18482,6 +18482,9 @@
                 "created_at": {
                   "type": "integer"
                 },
+                "exit_code": {
+                  "type": "integer"
+                },
                 "job_id": {
                   "type": "string"
                 },
@@ -18504,6 +18507,9 @@
                   "type": "object"
                 },
                 "provider": {
+                  "type": "string"
+                },
+                "reason": {
                   "type": "string"
                 },
                 "status": {
@@ -49319,11 +49325,78 @@
           "error": {
             "type": "string"
           },
+          "outcome": {
+            "type": "string"
+          },
           "request_id": {
             "type": "string"
           },
           "status": {
             "type": "integer"
+          },
+          "task": {
+            "properties": {
+              "created_at": {
+                "type": "integer"
+              },
+              "exit_code": {
+                "type": "integer"
+              },
+              "job_id": {
+                "type": "string"
+              },
+              "live": {
+                "type": "boolean"
+              },
+              "outputs": {
+                "properties": {
+                  "file_count": {
+                    "type": "integer"
+                  },
+                  "total_bytes": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "file_count",
+                  "total_bytes"
+                ],
+                "type": "object"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "submitted_at": {
+                "type": "integer"
+              },
+              "terminal": {
+                "type": "boolean"
+              },
+              "terminal_at": {
+                "type": "integer"
+              },
+              "updated_at": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "created_at",
+              "job_id",
+              "live",
+              "outputs",
+              "provider",
+              "status",
+              "terminal",
+              "terminal_at",
+              "updated_at"
+            ],
+            "type": "object"
           }
         },
         "required": [
@@ -50390,6 +50463,9 @@
       "schema": {
         "properties": {
           "cancelled_queued": {
+            "items": {
+              "type": "string"
+            },
             "type": "array"
           },
           "frame_id": {
@@ -53284,6 +53360,9 @@
       "schema": {
         "properties": {
           "cancelled_queued": {
+            "items": {
+              "type": "string"
+            },
             "type": "array"
           },
           "frame_id": {
