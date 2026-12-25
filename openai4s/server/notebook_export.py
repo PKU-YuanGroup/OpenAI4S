@@ -9,7 +9,7 @@ import io
 import json
 import re
 import zipfile
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Callable, Iterable, Mapping, Protocol
 
 from openai4s.agent.actions import is_completion_only_cell
 from openai4s.server.completions import (
@@ -288,6 +288,23 @@ def _clean_header(
     )
 
 
+def _output_versions(bindings: Iterable[Mapping[str, str]]) -> list[dict[str, str]]:
+    """Which version of each file a Cell left behind.
+
+    Both ``.ipynb`` exports list through here, so they say the same of the same
+    Cell. An empty list means no version is confirmed for the Cell, not that it
+    wrote nothing.
+    """
+
+    rows = {
+        (row["filename"], row["artifact_id"], row["version_id"]) for row in bindings
+    }
+    return [
+        {"filename": filename, "artifact_id": artifact_id, "version_id": version_id}
+        for filename, artifact_id, version_id in sorted(rows)
+    ]
+
+
 #: M-61: outside OpenAI4S there is no ``host``, and the first cell calling it
 #: stopped the notebook with a NameError. This cell, placed before them, makes
 #: every ``host.*`` call a printed no-op there and leaves a real ``host`` alone.
@@ -349,15 +366,18 @@ class NotebookExportService:
         language = language.lower()
         if language not in _LANGUAGE:
             raise ValueError("notebook language must be python or r")
+        selected = branch_id or root_frame_id
         source_cells = [
             cell
-            for cell in self._branch_cells(root_frame_id, branch_id or root_frame_id)
+            for cell in self._branch_cells(root_frame_id, selected)
             if str(cell.get("language") or "python").lower() == language
         ]
         read_versions = self._cell_read_versions(root_frame_id, source_cells)
+        bindings = self._output_bindings(root_frame_id, source_cells)
         cells = [
             self._cell(
                 cell,
+                bindings.get(str(cell.get("producing_cell_id") or ""), []),
                 revision=self._state_revision(cell, fallback=index + 1),
                 read_versions=read_versions.get(
                     str(cell.get("producing_cell_id") or ""), []
@@ -365,6 +385,17 @@ class NotebookExportService:
             )
             for index, cell in enumerate(source_cells)
         ]
+        return self._document(root_frame_id, selected, language, cells)
+
+    @staticmethod
+    def _document(
+        root_frame_id: str,
+        branch_id: str,
+        language: str,
+        cells: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """The notebook around the Cells: what both ``.ipynb`` exports say of it."""
+
         spec = _LANGUAGE[language]
         return {
             "cells": cells,
@@ -381,7 +412,7 @@ class NotebookExportService:
                 },
                 "openai4s": {
                     "root_frame_id": root_frame_id,
-                    "branch_id": branch_id or root_frame_id,
+                    "branch_id": branch_id,
                     "language": language,
                     "history_is_read_only": True,
                     "completion_contract": (
@@ -796,8 +827,7 @@ class NotebookExportService:
                     zh=zh,
                 )
             )
-        document = self.notebook(root_frame_id, language, branch_id=branch_id)
-        document["cells"] = out
+        document = self._document(root_frame_id, selected, language, out)
         document["metadata"]["openai4s"].update(
             {
                 "variant": "clean",
@@ -989,6 +1019,7 @@ class NotebookExportService:
                     "cell_index": cell.get("cell_index"),
                     "state_revision": cell.get("state_revision"),
                     "generation_id": cell.get("generation_id"),
+                    "output_versions": _output_versions(bindings),
                 }
             },
             "outputs": outputs,
@@ -1028,6 +1059,7 @@ class NotebookExportService:
     def _cell(
         cls,
         cell: Mapping[str, Any],
+        bindings: list[dict[str, str]],
         *,
         revision: int,
         read_versions: list[dict[str, Any]] | None = None,
@@ -1094,6 +1126,7 @@ class NotebookExportService:
                 )
             ),
             "files_written": list(cell.get("files_written") or ()),
+            "output_versions": _output_versions(bindings),
             "history_is_read_only": True,
         }
         script = _inlined_script(cell)
