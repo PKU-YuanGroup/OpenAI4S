@@ -839,11 +839,11 @@ JSON 响应会被完整解析后放在 `result["json"]` 下（响应体最多 2 
 两端的路径都被限制在各自的根目录内。作业输入不要先上传——`submit_job(inputs=[...])` 会替你暂存。本方法用于一次性放置文件。
 
 ## host.ComputeInstance.close
-<!-- en: 1655d9a355 -->
+<!-- en: 065e796fa5 -->
 
 终止该句柄的容器（byoc），取消仍在运行的作业，然后删除它们的工作目录（ssh）。
 
-每个句柄都应以 `close()` 结束，并在其最后一个作业之后调用。对 byoc，容器会一直计费，直到 `close()`、空闲约 30 分钟或容器超时，以先到者为准。请在 `.result()` 报告作业已到终态、确认已收取输出，并且保存了 glob 未覆盖的内容之后再关闭。
+每个句柄都应以 `close()` 结束，并在其最后一个作业之后调用。对 byoc，容器会一直计费，直到 `close()`、空闲约 30 分钟或容器超时，以先到者为准。请在 `.result()` 报告作业已到终态、确认已收取输出，并且保存了 glob 未覆盖的内容之后再关闭。已经结束却没有被轮询过的作业会先收取输出，再列在 `already_terminal` 下。
 
 ## host.ComputeInstance.attach_job
 <!-- en: ef925a6b14 -->
@@ -891,11 +891,13 @@ JSON 响应会被完整解析后放在 `result["json"]` 下（响应体最多 2 
 作业仍在运行时返回 `{'status': 'running', ...}`。到达终态后返回 `{status, exit_code, output_files, featured_files, left_on_remote, left_on_remote_files?, remote_workdir, stdout_tail?, stderr_tail?, job_wall_s?, ...}`。在 `status='failed'` 或 `status='timed_out'` 时不会抛出异常——请读取 `exit_code` / `error_kind`。
 
 ## host.ComputeJob.cancel
-<!-- en: 6146d3c199 -->
+<!-- en: fcf957c800 -->
 
 终止正在运行的作业（调度器取消 / 进程组 `SIGTERM` / 沙箱终止）。
 
 这是唯一能杀掉作业的操作——用户的 Stop 按钮、内核崩溃或退出 `repl` Cell 都不会自动取消作业；远程工作会继续运行并持续计费，直到你轮询到它的终态或取消它。当你确实想停止远程工作并释放资源分配时，调用它（或 `c.close()`）。
+
+已经结束的作业不会被取消，而是先收取它的输出：`status` 是它的真实结局，并带有 `conflict`，之后 `.result()` 会返回这些文件。没有留下退出码的作业记为 `failed`，结局未知。
 
 抛出的错误若带有 `.indeterminate is True`（或其 `error_kind` 属于封闭的“取消结果不确定”集合），表示远端没有确认已停止。不要把这种情况当作已取消。
 

@@ -4001,8 +4001,9 @@ class SessionRunner:
         A confirmed kill is the only path that returns ``cancel_confirmed``.
         Unreachable remotes, unconfirmed receipts, and providers that cannot
         confirm a cancel all return ``cancel_indeterminate`` and leave the job
-        live: the work may still be running and billing. A race with a natural
-        completion reports the real terminal state rather than cancelled.
+        live: the work may still be running and billing. A job that the remote
+        says had already ended is collected and recorded as a refresh would do
+        it, and answered 409 with its real outcome rather than cancelled.
 
         The manager loads only jobs that may still be running, so its "no such
         job" is settled by this session's own record: a job that had ended is
@@ -4062,6 +4063,7 @@ class SessionRunner:
             record = self.store.get_compute_job(job_id) or {"job_id": job_id}
             if is_terminal(record.get("status")):
                 # It ended while this cancel was on its way.
+                self._register_stop_harvests(root_frame_id, manager)
                 return compute_tasks.already_terminal(compute_tasks.public_task(record))
             # `ComputeManager.cancel` already maps every failure onto the
             # closed cancel-reason set (`_cancel_failure`); anything that
@@ -4086,6 +4088,7 @@ class SessionRunner:
         }
         task = compute_tasks.public_task(record)
         if isinstance(outcome, Mapping) and outcome.get("conflict"):
+            self._register_stop_harvests(root_frame_id, manager)
             actual = str(
                 (outcome.get("conflict") or {}).get("actual")
                 or outcome.get("status")
@@ -4096,6 +4099,52 @@ class SessionRunner:
             task.setdefault("status", actual)
             return compute_tasks.already_terminal(task)
         return {"outcome": "cancel_confirmed", "task": task}
+
+    def _register_stop_harvests(
+        self, root_frame_id: str, manager: Any, st: Any = None, emit: Any = None
+    ) -> None:
+        """Register the files that stops collected, as a refresh registers its own.
+
+        By name: a Cell may have been writing other files all the while. The
+        outcomes are on record by now, so nothing here can fail the stop: what
+        goes wrong reaches the operator diagnostic only. ``st`` and ``emit`` come
+        with the agent's own stop, whose conversation then shows the files.
+        """
+        take = getattr(manager, "take_stop_harvests", None)
+        harvests = take() if callable(take) else []
+        if not harvests:
+            return
+        try:
+            session = st or self._state(root_frame_id, "default")
+            receipts: list[dict[str, Any]] = []
+            if self.cfg.roadmap_features.stage11_durable_remote_compute:
+                from openai4s.compute.stage11 import harvest_artifact_receipts
+
+                for harvest in harvests:
+                    try:
+                        receipts += harvest_artifact_receipts(
+                            harvest, workspace=session.workspace
+                        )
+                    except ValueError as error:
+                        # Registered without an origin rather than with a false one.
+                        record_diagnostic(
+                            error,
+                            surface="compute:cancel_provenance",
+                            request_id=correlation_id(),
+                        )
+            captured = self.artifacts.capture_collected(
+                session,
+                [path for harvest in harvests for path in harvest["output_files"]],
+                emit or self.hub.emitter(root_frame_id),
+                drain_remote_provenance=self._remote_provenance_drain(session),
+                artifact_receipts=artifact_receipt_map(receipts),
+            )
+            if emit is not None and captured.artifacts:
+                self._emit_artifact_step(session, "", captured.artifacts, emit)
+        except Exception as error:  # noqa: BLE001
+            record_diagnostic(
+                error, surface="compute:cancel_capture", request_id=correlation_id()
+            )
 
     def workspace_for(self, root_frame_id: str) -> Path:
         ws = self._ws_root / root_frame_id
@@ -10213,6 +10262,15 @@ class SessionRunner:
 
         self.recovery.touch(st)
         name = call.get("name") if isinstance(call, dict) else getattr(call, "name", "")
+        if name in ("compute_cancel", "compute_close"):
+            # Not under the capture lease below, which is refused while a
+            # background Cell runs: what this stops may be billing.
+            try:
+                return invoke()
+            finally:
+                manager = getattr(st.dispatcher, "_compute", None)
+                self._register_stop_harvests(st.root_frame_id, manager, st, emit)
+                self.recovery.touch(st)
         tool = get_tool(name)
         metadata_for = getattr(st.dispatcher, "control_tool_execution_metadata", None)
         metadata = metadata_for(str(name)) if callable(metadata_for) else {}

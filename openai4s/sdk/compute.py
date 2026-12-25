@@ -153,6 +153,11 @@ class _ComputeJob:
         when you actually want to stop the remote work and free the
         allocation.
 
+        A job that had already ended is not cancelled. Its outputs are
+        harvested instead, ``status`` is how it really ended, and
+        ``conflict`` is set; ``.result()`` then returns the files. One
+        that left no exit code is ``failed``, its outcome unknown.
+
         A raised error with ``.indeterminate is True`` (or
         ``error_kind`` in the closed cancel-indeterminate set) means the
         remote did not confirm the stop. Do not treat that as cancelled.
@@ -433,7 +438,8 @@ class _ComputeInstance:
         until close(), ~30 min of idle, or the container timeout — whichever
         comes first. Close once ``.result()`` has reported the job terminal,
         the harvest is confirmed, and you've saved anything the globs
-        missed."""
+        missed. A job that had ended without being polled is harvested
+        first and listed under ``already_terminal``."""
         self._reuse_via = None
         return self._compute_call(
             "close",

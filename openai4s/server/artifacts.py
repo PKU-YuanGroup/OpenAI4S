@@ -4637,6 +4637,42 @@ class ArtifactManager:
             figures, files_written, artifacts, figure_checks=figure_checks
         )
 
+    def capture_collected(
+        self,
+        session: ArtifactSession,
+        paths: Iterable[str],
+        emit: EventSink,
+        *,
+        drain_remote_provenance: Callable[[], Any] | None = None,
+        artifact_receipts: Mapping[str, Mapping[str, Any]] | None = None,
+    ) -> CaptureResult:
+        """Register exactly ``paths``, which are in the workspace already.
+
+        :meth:`capture` compares the workspace with a snapshot from before the
+        work. A cancel cannot take one: that it collected files at all is known
+        only afterwards, and a Cell may have been writing all the while. So the
+        snapshot is taken now, and these files are the only ones it leaves out.
+        """
+        home = os.path.realpath(session.workspace)
+        collected = {
+            str(session.workspace / os.path.relpath(os.path.realpath(path), home))
+            for path in paths
+        }
+        return self.capture(
+            session,
+            session.cell_index,
+            None,
+            {
+                path: identity
+                for path, identity in self.snapshot(session.workspace).items()
+                if path not in collected
+            },
+            emit,
+            language="native",
+            drain_remote_provenance=drain_remote_provenance,
+            artifact_receipts=artifact_receipts,
+        )
+
     #: How many deleted paths one Cell's reconciliation looks up at most.
     _REMOVED_LOOKUP_MAX = 64
 

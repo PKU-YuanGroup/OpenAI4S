@@ -90,6 +90,10 @@ REASON_HANDLE_CLOSED = "handle_closed"
 REASON_SUBMIT_REJECTED = "submit_rejected"
 REASON_SUBMIT_INDETERMINATE = "submit_indeterminate"
 REASON_USER_CANCELLED = "user_cancelled"
+#: The job was already over when somebody stopped it, and it had left no exit
+#: code: it was killed, or its host restarted. Recorded on ``failed``, which
+#: then claims neither an outcome nor that the stop is what ended the job.
+REASON_NO_EXIT_CODE = "no_exit_code"
 
 # --- the transition table -------------------------------------------------
 
@@ -205,6 +209,7 @@ __all__ = [
     "LIVE_STATES",
     "QUEUED",
     "REASON_HANDLE_CLOSED",
+    "REASON_NO_EXIT_CODE",
     "REASON_OUTPUTS_UNVERIFIED",
     "REASON_SUBMIT_INDETERMINATE",
     "REASON_SUBMIT_REJECTED",
