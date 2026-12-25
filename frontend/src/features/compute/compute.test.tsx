@@ -455,6 +455,28 @@ describe("the panel's Stop", () => {
     }
   });
 
+  it("names a session without a title in the language of the moment, in the question and each time the line is said", async () => {
+    const open = currentId.value;
+    currentId.value = "f-1";
+    let confirm: (yes: boolean) => void = () => undefined;
+    ui.answer = () => new Promise((resolve) => (confirm = resolve));
+    try {
+      clickStop({ session_title: null });
+      expect(ui.dialogs[0]).toContain("「未命名会话」");
+      await setLang("en");
+      confirm(true);
+      await vi.waitFor(() => expect(ui.hints).toHaveLength(1));
+      await setLang("zh");
+      turnDone("cancelled", { type: "frame_update", status: "cancelled" });
+      expect(ui.hints.map(([text]) => text)).toEqual([
+        "Stopped the kernels of “Untitled session”; 2 queued items were cancelled.",
+        "已停止「未命名会话」的内核，取消了 2 项排队中的工作。",
+      ]);
+    } finally {
+      currentId.value = open;
+    }
+  });
+
   it("does not say it again when a kernel had started before the answer came", async () => {
     answer = () => {
       handleKernelStatus({ type: "kernel_status", status: "stopped", frame_id: "f-1" });

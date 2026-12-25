@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LANG } from "../../i18n";
-import { recentStopLine, rememberStopLine } from "../compute/monitor";
-import { errorPrefix, hint, reportFailure, watchCoveredHint } from "./chrome";
+import { currentId } from "../../stores/session";
+import { running } from "../../stores/stream";
+import { forgetStopLine, recentStopLine, rememberStopLine } from "../compute/monitor";
+import { errorPrefix, hideDisconnectBanner, hint, reportFailure, showDisconnectBanner, watchCoveredHint } from "./chrome";
 import { actionFailedCopy } from "./copy";
 
 describe("hint error prefix", () => {
@@ -130,7 +132,7 @@ describe("reportFailure", () => {
   });
 });
 
-describe("watchCoveredHint", () => {
+describe("the status line and how a kernel stop ended", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   class El {
@@ -175,6 +177,32 @@ describe("watchCoveredHint", () => {
     changed();
     expect([line.childNodes, copy.childNodes]).toEqual([[], []]);
     expect(recentStopLine().say()).toBe(""); // put away: what still comes of that stop does not bring it back
+  });
+
+  it.each<[string, { frame?: string; error?: boolean; turn?: boolean }, boolean]>([
+    ["nothing runs", {}, true],
+    ["it was not confirmed", { error: true }, true],
+    ["this page still counts a turn as running: its end, or the new turn, has the line", { turn: true }, false],
+    ["it was not confirmed, and the turn that runs may be the one to stop", { error: true, turn: true }, true],
+    ["it was another session's, and a turn runs in this one", { frame: "f-2", turn: true }, true],
+  ])("says how a stop ended again once the socket is back: %s", (_what, { frame = "f-1", error = false, turn = false }, again) => {
+    const line = new El();
+    vi.stubGlobal("document", { querySelector: (selector: string) => (selector === "#composer-hint" ? line : null), createElement: () => new El() });
+    const shown = () => line.childNodes.map((node) => node.textContent).join("");
+    const lost = () => {
+      showDisconnectBanner();
+      expect(shown()).not.toContain("stopped");
+      hideDisconnectBanner();
+      return shown();
+    };
+    currentId.value = "f-1";
+    running.value = turn;
+    rememberStopLine(frame, () => "The kernel stopped.", error);
+    expect(lost()).toBe(again ? (error ? errorPrefix(LANG) : "") + "The kernel stopped." : "");
+    forgetStopLine();
+    expect(lost()).toBe("");
+    running.value = false;
+    currentId.value = null;
   });
 });
 

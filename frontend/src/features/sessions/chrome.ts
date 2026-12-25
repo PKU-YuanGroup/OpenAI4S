@@ -8,9 +8,10 @@
  */
 
 import { LANG, t } from "../../i18n";
+import { currentId } from "../../stores/session";
 import { _menu } from "../../stores/ui";
-import { ws as wsSignal } from "../../stores/stream";
-import { forgetStopLine } from "../compute/monitor";
+import { running, ws as wsSignal } from "../../stores/stream";
+import { forgetStopLine, recentStopLine } from "../compute/monitor";
 import { apiErrorText } from "./api";
 import { actionFailedCopy } from "./copy";
 import { $, el } from "./dom";
@@ -333,7 +334,13 @@ export function hideDisconnectBanner(): void {
     b.textContent = "";
   }
   if (disconnectHintShown) {
-    hint("");
+    // The notice took the place of how a kernel stop had just ended. After a
+    // confirmed stop of this session, a turn that this page still counts as
+    // running is the stopped one, whose end is to come and puts the line back,
+    // or one just sent from here, and then the line is old.
+    const stop = recentStopLine();
+    if (running.value && stop.frameId === currentId.value && !stop.error) hint("");
+    else hint(stop.say(), stop.error);
     disconnectHintShown = false;
   }
 }

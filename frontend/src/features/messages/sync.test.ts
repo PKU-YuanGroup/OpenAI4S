@@ -47,7 +47,7 @@ import { flushScrollNow, unbindMessageScroll, updateJumpPill } from "./scroll";
 import type { LiveStream } from "./stream";
 import { turnTextKey } from "./turnGroup";
 import { bindTurnStatus, notePassingHint, noteResumingHint, resetTurnStatus } from "./turnStatus";
-import { reconcileFinishedTurn } from "./open";
+import { reconcileFinishedTurn, recoverConversation } from "./open";
 import { settleLiveCellCard, showsLiveTail } from "./cardState";
 import { renderStoredCell } from "./cellCard";
 import { noteForStop, turnDone } from "../send/turn";
@@ -1656,6 +1656,7 @@ describe("a finished turn and its stored rows", () => {
     const COUNT = "Kernel stopped; 2 queued items were cancelled.";
     const UNCONFIRMED = "Error: Stop not confirmed. Check the kernel's status before you stop it again.";
     const OTHER = "Stopped the kernels of “Beta”; 3 queued items were cancelled.";
+    const RESUMING = (): string => " " + t("conv.resuming.hint"); // after its spinner
     const line = (): string => document.getElementById("composer-hint")?.textContent || "";
     const settle = (): Promise<unknown> => new Promise((resolve) => setTimeout(resolve, 0));
     beforeEach(resetKernelMonitor);
@@ -1670,10 +1671,12 @@ describe("a finished turn and its stored rows", () => {
      */
     async function stopped(
       order: string[],
-      { lost = false, ended = "cancelled", turn = true } = {},
+      { lost = false, ended = "cancelled", turn = true, since = { running: true } as Record<string, unknown> } = {},
     ): Promise<string[]> {
       let answer: () => void = () => undefined;
       let read: () => void = () => undefined;
+      let runs = true;
+      let missed = {};
       const answered = new Promise<void>((resolve) => (answer = resolve));
       const readable = new Promise<void>((resolve) => (read = resolve));
       vi.stubGlobal("hint", hint);
@@ -1685,8 +1688,12 @@ describe("a finished turn and its stored rows", () => {
           if (lost) throw new TypeError("Failed to fetch");
           return json({ ok: true, state: "stopped", frame_id: "f-1", cancelled_queued: ["exec-a", "exec-b"] });
         }
+        const status = {
+          running: runs, status: runs ? "processing" : ended,
+          kernel: { alive: runs, r: { alive: false } }, ...missed,
+        };
         await readable;
-        if (url.endsWith("/status")) return json({ running: false, status: ended });
+        if (url.endsWith("/status")) return json(status);
         if (url.endsWith("/steps")) return json({ steps: [] });
         if (url.endsWith("/approvals")) return json({ approvals: [] });
         if (!url.includes("/messages")) return json({});
@@ -1703,7 +1710,10 @@ describe("a finished turn and its stored rows", () => {
       const stop = kernelCtl("stop");
       await settle();
       const steps: Record<string, () => void> = {
-        end: () => onEvent({ type: "frame_update", root_frame_id: "f-1", frame_id: "f-1", status: ended }),
+        end: () => {
+          runs = false;
+          onEvent({ type: "frame_update", root_frame_id: "f-1", frame_id: "f-1", status: ended });
+        },
         event: () => handleKernelStatus({ type: "kernel_status", status: "stopped", frame_id: "f-1" }),
         answer,
         read,
@@ -1713,7 +1723,13 @@ describe("a finished turn and its stored rows", () => {
           if (turn) handleKernelStatus({ type: "kernel_status", status: "restarted", frame_id: "f-1" });
         },
         // A message sent while the kernel was stopping runs right after it.
-        next: () => onEvent({ type: "frame_update", root_frame_id: "f-1", frame_id: "f-1", status: "processing" }),
+        next: () => {
+          runs = true;
+          onEvent({ type: "frame_update", root_frame_id: "f-1", frame_id: "f-1", status: "processing" });
+        },
+        // Something that the socket was away for: a history read is what tells of it.
+        missed: () => { missed = since; },
+        reread: () => void recoverConversation("f-1", _openGen.value),
         // The Compute panel stops another session's kernels too.
         other: () => { hint(OTHER); rememberStopLine("f-2", () => OTHER); },
       };
@@ -1723,7 +1739,7 @@ describe("a finished turn and its stored rows", () => {
         for (let i = 0; i < 6; i += 1) await settle();
         // The re-read is what used to clear the line: it is over before the next step.
         if (step === "read") {
-          await vi.waitFor(() => expect((historyLoad.value as { status?: string } | null)?.status).toBe("loaded"));
+          await vi.waitFor(() => expect(["loaded", "partial"]).toContain((historyLoad.value as { status?: string } | null)?.status));
         }
         if (step === "answer" || said.length) said.push(line());
       }
@@ -1785,6 +1801,42 @@ describe("a finished turn and its stored rows", () => {
       expect(line()).toBe("");
     });
 
+    it("says nothing of that stop at the end of a turn that only a re-read told of", async () => {
+      const said = await stopped(["end", "event", "answer", "read", "missed", "reread", "read"]);
+      expect(said).toEqual([COUNT, COUNT, COUNT, expect.any(String), RESUMING()]);
+      turnDone("completed", { type: "frame_update", status: "completed" });
+      expect(line()).toBe("");
+    });
+
+    it("says the answer once when it comes after a turn that only a re-read told of", async () => {
+      expect(await stopped(["end", "event", "missed", "reread", "read", "answer"])).toEqual([COUNT]);
+      turnDone("completed", { type: "frame_update", status: "completed" });
+      expect(line()).toBe("");
+    });
+
+    it.each<[string, Record<string, unknown>, string]>([
+      ["a turn that is over again", { kernel: { alive: true, r: { alive: false } } }, ""],
+      ["a Cell in R", { kernel: { alive: false, r: { alive: true } } }, ""],
+      ["nothing", {}, COUNT],
+      ["an older server's answer", { kernel: undefined }, COUNT],
+    ])("goes by the kernel that a re-read finds: %s", async (_what, since, end) => {
+      const said = await stopped(["end", "event", "answer", "read", "missed", "reread", "read"], { since });
+      expect(said).toEqual([COUNT, COUNT, COUNT, expect.any(String), end]);
+    });
+
+    it("holds when the later turn was stopped too while the re-read that saw it was under way", async () => {
+      const said = await stopped(["end", "event", "answer", "missed", "reread", "event", "read", "end"]);
+      expect(said.slice(-2)).toEqual([RESUMING(), COUNT]);
+    });
+
+    it("is not taken for old by a re-read that saw the turn it stopped still running", async () => {
+      expect(await stopped(["reread", "answer", "read", "end"])).toEqual([COUNT, RESUMING(), COUNT]);
+      // Without an answer, the turn that runs may be the one that was to be stopped.
+      expect(await stopped(["answer", "reread", "read", "end"], { lost: true })).toEqual([
+        UNCONFIRMED, expect.any(String), RESUMING(), UNCONFIRMED,
+      ]);
+    });
+
     it("says the answer once, and not again at the end of a turn that had started before it came", async () => {
       expect(await stopped(["end", "event", "next", "answer"])).toEqual([COUNT]);
       turnDone("completed", { type: "frame_update", status: "completed" });
@@ -1798,6 +1850,11 @@ describe("a finished turn and its stored rows", () => {
       const [first, ...rest] = await stopped(order.filter(Boolean));
       expect(first).toBe(COUNT);
       expect(new Set(rest)).toEqual(new Set([OTHER]));
+    });
+
+    it("keeps the word on another session when a re-read finds this one at work", async () => {
+      const said = await stopped(["end", "event", "answer", "read", "next", "other", "reread", "read", "end"]);
+      expect(said.slice(-3)).toEqual([expect.any(String), RESUMING(), OTHER]);
     });
 
     it("lets the composer's own Stop speak first, and not in red", async () => {

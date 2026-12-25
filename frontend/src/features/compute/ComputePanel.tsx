@@ -110,21 +110,21 @@ export function KernelCard({ row }: { row: KernelRow }) {
 }
 
 async function confirmAndStop(session: SessionGroup): Promise<void> {
-  const name = session.title || computeT("compute.untitled");
+  const name = () => session.title || computeT("compute.untitled");
   const ask = () =>
-    askConfirm(computeT("compute.stopConfirm", name), { danger: true, okLabel: computeT("compute.stop") });
+    askConfirm(computeT("compute.stopConfirm", name()), { danger: true, okLabel: computeT("compute.stop") });
   if (!(await askToStop(session.frame_id, ask))) return;
   const outcome = await stopSessionKernels(session.frame_id);
   if (outcome.kind === "refused") hint(computeT("compute.stopFailed", outcome.error), true);
-  else if (outcome.kind === "none") hint(computeT("compute.stopNone", name));
+  else if (outcome.kind === "none") hint(computeT("compute.stopNone", name()));
   else if (outcome.kind !== "busy") {
     const unconfirmed = outcome.kind === "unconfirmed";
     const line = () =>
       unconfirmed
-        ? computeT("compute.stopUnconfirmed", name)
+        ? computeT("compute.stopUnconfirmed", name())
         : outcome.kind === "stopped"
-          ? computeCount("compute.stopped", outcome.cancelled, name)
-          : computeT("compute.stoppedUncounted", name);
+          ? computeCount("compute.stopped", outcome.cancelled, name())
+          : computeT("compute.stoppedUncounted", name());
     hint(line(), unconfirmed);
     rememberStopLine(session.frame_id, line, unconfirmed);
   }

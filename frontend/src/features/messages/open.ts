@@ -84,7 +84,7 @@ import {
 } from "../../stores/timeline";
 import { activeTab, openTabs, provMode } from "../../stores/ui";
 import { renderDockTabs, showDockPane } from "../artifacts/ui";
-import { forgetStopLine, recentStopLine } from "../compute/monitor";
+import { forgetStopLine, noteStart, recentStopLine } from "../compute/monitor";
 import { resetNotebookCellCaches } from "../notebook/chrome";
 import { invalidateKernelCache } from "../notebook/kernel";
 import { renderPlanCard } from "../send/plan";
@@ -266,14 +266,15 @@ async function fetchCells(fid: string): Promise<StoredCell[]> {
   const entries = raw && typeof raw === "object" ? (raw as { entries?: unknown }).entries : null;
   return chatCells(entries);
 }
-async function fetchRunState(fid: string): Promise<{ running: boolean; status?: string }> {
+type RunState = { running: boolean; status?: string; kernel?: { alive?: boolean; r?: { alive?: boolean } } };
+async function fetchRunState(fid: string): Promise<RunState> {
   const raw = await apiGet(`/frames/${encodeURIComponent(fid)}/status`);
   if (!raw || typeof raw !== "object" || Array.isArray(raw) ||
       typeof (raw as { running?: unknown }).running !== "boolean" ||
       ("status" in raw && typeof raw.status !== "string")) {
     throw new ApiError({ error: "Invalid running state", code: "invalid_history_response" }, 200);
   }
-  return raw as { running: boolean; status?: string };
+  return raw as RunState;
 }
 function readError(error: unknown, fallback = "history.networkFailed"): string {
   const status = error instanceof ApiError ? error.status : 0;
@@ -307,6 +308,7 @@ async function loadHistory(fid: string, gen: number): Promise<HistoryLoadResult>
   // Live notebook state at read time. A stopped read that still finds any of
   // it has missed the turn's terminal events, so it must finish their work.
   const liveAtRead = !!streamAtRead || (liveCells.value as unknown[]).length > 0 || !!_liveCell.value;
+  const stopAtRead = recentStopLine();
   const runStateRead = fetchRunState(fid);
   // A residual stream may have missed its terminal event. Read its status
   // first, then fetch a fresh transcript after the authoritative stopped
@@ -443,6 +445,11 @@ async function loadHistory(fid: string, gen: number): Promise<HistoryLoadResult>
   if (!current(fid, gen)) return obsolete();
   // Status failure never implies task completion or unlocks a running composer.
   if (runState.status === "fulfilled" && unchanged() && (runState.value.running || !busy())) {
+    // A stop that is confirmed left no turn and no kernel: one that is there
+    // now has started since, and the socket was away for it.
+    const { kernel } = runState.value;
+    if (stopAtRead.frameId === fid && !stopAtRead.error && stopAtRead === recentStopLine() &&
+        (runState.value.running || kernel?.alive || kernel?.r?.alive)) noteStart();
     running.value = runState.value.running;
     enableComposer(!runState.value.running);
     if (runState.value.running) {
