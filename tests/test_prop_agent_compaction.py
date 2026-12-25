@@ -300,13 +300,15 @@ _OUTCOMES = ["fail", "low", "good", "cancel", "quota"]
 
 
 class _Compact:
-    def __init__(self, outcomes: list[str]) -> None:
-        self.outcomes = iter(outcomes)
+    """``compact()`` answering with the current turn's outcome."""
+
+    def __init__(self) -> None:
+        self.outcome = ""
         self.calls = 0
 
     def __call__(self, messages: list[dict], cfg: Any, **kwargs: Any) -> list[dict]:
         self.calls += 1
-        outcome = next(self.outcomes)
+        outcome = self.outcome
         if outcome == "fail":
             raise RuntimeError("summary call rejected")
         if outcome == "cancel":
@@ -329,6 +331,17 @@ class _Compact:
 )
 @example(turns=[(600, "fail"), (600, "fail"), (600, "fail")]).via("402fa68e2")
 @example(turns=[(600, "low"), (600, "low"), (1_000, "good")]).via("bcb519190")
+# A turn the open breaker skips, then the one that re-arms it.
+@example(
+    turns=[
+        (600, "fail"),
+        (600, "fail"),
+        (600, "good"),
+        (1_000, "fail"),
+        (600, "fail"),
+    ]
+)
+@example(turns=[(600, "low"), (600, "low"), (1_000, "low")])
 def test_the_compaction_breaker_follows_its_state_machine(
     turns: list[tuple[int, str]],
 ) -> None:
@@ -345,7 +358,7 @@ def test_the_compaction_breaker_follows_its_state_machine(
     cfg = SimpleNamespace(
         compaction_dir=None, context_window_tokens=1_000, compaction_trigger_ratio=0.5
     )
-    fake = _Compact([outcome for _, outcome in turns])
+    fake = _Compact()
     policy = runtime_mod.CompactionPolicy(cfg)
     is_open, opened_at, failures, lows = False, 0, 0, 0
     with mock.patch.object(runtime_mod, "compact", fake):
@@ -359,6 +372,9 @@ def test_the_compaction_breaker_follows_its_state_machine(
             )
             size = comp.estimate_context(state.messages).total
             calls = fake.calls
+            # The turn's own outcome: a turn the open breaker skips never
+            # asks for one, and must not hand its outcome to a later turn.
+            fake.outcome = outcome
             policy.prepare(state)
             attempted = True
             if is_open:

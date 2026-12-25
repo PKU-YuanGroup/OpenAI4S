@@ -515,17 +515,23 @@ def _spellings(case: tuple) -> list[Any]:
     if kind == "not_object":
         return [case[1], json.dumps(case[1])]
     text = case[1]
-    spellings = [text]
     try:
-        spellings.append(json.loads(text))
+        decoded = json.loads(text)
     except (RecursionError, ValueError):
-        pass
-    return spellings
+        return [text]
+    if decoded is None or isinstance(decoded, str):
+        # Not these arguments as an object (see _ARGUMENT_CASE): None is a
+        # field left null, the zero-argument call, and a str is a text to
+        # parse in its own right.
+        return [text]
+    return [text, decoded]
 
 
 @given(case=_ARGUMENT_CASE)
 @example(case=("deep", 600, "list")).via("6a685409f")
 @example(case=("blank",)).via("9ce6c4638")
+@example(case=("text", "null"))
+@example(case=("text", '""'))
 def test_tool_arguments_parse_totally_and_agree_across_wires(case):
     """Any tool-call arguments become a call object or a named error, on every wire.
 
