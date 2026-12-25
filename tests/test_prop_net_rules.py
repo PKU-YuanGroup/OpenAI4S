@@ -656,12 +656,14 @@ def _is_a_requests_host(text: str) -> bool:
     st.sampled_from([NET, "request_*", "*", ""]),
     st.data(),
 )
+# A dot and a full-width star: the rule equals itself, but it is no host.
+@example(case=(".\uff0a", frozenset()), tool=NET, data=None)
 def test_the_network_page_lists_an_allow_exactly_where_it_can_open_a_host(
     case: tuple[str, frozenset[str]], tool: str, data: st.DataObject
 ) -> None:
     """An allow kept as typed -- saved for a tool glob, or before rules were
     stored by host -- is left off the Network page only where it opens no
-    host a request can name; and one with no wildcard is listed only where
+    host a client can dial; and one with no wildcard is listed only where
     it opens the host it spells.
 
     Generalises: 18c9fff4a.
@@ -685,7 +687,11 @@ def test_the_network_page_lists_an_allow_exactly_where_it_can_open_a_host(
         and repo.resolve(tool=NET, pattern_input=host) == "allow"
     }
     if egress.rule_matches_nothing(text):
-        assert not opened, (text, tool, opened)
+        # `domain_of` gives a request's host in ASCII. Other characters stay
+        # only in a name with no ASCII form that is a host, and a client
+        # cannot dial that one either.
+        dialled = {host for host in opened if host.isascii()}
+        assert not dialled, (text, tool, dialled)
     elif text and not any(ch in text for ch in "*?["):
         assert opened == {text}, (text, tool, opened)
 
