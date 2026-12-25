@@ -90,6 +90,7 @@ export type MarkdownCell = {
   stderr?: string | null;
   error?: string | null;
   visibility?: string | null;
+  started_at?: unknown;
   created_at?: unknown;
   files_written?: unknown;
   figures?: unknown;
@@ -178,7 +179,8 @@ function documentOrder(messages: MarkdownMessage[], cells: MarkdownCell[]): Item
     ...messages.map((value, order) => ({ at: when(value.created_at), order, kind: "message" as const, value })),
     ...cells
       .filter((cell) => cell.visibility !== "system" && sourceOf(cell).trim())
-      .map((value, order) => ({ at: when(value.created_at), order: order + 0.5, kind: "cell" as const, value })),
+      // The execution log gives a cell `started_at`, never `created_at`: that one is for a row without a start.
+      .map((value, order) => ({ at: when(value.started_at) || when(value.created_at), order: order + 0.5, kind: "cell" as const, value })),
   ];
   // Stable on time; a row with no time keeps its own list order.
   return items.sort((a, b) => (a.at && b.at ? a.at - b.at : 0) || a.order - b.order);

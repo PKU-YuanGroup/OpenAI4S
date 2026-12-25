@@ -57,6 +57,34 @@ describe("session Markdown export", () => {
     expect(md).not.toContain("submit_output");
   });
 
+  it("puts each cell in its own turn, after the question and before the answer", () => {
+    // As the server sends them: a message's time is ISO text, a cell's is the
+    // millisecond it started at, and a cell has no `created_at`.
+    const start = 1_798_170_568_000;
+    const message = (role: string, content: string, ms: number) => ({ role, content, created_at: new Date(start + ms).toISOString() });
+    const cell = (source: string, ms: number) => ({ source, visibility: "scientific", started_at: start + ms, finished_at: start + ms + 30 });
+    const turns = buildSessionMarkdown({
+      title: "Two doses",
+      messages: [
+        message("user", "Plot the low dose", 0),
+        message("assistant", "First the data.", 150),
+        message("assistant", "Now the plot.", 400),
+        message("assistant", "The low dose is plotted.", 700),
+        message("user", "And the high dose", 60_000),
+        message("assistant", "The same again.", 60_150),
+        message("assistant", "The high dose is plotted.", 60_900),
+      ],
+      cells: [cell("load(1)", 160), cell("plot(1)", 410), cell("load(9)", 60_160), cell("plot(9)", 60_400), cell("save(9)", 60_600)],
+      images: [],
+      otherArtifacts: [],
+    });
+    // The words and the code, without the headings and fences around them.
+    expect(turns.split("\n").filter((line) => line && !/^[#`]/.test(line))).toEqual([
+      "Plot the low dose", "First the data.", "load(1)", "Now the plot.", "plot(1)", "The low dose is plotted.",
+      "And the high dose", "The same again.", "load(9)", "plot(9)", "save(9)", "The high dose is plotted.",
+    ]);
+  });
+
   it("embeds a figure under the cell that wrote it and leaves no in-app link", () => {
     expect(md).toContain("![scatter.png](data:image/png;base64,iVBORw0KGgo=)");
     expect(md.indexOf("![scatter.png]")).toBeLessThan(md.indexOf("Done: scatter.png"));
@@ -90,7 +118,7 @@ describe("session Markdown export", () => {
     const bound = (filename: string, version: string) => ({ filename, artifact_id: `a-${filename}`, version_id: version, url: "" });
     const cell = (at: number) => ({
       source: `run(${at})`,
-      created_at: at,
+      started_at: 1_798_170_568_000 + at,
       files_written: ["table.csv", "fig.png"],
       output_artifacts: [bound("table.csv", `v-table-${at}`), bound("fig.png", `v-${at}`)],
     });

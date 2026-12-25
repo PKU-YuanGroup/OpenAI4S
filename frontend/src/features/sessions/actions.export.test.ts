@@ -99,6 +99,7 @@ describe("Markdown export requires confirmed reads", () => {
     /** An execution-log entry: the server's keys and values, less those the export never reads. */
     const cell = (index: number, over: Record<string, unknown> = {}) => ({
       producing_cell_id: `c-${index}`, cell_index: index, kernel_id: "python", language: "python", visibility: "scientific",
+      started_at: 1_798_170_568_000 + index * 1000, finished_at: 1_798_170_568_040 + index * 1000,
       source: `draw(${index})`, stdout: `drew ${index}\n`, stderr: "", error: "", figures: [], files_written: [], output_artifacts: [], ...over,
     });
     /** What ties a cell's file to a version. The log's own `url` must never be followed. */
