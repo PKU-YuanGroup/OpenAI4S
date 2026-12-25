@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LANG } from "../../i18n";
-import { errorPrefix, reportFailure } from "./chrome";
+import { errorPrefix, hint, reportFailure, watchCoveredHint } from "./chrome";
 import { actionFailedCopy } from "./copy";
 
 describe("hint error prefix", () => {
@@ -126,6 +126,51 @@ describe("reportFailure", () => {
     expect(close.textContent).toBe("");
     close.onclick!();
     expect(hintHost.children).toEqual([]);
+  });
+});
+
+describe("watchCoveredHint", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  class El {
+    childNodes: El[] = [];
+    className = "";
+    textContent = "";
+    style: Record<string, string> = {};
+    onclick: ((event: { target: El }) => void) | null = null;
+    setAttribute(): void {}
+    appendChild(node: El): El { this.childNodes.push(node); return node; }
+    replaceChildren(...nodes: El[]): void { this.childNodes = nodes; }
+    cloneNode(): El { return Object.assign(new El(), { className: this.className, textContent: this.textContent }); }
+    closest(selector: string): El | null { return selector === "." + this.className ? this : null; }
+    set innerHTML(_value: string) { this.childNodes = []; }
+  }
+
+  it("repeats the status line at the foot of the side panel, and its × puts both away", () => {
+    const hosts: Record<string, El> = { "#composer-hint": new El(), "#dock-hint": new El() };
+    const line = hosts["#composer-hint"]!;
+    const copy = hosts["#dock-hint"]!;
+    let changed = (): void => undefined;
+    vi.stubGlobal("MutationObserver", class {
+      constructor(callback: () => void) { changed = callback; }
+      observe(target: unknown) { expect(target).toBe(line); }
+    });
+    vi.stubGlobal("document", { querySelector: (selector: string) => hosts[selector] ?? null, createElement: () => new El() });
+    watchCoveredHint();
+
+    hint("Kernel stopped; 2 queued items were cancelled.");
+    changed();
+    expect(copy.childNodes.map((node) => node.textContent)).toEqual(["Kernel stopped; 2 queued items were cancelled."]);
+    expect(copy.childNodes[0]).not.toBe(line.childNodes[0]); // a node has one parent: moving it would empty the line
+
+    hint("Stop not confirmed.", true);
+    changed();
+    expect(copy.childNodes.map((node) => node.textContent)).toEqual([errorPrefix(LANG) + "Stop not confirmed.", ""]);
+    copy.onclick!({ target: copy.childNodes[0]! });
+    expect(line.childNodes).toHaveLength(2);
+    copy.onclick!({ target: copy.childNodes[1]! });
+    changed();
+    expect([line.childNodes, copy.childNodes]).toEqual([[], []]);
   });
 });
 

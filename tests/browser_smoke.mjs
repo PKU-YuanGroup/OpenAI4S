@@ -2877,6 +2877,25 @@ try {
     throw new Error(`the tab bar scrolls horizontally at 375x812 (${tabbarOverflow}px) instead of shrinking its tabs`);
   }
 
+  // The dock covers the whole page here, the status line under the composer
+  // included, so what a button in it did is repeated at the dock's foot.
+  await page.locator("#dock-toggle").click();
+  await page.locator("#rightdock:not(.collapsed)").waitFor({ state: "visible" });
+  await page.evaluate(() => window.hint("Stop not confirmed.", true));
+  const coveredHint = page.locator("#dock-hint");
+  await coveredHint.waitFor({ state: "visible" });
+  assert.match(await coveredHint.innerText(), /^(Error: |错误：)Stop not confirmed\.$/);
+  const onTop = await coveredHint.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return box.bottom <= innerHeight && node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  });
+  assert.ok(onTop, "the repeated status line is not on top at 375x812");
+  await coveredHint.locator(".hint-dismiss").click();
+  await coveredHint.waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#composer-hint").textContent(), "");
+  await page.locator("#dock-collapse").click();
+  await page.locator("#rightdock.collapsed").waitFor({ state: "attached" });
+
   await page.locator("#sidebar-reopen").click();
   await waitUntil("mobile drawer open", async () => (await page.locator("body.sidebar-collapsed").count()) === 0);
   await page.locator("#mobile-scrim:not(.hidden)").waitFor({ state: "visible" });

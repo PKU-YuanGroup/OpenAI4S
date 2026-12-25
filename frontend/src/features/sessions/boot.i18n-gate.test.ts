@@ -52,6 +52,7 @@ vi.mock("../messages/list", async (importOriginal) => ({
 vi.mock("./chrome", () => ({
   hint: vi.fn(),
   watchActivateKeys: vi.fn(),
+  watchCoveredHint: vi.fn(),
   watchDisconnect: vi.fn(),
 }));
 vi.mock("./icon", () => ({ paintIcons: vi.fn(), icon: () => "", iconEl: vi.fn() }));

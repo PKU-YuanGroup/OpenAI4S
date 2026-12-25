@@ -16,7 +16,7 @@ import {
   sessionOptionsMenu,
   showContextUsage,
 } from "./actions";
-import { hint, watchActivateKeys, watchDisconnect } from "./chrome";
+import { hint, watchActivateKeys, watchCoveredHint, watchDisconnect } from "./chrome";
 import { watchImportedSession } from "./imported";
 import { watchSubagentPage } from "./subagent";
 import { watchSessionBranches } from "./branches";
@@ -203,6 +203,7 @@ export function bindWorkbench(): Promise<void> {
   onLanguageChange(languageSwitchRepaint());
   applyStaticI18n(document);
   watchActivateKeys(document);
+  watchCoveredHint();
   watchDisconnect();
   watchImportedSession();
   // H-74: a sub-agent's frame opens its own read-only page.

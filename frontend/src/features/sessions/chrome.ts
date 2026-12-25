@@ -52,6 +52,23 @@ export function hint(text?: string | null, err?: boolean, spin?: boolean): void 
 }
 
 /**
+ * Repeat the status line at the foot of the side panel. In a window of 900 px
+ * or less the panel covers the whole page, that line too, so what a button in
+ * the panel did could not be read. CSS shows `#dock-hint` only there.
+ */
+export function watchCoveredHint(): void {
+  const line = $("#composer-hint");
+  const copy = $("#dock-hint");
+  if (!line || !copy || typeof MutationObserver === "undefined") return;
+  copy.onclick = (event) => {
+    if ((event.target as Element).closest(".hint-dismiss")) hint("");
+  };
+  new MutationObserver(() => {
+    copy.replaceChildren(...[...line.childNodes].map((node) => node.cloneNode(true)));
+  }).observe(line, { childList: true, characterData: true, subtree: true });
+}
+
+/**
  * The rejection handler for a fire-and-forget action (a row click that
  * navigates, a menu opened through a dynamic import): the failure is shown
  * instead of surfacing as an unhandled rejection nobody sees.
