@@ -13703,6 +13703,9 @@
                   },
                   "kernel_network": {
                     "properties": {
+                      "if_self_test_fails": {
+                        "type": "string"
+                      },
                       "reason": {
                         "type": "string"
                       },
@@ -13711,6 +13714,7 @@
                       }
                     },
                     "required": [
+                      "if_self_test_fails",
                       "reason",
                       "state"
                     ],
