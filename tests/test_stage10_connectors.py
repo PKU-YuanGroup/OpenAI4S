@@ -308,10 +308,12 @@ _no_details = pytest.mark.parametrize(
 
 
 class _PubMed:
-    """NCBI holding ``total`` papers (PMIDs 101, 102, ...), paged as asked."""
+    """NCBI holding ``total`` papers (PMIDs 101, 102, ...), paged as asked,
+    with no more than ``most`` ids to a page."""
 
-    def __init__(self, total=9, instead=None):
+    def __init__(self, total=9, instead=None, most=100):
         self.pmids = [str(101 + index) for index in range(total)]
+        self.most = most
         #: pmid -> what is sent instead of its details.
         self.instead = dict(instead or {})
         self.asked: list[tuple[str, dict[str, str]]] = []
@@ -324,7 +326,7 @@ class _PubMed:
         self.asked.append((endpoint, query))
         if endpoint == "esearch.fcgi":
             start = int(query["retstart"])
-            page = self.pmids[start : start + int(query["retmax"])]
+            page = self.pmids[start : start + min(int(query["retmax"]), self.most)]
             return json.dumps(
                 {"esearchresult": {"count": str(len(self.pmids)), "idlist": page}}
             )
@@ -409,6 +411,22 @@ def test_a_pubmed_page_with_no_details_at_all_is_an_error_a_repeat_can_clear(ins
     # Repeated as the message says to, cursor included.
     ncbi.instead.clear()
     assert _ids(_pubmed_page(ncbi, cursor="0")) == ["101", "102", "103"]
+
+
+@pytest.mark.stubbed_backend
+def test_the_next_pubmed_page_is_counted_from_the_ids_that_came():
+    """Counted by the limit asked for, it would skip papers after a page that
+    NCBI cut short."""
+    ncbi = _PubMed(total=9, instead={"101": {}, "102": {}}, most=2)
+    with pytest.raises(
+        ScienceConnectorError,
+        match=r"\(2 records requested, 0 ret.* the next page starts at cursor '2'$",
+    ):
+        _pubmed_page(ncbi)
+
+    del ncbi.instead["101"]
+    page = _pubmed_page(ncbi)
+    assert (_ids(page), page["next_cursor"]) == (["101"], "2")
 
 
 @pytest.mark.stubbed_backend

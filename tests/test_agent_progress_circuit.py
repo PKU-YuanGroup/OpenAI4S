@@ -583,6 +583,8 @@ def test_pubmed_papers_without_details_are_not_no_progress(tmp_path, monkeypatch
     from openai4s.host_dispatch import build_dispatcher
 
     def web_fetch(url, **_options):
+        if "db=gds" in url:
+            raise OSError("HTTP Error 502: Bad Gateway")
         if "esearch" in url:
             body = {"esearchresult": {"count": "9", "idlist": ["101"]}}
         else:
@@ -612,6 +614,22 @@ def test_pubmed_papers_without_details_are_not_no_progress(tmp_path, monkeypatch
     assert (result.stop_reason, result.progress_reason) == ("max_turns", None)
     assert len(executor.dispatched) == 4
 
+    # Nor does it join the failures of another source on either side of it.
+    engine, _model, executor = _engine(
+        _pubmed_searches(
+            {"database": "geo", "query": "BRCA2 RNA-seq"},
+            {"query": "BRCA2"},
+            {"database": "geo", "query": "TP53 RNA-seq"},
+            {"query": "TP53"},
+        ),
+        DispatchingExecutor(dispatch),
+        max_turns=4,
+    )
+    result = engine.run(ask)
+    assert ["502" in text for text in _tool_results(result)] == [True, False] * 2
+    assert (result.stop_reason, result.progress_reason) == ("max_turns", None)
+    assert len(executor.dispatched) == 4
+
     # The identical call over and over is still stopped.
     engine, _model, executor = _engine(
         _pubmed_searches(*[{"query": "BRCA2"}] * 8),
@@ -621,6 +639,27 @@ def test_pubmed_papers_without_details_are_not_no_progress(tmp_path, monkeypatch
     result = engine.run(ask)
     assert result.progress_reason == PROGRESS_REASON_SAME_ACTION
     assert len(executor.dispatched) == _SAME_ACTION_STOP
+
+
+@pytest.mark.stubbed_backend
+def test_another_pubmed_error_met_twice_still_ends_the_turn(tmp_path, monkeypatch):
+    from openai4s import webtools
+    from openai4s.config import Config
+    from openai4s.host_dispatch import build_dispatcher
+
+    monkeypatch.setattr(webtools, "web_fetch", lambda url, **_: {"content": "{}"})
+    dispatch = build_dispatcher(
+        Config(data_dir=tmp_path / "data"), workspace=tmp_path / "workspace"
+    )
+    engine, _model, executor = _engine(
+        _pubmed_searches(*[{"query": gene} for gene in ("BRCA2", "TP53", "EGFR")]),
+        DispatchingExecutor(dispatch),
+        max_turns=3,
+    )
+    result = engine.run([{"role": "user", "content": "find the papers"}])
+    assert "unexpected search schema" in _tool_results(result)[0]
+    assert result.progress_reason == PROGRESS_REASON_TOOL_ERROR
+    assert len(executor.dispatched) == 2
 
 
 def test_long_text_three_times_trips():
