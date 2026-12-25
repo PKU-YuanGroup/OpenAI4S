@@ -15,7 +15,7 @@ describe("what a provenance record claims", () => {
   // holds reads as insufficient and says the checksum is missing, with at
   // most four reasons; a row naming no version is not shown.
   // Generalises: fb1cf8316
-  it("calls a file verified only when its version and checksum were recorded", () => {
+  it("calls a file verified only when its version and checksum were recorded", async () => {
     const itemArb = fc.record(
       {
         verdict: fc.constantFrom("verified_version_and_producer", "insufficient_evidence", "verified"),
@@ -26,7 +26,7 @@ describe("what a provenance record claims", () => {
       },
       { requiredKeys: ["verdict", "filename"] },
     );
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(itemArb, { maxLength: 14 }), (items) => {
         const evidence = sanitizeArtifactEvidence({ scope: "version_and_producer", items });
         const named = items
@@ -52,8 +52,8 @@ describe("what a provenance record claims", () => {
   // none, says why, and records no positive count) has no package count;
   // it is never "0 packages".
   // Generalises: 25b6db9bd
-  it("never counts an unread package list as zero", () => {
-    fc.assert(
+  it("never counts an unread package list as zero", async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.stringMatching(/^[a-z]{2,8}==1\.[0-9]$/), { maxLength: 4 }),
         fc.option(fc.nat(300), { nil: undefined }),
@@ -77,9 +77,9 @@ describe("what a provenance record claims", () => {
   // its last result, whatever order its events arrive in, once every
   // proposed call has a result; until then it has no time.
   // Generalises: d16e0b3ad
-  it("times a finished tool row from its first proposal to its last result", () => {
+  it("times a finished tool row from its first proposal to its last result", async () => {
     const base = Date.parse("2026-12-01T10:00:00Z");
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(fc.tuple(fc.nat(60_000), fc.nat(60_000)), { minLength: 1, maxLength: 5 }),
         fc.nat(4),

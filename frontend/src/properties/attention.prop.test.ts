@@ -149,7 +149,7 @@ describe("a needs-you card's stuck line", () => {
     try {
       for (const lang of ["en", "zh"] as const) {
         await setLang(lang);
-        fc.assert(
+        await fc.assert(
           fc.property(
             fc.constantFrom("approval", "question"),
             fc.option(stepArb, { nil: undefined }),

@@ -31,7 +31,7 @@ describe("step card titles and summaries in a Chinese UI", () => {
   // Generalises: 946258ea5, 6a3bab755, 7755bc92b, ba31053a6
   it("leaves no English in a counted title or summary, whatever the count", async () => {
     await setLang("zh");
-    fc.assert(
+    await fc.assert(
       fc.property(countArb, countArb, countArb, fc.boolean(), (n, a, b, grouped) => {
         const num = (x: number): string => (grouped ? x.toLocaleString("en-US") : String(x));
         for (const title of [`Checking ${plural(n, "DOI")}`, `Reading ${plural(n, "document")}`, `Asking you ${plural(n, "question")}`]) {
@@ -99,7 +99,7 @@ describe("a step a restart or a Stop closed", () => {
   it("names every step the restart closed, and only those", async () => {
     for (const lang of ["en", "zh"] as const) {
       await setLang(lang);
-      fc.assert(
+      await fc.assert(
         fc.property(stepArb, (step) => {
           const out = step.output && typeof step.output === "object" ? (step.output as Record<string, unknown>) : {};
           const answered = Array.isArray(out.answers) && out.answers.length > 0;
@@ -142,8 +142,8 @@ describe("a refused Host call", () => {
   // traceback above it), and an operating-system PermissionError is never
   // taken for a refusal.
   // Generalises: 3f13dbaaf
-  it("reads the same on a step and on the Cell that raised it", () => {
-    fc.assert(
+  it("reads the same on a step and on the Cell that raised it", async () => {
+    await fc.assert(
       fc.property(
         reasonArb,
         fc.constantFrom("RuntimeError: bash: ", "bash: ", "host.fetch error: ", "RuntimeError: host.web.search error: "),

@@ -9,8 +9,8 @@ describe("a share link's dates and counts", () => {
   // never as "Invalid Date"; anything else is no date at all; and a snapshot
   // line is shown only for counts the server actually sent.
   // Generalises: 7db7e1967
-  it("reads every form of an instant as that instant, and shows only counts that were sent", () => {
-    fc.assert(
+  it("reads every form of an instant as that instant, and shows only counts that were sent", async () => {
+    await fc.assert(
       fc.property(
         fc.integer({ min: 0, max: 4_102_444_800_000 }),
         fc.constantFrom("number", "digits", "iso"),
@@ -30,7 +30,7 @@ describe("a share link's dates and counts", () => {
         },
       ),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(fc.oneof(fc.stringMatching(/^[a-z ]{1,12}$/), fc.constantFrom(null, undefined, "", "NaN")), (junk) => {
         expect(shareExpiry(junk)).toBeNull();
       }),

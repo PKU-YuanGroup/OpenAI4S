@@ -115,8 +115,8 @@ describe("attributes written by the Markdown renderer", () => {
    * alt text is written with: a code span, a formula, a footnote reference,
    * or the renderer's own placeholder characters.
    */
-  it("keeps every tag well formed around a target or alt text holding an inline construct", () => {
-    fc.assert(
+  it("keeps every tag well formed around a target or alt text holding an inline construct", async () => {
+    await fc.assert(
       fc.property(
         anyBase,
         fc.array(fc.tuple(anyPiece, filler), { minLength: 1, maxLength: 3 }),
@@ -141,8 +141,8 @@ describe("attributes written by the Markdown renderer", () => {
    * footnote reference points at that target as written, and the construct
    * is not drawn inside the attribute.
    */
-  it("points a link at its target as written when the target holds an inline construct", () => {
-    fc.assert(
+  it("points a link at its target as written when the target holds an inline construct", async () => {
+    await fc.assert(
       fc.property(
         linkBase,
         fc.array(fc.tuple(drawn, filler), { minLength: 1, maxLength: 3 }),

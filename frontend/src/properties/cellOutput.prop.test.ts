@@ -30,8 +30,8 @@ describe("a streamed cell's output line count", () => {
   // already held -- the card counts the lines the cell printed after its
   // first divider, never its code; a stream with no divider counts every line.
   // Generalises: b4df4d339
-  it("counts the lines after the first divider, for any chunking", () => {
-    fc.assert(
+  it("counts the lines after the first divider, for any chunking", async () => {
+    await fc.assert(
       fc.property(
         linesOf.filter((code) => !(code + "\n").includes("\n" + OUTPUT_DIVIDER + "\n") && !code.endsWith("\n" + OUTPUT_DIVIDER)),
         fc.boolean(),
@@ -81,8 +81,8 @@ describe("a finished cell's digest", () => {
   // characters, never cuts a character in half, and is the whole line when
   // the line fits.
   // Generalises: a6a2c6eff, e3852fc72
-  it("is the last line a terminal would show, clipped by characters", () => {
-    fc.assert(
+  it("is the last line a terminal would show, clipped by characters", async () => {
+    await fc.assert(
       fc.property(
         fc.array(line, { maxLength: 6 }),
         fc.constantFrom("\n", "\r\n"),

@@ -6,8 +6,8 @@ Vitest property tests for the workbench, written with fast-check. Each one state
 
 | File | What it holds |
 | --- | --- |
-| [`fc.ts`](fc.ts) | fast-check configured once for this directory: a fixed seed and 100 runs, so the gate gives the same verdict on every run. `OPENAI4S_FC_RUNS` and `OPENAI4S_FC_SEED` (a number, or `random`) widen the search. |
-| [`fc.test.ts`](fc.test.ts) | Checks that profile: two runs draw the same examples, and the seed and run count are the gate's. |
+| [`fc.ts`](fc.ts) | fast-check configured once for this directory: a fixed seed and 100 runs, so the gate gives the same verdict on every run. `OPENAI4S_FC_RUNS` and `OPENAI4S_FC_SEED` (a number, or `random`) widen the search; more runs get more time in proportion. |
+| [`fc.test.ts`](fc.test.ts) | Checks that profile: two runs draw the same examples, and the seed and run count are the gate's. Also checks that every `fc.assert` in the workbench's tests is awaited: the failure of a dropped one shows beside no test. |
 | [`ws.prop.test.ts`](ws.prop.test.ts) | The socket sequence gate applies each position once, in order. |
 | [`plan.prop.test.ts`](plan.prop.test.ts) | Plan completion, point clipping, and the level badge's wording. |
 | [`cellOutput.prop.test.ts`](cellOutput.prop.test.ts) | Cell output line count and terminal digest for any chunking. |

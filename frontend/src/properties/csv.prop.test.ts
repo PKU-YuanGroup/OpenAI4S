@@ -50,8 +50,8 @@ describe("reading a delimited table", () => {
    * the Files tile shows agreeing with it.
    * Generalises: 613bf0c53, 54ef6e8cf
    */
-  it("keeps every header and every cell", () => {
-    fc.assert(
+  it("keeps every header and every cell", async () => {
+    await fc.assert(
       fc.property(table, ({ header: head, rows, sep, declared, eol, leadingBlank, trailingEol }) => {
         const sniffed = declared === "none";
         if (sniffed) {
@@ -104,8 +104,8 @@ describe("reading a delimited table", () => {
    * table whose columns are the positions, each value kept as it was.
    * Generalises: a5764cd7a
    */
-  it("reads a JSON list of lists as positional columns", () => {
-    fc.assert(
+  it("reads a JSON list of lists as positional columns", async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.array(fc.jsonValue({ maxDepth: 2 }), { maxLength: 5 }), { minLength: 1, maxLength: 6 }),
         fc.constantFrom({ filename: "values.json" }, { filename: "values" }),

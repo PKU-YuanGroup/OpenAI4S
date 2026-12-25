@@ -6,8 +6,8 @@
 
 | 文件 | 内容 |
 | --- | --- |
-| [`fc.ts`](fc.ts) | 为本目录统一配置的 fast-check：固定种子、100 次运行，因此门禁每次运行结论相同。`OPENAI4S_FC_RUNS` 与 `OPENAI4S_FC_SEED`（数字或 `random`）可扩大搜索范围。 |
-| [`fc.test.ts`](fc.test.ts) | 校验该配置：两次运行抽到相同的样例，种子与运行次数即门禁所用的值。 |
+| [`fc.ts`](fc.ts) | 为本目录统一配置的 fast-check：固定种子、100 次运行，因此门禁每次运行结论相同。`OPENAI4S_FC_RUNS` 与 `OPENAI4S_FC_SEED`（数字或 `random`）可扩大搜索范围，时限随运行次数同比放宽。 |
+| [`fc.test.ts`](fc.test.ts) | 校验该配置：两次运行抽到相同的样例，种子与运行次数即门禁所用的值。同时校验工作台测试里的每个 `fc.assert` 都有 `await`：漏掉时，失败不会记在任何测试名下。 |
 | [`ws.prop.test.ts`](ws.prop.test.ts) | 套接字序号门：每个位置按序只应用一次。 |
 | [`plan.prop.test.ts`](plan.prop.test.ts) | 计划完成判定、要点截断与级别徽标措辞。 |
 | [`cellOutput.prop.test.ts`](cellOutput.prop.test.ts) | 任意分块下的 Cell 输出行数与终端摘要。 |

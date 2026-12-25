@@ -80,8 +80,8 @@ describe("inline TeX in conversation prose", () => {
    * element or an ordinal is written straight after it.
    * Generalises: 4dbe4f851, 1557b473c
    */
-  it("renders exactly the formulas, and keeps every prose dollar", () => {
-    fc.assert(
+  it("renders exactly the formulas, and keeps every prose dollar", async () => {
+    await fc.assert(
       fc.property(
         // Formulas, also written straight onto a symbol, beside prices, shell
         // variables and R's `$` in one paragraph.
@@ -137,8 +137,8 @@ describe("underscores inside a word", () => {
    * never opens or closes emphasis, and every underscore stays on screen.
    * Generalises: a10df8eb3
    */
-  it("never turns intraword underscores into emphasis", () => {
-    fc.assert(
+  it("never turns intraword underscores into emphasis", async () => {
+    await fc.assert(
       fc.property(
         fc.array(letterWord, { minLength: 2, maxLength: 6 }),
         fc.array(fc.constantFrom("_", "__"), { minLength: 5, maxLength: 5 }),
@@ -165,8 +165,8 @@ describe("deeply nested quotes and lists", () => {
    * RangeError), stops nesting at 32 levels, and keeps every line's text.
    * Generalises: 8f9e7f157
    */
-  it("bounds the nesting and drops no text", () => {
-    fc.assert(
+  it("bounds the nesting and drops no text", async () => {
+    await fc.assert(
       fc.property(
         fc.oneof(
           fc.record({ kind: fc.constant("quote" as const), depth: fc.integer({ min: 0, max: 15000 }) }),
@@ -220,8 +220,8 @@ describe("GFM task lists", () => {
    * items are indented each one is one list entry (none is dropped).
    * Generalises: 1482b166e
    */
-  it("draws one disabled checkbox per task item", () => {
-    fc.assert(
+  it("draws one disabled checkbox per task item", async () => {
+    await fc.assert(
       fc.property(fc.array(taskItem, { minLength: 1, maxLength: 12 }), fc.boolean(), (items, quoted) => {
         const lines = items.map((item) => " ".repeat(item.indent) + item.bullet + " " + item.marker + item.text);
         const src = lines.map((line) => (quoted ? "> " + line : line)).join("\n");
@@ -255,8 +255,8 @@ describe("GFM footnotes", () => {
    * reference to an undefined note stays as written.
    * Generalises: 80dd47fbf
    */
-  it("links every defined reference to its note", () => {
-    fc.assert(
+  it("links every defined reference to its note", async () => {
+    await fc.assert(
       fc.property(
         fc.uniqueArray(label, { minLength: 1, maxLength: 6, selector: (l) => l.toLowerCase() }),
         fc.array(fc.nat(), { minLength: 1, maxLength: 10 }),
@@ -333,8 +333,8 @@ describe("link targets", () => {
    * becomes a link, and the output holds only the renderer's own tags.
    * Generalises: 3eeb7af93, 0b7230e6f
    */
-  it("draws each link's target as written, rewritten only onto the versioned reader and the base", () => {
-    fc.assert(
+  it("draws each link's target as written, rewritten only onto the versioned reader and the base", async () => {
+    await fc.assert(
       fc.property(fc.constantFrom("", "/bio", "/a/b-c"), word, href, (base, text, target) => {
         setBasePathForTests(base);
         const html = renderMd("See [" + text + "](" + target + ") now.");

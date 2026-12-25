@@ -58,8 +58,8 @@ describe("closing a dialog from its backdrop", () => {
    * selection dragged out of a field onto the scrim never closes it.
    * Generalises: b8545b564
    */
-  it("chrome's modal closes only for a press and click on the scrim", () => {
-    fc.assert(
+  it("chrome's modal closes only for a press and click on the scrim", async () => {
+    await fc.assert(
       fc.property(fc.array(gesture, { maxLength: 12 }), (gestures) => {
         const scrim = fakeScrim();
         const field = {};
@@ -85,8 +85,8 @@ describe("closing a dialog from its backdrop", () => {
    * remember the press per backdrop through `notePress`.
    * Generalises: fb54f53f8
    */
-  it("Customize's backdrop closes only for a press and click on the backdrop", () => {
-    fc.assert(
+  it("Customize's backdrop closes only for a press and click on the backdrop", async () => {
+    await fc.assert(
       fc.property(fc.array(gesture, { maxLength: 12 }), (gestures) => {
         const backdrop = {} as EventTarget;
         const field = {} as EventTarget;

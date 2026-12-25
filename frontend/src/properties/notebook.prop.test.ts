@@ -24,8 +24,8 @@ describe("telling a retry from the next step", () => {
    * when their code is similar and it is not a draft, and no cell is lost.
    * Generalises: 23a35e77a
    */
-  it("groups a cell as a retry only when its code is similar", () => {
-    fc.assert(
+  it("groups a cell as a retry only when its code is similar", async () => {
+    await fc.assert(
       fc.property(tokens, tokens, fc.nat(), fc.nat(), (a, b, s, t) => {
         const left = asSource(a, s);
         expect(similarCode(left, asSource(a, t))).toBe(true);
@@ -47,7 +47,7 @@ describe("telling a retry from the next step", () => {
       edit: fc.boolean(),
       draft: fc.constantFrom(false, false, false, true),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(cell, { maxLength: 10 }), (specs) => {
         const raw: NotebookCell[] = [];
         specs.forEach((spec, i) => {

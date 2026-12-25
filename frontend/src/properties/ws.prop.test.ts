@@ -93,8 +93,8 @@ describe("the socket's sequence gate", () => {
   // applied since the daemon's epoch last changed, and the resume cursor is
   // that highest seq -- a gap never moves it back.
   // Generalises: de73b3fdf
-  it("applies each position once, in increasing order, and never moves the cursor back", () => {
-    fc.assert(
+  it("applies each position once, in increasing order, and never moves the cursor back", async () => {
+    await fc.assert(
       fc.property(fc.array(frameArb, { maxLength: 60 }), (frames) => {
         resetStoreFields();
         currentId.value = "f-1";

@@ -165,8 +165,8 @@ describe("the first-run wizard", () => {
    * counted as one provider request.
    * Generalises: 593ba8222, 6ad3e760d, 3f4271f13, 929f5d9e6, e97849eb4, 5251268c1
    */
-  it("ticks Test and Choose a model only for what was decided", () => {
-    fc.assert(
+  it("ticks Test and Choose a model only for what was decided", async () => {
+    await fc.assert(
       fc.property(fc.array(action, { maxLength: 40 }), (events) => {
         let state: WizardState = INITIAL_WIZARD;
         let testOk = false;
@@ -278,9 +278,9 @@ describe("a model's capability badges", () => {
    * still says it was not tested.
    * Generalises: bf09f09f3
    */
-  it("never call a tested model untested", () => {
+  it("never call a tested model untested", async () => {
     const untested = modelT("model.effective.source.catalog");
-    fc.assert(
+    await fc.assert(
       fc.property(capReceipt, effective, (receipt, eff) => {
         for (const row of capabilityBadgeRows(receipt, "", eff)) {
           const text = capabilityBadgeText(row);
