@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -233,6 +234,7 @@ def _kids(store, tmp_path, wrote, *, unlisted=()):
 def _renamed(store, version_id, filename):
     """What renaming a file in the workbench does to the record: the live file
     moves, and every version takes its new name and path."""
+    time.sleep(0.002)  # the record keeps milliseconds
     row = store.version_meta(version_id)
     old = Path(row["path"])
     store.move_artifact(
@@ -283,11 +285,33 @@ def test_two_files_whose_copies_have_one_name_are_told_apart_until_a_rename(tmp_
         cell: [(name, saved[cell])] for cell, name in wrote.items()
     }
 
-    # Nothing on record says which of the two this one was.
+    # Nothing on record says which of the two this one was; the other has not
+    # changed since it was saved, so its name of today is the one it had.
     _renamed(store, saved["kid-1"], "旧.png")
     entries = _entries(store, child)
     assert _bound(entries["kid-1"]) == []
     assert _bound(entries["kid-2"]) == [("生存.png", saved["kid-2"])]
+
+    # Now it has the name the first one was written under.
+    _renamed(store, saved["kid-2"], "剂量.png")
+    entries = _entries(store, child)
+    assert _bound(entries["kid-1"]) == _bound(entries["kid-2"]) == []
+
+
+def test_files_whose_copies_have_one_name_stay_bound_when_they_are_starred(tmp_path):
+    """A star changes the record as a rename does, but every name they were
+    written under is still a file's."""
+    store = _store()
+    wrote = {"kid-1": "剂量.png", "kid-2": "生存.png"}
+    child, saved = _kids(store, tmp_path, wrote)
+    time.sleep(0.002)  # the record keeps milliseconds
+    for version_id in saved.values():
+        store.set_priority(store.version_meta(version_id)["artifact_id"], 1)
+
+    entries = _entries(store, child)
+    assert {cell: _bound(entries[cell]) for cell in wrote} == {
+        cell: [(name, saved[cell])] for cell, name in wrote.items()
+    }
 
 
 def test_a_copy_that_fits_no_written_name_is_not_bound_by_the_name_of_today(tmp_path):

@@ -216,8 +216,10 @@ def output_artifact_bindings(
         file's own of today: a rename replaces both on every version. It leaves
         the frozen copy, which is named after the file as it was captured.
         That name keeps ASCII letters and digits only, so it can fit two files
-        with, say, Chinese names; then the name of today decides, and where it
-        is neither of them the file stays unbound.
+        with, say, Chinese names. Then the name of today decides, unless a
+        rename may have given it: the file stays unbound when its record has
+        changed since this version and one of those names is free by now. (Two
+        such files that traded names, by way of a third, are not told apart.)
         """
         filename = str(row["filename"])
         meta = version_meta(row["version_id"]) if callable(version_meta) else None
@@ -235,7 +237,18 @@ def output_artifact_bindings(
         fits = index.get(copy[len(prefix) :], [])
         if len(fits) == 1:
             return fits[0]
-        return filename if filename in fits else None
+        if filename not in fits:
+            return None
+        return filename if today.issuperset(fits) or unchanged(meta) else None
+
+    def unchanged(version: Mapping[str, Any] | None) -> bool:
+        """Whether nothing, so no rename either, has touched this version's
+        Artifact since the version was recorded."""
+        single_reader = getattr(store, "get_artifact", None)
+        if not version or not callable(single_reader):
+            return False
+        since = (single_reader(version["artifact_id"]) or {}).get("updated_at")
+        return isinstance(since, int) and since <= _int_or_zero(version["created_at"])
 
     def child_writer(row: Mapping[str, Any]) -> str | None:
         """The delegated frame's Cell that wrote this version's file, for a row
@@ -252,7 +265,9 @@ def output_artifact_bindings(
             own = cell_ids is not None and cell_id in cell_ids
         return None if own else names.get(written_as(row, names) or "")
 
-    for artifact in artifact_reader({"root_frame_id": owning_root}):
+    artifacts = list(artifact_reader({"root_frame_id": owning_root}))
+    today = {artifact.get("filename") for artifact in artifacts}
+    for artifact in artifacts:
         artifact_id = artifact.get("artifact_id")
         if not artifact_id or artifact.get("root_frame_id", owning_root) != owning_root:
             continue
