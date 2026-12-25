@@ -119,12 +119,13 @@ async function confirmAndStop(session: SessionGroup): Promise<void> {
   else if (outcome.kind === "none") hint(computeT("compute.stopNone", name));
   else if (outcome.kind !== "busy") {
     const unconfirmed = outcome.kind === "unconfirmed";
-    const line = unconfirmed
-      ? computeT("compute.stopUnconfirmed", name)
-      : outcome.kind === "stopped"
-        ? computeCount("compute.stopped", outcome.cancelled, name)
-        : computeT("compute.stoppedUncounted", name);
-    hint(line, unconfirmed);
+    const line = () =>
+      unconfirmed
+        ? computeT("compute.stopUnconfirmed", name)
+        : outcome.kind === "stopped"
+          ? computeCount("compute.stopped", outcome.cancelled, name)
+          : computeT("compute.stoppedUncounted", name);
+    hint(line(), unconfirmed);
     rememberStopLine(session.frame_id, line, unconfirmed);
   }
   await refreshKernelMonitor();

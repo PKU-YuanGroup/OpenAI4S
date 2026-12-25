@@ -433,10 +433,12 @@ describe("the panel's Stop", () => {
     }
   });
 
-  it.each<[string, () => Response | Promise<Response>, string, boolean]>([
-    ["a receipt", json(stopReceipt()), "已停止「Clustering run」的内核，取消了 2 项排队中的工作。", false],
-    ["a lost connection", () => Promise.reject(new TypeError("Failed to fetch")), zhUnconfirmed, true],
-  ])("leaves the same line when the stopped turn ends after it (%s)", async (_name, reply, line, isError) => {
+  it.each<[string, () => Response | Promise<Response>, string, string, boolean]>([
+    ["a receipt", json(stopReceipt()), "已停止「Clustering run」的内核，取消了 2 项排队中的工作。",
+      "Stopped the kernels of “Clustering run”; 2 queued items were cancelled.", false],
+    ["a lost connection", () => Promise.reject(new TypeError("Failed to fetch")), zhUnconfirmed,
+      "Stop not confirmed for “Clustering run”. Check its kernels' status before you stop them again.", true],
+  ])("leaves the same line when the stopped turn ends after it (%s)", async (_name, reply, line, inEnglish, isError) => {
     answer = reply;
     const open = currentId.value;
     currentId.value = "f-1";
@@ -445,6 +447,27 @@ describe("the panel's Stop", () => {
       await vi.waitFor(() => expect(ui.hints).toHaveLength(1));
       turnDone("cancelled", { type: "frame_update", status: "cancelled" });
       expect(ui.hints).toEqual([[line, isError], [line, isError]]);
+      await setLang("en");
+      turnDone("cancelled", { type: "frame_update", status: "cancelled" });
+      expect(ui.hints[2]).toEqual([inEnglish, isError]);
+    } finally {
+      currentId.value = open;
+    }
+  });
+
+  it("does not say it again when a kernel had started before the answer came", async () => {
+    answer = () => {
+      handleKernelStatus({ type: "kernel_status", status: "stopped", frame_id: "f-1" });
+      handleKernelStatus({ type: "kernel_status", status: "started", frame_id: "f-1" });
+      return json(stopReceipt())();
+    };
+    const open = currentId.value;
+    currentId.value = "f-1";
+    try {
+      clickStop();
+      await vi.waitFor(() => expect(ui.hints).toHaveLength(1));
+      turnDone("completed", { type: "frame_update", status: "completed" });
+      expect(ui.hints[1]).toEqual(["", false]);
     } finally {
       currentId.value = open;
     }

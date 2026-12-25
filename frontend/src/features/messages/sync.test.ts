@@ -18,7 +18,7 @@ import { artifacts } from "../../stores/artifacts";
 import { _openGen, currentId, historyLoad } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
 import { _replayGap, _seqSeen, _streamEpoch, permCards, planPending, running, stream } from "../../stores/stream";
-import { resetKernelMonitor } from "../compute/monitor";
+import { rememberStopLine, resetKernelMonitor } from "../compute/monitor";
 import { registerNotebookHandlers } from "../notebook/install";
 import { handleKernelStatus, kernelCtl } from "../notebook/kernel";
 import { installSend } from "../send";
@@ -50,7 +50,7 @@ import { bindTurnStatus, notePassingHint, noteResumingHint, resetTurnStatus } fr
 import { reconcileFinishedTurn } from "./open";
 import { settleLiveCellCard, showsLiveTail } from "./cardState";
 import { renderStoredCell } from "./cellCard";
-import { turnDone } from "../send/turn";
+import { noteForStop, turnDone } from "../send/turn";
 import { t } from "../../i18n/runtime";
 import { _liveCell } from "../../stores/notebook";
 import { executionQueue } from "../../stores/timeline";
@@ -1655,17 +1655,23 @@ describe("a finished turn and its stored rows", () => {
   describe("after the kernel was stopped under it", () => {
     const COUNT = "Kernel stopped; 2 queued items were cancelled.";
     const UNCONFIRMED = "Error: Stop not confirmed. Check the kernel's status before you stop it again.";
+    const OTHER = "Stopped the kernels of “Beta”; 3 queued items were cancelled.";
     const line = (): string => document.getElementById("composer-hint")?.textContent || "";
     const settle = (): Promise<unknown> => new Promise((resolve) => setTimeout(resolve, 0));
+    beforeEach(resetKernelMonitor);
 
     /**
-     * One stop of a running turn with two messages queued behind it. The
-     * turn's end and the kernel's event come over the socket, the stop's
-     * answer and the re-read of the transcript over requests of their own, so
-     * only "the end comes first" is given. Returns the status line as it stood
-     * after the answer and after each step that followed it.
+     * One stop of a running turn, or of a Cell run by hand (`turn: false`),
+     * with two messages queued behind it. The turn's end and the kernel's
+     * event come over the socket, the stop's answer and the re-read of the
+     * transcript over requests of their own, so only "the end comes first" is
+     * given. Returns the status line as it stood after the answer and after
+     * each step that followed it.
      */
-    async function stopped(order: string[], { lost = false, ended = "cancelled" } = {}): Promise<string[]> {
+    async function stopped(
+      order: string[],
+      { lost = false, ended = "cancelled", turn = true } = {},
+    ): Promise<string[]> {
       let answer: () => void = () => undefined;
       let read: () => void = () => undefined;
       const answered = new Promise<void>((resolve) => (answer = resolve));
@@ -1686,11 +1692,14 @@ describe("a finished turn and its stored rows", () => {
         if (!url.includes("/messages")) return json({});
         return json({ messages: [{ role: "user", content: "Fit it", seq: 1, message_id: "m-1" }], has_earlier: false });
       }));
-      resetKernelMonitor();
       historyLoad.value = null;
-      running.value = true;
-      onEvent({ type: "text_reset", root_frame_id: "f-1" });
-      onEvent({ type: "text_chunk", root_frame_id: "f-1", block_type: "text", chunk: "Loading the" });
+      const cell = { type: "notebook_cell_start", root_frame_id: "f-1", frame_id: "f-1", producing_cell_id: "c-1" };
+      registerNotebookHandlers();
+      if (turn) {
+        onEvent({ type: "frame_update", root_frame_id: "f-1", frame_id: "f-1", status: "processing" });
+        onEvent({ type: "text_reset", root_frame_id: "f-1" });
+        onEvent({ type: "text_chunk", root_frame_id: "f-1", block_type: "text", chunk: "Loading the" });
+      } else onEvent(cell);
       const stop = kernelCtl("stop");
       await settle();
       const steps: Record<string, () => void> = {
@@ -1698,6 +1707,15 @@ describe("a finished turn and its stored rows", () => {
         event: () => handleKernelStatus({ type: "kernel_status", status: "stopped", frame_id: "f-1" }),
         answer,
         read,
+        // The socket was away, and what the stopping turn had started is sent again.
+        again: () => {
+          onEvent(cell);
+          if (turn) handleKernelStatus({ type: "kernel_status", status: "restarted", frame_id: "f-1" });
+        },
+        // A message sent while the kernel was stopping runs right after it.
+        next: () => onEvent({ type: "frame_update", root_frame_id: "f-1", frame_id: "f-1", status: "processing" }),
+        // The Compute panel stops another session's kernels too.
+        other: () => { hint(OTHER); rememberStopLine("f-2", () => OTHER); },
       };
       const said: string[] = [];
       for (const step of order) {
@@ -1729,6 +1747,13 @@ describe("a finished turn and its stored rows", () => {
       expect(await stopped(order)).toEqual(rest.map(() => COUNT));
     });
 
+    it("is not taken for old by what the stopping turn had started, sent again", async () => {
+      expect(await stopped(["again", "end", "event", "answer", "read"])).toEqual([COUNT, COUNT]);
+      expect((await stopped(["answer", "again", "end", "event", "read"])).slice(2)).toEqual([COUNT, COUNT, COUNT]);
+      // The same for a Cell run by hand, which has no turn around it.
+      expect(await stopped(["again", "answer", "end", "event"], { turn: false })).toEqual([COUNT, COUNT, COUNT]);
+    });
+
     it.each(ORDERS)("goes on saying what is known when the answer was lost (%s, %s, %s, %s)", async (...order) => {
       // The kernel's own event settles a lost answer, unless it had come before.
       const rest = order.slice(order.indexOf("answer"));
@@ -1748,15 +1773,95 @@ describe("a finished turn and its stored rows", () => {
     it.each<[string, () => void]>([
       ["turn", () => onEvent({ type: "frame_update", root_frame_id: "f-1", frame_id: "f-1", status: "processing" })],
       ["kernel", () => handleKernelStatus({ type: "kernel_status", status: "started", frame_id: "f-1" })],
+      ["restarted kernel", () => handleKernelStatus({ type: "kernel_status", status: "restarted", frame_id: "f-1" })],
+      ["recovered kernel", () => handleKernelStatus({ type: "kernel_status", status: "active", frame_id: "f-1" })],
       // A Cell starts the next kernel without a `kernel_status` of its own.
       ["Cell", () => onEvent({ type: "notebook_cell_start", root_frame_id: "f-1", frame_id: "f-1", producing_cell_id: "c-9" })],
     ])("says nothing of that stop once a new %s has started and was stopped too", async (_what, start) => {
-      registerNotebookHandlers();
       expect(await stopped(["end", "event", "answer", "read"])).toEqual([COUNT, COUNT]);
       start();
       running.value = true;
       turnDone("cancelled", { type: "frame_update", status: "cancelled" });
       expect(line()).toBe("");
+    });
+
+    it("says the answer once, and not again at the end of a turn that had started before it came", async () => {
+      expect(await stopped(["end", "event", "next", "answer"])).toEqual([COUNT]);
+      turnDone("completed", { type: "frame_update", status: "completed" });
+      expect(line()).toBe("");
+    });
+
+    it.each([
+      ["end", "event", "answer", "other", "read"],
+      ["answer", "other", "end", "read"],
+    ])("keeps the word on another session that was stopped after this one (%s, %s, %s, %s)", async (...order) => {
+      const [first, ...rest] = await stopped(order.filter(Boolean));
+      expect(first).toBe(COUNT);
+      expect(new Set(rest)).toEqual(new Set([OTHER]));
+    });
+
+    it("lets the composer's own Stop speak first, and not in red", async () => {
+      expect(await stopped(["end", "event", "answer"], { lost: true })).toEqual([UNCONFIRMED]);
+      running.value = true;
+      noteForStop("Stopping… the queued message runs next");
+      turnDone("cancelled", { type: "frame_update", status: "cancelled" });
+      expect(line()).toBe("Stopping… the queued message runs next");
+    });
+
+    /** Something of the same stop still comes, which would clear the line. */
+    const more = (): void => {
+      running.value = true;
+      turnDone("cancelled", { type: "frame_update", status: "cancelled" });
+    };
+
+    it("holds for the next stop as well, from this page or another", async () => {
+      expect(await stopped(["end", "event", "next", "answer"])).toEqual([COUNT]);
+      expect(await stopped(["answer", "end", "event", "read"])).toEqual([COUNT, COUNT, COUNT, COUNT]);
+      expect(await stopped(["end", "event", "next", "answer"])).toEqual([COUNT]);
+      handleKernelStatus({ type: "kernel_status", status: "stopped", frame_id: "f-1" });
+      more();
+      expect(line()).toBe(t("kernel.stopped"));
+    });
+
+    it("is repeated for ten seconds from the last word on that stop", async () => {
+      expect(await stopped(["end", "answer"])).toEqual([COUNT]);
+      const answered = Date.now();
+      const clock = vi.spyOn(Date, "now");
+      const later = (seconds: number, then: () => void): string => {
+        clock.mockReturnValue(answered + seconds * 1000);
+        then();
+        return line();
+      };
+      expect(later(9, () => handleKernelStatus({ type: "kernel_status", status: "stopped", frame_id: "f-1" }))).toBe(COUNT);
+      expect(later(18, more)).toBe(COUNT);
+      expect(later(20, more)).toBe("");
+      clock.mockRestore();
+    });
+
+    it("does not come back once the reader has put it away", async () => {
+      expect(await stopped(["end", "event", "answer"], { lost: true })).toEqual([UNCONFIRMED]);
+      more();
+      expect(line()).toBe(UNCONFIRMED);
+      const close = document.querySelector<HTMLElement>("#composer-hint .hint-dismiss")!;
+      close.onclick!({} as PointerEvent);
+      more();
+      expect(line()).toBe("");
+    });
+
+    it("is repeated in the language the page has by then", async () => {
+      expect(await stopped(["end", "event", "answer"])).toEqual([COUNT]);
+      await setLang("zh");
+      more();
+      expect(line()).toBe("内核已停止，取消了 2 项排队中的工作。");
+      await setLang("en");
+      expect(await stopped(["end", "event", "answer"], { lost: true })).toEqual([UNCONFIRMED]);
+      await setLang("zh");
+      more();
+      expect(line()).toBe("错误：停止结果未确认，请先查看内核状态，再决定是否重新停止。");
+      handleKernelStatus({ type: "kernel_status", status: "stopped", frame_id: "f-1" });
+      await setLang("en");
+      more();
+      expect(line()).toBe(t("kernel.stopped"));
     });
   });
 });

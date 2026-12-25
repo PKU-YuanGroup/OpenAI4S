@@ -10,6 +10,7 @@
 import { LANG, t } from "../../i18n";
 import { _menu } from "../../stores/ui";
 import { ws as wsSignal } from "../../stores/stream";
+import { forgetStopLine } from "../compute/monitor";
 import { apiErrorText } from "./api";
 import { actionFailedCopy } from "./copy";
 import { $, el } from "./dom";
@@ -46,9 +47,15 @@ export function hint(text?: string | null, err?: boolean, spin?: boolean): void 
     close.title = t("common.close");
     close.setAttribute("aria-label", close.title);
     close.appendChild(iconEl("x", 12));
-    close.onclick = () => hint("");
+    close.onclick = putHintAway;
     h.appendChild(close);
   }
+}
+
+/** The reader puts the line away, so nothing repeats it. */
+function putHintAway(): void {
+  forgetStopLine();
+  hint("");
 }
 
 /**
@@ -61,7 +68,7 @@ export function watchCoveredHint(): void {
   const copy = $("#dock-hint");
   if (!line || !copy || typeof MutationObserver === "undefined") return;
   copy.onclick = (event) => {
-    if ((event.target as Element).closest(".hint-dismiss")) hint("");
+    if ((event.target as Element).closest(".hint-dismiss")) putHintAway();
   };
   new MutationObserver(() => {
     copy.replaceChildren(...[...line.childNodes].map((node) => node.cloneNode(true)));

@@ -303,6 +303,7 @@ export async function stopSessionKernels(
 ): Promise<StopOutcome> {
   if (stoppingSessions.value.has(frameId)) return { kind: "busy" };
   stoppingSessions.value = new Set([...stoppingSessions.value, frameId]);
+  startedAgain.delete(frameId);
   try {
     return readStopReceipt(await post(frameId), frameId);
   } catch (error) {
@@ -320,36 +321,63 @@ export async function stopSessionKernels(
 /** How long after the answer the end of the same stop may still arrive over the socket. */
 const STOP_EVENT_LAG_MS = 10_000;
 
-/** What the page last said about how a stop ended; `error` when it could not be confirmed. */
+/**
+ * What the page last said about how a stop ended, and of which session: `say`
+ * words it in the language of the moment, `error` marks one that could not be
+ * confirmed.
+ */
 interface StopLine {
-  text: string;
+  frameId: string;
+  say: () => string;
   error: boolean;
+  at: number;
 }
 
-const NO_STOP_LINE: StopLine = { text: "", error: false };
-let saidStopped = { ...NO_STOP_LINE, frameId: "", at: 0 };
+const NO_STOP_LINE: StopLine = { frameId: "", say: () => "", error: false, at: 0 };
+let saidStopped = NO_STOP_LINE;
+/** Sessions where something has started since they were stopped. The answer to that stop may still be under way. */
+const startedAgain = new Set<string>();
 
-/** Remember the line that told the user how a kernel stop ended. */
-export function rememberStopLine(frameId: string, text: string, error = false): void {
-  saidStopped = { text, error, frameId, at: Date.now() };
+/**
+ * Remember the line that told the user how a kernel stop ended. Not when the
+ * session is at work again: the answer came late, and what ends next there is
+ * not the stopped turn.
+ */
+export function rememberStopLine(frameId: string, say: () => string, error = false): void {
+  if (!startedAgain.has(frameId)) saidStopped = { frameId, say, error, at: Date.now() };
+}
+
+/** The socket's "kernel stopped", said as `say`. What started before it has been stopped too. */
+export function noteStopped(frameId: string, say: () => string): void {
+  startedAgain.delete(frameId);
+  rememberStopLine(frameId, say);
 }
 
 /**
  * That line, for whatever of the same stop is still to come. The answer and the
  * events travel over two connections, and the socket's "kernel stopped", the
  * end of the stopped turn and the re-read of its transcript would each write
- * over, or clear, the number of cancelled items. Empty when this session was
- * not stopped just now, or something has started in it since.
+ * over, or clear, the number of cancelled items. Empty when nothing was
+ * stopped just now, something has started since, another session was opened, or
+ * the reader has put the line away.
  */
-export function recentStopLine(frameId: string | null | undefined): StopLine {
-  return saidStopped.frameId === frameId && Date.now() - saidStopped.at < STOP_EVENT_LAG_MS
-    ? { text: saidStopped.text, error: saidStopped.error }
-    : NO_STOP_LINE;
+export function recentStopLine(): StopLine {
+  return Date.now() - saidStopped.at < STOP_EVENT_LAG_MS ? saidStopped : NO_STOP_LINE;
 }
 
-/** A turn or a kernel has started: how the last stop ended is no longer the news. */
 export function forgetStopLine(): void {
-  saidStopped = { ...NO_STOP_LINE, frameId: "", at: 0 };
+  saidStopped = NO_STOP_LINE;
+}
+
+/**
+ * A turn, or a Cell or kernel outside one, has started: how the last stop ended
+ * is no longer the news. The server lets nothing start before it has sent
+ * "kernel stopped", so a start that comes earlier is one that has been stopped,
+ * sent again by a socket that was away.
+ */
+export function noteStart(): void {
+  if (saidStopped.frameId) startedAgain.add(saidStopped.frameId);
+  forgetStopLine();
 }
 
 /** Tests. */
@@ -358,5 +386,6 @@ export function resetKernelMonitor(): void {
   kernelMonitorError.value = "";
   stoppingSessions.value = new Set();
   askingToStop.clear();
+  startedAgain.clear();
   forgetStopLine();
 }

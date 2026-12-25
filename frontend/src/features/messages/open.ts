@@ -84,7 +84,7 @@ import {
 } from "../../stores/timeline";
 import { activeTab, openTabs, provMode } from "../../stores/ui";
 import { renderDockTabs, showDockPane } from "../artifacts/ui";
-import { recentStopLine } from "../compute/monitor";
+import { forgetStopLine, recentStopLine } from "../compute/monitor";
 import { resetNotebookCellCaches } from "../notebook/chrome";
 import { invalidateKernelCache } from "../notebook/kernel";
 import { renderPlanCard } from "../send/plan";
@@ -464,8 +464,8 @@ async function loadHistory(fid: string, gen: number): Promise<HistoryLoadResult>
       const last =
         liveAtRead && runState.value.status === "failed" ? lastTerminalFailure() : null;
       // How a kernel stop ended is not the turn's line either, so it stays.
-      const stop = recentStopLine(fid);
-      hint(last ? failureHint(last) : stop.text, !!last || stop.error);
+      const stop = recentStopLine();
+      hint(last ? failureHint(last) : stop.say(), !!last || stop.error);
       if (liveAtRead) {
         // The terminal events were missed (replay gap, watchdog): finish
         // what they would have done for the Notebook and the Files pane.
@@ -683,7 +683,11 @@ export async function openConversation(
   // reopened: this read must not race its live events, and the `sub` at the
   // end then replays what arrived since, exactly as after a switch.
   else if (!previousFid && shownFid) unsub(shownFid);
-  if (rescoping) resetNotebookCellCaches(switching ? previousFid : shownFid, fid);
+  if (rescoping) {
+    resetNotebookCellCaches(switching ? previousFid : shownFid, fid);
+    // What starts in a session that is not open is not seen from here.
+    forgetStopLine();
+  }
   if (pid && pid !== project.value) {
     // The sidebar is now scoped to another project, so its confirmed rows are
     // for the old one. Clear them, or the `!sessions.value.length` test below

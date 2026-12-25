@@ -164,8 +164,8 @@ export function turnDone(status: string, detail?: unknown): void {
   const shown = status === "failed" && !!st && !!st.wrap.querySelector(".msg-failure-meta");
   const failedLine = status === "failed" ? failureHint(detail, shown) : "";
   // How a kernel stop ended outlives the turn it ended.
-  const stop = recentStopLine(currentId.value);
-  hint(failedLine || note || stop.text, !!failedLine || (!note && stop.error));
+  const stop = recentStopLine();
+  hint(failedLine || note || stop.say(), !!failedLine || (!note && stop.error));
   if (status === "failed" && st) restoreUnansweredQuestion(st.wrap, detail);
   // A turn that ended took its approval wait with it (an open card left over
   // is answered by `reconcilePermissionCards`); the title and row follow.

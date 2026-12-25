@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LANG } from "../../i18n";
+import { recentStopLine, rememberStopLine } from "../compute/monitor";
 import { errorPrefix, hint, reportFailure, watchCoveredHint } from "./chrome";
 import { actionFailedCopy } from "./copy";
 
@@ -166,11 +167,14 @@ describe("watchCoveredHint", () => {
     hint("Stop not confirmed.", true);
     changed();
     expect(copy.childNodes.map((node) => node.textContent)).toEqual([errorPrefix(LANG) + "Stop not confirmed.", ""]);
+    rememberStopLine("f-1", () => "Stop not confirmed.", true);
     copy.onclick!({ target: copy.childNodes[0]! });
     expect(line.childNodes).toHaveLength(2);
+    expect(recentStopLine().say()).toBe("Stop not confirmed.");
     copy.onclick!({ target: copy.childNodes[1]! });
     changed();
     expect([line.childNodes, copy.childNodes]).toEqual([[], []]);
+    expect(recentStopLine().say()).toBe(""); // put away: what still comes of that stop does not bring it back
   });
 });
 
