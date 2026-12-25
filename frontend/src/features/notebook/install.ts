@@ -5,6 +5,7 @@
  */
 
 import { effect, untracked } from "@preact/signals";
+import { forgetStopLine } from "../compute/monitor";
 import { settleLiveCellCard } from "../messages/cardState";
 import { setArtifactCreatedSideEffects } from "../ws/handlers";
 import { currentId } from "../../stores/session";
@@ -39,6 +40,7 @@ export function registerNotebookHandlers(): void {
       // The kernel row read before this cell said "not started" or named the
       // previous generation (a respawn, a crash) for as long as the cell ran.
       invalidateKernelCache();
+      forgetStopLine(); // a cell starts a kernel without a `kernel_status`
       nbCellStart(m);
     }
   });

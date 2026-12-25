@@ -19,6 +19,7 @@ import { _openGen, currentId, historyLoad } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
 import { _replayGap, _seqSeen, _streamEpoch, permCards, planPending, running, stream } from "../../stores/stream";
 import { resetKernelMonitor } from "../compute/monitor";
+import { registerNotebookHandlers } from "../notebook/install";
 import { handleKernelStatus, kernelCtl } from "../notebook/kernel";
 import { installSend } from "../send";
 import { resetSendHandlers } from "../send/handlers";
@@ -1747,7 +1748,10 @@ describe("a finished turn and its stored rows", () => {
     it.each<[string, () => void]>([
       ["turn", () => onEvent({ type: "frame_update", root_frame_id: "f-1", frame_id: "f-1", status: "processing" })],
       ["kernel", () => handleKernelStatus({ type: "kernel_status", status: "started", frame_id: "f-1" })],
+      // A Cell starts the next kernel without a `kernel_status` of its own.
+      ["Cell", () => onEvent({ type: "notebook_cell_start", root_frame_id: "f-1", frame_id: "f-1", producing_cell_id: "c-9" })],
     ])("says nothing of that stop once a new %s has started and was stopped too", async (_what, start) => {
+      registerNotebookHandlers();
       expect(await stopped(["end", "event", "answer", "read"])).toEqual([COUNT, COUNT]);
       start();
       running.value = true;
