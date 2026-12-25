@@ -145,7 +145,8 @@ export async function realArtifactProvenanceCheck(page, api, source) {
   assert.deepEqual(parsed.lineage, lineage.body); assert.deepEqual(parsed.versions, versions.body.versions);
   assert.equal(parsed.filename, row.filename);
   const markdown = await downloaded(page, () => menu(page, "sessionMenu.exportMarkdown", true));
-  assert.ok(markdown.body.includes(row.filename));
+  // A name is written as Markdown text: read a backslash before punctuation as that character.
+  assert.ok(markdown.body.replace(/\\([!-\/:-@[-`{-~])/g, "$1").includes(row.filename));
   return { artifactId: row.id, versionId: version, metadata: { filename: meta.filename, sha256: meta.sha256 }, markdown: { filename: markdown.filename, sha256: markdown.sha256 }, modelRequests: 0 };
 }
 

@@ -2,7 +2,9 @@
 
 [中文说明](upgrading_zh.md)
 
-An install that is already on 1.0.3 reads "Upgrading to 1.0.4" before the
+An install that is already on 1.0.4 reads "Upgrading to the release after
+1.0.4" before the first start of that release; it adds no migration. An
+install that is already on 1.0.3 reads "Upgrading to 1.0.4" before the
 first start of 1.0.4; 1.0.4 adds no migration. An install that is already
 on 1.0.2 reads "Upgrading to 1.0.3" before the first start of 1.0.3; one
 that goes straight to 1.0.4 reads that section and "Upgrading to 1.0.4",
@@ -27,6 +29,88 @@ tested on one upgrade path before it is published. That path starts from a
 fixed earlier release, which may not be the one just before it; "How a release
 tests the upgrade" at the end of this page says which data and which channel
 that covers and how to roll back.
+
+## Upgrading to the release after 1.0.4 (schema 52, no migration)
+
+Stop the daemon (`openai4s stop`, then check `openai4s status`) and copy the
+whole data directory while nothing is running, including any
+`openai4s.db-wal` or `openai4s.db-journal` file:
+
+```bash
+cp -a ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.4
+```
+
+Where the data directory is, and what to back up for a container, is the same
+as in "Upgrading to 1.0.1" below.
+
+This release adds no migration. Its database is schema 52, as 1.0.4's is, so
+the first open of a 1.0.4 database runs no migration, adds no row to
+`schema_migrations` and makes no `.bak` copy. For the same reason 1.0.4 does
+not refuse a database that this release has opened. Go back with the copy you
+made all the same. Stop the new daemon, move the upgraded directory aside
+(keep it: it is the only copy of anything created after the upgrade) and
+restore the copy:
+
+```bash
+mv ~/.openai4s ~/.openai4s-after-upgrade
+cp -a ~/.openai4s-before-upgrade-from-1.0.4 ~/.openai4s
+```
+
+Install 1.0.4 again before anything opens the restored copy: for PyPI,
+`python -m pip install "openai4s[science]==1.0.4"`.
+
+One change can need an edit in your own scripts:
+
+- **An empty list of child agents.** `host.collect([])` returns an empty
+  result at once. In 1.0.4 an empty list meant every direct child, and without
+  a `timeout` the call waited until all of them had finished. A script that
+  relied on that now calls `host.collect()` or passes `None`; the native tool
+  `collect_children` leaves `child_ids` out. A list that names children, and
+  the check of `timeout`, work as before.
+
+What else changes:
+
+- **A session exported as Markdown.** Under each Cell stands the image that
+  this Cell saved, with its file name and version. 1.0.4 used the file's
+  newest version, and only under the first Cell that wrote a file of that
+  name. Where no image is shown, the document says why: the log does not say
+  which version the Cell saved, the saved copy is gone, it could not be read
+  just now, or it is over the limit for one image (4 MiB) or for one export
+  (16 MiB). An image that no Cell shown is confirmed to have saved, such as an
+  upload, is only named at the end. Cells stand in the turn they ran in. If the
+  execution log cannot be read, the export fails and saves no file.
+- **PubMed searches.** When PubMed sends no details for some of the papers a
+  page matched, the result says how many were requested, returned and missing,
+  and how to check again. A page with no details for any of them is an error,
+  not an empty result: in a Cell, `host.science.search` raises it. Neither is
+  cached. The view of a saved search shows this note, and any other note the
+  source left.
+- **Remote jobs in the workbench.** The row you refresh or cancel shows the
+  answer, on any page of the list, and an ended job no longer keeps its Cancel
+  button. A job's state and what a cancel achieved are said in the interface's
+  language, and a cancel that is not confirmed still warns that the job may be
+  running and billing.
+- **Stopping a kernel.** The question before it, in the Notebook and in the
+  Compute panel, says that queued messages and Cells are cancelled too, and the
+  message after it says how many were. If the answer is lost, the page says
+  that the stop is not confirmed and does not send it again.
+- **Diagnostics.** The page shows what the app's network policy does with a
+  request (`ask` included) and which network a new local kernel is expected to
+  have. Saving on Settings → Network marks the last check out of date until you
+  run it again.
+- **Notebook downloads.** In both `.ipynb` forms, each Cell that ran carries
+  `metadata.openai4s.output_versions`: the file name, artifact id and version
+  id of each file it left behind. An empty list means that no version is
+  confirmed. Size and checksum of a download differ from 1.0.4's for this
+  reason. A sub-agent's own notebook now lists, and in the clean form embeds,
+  the files its Cells wrote.
+- **What an API client sees change.**
+  `POST /frames/{fid}/compute/tasks/{job_id}/cancel` answers 409
+  `already_terminal`, with how the job ended in `task`, for a job of this
+  session that had already ended, and 503 `compute_record_unavailable` if its
+  record cannot be read or does not show an end. 1.0.4 answered 404
+  `not_found` in both cases. A job of another session, or one that does not
+  exist, is still 404.
 
 ## Upgrading to 1.0.4 (schema 52, no migration)
 
