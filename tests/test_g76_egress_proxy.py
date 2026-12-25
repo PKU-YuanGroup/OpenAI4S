@@ -89,7 +89,7 @@ def test_off_mode_refuses_everything_through_the_proxy(monkeypatch):
     assert ep.policy_decision("pypi.org", 443).code == "egress_off"
     assert ep.expected_cell_network(
         {"mode": "auto", "backend": "macOS Seatbelt", "raw_network": False}
-    ) == {"state": "none", "reason": "egress_off"}
+    ) == {"state": "none", "reason": "egress_off", "if_self_test_fails": "open"}
 
 
 def test_network_disabled_refuses_everything(monkeypatch):

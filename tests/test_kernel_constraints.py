@@ -41,6 +41,9 @@ def test_without_a_sandbox_the_note_does_not_claim_one():
 
 
 def test_the_posture_reads_configuration_without_running_anything(monkeypatch):
+    from openai4s.security import sandbox
+
+    monkeypatch.setattr(sandbox, "_failed_self_tests", {})
     seen: list[str] = []
 
     def which(name):
@@ -53,6 +56,8 @@ def test_the_posture_reads_configuration_without_running_anything(monkeypatch):
         "mode": "auto",
         "backend": "bubblewrap",
         "raw_network": False,
+        "isolated": False,
+        "self_test_passed": None,
     }
     assert expected_posture(platform="darwin", which=which)["backend"] == (
         "macOS Seatbelt"
@@ -61,6 +66,57 @@ def test_the_posture_reads_configuration_without_running_anything(monkeypatch):
     monkeypatch.setenv("OPENAI4S_KERNEL_SANDBOX", "off")
     assert expected_posture(platform="linux", which=which)["backend"] is None
     assert seen == ["bwrap", "sandbox-exec"]
+
+
+def test_the_posture_follows_the_last_self_test_this_process_ran(monkeypatch):
+    """A tool that is installed and fails gives the next kernel no sandbox.
+
+    The note, the Web networking paragraph and the install hint all read
+    ``backend`` as "Cells are sandboxed", so it has to be gone here.
+    """
+
+    from openai4s.security import sandbox
+
+    monkeypatch.delenv("OPENAI4S_KERNEL_SANDBOX", raising=False)
+    monkeypatch.delenv("OPENAI4S_KERNEL_ALLOW_RAW_NETWORK", raising=False)
+    monkeypatch.delenv("OPENAI4S_TEAM_MODE", raising=False)
+    tool = ("bubblewrap", "/usr/bin/bwrap", False)
+
+    def posture():
+        return expected_posture(platform="linux", which=lambda name: f"/usr/bin/{name}")
+
+    monkeypatch.setattr(sandbox, "_failed_self_tests", {})
+    monkeypatch.setattr(sandbox, "_self_test_outcomes", {(*tool, False): True})
+    assert (posture()["backend"], posture()["self_test_passed"]) == ("bubblewrap", True)
+    # A team kernel's self-test proves more, so this one says nothing of it.
+    monkeypatch.setenv("OPENAI4S_TEAM_MODE", "1")
+    assert posture()["self_test_passed"] is None
+    monkeypatch.delenv("OPENAI4S_TEAM_MODE")
+
+    failed = {(*tool, False): False}
+    for remembered, outcomes in (({}, failed), ({tool: "not permitted"}, {})):
+        monkeypatch.setattr(sandbox, "_failed_self_tests", remembered)
+        monkeypatch.setattr(sandbox, "_self_test_outcomes", outcomes)
+        assert (posture()["backend"], posture()["self_test_passed"]) == (None, False)
+
+
+def test_a_setting_the_kernel_refuses_is_reported_as_invalid(monkeypatch):
+    def which(name):
+        return f"/usr/bin/{name}"
+
+    for name, value in (
+        ("OPENAI4S_KERNEL_SANDBOX", "strict"),
+        ("OPENAI4S_KERNEL_ALLOW_RAW_NETWORK", "maybe"),
+    ):
+        monkeypatch.delenv("OPENAI4S_KERNEL_SANDBOX", raising=False)
+        monkeypatch.setenv(name, value)
+        assert expected_posture(platform="linux", which=which) == {
+            "mode": "invalid",
+            "backend": None,
+            "raw_network": False,
+            "isolated": False,
+            "self_test_passed": None,
+        }
 
 
 def test_interpreters_are_named_with_home_written_as_tilde(monkeypatch):

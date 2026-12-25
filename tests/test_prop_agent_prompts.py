@@ -21,18 +21,18 @@ from unittest.mock import patch
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from openai4s import prompts
+from openai4s import platform_support, prompts
 from openai4s.kernel import constraints
-from openai4s.security import egress_proxy
+from openai4s.security import egress_proxy, sandbox, wsl
 from openai4s.skills_loader import capabilities
 from openai4s.skills_loader import loader as loader_mod
 
 # --- the network a Cell is told it has ---------------------------------------
 
 _MODES = [None, "", "auto", " AUTO ", "enforce", "Enforce", "off", "OFF ", "warn"]
-_RAW = [None, "", "1", "true", " YES ", "on", "0", "false", "no"]
+_RAW = [None, "", "1", "true", " YES ", "on", "0", "false", "no", "maybe"]
 _PLATFORMS = ["darwin", "linux", "linux2", "win32", "freebsd"]
-_CELL_NETWORK = ["proxy", "none", "open"]
+_EGRESS = ["ask", "allowlist", "off"]
 _EXECUTABLES = {"darwin": "sandbox-exec", "linux": "bwrap", "linux2": "bwrap"}
 _SUMMARY = {"categories": ["science"], "granted": [], "mode": "allowlist"}
 
@@ -42,11 +42,15 @@ def _paragraph_claim(text: str) -> str:
         return "open"
     if text == prompts.WEB_NETWORK_HOST_ONLY:
         return "blocked"
+    if text == prompts.WEB_NETWORK_NO_CELLS:
+        return "no cells"
     assert "egress proxy" in text, text
     return "proxy"
 
 
 def _note_claim(text: str) -> str:
+    if "expected to be refused" in text:
+        return "no cells"
     if "direct network from Cells may work here" in text:
         return "open"
     if "with direct network blocked" in text:
@@ -60,62 +64,73 @@ def _note_claim(text: str) -> str:
     raw=st.sampled_from(_RAW),
     platform=st.sampled_from(_PLATFORMS),
     installed=st.booleans(),
-    cell_network=st.sampled_from(_CELL_NETWORK),
+    egress_mode=st.sampled_from(_EGRESS),
+)
+@example(mode=None, raw=None, platform="linux", installed=True, egress_mode="off").via(
+    "86babd0fd"
 )
 @example(
-    mode=None, raw=None, platform="linux", installed=True, cell_network="none"
-).via("86babd0fd")
-@example(
-    mode="enforce", raw="0", platform="darwin", installed=True, cell_network="proxy"
+    mode="enforce", raw="0", platform="darwin", installed=True, egress_mode="ask"
 ).via("5ef22333f")
 def test_both_prompts_describe_the_network_the_sandbox_gives(
-    mode, raw, platform, installed, cell_network
+    mode, raw, platform, installed, egress_mode
 ):
     """The Web networking paragraph and the Kernel environment note make the
     same claim about a Cell's network, and it is the configured one: blocked
     (or proxied, where Cells get the egress proxy) when an OS sandbox enforces
-    and raw network is not allowed, open otherwise.
+    and raw network is not allowed, open without that, and neither where the
+    settings let no Cell run: a value the kernel refuses, a sandbox required
+    and missing, allowlist mode without a sandbox that blocks the network, a
+    platform no kernel starts on.
 
     Generalises: 86babd0fd, 5ef22333f
     """
 
-    env = {
-        key: value
-        for key, value in (
-            (constraints._SANDBOX_ENV, mode),
-            (constraints._RAW_NETWORK_ENV, raw),
-        )
-        if value is not None
+    settings = {
+        constraints._SANDBOX_ENV: mode,
+        constraints._RAW_NETWORK_ENV: raw,
+        "OPENAI4S_EGRESS": egress_mode,
+        "OPENAI4S_ALLOW_NETWORK": None,
+        "OPENAI4S_TEAM_MODE": None,
     }
-    with patch.dict(os.environ, env):
-        for key, value in (
-            (constraints._SANDBOX_ENV, mode),
-            (constraints._RAW_NETWORK_ENV, raw),
-        ):
-            if value is None:
-                os.environ.pop(key, None)
+    with (
+        patch.dict(os.environ),
+        patch.object(sandbox, "_failed_self_tests", {}),
+        patch.object(platform_support, "sys", SimpleNamespace(platform=platform)),
+        patch.object(wsl, "is_wsl", lambda: False),
+        patch.object(egress_proxy, "reachable_summary", lambda: dict(_SUMMARY)),
+        patch.object(constraints, "_interpreters", lambda *_: []),
+    ):
+        for key, value in settings.items():
+            os.environ.pop(key, None)
+            if value is not None:
+                os.environ[key] = value
         posture = constraints.expected_posture(
             platform=platform,
             which=lambda name: f"/usr/bin/{name}" if installed else None,
         )
-    posture["cell_network"] = cell_network
-    with (
-        patch.object(egress_proxy, "reachable_summary", lambda: dict(_SUMMARY)),
-        patch.object(constraints, "_interpreters", lambda *_: []),
-    ):
         paragraph = prompts.web_networking_paragraph(dict(posture))
         note = constraints.kernel_constraints_note(posture=dict(posture))
 
-    enforcing = (
-        (mode or "auto").strip().lower() in {"auto", "enforce"}
-        and platform in _EXECUTABLES
-        and installed
+    mode_read = (mode or "").strip().lower() or "auto"
+    raw_read = (raw or "").strip().lower()
+    raw_allowed = raw_read in {"1", "true", "yes", "on"}
+    readable = mode_read in {"auto", "enforce", "off"} and (
+        raw_allowed or raw_read in {"", "0", "false", "no", "off"}
     )
-    raw_allowed = (raw or "").strip().lower() in {"1", "true", "yes", "on"}
-    if not enforcing or raw_allowed:
+    enforcing = mode_read != "off" and platform in _EXECUTABLES and installed
+    blocks = enforcing and not raw_allowed
+    if (
+        not readable
+        or platform not in _EXECUTABLES
+        or (mode_read == "enforce" and not enforcing)
+        or (egress_mode == "allowlist" and not blocks)
+    ):
+        expected = "no cells"
+    elif not blocks:
         expected = "open"
     else:
-        expected = "proxy" if cell_network == "proxy" else "blocked"
+        expected = "blocked" if egress_mode == "off" else "proxy"
     assert _paragraph_claim(paragraph) == expected
     assert _note_claim(note) == expected
 

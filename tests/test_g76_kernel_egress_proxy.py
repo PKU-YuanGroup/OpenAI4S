@@ -321,7 +321,11 @@ def test_wsl_gets_no_bridge(tmp_path, monkeypatch):
     assert state == "unsupported" and "WSL" in reason
     assert ep.expected_cell_network(
         {"mode": "auto", "backend": "bubblewrap", "raw_network": False}
-    ) == {"state": "none", "reason": "wsl_no_bridge"}
+    ) == {
+        "state": "none",
+        "reason": "wsl_no_bridge",
+        "if_self_test_fails": "open",
+    }
 
 
 def test_a_proxy_that_cannot_start_leaves_todays_posture(tmp_path):

@@ -18,6 +18,7 @@ bundle passed the structured lines and leaked the plain one.
 
 import json
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -1027,6 +1028,44 @@ def test_the_passive_posture_reports_a_self_test_this_daemon_saw_fail(monkeypatc
     )
     resolved = _resolved_sandbox("linux", {"bwrap": "/usr/bin/bwrap"}.get)
     assert resolved["self_test"] == "failed"
+
+
+def test_the_sandbox_and_network_rows_rest_on_the_same_self_test(tmp_path, monkeypatch):
+    """A failure the next kernel would try again is still a failure seen here.
+
+    Ubuntu 24.04 refuses bubblewrap with words the process does not remember
+    ("setting up uid map: Permission denied"), so every kernel tries, fails and
+    runs without a sandbox. The page must not call the self-test not run beside
+    a network it calls open.
+    """
+    from openai4s.diagnostics import _resolved_sandbox
+    from openai4s.security import sandbox
+    from openai4s.security.sandbox import create_kernel_sandbox
+
+    monkeypatch.delenv("OPENAI4S_KERNEL_SANDBOX", raising=False)
+    monkeypatch.delenv("OPENAI4S_KERNEL_ALLOW_RAW_NETWORK", raising=False)
+    monkeypatch.delenv("OPENAI4S_TEAM_MODE", raising=False)
+    monkeypatch.setattr(sandbox, "_failed_self_tests", {})
+    monkeypatch.setattr(sandbox, "_warned_details", set())
+
+    def uid_map_refused(_command, **_kwargs):
+        return SimpleNamespace(
+            returncode=1,
+            stdout="",
+            stderr="bwrap: setting up uid map: Permission denied",
+        )
+
+    monkeypatch.setattr(sandbox.subprocess, "run", uid_map_refused)
+    which = {"bwrap": "/usr/bin/bwrap"}.get
+    assert _resolved_sandbox("linux", which)["self_test"] == "not_run"
+    with pytest.warns(RuntimeWarning, match="setting up uid map"):
+        create_kernel_sandbox(tmp_path, platform_name="linux", which=which)
+    assert sandbox._failed_self_tests == {}
+    assert _resolved_sandbox("linux", which) == {
+        "mode": "auto",
+        "backend": "bubblewrap",
+        "self_test": "failed",
+    }
 
 
 def test_the_passive_posture_names_egress_and_the_secret_store_without_opening_it(
