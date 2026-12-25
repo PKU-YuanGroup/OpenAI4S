@@ -81,7 +81,7 @@
       "tests": "tests/test_compute_task_centre.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "caacebf7ff92dc7de6d627f115e875bf8d12d52a7b246924224ba0a6950a6759"
+      "evidence_digest": "243bde07f49ade67ba56579e7ec590600d119c85e3b5d2de81b9ee366901d50e"
     },
     {
       "source": "R1",
@@ -314,7 +314,7 @@
       "tests": "tests/test_compute_owner_and_harvest.py,tests/test_compute_task_centre.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "1375be4d771bf67983d701dd6dea260b9c647461f20178c5fe460cc3f5d2ec42"
+      "evidence_digest": "76dfb42e04294601ef7d9ff74b313a539d8dedb4ea920c5ff7d75662eb1b49d3"
     },
     {
       "source": "R3",
@@ -453,7 +453,7 @@
       "tests": "tests/test_compute_task_centre.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "caacebf7ff92dc7de6d627f115e875bf8d12d52a7b246924224ba0a6950a6759"
+      "evidence_digest": "243bde07f49ade67ba56579e7ec590600d119c85e3b5d2de81b9ee366901d50e"
     },
     {
       "source": "R5",
@@ -564,7 +564,7 @@
       "tests": "tests/test_compute_task_centre.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "caacebf7ff92dc7de6d627f115e875bf8d12d52a7b246924224ba0a6950a6759"
+      "evidence_digest": "243bde07f49ade67ba56579e7ec590600d119c85e3b5d2de81b9ee366901d50e"
     },
     {
       "source": "R6",
@@ -773,7 +773,7 @@
       "tests": "tests/test_notebook_export.py,tests/test_gateway_session_domain_routes.py",
       "browser_evidence": "tests/browser_smoke.mjs",
       "external_evidence": "",
-      "evidence_digest": "ef6a9d760a52dc4b8ddd38243a42b71b25b58758ff5c041574381c48a9f17729"
+      "evidence_digest": "e04b0a7873fcea6da3b19f9ecade914691e32f21c7ed7fc608934e79c26bfc33"
     },
     {
       "source": "R7",
