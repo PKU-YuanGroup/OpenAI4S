@@ -732,11 +732,11 @@ JSON 响应会被完整解析后放在 `result["json"]` 下（响应体最多 2 
 `domain` 取 `all`、`biology`、`chemistry`、`literature`、`ml` 或 `physics`。在设置中关闭的数据库不会列出。
 
 ## host.science.search
-<!-- en: 82344d7621 -->
+<!-- en: 87af780a03 -->
 
 检索一个数据库，返回 `{results, next_cursor, provenance}`。
 
-`database` 是 `list_databases` 给出的 id。`limit` 取 1–50，查询最多 500 个字符，`timeout` 取 1–120 秒。把 `next_cursor` 作为 `cursor` 传回即可获取下一页。数据库不支持的过滤条件会报错，而不是被忽略。`provenance` 记录来源、请求 URL 和检索时间。有 `note` 时，它说明这一页缺了什么：没有拿到详情的论文，或检索时没有用上的词。
+`database` 是 `list_databases` 给出的 id。`limit` 取 1–50，查询最多 500 个字符，`timeout` 取 1–120 秒。把 `next_cursor` 作为 `cursor` 传回即可获取下一页。数据库不支持的过滤条件会报错，而不是被忽略。`provenance` 记录来源、请求 URL 和检索时间。有 `note` 时，它说明数据源漏掉了什么或没有找到什么：没有拿到详情的论文、检索时没有用上的词，或它没有记录的标识符。
 
 ## host.Segment
 <!-- en: c58268a792 -->

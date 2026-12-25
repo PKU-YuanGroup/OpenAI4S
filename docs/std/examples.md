@@ -707,10 +707,10 @@ for edge in graph["edges"]:
 ```python
 dbs = host.science.list_databases("literature")
 print([d["id"] for d in dbs["databases"]])
-res = host.science.search("openalex", "base editing off-target", limit=20, filters={"year_from": 2020})
+res = host.science.search("pubmed", "base editing off-target", limit=20, filters={"year_from": 2020})
 for rec in res["results"]:
     print(rec["id"], rec["title"])
-if res.get("note"):  # what this page leaves out
+if res.get("note"):  # what the source left out or could not find
     print(res["note"])
 ```
 
@@ -718,10 +718,10 @@ if res.get("note"):  # what this page leaves out
 import json
 
 # Keep the provenance envelope with the saved data.
-with open("openalex_base_editing.json", "w") as fh:
+with open("pubmed_base_editing.json", "w") as fh:
     json.dump(res["results"], fh)
-host.save_artifact("openalex_base_editing.json", source=res["provenance"], description="OpenAlex hits, base editing off-target, 2020 on")
-more = host.science.search("openalex", "base editing off-target", limit=20, filters={"year_from": 2020}, cursor=res["next_cursor"])
+host.save_artifact("pubmed_base_editing.json", source=res["provenance"], description="PubMed hits, base editing off-target, 2020 on")
+more = host.science.search("pubmed", "base editing off-target", limit=20, filters={"year_from": 2020}, cursor=res["next_cursor"])
 ```
 
 ## host.compute
