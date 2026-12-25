@@ -108,6 +108,17 @@ What else changes:
   1.0.4 recorded as cancelled are not looked at again. If one of them had in
   fact finished, its results are still on the host, in
   `~/.openai4s-jobs/<job_id>/`.
+- **Refreshing a remote job.** When no process of a job is left and the job
+  wrote no exit code, a refresh now says so on the job: its outcome is not
+  known, and its files are on the host, in `~/.openai4s-jobs/<job_id>/`. The
+  job goes on saying running until a cancel is confirmed, because it may have
+  finished its work. A job that its sandbox reports as over without an exit
+  code gets a note as well, because the sandbox may still be billing. A refresh
+  also lists only the files that it brought back. 1.0.4 listed whatever had
+  changed in the workspace meanwhile, such as a file that a Cell was still
+  writing. And when a Cell that was running at the time ended, 1.0.4 listed the
+  job's files again, as that Cell's own. Now a Cell lists them only if it wrote
+  to them itself. Files that a cancel brings back are treated in the same way.
 - **Stopping a kernel.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
