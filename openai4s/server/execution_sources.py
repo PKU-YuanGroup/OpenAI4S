@@ -45,8 +45,9 @@ import io
 import json
 import time
 import zipfile
+from functools import cache
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from openai4s.artifact_restore import snapshot_file_name
 from openai4s.server.urls import artifact_version_url
@@ -126,6 +127,143 @@ def last_writers(cells: Iterable[Mapping[str, Any]]) -> dict[str, str]:
     return writers
 
 
+class _SweptFiles:
+    """R2-8: which Cell of a sub-agent wrote the file a version was made from.
+
+    A sub-agent's write audit tells its Cells' files apart by name, and a
+    rename in the workbench gives every version of a file the new name. Two
+    records keep the one it was swept under. The Cell whose sweep registered
+    the version lists every file it found. And the version's frozen copy is
+    named after its file (:func:`snapshot_file_name`), in ASCII letters and
+    digits only, so the copies of, say, 剂量.png and 生存.png have one name.
+
+    The version can therefore be of the files that the sub-agent wrote, that
+    sweep found and this copy name fits. If one Cell wrote all of them, it is
+    that Cell. If not, the name of today decides, unless a rename may have
+    given it: either nothing has changed the file's record since the version
+    was saved, or every file which that sweep lists under this copy name still
+    goes by one of those names. (Files that traded names, by way of a third,
+    are not told apart.) Otherwise no Cell is named.
+    """
+
+    def __init__(
+        self, store: Any, version_rows: Callable[[], Iterable[Mapping[str, Any]]]
+    ) -> None:
+        self._version_meta = getattr(store, "version_meta", None)
+        self._get_artifact = getattr(store, "get_artifact", None)
+        self._cell_detail = getattr(store, "cell_detail", None)
+        self._version_rows = version_rows
+        self._copies: dict[str, tuple[int, str] | None] = {}
+        self._found: dict[str, list[str]] = {}
+        self._indexes: dict[tuple[str, str, int], dict[str, list[str]]] = {}
+        self._called: dict[str, dict[tuple[int, str], set[str]]] = {}
+        self._fits: dict[
+            tuple[str, str, tuple[int, str]], tuple[dict[str, str], bool]
+        ] = {}
+
+    def writer(
+        self, row: Mapping[str, Any], artifact_id: str, names: Mapping[str, str]
+    ) -> str | None:
+        """The one of the sub-agent's Cells, given as :func:`last_writers`."""
+        today = str(row["filename"])
+        copy = self._copy_name(row["version_id"])
+        if copy is None or row.get("observation_id"):
+            # Nothing is named after the file; or a capture record, which
+            # keeps the name it was swept under itself.
+            return names.get(today)
+        key = (row["frame_id"], row["producing_cell_id"], copy)
+        if key not in self._fits:
+            self._fits[key] = self._fitting(*key, names)
+        fits, names_kept = self._fits[key]
+        writers = set(fits.values())
+        if len(writers) < 2:
+            return next(iter(writers), None)
+        if names_kept or self._unchanged(row, artifact_id):
+            return fits.get(today)
+        return None
+
+    def _fitting(
+        self,
+        frame_id: str,
+        cell_id: str,
+        copy: tuple[int, str],
+        names: Mapping[str, str],
+    ) -> tuple[dict[str, str], bool]:
+        """The files a version can be of, each with its writer; and whether no
+        file of its sweep can have been given another one's name."""
+        length, copy_name = copy
+        found = self._files_found(cell_id)
+        alike = set(self._index("cell", cell_id, found, length).get(copy_name, ()))
+        fits = {
+            name: names[name]
+            for name in self._index("frame", frame_id, names, length).get(copy_name, ())
+            if name in alike or not found  # the sweep's Cell may have no row
+        }
+        names_kept = (
+            bool(alike)
+            and len(set(fits.values())) > 1
+            and alike <= self._names_of_today(cell_id).get(copy, set())
+        )
+        return fits, names_kept
+
+    def _copy_name(self, version_id: str) -> tuple[int, str] | None:
+        """How long the prefix of a version's frozen copy is (a long name is
+        cut to the room it leaves), and what follows it."""
+        if version_id not in self._copies:
+            read = self._version_meta
+            meta = (read(version_id) if callable(read) else None) or {}
+            name = Path(str(meta.get("snapshot_path") or "")).name
+            prefix, separator, _ = name.partition("__")
+            length = len(prefix)
+            self._copies[version_id] = (length, name[length:]) if separator else None
+        return self._copies[version_id]
+
+    def _index(
+        self, kind: str, owner: str, names: Iterable[str], length: int
+    ) -> dict[str, list[str]]:
+        """``names`` by what follows such a prefix in the name of their copies."""
+        key = (kind, owner, length)
+        if key not in self._indexes:
+            index = self._indexes[key] = {}
+            for name in names:
+                copy_name = snapshot_file_name("v" * length, name)[length:]
+                index.setdefault(copy_name, []).append(name)
+        return self._indexes[key]
+
+    def _files_found(self, cell_id: str) -> list[str]:
+        """Every file that the sweep after this Cell registered."""
+        if cell_id not in self._found:
+            read = self._cell_detail
+            cell = (read(cell_id) if callable(read) else None) or {}
+            self._found[cell_id] = [
+                name
+                for key in ("figures", "files_written")
+                for name in cell.get(key) or []
+                if isinstance(name, str) and name
+            ]
+        return self._found[cell_id]
+
+    def _names_of_today(self, cell_id: str) -> dict[tuple[int, str], set[str]]:
+        """What the files that a Cell's sweep registered are called by now, by
+        the name of their copies."""
+        if cell_id not in self._called:
+            called = self._called[cell_id] = {}
+            for row in self._version_rows():
+                if row.get("producing_cell_id") == cell_id:
+                    copy = self._copy_name(str(row.get("version_id")))
+                    if copy is not None:
+                        called.setdefault(copy, set()).add(str(row.get("filename")))
+        return self._called[cell_id]
+
+    def _unchanged(self, row: Mapping[str, Any], artifact_id: str) -> bool:
+        """Whether nothing, so no rename either, has touched the file's record
+        since this version was saved."""
+        read = self._get_artifact
+        artifact = (read(artifact_id) if callable(read) else None) or {}
+        since = artifact.get("updated_at")
+        return isinstance(since, int) and since <= _int_or_zero(row.get("created_at"))
+
+
 def output_artifact_bindings(
     store: Any,
     frame_id: str,
@@ -159,7 +297,7 @@ def output_artifact_bindings(
     name, held to a single delegated frame the row itself names, and never
     made for a row one of that frame's own Cells produced. The name is the one
     the file was captured under, not the one a rename gave it since
-    (``written_as``).
+    (:class:`_SweptFiles`).
     """
     artifact_reader = getattr(store, "list_artifacts", None)
     version_reader = getattr(store, "list_versions", None)
@@ -174,11 +312,9 @@ def output_artifact_bindings(
     frame = frame_reader(frame_id) if callable(frame_reader) else None
     owning_root = str((frame or {}).get("root_frame_id") or frame_id)
     observation_reader = getattr(store, "list_artifact_capture_observations", None)
-    version_meta = getattr(store, "version_meta", None)
     bindings: dict[str, dict[tuple[str, str, str], dict[str, str]]] = {}
     ranks: dict[str, dict[tuple[str, str, str], tuple[int, int]]] = {}
     lines: dict[str, tuple[str, ...]] = {}
-    copied_as: dict[tuple[str, int], dict[str, list[str]]] = {}
     if isinstance(frame, Mapping) and not frame.get("parent_id"):
         lines[frame_id] = ()  # already read: the viewed frame is no sub-frame
 
@@ -208,49 +344,7 @@ def output_artifact_bindings(
             return True
         return isinstance(row_frame, str) and owner in delegated_from(row_frame)
 
-    def written_as(row: Mapping[str, Any], names: Mapping[str, str]) -> str | None:
-        """The one of ``names`` this version's file was written as.
-
-        The row is the sub-agent's because its own write audit lists the file,
-        so the name is among them. ``filename`` and the recorded path are the
-        file's own of today: a rename replaces both on every version. It leaves
-        the frozen copy, which is named after the file as it was captured.
-        That name keeps ASCII letters and digits only, so it can fit two files
-        with, say, Chinese names. Then the name of today decides, unless a
-        rename may have given it: the file stays unbound when its record has
-        changed since this version and one of those names is free by now. (Two
-        such files that traded names, by way of a third, are not told apart.)
-        """
-        filename = str(row["filename"])
-        meta = version_meta(row["version_id"]) if callable(version_meta) else None
-        copy = Path(str((meta or {}).get("snapshot_path") or "")).name
-        prefix, named, _ = copy.partition("__")
-        if not named:
-            return filename  # no copy that is named after its file
-        # One index per sub-agent: a long name is cut to the room its prefix leaves.
-        index = copied_as.get((row["frame_id"], len(prefix)))
-        if index is None:
-            index = copied_as[(row["frame_id"], len(prefix))] = {}
-            for name in names:
-                key = snapshot_file_name("v" * len(prefix), name)[len(prefix) :]
-                index.setdefault(key, []).append(name)
-        fits = index.get(copy[len(prefix) :], [])
-        if len(fits) == 1:
-            return fits[0]
-        if filename not in fits:
-            return None
-        return filename if today.issuperset(fits) or unchanged(meta) else None
-
-    def unchanged(version: Mapping[str, Any] | None) -> bool:
-        """Whether nothing, so no rename either, has touched this version's
-        Artifact since the version was recorded."""
-        single_reader = getattr(store, "get_artifact", None)
-        if not version or not callable(single_reader):
-            return False
-        since = (single_reader(version["artifact_id"]) or {}).get("updated_at")
-        return isinstance(since, int) and since <= _int_or_zero(version["created_at"])
-
-    def child_writer(row: Mapping[str, Any]) -> str | None:
+    def child_writer(row: Mapping[str, Any], artifact_id: str) -> str | None:
         """The delegated frame's Cell that wrote this version's file, for a row
         an ancestor's sweep registered under that frame."""
         row_frame, cell_id = row.get("frame_id"), row["producing_cell_id"]
@@ -263,15 +357,20 @@ def output_artifact_bindings(
             own = producer_frames.get(cell_id) == row_frame
         else:
             own = cell_ids is not None and cell_id in cell_ids
-        return None if own else names.get(written_as(row, names) or "")
+        return None if own else swept.writer(row, artifact_id, names)
 
-    artifacts = list(artifact_reader({"root_frame_id": owning_root}))
-    today = {artifact.get("filename") for artifact in artifacts}
-    for artifact in artifacts:
-        artifact_id = artifact.get("artifact_id")
-        if not artifact_id or artifact.get("root_frame_id", owning_root) != owning_root:
-            continue
-        versions = version_reader(artifact_id)
+    artifact_ids = [
+        artifact["artifact_id"]
+        for artifact in artifact_reader({"root_frame_id": owning_root})
+        if artifact.get("artifact_id")
+        and artifact.get("root_frame_id", owning_root) == owning_root
+    ]
+    versions_of = cache(lambda artifact_id: list(version_reader(artifact_id)))
+    swept = _SweptFiles(
+        store, lambda: (row for one in artifact_ids for row in versions_of(one))
+    )
+    for artifact_id in artifact_ids:
+        versions = versions_of(artifact_id)
         valid_versions = {row.get("version_id") for row in versions}
         # Observations point at one of these versions, so a single recency
         # map (from the version rows, which carry both fields) orders both.
@@ -313,7 +412,7 @@ def output_artifact_bindings(
                 and (producer_frame_id is None or under(row_frame, producer_frame_id))
             ):
                 bound_to.append(cell_id)
-            writer = child_writer(row)
+            writer = child_writer(row, artifact_id)
             if writer and writer not in bound_to:
                 bound_to.append(writer)
             if not bound_to:
