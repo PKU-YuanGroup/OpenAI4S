@@ -699,7 +699,7 @@ export async function exportSession(fid: string): Promise<void> {
     // TEAM-12: one section per turn, the code and output that ran, and the
     // figures embedded -- a file that reads the same outside the app.
     const messages = (d.messages || []) as MarkdownMessage[];
-    const images = await embedImages({ messages, cells });
+    const images = await embedImages({ messages, cells, artifacts: arts });
     const md = buildSessionMarkdown({
       title,
       truncatedNote: d.complete === false ? t("conv.exportTruncated") : null,

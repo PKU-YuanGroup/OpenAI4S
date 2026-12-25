@@ -201,6 +201,117 @@ describe("Markdown export requires confirmed reads", () => {
       expect(asked).toEqual([at("v-one"), at("v-two")]);
     });
 
+    it("shows a picture saved under a title, as the kind of image its own bytes are", async () => {
+      const kinds: Record<string, Buffer<ArrayBuffer>> = {
+        "image/png": RED,
+        "image/jpeg": Buffer.from("ffd8ffe000104a464946", "hex"),
+        "image/gif": Buffer.from("GIF89a\u0001"),
+        "image/webp": Buffer.from("RIFF\u0010\u0000\u0000\u0000WEBPVP8 "),
+        "image/svg+xml": Buffer.from('<?xml version="1.0"?>\n<!-- drawn by R -->\n<svg xmlns="http://www.w3.org/2000/svg"/>'),
+      };
+      const versions = Object.keys(kinds).map((_kind, index) => `v-${index}`);
+      const asked = daemon([
+        ...versions.map((version, index) => cell(index + 1, { files_written: ["s1.png"], output_artifacts: [saved("Dose response", "a-dose", version)] })),
+        // Its artifact is an image by now. The versions these cells saved were a table and a page.
+        cell(8, { files_written: ["raw"], output_artifacts: [saved("raw", "a-raw", "v-table")] }),
+        cell(9, { files_written: ["raw"], output_artifacts: [saved("raw", "a-raw", "v-page")] }),
+      ], { ...Object.fromEntries(Object.values(kinds).map((bytes, index) => [`v-${index}`, png(bytes)])), "v-table": png(Buffer.from("dose,count\n1,2\n")), "v-page": png(Buffer.from("<!doctype html>\n<p>dose</p>")) }, [
+        { id: "a-dose", filename: "Dose response", content_type: "image/png" }, { id: "a-raw", filename: "raw", content_type: "image/png" }, { id: "a-notes", filename: "notes", content_type: "text/plain" },
+      ]);
+      const md = await exported();
+      expect([...md.matchAll(/!\[Dose response\]\(data:([^;]+);base64,([^)]*)\)/g)].map((match) => [match[1], match[2]]))
+        .toEqual(Object.entries(kinds).map(([kind, bytes]) => [kind, bytes.toString("base64")]));
+      expect(cells(md)[0]).toContain("\n\nDose response (version v-0)\n");
+      expect(cells(md)).toHaveLength(7);
+      expect(cells(md).slice(5).join("")).not.toMatch(/\(version|not shown|data:/);
+      expect(tail(md)).toBe("- raw\n- notes (text/plain)\n\n");
+      expect(asked).toEqual([...versions, "v-table", "v-page"].map(at));
+    });
+
+    it("shows a version once under a cell whose log lists it under two names, and counts it once", async () => {
+      const whole = png(Buffer.alloc(4 * MIB));
+      const asked = daemon([1, 2, 3, 4].map((n) => cell(n, {
+        files_written: [`dose/${n}.png`],
+        output_artifacts: [saved(`${n}.png`, `a-${n}`, `v-${n}`), saved(`dose/${n}.png`, `a-${n}`, `v-${n}`)],
+      })), { "v-1": whole, "v-2": whole, "v-3": whole, "v-4": whole });
+      const md = await exported();
+      expect(cells(md).map(pictures)).toEqual([["4 MiB"], ["4 MiB"], ["4 MiB"], ["4 MiB"]]);
+      expect(md.match(/^.*\(version .*$/gm)).toEqual([1, 2, 3, 4].map((n) => `dose/${n}.png (version v-${n})`));
+      expect(md).not.toContain("not shown");
+      expect(asked).toEqual([1, 2, 3, 4].map((n) => at(`v-${n}`)));
+    });
+
+    it("waits for a picture that is still arriving, however long the whole of it takes", async () => {
+      let sent = 0;
+      const slow = new ReadableStream<Uint8Array<ArrayBuffer>>({
+        async pull(controller) {
+          await new Promise((resolve) => setTimeout(resolve, 10_000));
+          controller.enqueue(new Uint8Array(RED.subarray(sent, sent + 23))); sent += 23;
+          if (sent >= RED.length) controller.close();
+        },
+      });
+      const asked = daemon([cell(1, { figures: ["plot.png"], output_artifacts: [saved("plot.png", "a-plot", "v-one")] })], { "v-one": () => new Response(slow) });
+      const done = exported();
+      await vi.waitFor(() => expect(asked).toEqual([at("v-one")]));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(pictures(await done)).toEqual(["RED"]);
+      expect(sent).toBe(RED.length);
+    });
+
+    describe.each([
+      ["en", {
+        renamed: (name: string) => `- ${name} — not shown under this name; it may be another image of this cell, whose file was saved or renamed under another name`,
+        unconfirmed: "- plot.png — not shown: the execution log does not say which version this cell saved",
+        legend: "> Each image is the version its cell saved. Its name can differ from the one in the code if the file was renamed later.",
+      }],
+      ["zh", {
+        renamed: (name: string) => `- ${name} — 此名称下未附图；它可能是这个单元的另一张图，以其他名称保存或后来改过名`,
+        unconfirmed: "- plot.png — 未附图：执行日志没有写明这个单元保存的是哪个版本",
+        legend: "> 每张图都是对应单元保存的版本。文件后来改过名时，图名可能与代码里的不同。",
+      }],
+    ] as const)("when the log lists a cell's picture under another name (%s)", (lang, say) => {
+      beforeEach(() => setLang(lang));
+      const versions = { "v-one": png(RED), "v-two": png(BLUE) };
+
+      it("does not say that the version is unknown above the picture itself", async () => {
+        daemon([cell(1, { files_written: ["figures/plot.png"], output_artifacts: [saved("plot.png", "a-plot", "v-one")] })], versions);
+        const [first = ""] = cells(await exported());
+        expect(first).toContain(`\n${say.renamed("figures/plot.png")}\n\n![plot.png](data:image/png;base64,`);
+        expect(first).not.toContain(say.unconfirmed.split(" — ")[1]);
+        expect(pictures(first)).toEqual(["RED"]);
+      });
+
+      it("points past two renames that gave one picture the other's old name", async () => {
+        // plot.png is now old.png, and plot_v2.png has become plot.png.
+        daemon([cell(1, { files_written: ["plot.png", "plot2.png"], output_artifacts: [saved("old.png", "a-1", "v-one"), saved("plot.png", "a-2", "v-two")] })], versions);
+        const md = await exported();
+        expect(cells(md).map(pictures)).toEqual([["BLUE", "RED"]]);
+        expect(md).toContain(`\n${say.renamed("plot2.png")}\n`);
+        expect(md.split(say.legend)).toHaveLength(2);
+        expect(md.indexOf(say.legend)).toBeLessThan(md.indexOf("draw(1)"));
+      });
+
+      it("still says that the version is unknown where the log has this very name twice, or no other picture", async () => {
+        daemon([
+          cell(1, { files_written: ["plot.png"], output_artifacts: [saved("plot.png", "a-plot", "v-one"), saved("plot.png", "a-plot", "v-two"), saved("other.png", "a-2", "v-two")] }),
+          cell(2, { files_written: ["plot.png", "seen.png"], output_artifacts: [saved("seen.png", "a-3", "v-one"), saved("table.csv", "a-4", "v-9")] }),
+          cell(3, { files_written: ["plot.png"] }),
+          // The other name belongs to a picture that stands here under its own.
+          cell(4, { files_written: ["plot.png", "d/seen.png"], output_artifacts: [saved("seen.png", "a-3", "v-one"), saved("d/seen.png", "a-3", "v-one")] }),
+          // The other name has no picture either: two versions of it are on record.
+          cell(5, { files_written: ["plot.png"], output_artifacts: [saved("other.png", "a-2", "v-one"), saved("other.png", "a-2", "v-two")] }),
+        ], versions);
+        const parts = cells(await exported());
+        expect(parts.map((part) => part.includes(`\n${say.unconfirmed}\n`))).toEqual([true, true, true, true, true]);
+        expect(parts.join("")).not.toContain(say.renamed("plot.png"));
+      });
+
+      it("explains the names only where an image stands", async () => {
+        daemon([cell(1, { files_written: ["plot.png"] })], versions);
+        expect(await exported()).not.toContain(say.legend);
+      });
+    });
+
     describe.each([
       ["en", {
         unconfirmed: "- plot.png — not shown: the execution log does not say which version this cell saved",

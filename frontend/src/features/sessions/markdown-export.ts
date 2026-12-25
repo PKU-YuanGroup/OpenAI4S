@@ -37,7 +37,9 @@ export const markdownT = copyLookup({
     artifacts: "Artifacts",
     logUnreadable: "this session's execution log could not be read",
     version: "{0} (version {1})",
+    legend: "Each image is the version its cell saved. Its name can differ from the one in the code if the file was renamed later.",
     "missing.unconfirmed": "{0} — not shown: the execution log does not say which version this cell saved",
+    "missing.renamed": "{0} — not shown under this name; it may be another image of this cell, whose file was saved or renamed under another name",
     "missing.snapshot": "{0} — not shown: the saved copy of this version is not available",
     "missing.unreadable": "{0} — not shown: this version could not be read just now; export again later",
     "missing.tooLarge": "{0} — not shown: it is over the {1} limit for one image; it is in the session's artifacts",
@@ -61,7 +63,9 @@ export const markdownT = copyLookup({
     artifacts: "产物",
     logUnreadable: "无法读取这个会话的执行日志",
     version: "{0}（版本 {1}）",
+    legend: "每张图都是对应单元保存的版本。文件后来改过名时，图名可能与代码里的不同。",
     "missing.unconfirmed": "{0} — 未附图：执行日志没有写明这个单元保存的是哪个版本",
+    "missing.renamed": "{0} — 此名称下未附图；它可能是这个单元的另一张图，以其他名称保存或后来改过名",
     "missing.snapshot": "{0} — 未附图：这个版本保存的副本不可用",
     "missing.unreadable": "{0} — 未附图：这个版本暂时无法读取，请稍后重新导出",
     "missing.tooLarge": "{0} — 未附图：超过单张图片 {1} 的上限，见会话产物",
@@ -97,7 +101,7 @@ export type MarkdownCell = {
   output_artifacts?: unknown;
 };
 /** Why the document shows no image where a cell saved one. */
-type Missing = "unconfirmed" | "snapshot" | "unreadable" | "tooLarge" | "total";
+type Missing = "unconfirmed" | "renamed" | "snapshot" | "unreadable" | "tooLarge" | "total";
 /** One image of one cell. It has ids once the log ties it to a single version, whether or not that could be read. */
 export type MarkdownImage = { cell: MarkdownCell; filename: string; artifactId?: string; versionId?: string } & (
   | { dataUri: string }
@@ -235,6 +239,7 @@ export function buildSessionMarkdown(input: {
 }): string {
   let md = `# ${input.title}\n\n`;
   if (input.truncatedNote) md += `> ${input.truncatedNote}\n\n`;
+  if (input.images.some((image) => "dataUri" in image)) md += `> ${markdownT("legend")}\n\n`;
   let lastRole = "";
   let count = 0;
   for (const item of documentOrder(input.messages, input.cells)) {
@@ -317,6 +322,16 @@ export function imageType(filename: string, contentType?: string | null): string
   return IMAGE_TYPES[ext] || null;
 }
 
+/** The kind of image these bytes are, by how they begin, or null when they are none that can be embedded. */
+function typeOfBytes(bytes: Uint8Array): string | null {
+  const start = String.fromCharCode(...bytes.subarray(0, 1024));
+  if (start.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
+  if (start.startsWith("\xff\xd8\xff")) return "image/jpeg";
+  if (/^GIF8[79]a/.test(start)) return "image/gif";
+  if (/^RIFF[^]{4}WEBP/.test(start)) return "image/webp";
+  return /^(?:\xef\xbb\xbf)?\s*</.test(start) && /<svg[\s>]/.test(start) ? "image/svg+xml" : null;
+}
+
 function base64(bytes: Uint8Array): string {
   let binary = "";
   for (let at = 0; at < bytes.length; at += 0x8000) {
@@ -331,10 +346,21 @@ function bindings(cell: MarkdownCell): NotebookOutputArtifact[] {
   return rows.filter((row): row is NotebookOutputArtifact => typeof row?.filename === "string");
 }
 
-/** The images a cell's record names, once each: those it drew, wrote, or has a saved version of. */
-function imageNames(cell: MarkdownCell): string[] {
-  const all = [...names(cell.figures), ...names(cell.files_written), ...bindings(cell).map((row) => row.filename)];
-  return [...new Set(all)].filter((name) => imageType(name));
+/**
+ * The images a cell's record names, once each: those it drew, wrote, or has a
+ * saved version of. A file saved under a title ("Dose response") has no image
+ * ending; its artifact being an image now (`pictures`) is reason to read the
+ * version, whose own bytes then say what it is.
+ */
+function imageNames(cell: MarkdownCell, pictures: ReadonlySet<string>): string[] {
+  const own = ownNames(cell).filter((name) => imageType(name));
+  const bound = bindings(cell).filter((row) => imageType(row.filename) || pictures.has(row.artifact_id || ""));
+  return [...new Set([...own, ...bound.map((row) => row.filename)])];
+}
+
+/** The names the cell's own run left: paths as its code wrote them. A binding has the artifact's name. */
+function ownNames(cell: MarkdownCell): string[] {
+  return [...names(cell.figures), ...names(cell.files_written)];
 }
 
 /** The ids the server issues. This one becomes part of an address, so nothing else may stand in for it. */
@@ -354,7 +380,8 @@ async function readVersion(
   maxBytes: number,
 ): Promise<Uint8Array | Missing> {
   try {
-    return await readArtifactBytes(artUrl({ id: artifactId, version_id: versionId, _exactVersion: true }), { maxBytes });
+    // A large picture on a slow link takes longer than a preview may: only silence ends the read.
+    return await readArtifactBytes(artUrl({ id: artifactId, version_id: versionId, _exactVersion: true }), { maxBytes, timeoutRestarts: true });
   } catch (error) {
     if (error instanceof ArtifactReadError && error.kind === "too_large") {
       // Without a declared length, all that is known is that it passed maxBytes.
@@ -368,22 +395,32 @@ async function readVersion(
 /**
  * The images of every cell the document shows, read in the document's order so
  * that the first ones get the budget. A version is asked for once, and counted
- * at every place it stands.
+ * at every place it stands: once in a cell, whatever names the log has for it.
  */
 export async function embedImages(input: {
   messages: MarkdownMessage[];
   cells: MarkdownCell[];
+  artifacts: Array<Pick<ArtifactRow, "id" | "filename" | "content_type">>;
 }): Promise<MarkdownImage[]> {
   const out: MarkdownImage[] = [];
   const reads = new Map<string, Uint8Array | Missing>();
+  const pictures = new Set(input.artifacts.filter((row) => imageType(row.filename || "", row.content_type)).map((row) => row.id));
   let used = 0;
   for (const item of documentOrder(input.messages, input.cells)) {
     if (item.kind !== "cell") continue;
     const cell = item.value;
-    for (const filename of imageNames(cell)) {
+    const own = new Set(ownNames(cell));
+    const rows: Array<{ filename: string; version: ReturnType<typeof savedVersion> }> = [];
+    for (const filename of imageNames(cell, pictures)) {
       const version = savedVersion(cell, filename);
+      // Own names come first, so a version that has one stands under it.
+      if (!version || !rows.some((row) => row.version?.versionId === version.versionId)) rows.push({ filename, version });
+    }
+    const renamed = rows.some(({ filename, version }) => version && !own.has(filename));
+    for (const { filename, version } of rows) {
       if (!version) {
-        out.push({ cell, filename, missing: "unconfirmed" });
+        const listed = bindings(cell).some((row) => row.filename === filename);
+        out.push({ cell, filename, missing: renamed && !listed ? "renamed" : "unconfirmed" });
         continue;
       }
       const left = EMBED_TOTAL - used;
@@ -398,8 +435,10 @@ export async function embedImages(input: {
         out.push({ cell, filename, ...version, missing: read });
         continue;
       }
+      const type = imageType(filename) || typeOfBytes(read);
+      if (!type) continue; // The artifact is an image by now; the version this cell saved was not.
       used += read.byteLength;
-      out.push({ cell, filename, ...version, dataUri: `data:${imageType(filename)};base64,${base64(read)}` });
+      out.push({ cell, filename, ...version, dataUri: `data:${type};base64,${base64(read)}` });
     }
   }
   return out;

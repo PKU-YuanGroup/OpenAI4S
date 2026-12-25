@@ -378,6 +378,8 @@ export type ArtifactReadOptions = {
   maxBytes?: number;
   /** Time from actually starting the request; defaults to PREVIEW_READ_TIMEOUT_MS. */
   timeoutMs?: number;
+  /** Start that time again with every part that arrives: a slow download may finish, a silent one still ends. */
+  timeoutRestarts?: boolean;
   /** Cancels the read when its view goes away or is replaced. */
   signal?: AbortSignal | null;
   /** Told which encoding decoded a text read ("utf-8", "gb18030", …), before it resolves (UP-4). */
@@ -527,10 +529,11 @@ async function readArtifactText(
     if (external.aborted) controller.abort();
     else external.addEventListener("abort", onAbort, { once: true });
   }
-  const timer = setTimeout(() => {
+  const expire = (): void => {
     timedOut = true;
     controller.abort();
-  }, timeoutMs);
+  };
+  let timer = setTimeout(expire, timeoutMs);
   const finish = (): void => {
     clearTimeout(timer);
     if (external) external.removeEventListener("abort", onAbort);
@@ -634,6 +637,10 @@ async function readArtifactText(
           break;
         }
         if (!value || !value.byteLength) continue;
+        if (options.timeoutRestarts) {
+          clearTimeout(timer);
+          timer = setTimeout(expire, timeoutMs);
+        }
         if (binary) {
           const remaining = maxBytes - bytes;
           if (value.byteLength > remaining) {

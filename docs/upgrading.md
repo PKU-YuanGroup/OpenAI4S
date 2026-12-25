@@ -71,14 +71,15 @@ One change can need an edit in your own scripts:
 What else changes:
 
 - **A session exported as Markdown.** Under each Cell stands the image that
-  this Cell saved, with its file name and version. 1.0.4 used the file's
-  newest version, and only under the first Cell that wrote a file of that
-  name. Where no image is shown, the document says why: the log does not say
-  which version the Cell saved, the saved copy is gone, it could not be read
-  just now, or it is over the limit for one image (4 MiB) or for one export
-  (16 MiB). An image that no Cell shown is confirmed to have saved, such as an
-  upload, is only named at the end. Cells stand in the turn they ran in. If the
-  execution log cannot be read, the export fails and saves no file.
+  this Cell saved, with the version and the name the file has now. 1.0.4 used
+  the file's newest version, and only under the first Cell that wrote a file of
+  that name. Where no image is shown, the document says why: the log does not
+  say which version the Cell saved, or lists it under another name; the saved
+  copy is gone; it could not be read just now; or it is over the limit for one
+  image (4 MiB) or for one export (16 MiB). An image that no Cell shown is
+  confirmed to have saved, such as an upload, is only named at the end. Cells
+  stand in the turn they ran in, a background job in the one it ended in. If
+  the execution log cannot be read, the export fails and saves no file.
 - **PubMed searches.** When PubMed sends no details for some of the papers a
   page matched, the result says how many were requested, returned and missing,
   and how to check again. A page with no details for any of them is an error,

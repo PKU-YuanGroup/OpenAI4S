@@ -175,6 +175,32 @@ describe("fetchArtifactText: strict mode (F2)", () => {
     expect(isArtifactReadAborted(error)).toBe(false);
   });
 
+  it("starts the clock again with every part only when asked: a slow body then arrives, a silent one still ends", async () => {
+    vi.useFakeTimers();
+    try {
+      const parts = (count: number): Response => {
+        let sent = 0;
+        return new Response(new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            if (sent === count) return new Promise<void>(() => {});
+            await new Promise((resolve) => setTimeout(resolve, 60));
+            controller.enqueue(encoded("abc")); sent += 1;
+            if (sent === 4) controller.close();
+          },
+        }));
+      };
+      const outcome = async (count: number, timeoutRestarts?: boolean): Promise<unknown> => {
+        setArtifactsFetch(async () => parts(count));
+        const read = readArtifactBytes("/api/v1/artifacts/t", { timeoutMs: 100, timeoutRestarts }).then((bytes) => bytes.length, (error: ArtifactReadError) => error.kind);
+        await vi.advanceTimersByTimeAsync(1_000);
+        return read;
+      };
+      expect([await outcome(4, true), await outcome(4), await outcome(2, true), await outcome(0, true)]).toEqual([12, "timeout", "timeout", "timeout"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reports an external abort as aborted, not as a failed read", async () => {
     setArtifactsFetch(async (_url, init) => {
       const signal = init?.signal;

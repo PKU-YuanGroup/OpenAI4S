@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 
 import { setArtifactsFetch } from "../artifacts/api";
-import { buildSessionMarkdown, EMBED_BYTES, embedImages, markdownT, portableLinks } from "./markdown-export";
+import { buildSessionMarkdown, EMBED_BYTES, embedImages, listedArtifacts, markdownT, portableLinks } from "./markdown-export";
 
 afterEach(() => setArtifactsFetch(null));
 
@@ -109,6 +109,15 @@ describe("session Markdown export", () => {
     );
   });
 
+  it("does not list a picture again at the end when its cell already says why it is missing", async () => {
+    setArtifactsFetch(async () => new Response("{}", { status: 503 }));
+    const cell = { source: "x", figures: ["plot.png"], output_artifacts: [{ filename: "plot.png", artifact_id: "a-1", version_id: "v-1" }] };
+    const artifacts = [{ id: "a-1", filename: "plot.png", content_type: "image/png" }];
+    const images = await embedImages({ messages: [], cells: [cell], artifacts });
+    expect(images).toMatchObject([{ filename: "plot.png", missing: "unreadable" }]);
+    expect(listedArtifacts(artifacts, images)).toEqual([]);
+  });
+
   it("reads only pictures, in the order the document shows their cells, so the first ones get the budget", async () => {
     const asked: string[] = [];
     setArtifactsFetch(async (url) => {
@@ -123,7 +132,7 @@ describe("session Markdown export", () => {
       output_artifacts: [bound("table.csv", `v-table-${at}`), bound("fig.png", `v-${at}`)],
     });
     // Five full-size pictures, room for four; the cell that ran first is listed last.
-    const images = await embedImages({ messages: [], cells: [20, 30, 40, 50, 10].map(cell) });
+    const images = await embedImages({ messages: [], cells: [20, 30, 40, 50, 10].map(cell), artifacts: [] });
     expect(images.map((image) => [image.cell.source, image.filename, "missing" in image ? image.missing : "shown"])).toEqual([
       ["run(10)", "fig.png", "shown"],
       ["run(20)", "fig.png", "shown"],
