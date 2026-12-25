@@ -122,6 +122,24 @@ export function columnNames(header: string[], width: number): string[] {
   return names;
 }
 
+/**
+ * Whether undeclared text opens as JSON does: a bracket after white space. A
+ * tab before the bracket on its own line can also be the delimiter behind a
+ * blank first header cell (`\t[Na+]\t[Cl-]`, a matrix with its row names), so
+ * there the text has to parse.
+ */
+function opensAsJson(text: string): boolean {
+  const lead = /^\s*(?=[\[{])/.exec(text);
+  if (!lead) return false;
+  if (!lead[0].slice(lead[0].lastIndexOf("\n") + 1).includes("\t")) return true;
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Whether parseTable reads `text` as JSON rather than as a delimited table. */
 function readsAsJson(text: string, a: ArtifactRef): boolean {
   const nm = (a.filename || "").toLowerCase();
@@ -129,20 +147,30 @@ function readsAsJson(text: string, a: ArtifactRef): boolean {
   // A declared CSV/TSV is not sniffed for JSON: its first header cell can
   // open with a bracket (`[Na+],[Cl-],conc`).
   const delimited = /\.(csv|tsv)$/.test(nm) || /\bcsv\b|tab-separated/.test(type);
-  return nm.endsWith(".json") || (!delimited && /^\s*[\[{]/.test(text));
+  return nm.endsWith(".json") || (!delimited && opensAsJson(text));
 }
 
-/** The first line with any non-space character, else the first line. */
-function firstFilledLine(raw: string): string {
-  for (let start = 0; ; ) {
-    const end = raw.indexOf("\n", start);
-    const line = raw.slice(start, end < 0 ? raw.length : end);
-    if (line.trim()) return line;
-    if (end < 0) break;
+/**
+ * The first record with any non-space character, else "". A record ends where
+ * parseDelimited ends it, at the first line break outside quotes: cut at the
+ * line, a header cell that holds one (`"dose\n(mg)"\tresponse`) hid every
+ * delimiter behind it. Behind a quote that never closes all the text is one
+ * row, so no table by any delimiter, and the first line is enough.
+ */
+function firstFilledRecord(raw: string): string {
+  for (let start = 0; start < raw.length; ) {
+    let quoted = false;
+    let end = start;
+    for (; end < raw.length; end++) {
+      const c = raw.charCodeAt(end);
+      if (c === 34) quoted = !quoted;
+      else if (c === 10 && !quoted) break;
+    }
+    const record = raw.slice(start, end);
+    if (record.trim()) return quoted ? record.split("\n", 1)[0] || "" : record;
     start = end + 1;
   }
-  const end = raw.indexOf("\n");
-  return end < 0 ? raw : raw.slice(0, end);
+  return "";
 }
 
 /**
@@ -180,7 +208,7 @@ export function parseTable(
     return null;
   }
   const raw = String(text == null ? "" : text).replace(/\r/g, "");
-  const sep = delimiterFor(nm, a.content_type, firstFilledLine(raw));
+  const sep = delimiterFor(nm, a.content_type, firstFilledRecord(raw));
   const rows = parseDelimited(raw, sep).filter((r) => !isBlankRow(r));
   if (rows.length < 2) return null;
   const header = (rows[0] || []).map((c) => c.trim());
@@ -221,7 +249,7 @@ export function tableShape(
   const src = String(text == null ? "" : text);
   const nm = (a.filename || "").toLowerCase();
   // parseTable drops every \r before parsing, so this pass skips them too.
-  const sep = delimiterFor(nm, a.content_type, firstFilledLine(src).replace(/\r/g, "")).charCodeAt(0);
+  const sep = delimiterFor(nm, a.content_type, firstFilledRecord(src).replace(/\r/g, "")).charCodeAt(0);
   let quoted = false;
   let fieldLen = 0; // parseDelimited's field.length
   let cells = 0; // cells completed in this row

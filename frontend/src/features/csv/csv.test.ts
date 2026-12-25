@@ -112,6 +112,43 @@ describe("delimited tables keep every column (AUDIT A44)", () => {
   });
 });
 
+describe("undeclared tables, as pandas writes them", () => {
+  // `host.save_artifact(name, content_type="text/tsv")` stores a type that
+  // names no delimiter here, so the Files tile sniffs one.
+  const undeclared = { filename: "table.txt", content_type: "text/tsv" };
+
+  it("reads a matrix whose blank corner cell stands before a bracketed name", () => {
+    const text = "\t[Na+]\t[Cl-]\nplasma\t140\t103\ncytosol\t12\t4\n";
+    expect(parseTable(text, undeclared)).toEqual([
+      { "": "plasma", "[Na+]": "140", "[Cl-]": "103" },
+      { "": "cytosol", "[Na+]": "12", "[Cl-]": "4" },
+    ]);
+    expect(tableShape(text, undeclared)).toEqual({ rows: 2, columns: ["", "[Na+]", "[Cl-]"] });
+    expect(parseTable("\n\t{x}\nA\t1\n", undeclared)).toEqual([{ "": "A", "{x}": "1" }]);
+  });
+
+  it("still reads JSON as JSON, indented with tabs or not", () => {
+    expect(parseTable('\t[{"a":1}]', undeclared)).toEqual([{ a: 1 }]);
+    expect(parseTable('\n\t{\n\t\t"rows": [{"a": 1}]\n\t}\n', undeclared)).toEqual([{ a: 1 }]);
+    // One object a line is neither a JSON document nor a table.
+    expect(parseTable('{"a":1,"b":2}\n{"a":3,"b":4}\n', undeclared)).toBeNull();
+  });
+
+  it("finds the delimiter behind a header cell that holds a line break", () => {
+    const text = '"dose\n(mg)"\tresponse\r\n5\t0.1\r\n10\t0.4\r\n';
+    expect(parseTable(text, undeclared)).toEqual([
+      { "dose\n(mg)": "5", response: "0.1" },
+      { "dose\n(mg)": "10", response: "0.4" },
+    ]);
+    expect(tableShape(text, undeclared)).toEqual({ rows: 2, columns: ["dose\n(mg)", "response"] });
+  });
+
+  it("answers no table when a quote in the header never closes", () => {
+    expect(parseTable('pipe 5"\tlength\n1\t2\n', undeclared)).toBeNull();
+    expect(tableShape('pipe 5"\tlength\n1\t2\n', undeclared)).toBeNull();
+  });
+});
+
 describe("array-of-array JSON tables", () => {
   it("renders a homogeneous array of arrays as positional columns", () => {
     expect(parseTable("[[1,2],[3,4]]", { filename: "values.json" })).toEqual([
@@ -147,6 +184,8 @@ describe("tableShape: parseTable's rows and columns without the rows (AUDIT P06)
       ["mean,mean,sd\r\n1,2,3\r\n\r\n4,5,6,7\r\n", { filename: "t.csv" }],
       ['a,"b\r\n""c"""\n1,2\n, \n', { filename: "t.csv" }],
       ["[Na+],[Cl-],conc\n1,2,3\n", { filename: "ions.csv" }],
+      ["\t[Na+]\t[Cl-]\nplasma\t140\t103\n", { filename: "ions" }],
+      ['"dose\r\n(mg)"\tresponse\n5\t0.1\n', { filename: "dose" }],
       ['[{"a":1,"b":2},{"a":3}]', { filename: "rows.json" }],
       ["only a header\n", { filename: "t.csv" }],
       ["", { filename: "t.csv" }],
