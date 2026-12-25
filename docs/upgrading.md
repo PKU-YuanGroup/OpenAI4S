@@ -110,7 +110,9 @@ What else changes:
   id of each file it left behind. An empty list means that no version is
   confirmed. Size and checksum of a download differ from 1.0.4's for this
   reason. A sub-agent's own notebook now lists the files its Cells wrote, and
-  its clean form embeds the images among them.
+  its clean form embeds the images among them whose names end in .png, .jpg,
+  .jpeg, .gif or .svg, within the usual size limits; other files are listed by
+  name.
 - **What an API client sees change.**
   `POST /frames/{fid}/compute/tasks/{job_id}/cancel` answers 409
   `already_terminal`, with how the job ended in `task`, for a job of this
