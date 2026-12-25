@@ -8,6 +8,7 @@ import json
 import zipfile
 from collections import Counter
 from functools import partial
+from types import SimpleNamespace
 
 import pytest
 
@@ -1220,6 +1221,53 @@ def test_switching_branch_lists_only_the_cells_of_the_open_branch(tmp_path):
     for document in _downloads(domain, root):
         assert document["metadata"]["openai4s"]["branch_id"] == fork
         assert _listed(document) == {"py-shared": [shared], "py-fork": [on_fork]}
+
+
+def test_a_sub_agents_notebook_lists_what_its_own_cells_wrote(tmp_path):
+    """The Cell that delegated registers a sub-agent's files, so their versions
+    name that Cell. The sub-agent's notebook lists each under the Cell that
+    wrote it last, as the Notebook view does, or under none if that Cell is one
+    the notebook leaves out."""
+    from openai4s.agent.cell_record import DelegatedCellRecorder
+
+    config, store = _real_store(tmp_path)
+    root = store.new_frame(kind="turn", project_id="default")
+    kid = store.new_frame(parent_id=root, kind="delegate", name="kid", depth=1)
+    _ran(store, root, "py-1", 1)
+    for cell, language, error, written in (
+        ("kid-1", "python", None, ["dose.png", "fit.csv", "counts.csv"]),
+        ("kid-2", "python", "ValueError: bad dose\n", ["fit.csv", "draft.csv"]),
+        ("kid-3", "r", None, ["counts.csv"]),
+        ("kid-4", "python", None, ["draft.csv"]),
+    ):
+        DelegatedCellRecorder(store, kid).after(
+            SimpleNamespace(language=language, code=f"step('{cell}')"),
+            None,
+            {"id": cell, "stdout": "", "error": error, "files_written": written},
+        )
+    save = partial(_saved, config, store, kid, root_frame_id=root)
+    # kid-2 saved this one itself. What kid-4 wrote over it is not saved yet,
+    # so nothing says which version kid-4 left.
+    draft = save("kid-2", "draft.csv", b"draft\n")
+    figure = save("py-1", "dose.png", _PNG)
+    fit = save("py-1", "fit.csv", b"fit\n")
+    counts = save("py-1", "counts.csv", b"gene\nTP53\n")
+
+    service = NotebookExportService(
+        store, read_version_bytes={figure["version_id"]: _PNG}.get
+    )
+    raw = {"kid-1": [figure], "kid-2": [draft, fit], "kid-4": []}
+    clean = service.clean_notebook(kid, "python")
+    assert _logged(store, kid) == {**raw, "kid-3": [counts]}
+    assert _listed(service.notebook(kid, "python")) == raw
+    assert _listed(clean) == {"kid-1": [figure], "kid-4": []}
+    assert _listed(service.notebook(kid, "r")) == {"kid-3": [counts]}
+    assert _listed(service.clean_notebook(kid, "r")) == {"kid-3": [counts]}
+    # So the clean notebook shows the sub-agent's figure, as a session's does.
+    [cell] = [c for c in clean["cells"] if c.get("execution_count") == 1]
+    assert [o["output_type"] for o in cell["outputs"]] == ["display_data"]
+    # The Cell that delegated still lists them all.
+    assert _listed(service.notebook(root, "python")) == {"py-1": [counts, figure, fit]}
 
 
 @pytest.mark.parametrize("variant", [None, "clean"])

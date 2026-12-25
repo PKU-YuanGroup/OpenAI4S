@@ -367,13 +367,14 @@ class NotebookExportService:
         if language not in _LANGUAGE:
             raise ValueError("notebook language must be python or r")
         selected = branch_id or root_frame_id
+        branch_cells = self._branch_cells(root_frame_id, selected)
         source_cells = [
             cell
-            for cell in self._branch_cells(root_frame_id, selected)
+            for cell in branch_cells
             if str(cell.get("language") or "python").lower() == language
         ]
         read_versions = self._cell_read_versions(root_frame_id, source_cells)
-        bindings = self._output_bindings(root_frame_id, source_cells)
+        bindings = self._output_bindings(root_frame_id, branch_cells)
         cells = [
             self._cell(
                 cell,
@@ -767,7 +768,7 @@ class NotebookExportService:
             else:
                 kept.append(cell)
 
-        bindings = self._output_bindings(root_frame_id, kept)
+        bindings = self._output_bindings(root_frame_id, cells)
         narration = [
             message
             for message in self.store.list_branch_messages(
@@ -916,7 +917,17 @@ class NotebookExportService:
     def _output_bindings(
         self, root_frame_id: str, cells: list[Mapping[str, Any]]
     ) -> dict[str, list[dict[str, str]]]:
-        from openai4s.server.execution_sources import output_artifact_bindings
+        """Cell id -> the files it left, as the Notebook view has them.
+
+        ``cells`` is every Cell of the branch, not only the exported ones. A
+        sub-agent's file belongs to the Cell that wrote it last (R2-8), and
+        without that Cell here it would go to one that wrote it earlier.
+        """
+
+        from openai4s.server.execution_sources import (
+            last_writers,
+            output_artifact_bindings,
+        )
 
         cell_ids = {
             str(cell.get("producing_cell_id"))
@@ -931,6 +942,7 @@ class NotebookExportService:
             producer_frame_id=root_frame_id,
             cell_ids=cell_ids,
             newest_only=True,
+            delegated_writers={root_frame_id: last_writers(cells)},
         )
 
     def _clean_cell(
