@@ -22,11 +22,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from openai4s.agent.cell_record import DelegatedCellRecorder
+from openai4s.artifact_restore import backfill_version_snapshot
 from openai4s.config import get_config
 from openai4s.server.execution_sources import ExecutionSourcesService
 from openai4s.server.execution_views import ExecutionViewService
@@ -200,6 +202,105 @@ def test_a_frame_outside_the_session_tree_binds_nothing(tmp_path):
     under("no-such-frame", "unknown")
 
     assert _bound(_entries(store, root)["root-1"]) == []
+
+
+def _kids(store, tmp_path, wrote, *, unlisted=()):
+    """A sub-agent whose Cells each wrote one file, swept and frozen as the
+    default capture does; returns its frame and the version of each file."""
+    root = store.new_frame(kind="turn", status="ready")
+    _root_cell(store, root, "root-1", index=1, files_written=list(wrote.values()))
+    child = _delegation(store, parent=root)
+    saved = {}
+    for cell, name in wrote.items():
+        _child_cell(
+            store, child, cell, files_written=[] if cell in unlisted else [name]
+        )
+        saved[cell] = _version(
+            store,
+            tmp_path,
+            root,
+            filename=name,
+            text=cell,
+            cell_id="root-1",
+            frame_id=child,
+        )
+        backfill_version_snapshot(
+            store, tmp_path, saved[cell], name, data=cell.encode()
+        )
+    return child, saved
+
+
+def _renamed(store, version_id, filename):
+    """What renaming a file in the workbench does to the record: the live file
+    moves, and every version takes its new name and path."""
+    row = store.version_meta(version_id)
+    old = Path(row["path"])
+    store.move_artifact(
+        row["artifact_id"],
+        filename,
+        old_path=str(old),
+        new_path=str(old.with_name(Path(filename).name)),
+    )
+
+
+def test_a_renamed_file_stays_with_the_cell_that_wrote_it(tmp_path):
+    """The sub-agent's Cells wrote it under its old name, which by now may be
+    another file's."""
+    store = _store()
+    deep = "results_by_dose/" * 14  # a copy's name is cut at 200 bytes
+    wrote = {
+        "kid-1": "fig1.png",
+        "kid-2": "fig2.png",
+        "kid-3": "d/图.png",
+        "kid-4": deep + "a.png",
+        "kid-5": deep + "b.png",
+    }
+    child, saved = _kids(store, tmp_path, wrote)
+
+    since = {
+        "kid-1": "old.png",
+        "kid-2": "fig1.png",
+        "kid-3": "d/fig.png",
+        "kid-4": deep + "old.png",
+        "kid-5": deep + "a.png",
+    }
+    for now in (wrote, since):
+        if now is since:
+            for cell, name in now.items():
+                _renamed(store, saved[cell], name)
+        entries = _entries(store, child)
+        assert {cell: _bound(entries[cell]) for cell in wrote} == {
+            cell: [(name, saved[cell])] for cell, name in now.items()
+        }
+
+
+def test_two_files_whose_copies_have_one_name_are_told_apart_until_a_rename(tmp_path):
+    store = _store()
+    wrote = {"kid-1": "剂量.png", "kid-2": "生存.png"}  # both copied as "<id>___.png"
+    child, saved = _kids(store, tmp_path, wrote)
+    entries = _entries(store, child)
+    assert {cell: _bound(entries[cell]) for cell in wrote} == {
+        cell: [(name, saved[cell])] for cell, name in wrote.items()
+    }
+
+    # Nothing on record says which of the two this one was.
+    _renamed(store, saved["kid-1"], "旧.png")
+    entries = _entries(store, child)
+    assert _bound(entries["kid-1"]) == []
+    assert _bound(entries["kid-2"]) == [("生存.png", saved["kid-2"])]
+
+
+def test_a_copy_that_fits_no_written_name_is_not_bound_by_the_name_of_today(tmp_path):
+    """A Cell's list of written files is cut at 256, so a name can be missing."""
+    store = _store()
+    wrote = {"kid-1": "fit.png", "kid-2": "gone.png"}
+    child, saved = _kids(store, tmp_path, wrote, unlisted={"kid-2"})
+    _renamed(store, saved["kid-1"], "old.png")
+    _renamed(store, saved["kid-2"], "fit.png")
+
+    entries = _entries(store, child)
+    assert _bound(entries["kid-1"]) == [("old.png", saved["kid-1"])]
+    assert _bound(entries["kid-2"]) == []
 
 
 def test_a_file_the_parent_kept_or_a_sibling_wrote_is_not_the_childs(tmp_path):

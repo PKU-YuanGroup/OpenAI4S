@@ -45,8 +45,10 @@ import io
 import json
 import time
 import zipfile
+from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from openai4s.artifact_restore import snapshot_file_name
 from openai4s.server.urls import artifact_version_url
 from openai4s.storage.branch_projection import project_branch_records
 
@@ -155,7 +157,9 @@ def output_artifact_bindings(
     ``delegated_writers`` (sub-frame -> :func:`last_writers` of its Cells)
     binds it to the child Cell that wrote the file as well: the one join by
     name, held to a single delegated frame the row itself names, and never
-    made for a row one of that frame's own Cells produced.
+    made for a row one of that frame's own Cells produced. The name is the one
+    the file was captured under, not the one a rename gave it since
+    (``written_as``).
     """
     artifact_reader = getattr(store, "list_artifacts", None)
     version_reader = getattr(store, "list_versions", None)
@@ -170,9 +174,11 @@ def output_artifact_bindings(
     frame = frame_reader(frame_id) if callable(frame_reader) else None
     owning_root = str((frame or {}).get("root_frame_id") or frame_id)
     observation_reader = getattr(store, "list_artifact_capture_observations", None)
+    version_meta = getattr(store, "version_meta", None)
     bindings: dict[str, dict[tuple[str, str, str], dict[str, str]]] = {}
     ranks: dict[str, dict[tuple[str, str, str], tuple[int, int]]] = {}
     lines: dict[str, tuple[str, ...]] = {}
+    copied_as: dict[tuple[str, int], dict[str, list[str]]] = {}
     if isinstance(frame, Mapping) and not frame.get("parent_id"):
         lines[frame_id] = ()  # already read: the viewed frame is no sub-frame
 
@@ -202,9 +208,39 @@ def output_artifact_bindings(
             return True
         return isinstance(row_frame, str) and owner in delegated_from(row_frame)
 
-    def child_writer(row_frame: Any, cell_id: str, filename: str) -> str | None:
-        """The delegated frame's Cell that wrote ``filename``, for a row an
-        ancestor's sweep registered under that frame."""
+    def written_as(row: Mapping[str, Any], names: Mapping[str, str]) -> str | None:
+        """The one of ``names`` this version's file was written as.
+
+        The row is the sub-agent's because its own write audit lists the file,
+        so the name is among them. ``filename`` and the recorded path are the
+        file's own of today: a rename replaces both on every version. It leaves
+        the frozen copy, which is named after the file as it was captured.
+        That name keeps ASCII letters and digits only, so it can fit two files
+        with, say, Chinese names; then the name of today decides, and where it
+        is neither of them the file stays unbound.
+        """
+        filename = str(row["filename"])
+        meta = version_meta(row["version_id"]) if callable(version_meta) else None
+        copy = Path(str((meta or {}).get("snapshot_path") or "")).name
+        prefix, named, _ = copy.partition("__")
+        if not named:
+            return filename  # no copy that is named after its file
+        # One index per sub-agent: a long name is cut to the room its prefix leaves.
+        index = copied_as.get((row["frame_id"], len(prefix)))
+        if index is None:
+            index = copied_as[(row["frame_id"], len(prefix))] = {}
+            for name in names:
+                key = snapshot_file_name("v" * len(prefix), name)[len(prefix) :]
+                index.setdefault(key, []).append(name)
+        fits = index.get(copy[len(prefix) :], [])
+        if len(fits) == 1:
+            return fits[0]
+        return filename if filename in fits else None
+
+    def child_writer(row: Mapping[str, Any]) -> str | None:
+        """The delegated frame's Cell that wrote this version's file, for a row
+        an ancestor's sweep registered under that frame."""
+        row_frame, cell_id = row.get("frame_id"), row["producing_cell_id"]
         if not delegated_writers or not isinstance(row_frame, str):
             return None
         names = delegated_writers.get(row_frame)
@@ -214,7 +250,7 @@ def output_artifact_bindings(
             own = producer_frames.get(cell_id) == row_frame
         else:
             own = cell_ids is not None and cell_id in cell_ids
-        return None if own else names.get(filename)
+        return None if own else names.get(written_as(row, names) or "")
 
     for artifact in artifact_reader({"root_frame_id": owning_root}):
         artifact_id = artifact.get("artifact_id")
@@ -262,7 +298,7 @@ def output_artifact_bindings(
                 and (producer_frame_id is None or under(row_frame, producer_frame_id))
             ):
                 bound_to.append(cell_id)
-            writer = child_writer(row_frame, cell_id, filename)
+            writer = child_writer(row)
             if writer and writer not in bound_to:
                 bound_to.append(writer)
             if not bound_to:

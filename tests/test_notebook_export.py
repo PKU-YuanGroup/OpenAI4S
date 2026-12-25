@@ -8,10 +8,12 @@ import json
 import zipfile
 from collections import Counter
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from openai4s.artifact_restore import snapshot_file_name
 from openai4s.server.notebook_export import NotebookExportService
 
 
@@ -993,7 +995,8 @@ def test_the_route_serves_the_clean_notebook_under_the_session_title(tmp_path):
 def _saved(config, store, frame, cell, name, payload, **fields):
     """A file a Cell wrote, recorded and frozen; returns the row to expect."""
     checksum = hashlib.sha256(payload).hexdigest()
-    frozen = config.data_dir / "frozen" / checksum
+    # Named after the file, as every capture names its copy.
+    frozen = config.data_dir / "frozen" / snapshot_file_name(checksum[:12], name)
     frozen.parent.mkdir(exist_ok=True)
     frozen.write_bytes(payload)
     saved = store.record_cell_artifact(
@@ -1181,7 +1184,7 @@ def test_a_version_whose_bytes_are_gone_is_still_listed(tmp_path):
     [shown] = clean["cells"][-1]["outputs"]
     assert shown["output_type"] == "display_data"
 
-    (config.data_dir / "frozen" / hashlib.sha256(_PNG).hexdigest()).unlink()
+    Path(store.version_meta(figure["version_id"])["snapshot_path"]).unlink()
 
     raw, clean = _downloads(domain, root)
     assert _listed(raw) == _listed(clean) == {"py-1": [figure]}
@@ -1268,6 +1271,25 @@ def test_a_sub_agents_notebook_lists_what_its_own_cells_wrote(tmp_path):
     assert [o["output_type"] for o in cell["outputs"]] == ["display_data"]
     # The Cell that delegated still lists them all.
     assert _listed(service.notebook(root, "python")) == {"py-1": [counts, figure, fit]}
+
+    # Renamed since, one of them to the name another Cell wrote: the lists show
+    # the names of today, each under the Cell that wrote the file.
+    figure = {**figure, "filename": "old.png"}
+    counts = {**counts, "filename": "dose.png"}
+    for row in (figure, counts):
+        old = store.version_meta(row["version_id"])["path"]
+        store.move_artifact(
+            row["artifact_id"],
+            row["filename"],
+            old_path=old,
+            new_path=str(Path(old).with_name(row["filename"])),
+        )
+    clean = service.clean_notebook(kid, "python")
+    assert _logged(store, kid) == {**raw, "kid-1": [figure], "kid-3": [counts]}
+    assert _listed(clean) == {"kid-1": [figure], "kid-4": []}
+    assert _listed(service.clean_notebook(kid, "r")) == {"kid-3": [counts]}
+    [cell] = [c for c in clean["cells"] if c.get("execution_count") == 1]
+    assert [o["output_type"] for o in cell["outputs"]] == ["display_data"]
 
 
 @pytest.mark.parametrize("variant", [None, "clean"])
