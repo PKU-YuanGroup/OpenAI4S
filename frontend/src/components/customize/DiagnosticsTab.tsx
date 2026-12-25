@@ -83,7 +83,7 @@ const POSTURE_WORDS: Record<"en" | "zh", Record<string, string>> = {
     "egress.off": "Not restricted while App networking is on.",
     "egress.allowlist": "Only domains on the allowlist, while App networking is on.",
     "egress.ask":
-      "While App networking is on, reading a page or downloading a file asks first when its host is not already allowed; web search and the science databases do not ask.",
+      "While App networking is on, reading a page or downloading a file asks first when its host is not already allowed, and a download normally asks for an allowed host too; web search and the science databases do not ask.",
     "appNetworking.off":
       "App networking is switched off: web search, reading pages, downloads and the science databases are refused.",
     "kernelNet.open": "Expected to connect to the internet directly.",
@@ -124,7 +124,7 @@ const POSTURE_WORDS: Record<"en" | "zh", Record<string, string>> = {
     "egress.off": "「应用联网」开启时不限制。",
     "egress.allowlist": "「应用联网」开启时，只允许白名单里的域名。",
     "egress.ask":
-      "「应用联网」开启时，读取网页或下载文件遇到已放行范围之外的网站会先询问；网页搜索和科学数据库不询问。",
+      "「应用联网」开启时，读取网页或下载文件遇到已放行范围之外的网站会先询问，从已放行的网站下载通常也会先询问；网页搜索和科学数据库不询问。",
     "appNetworking.off": "「应用联网」已关闭：网页搜索、读取网页、下载和科学数据库的请求都会被拒绝。",
     "kernelNet.open": "预计可直接联网。",
     "kernelNet.proxy": "预计经 OpenAI4S 的本机代理访问放行范围。",

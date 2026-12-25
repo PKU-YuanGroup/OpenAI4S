@@ -241,8 +241,8 @@ describe("DiagnosticsTab resolved posture", () => {
   // switch only as a reason for the kernel's row.
   it.each([
     ["ask",
-      "While App networking is on, reading a page or downloading a file asks first when its host is not already allowed; web search and the science databases do not ask.",
-      "「应用联网」开启时，读取网页或下载文件遇到已放行范围之外的网站会先询问；网页搜索和科学数据库不询问。"],
+      "While App networking is on, reading a page or downloading a file asks first when its host is not already allowed, and a download normally asks for an allowed host too; web search and the science databases do not ask.",
+      "「应用联网」开启时，读取网页或下载文件遇到已放行范围之外的网站会先询问，从已放行的网站下载通常也会先询问；网页搜索和科学数据库不询问。"],
     ["allowlist", "Only domains on the allowlist, while App networking is on.", "「应用联网」开启时，只允许白名单里的域名。"],
     ["off", NOT_RESTRICTED.en, NOT_RESTRICTED.zh],
   ])("says what app requests may reach when the mode is %s", async (mode, en, zh) => {
