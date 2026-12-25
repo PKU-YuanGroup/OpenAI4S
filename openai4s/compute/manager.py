@@ -724,95 +724,173 @@ def _parse_ssh_cancel_ack(stdout: str) -> _AlreadyOver | None:
     return None
 
 
+#: How the wrapper that `_submit_ssh` starts begins, as in every release since
+#: 0.2.0. The stop recognises the wrapper by it, so the two must not drift apart.
+_SSH_WRAPPER_MARK = "_o4s_pg="
+
+#: The stop itself, for whatever login shell the account has: sh, dash, ash, bash,
+#: ksh or zsh. `_ssh_cancel_script` sets `pid`, `pgid`, `dir`, `mark` and `tag` in
+#: front of it. `look` finds what is left of the job, sends it the signal it was
+#: given, if any, and fails when there is nothing. What is easy to break:
+#:
+#:   * SIGTERM goes out once, to what is there at that moment. What a job starts
+#:     in answer to it, a copy of its results for instance, is left to finish.
+#:   * `timeout` is not sent SIGTERM. It would pass the signal on, and the work
+#:     would be interrupted a second time while it saves. It ends with its child.
+#:   * The wrapper is signalled first. If it saw its command die, it would write
+#:     that exit code to `.rc`, and the job would seem to have ended by itself.
+#:     After that its number is free for others and `pid` is dropped; while it
+#:     lives it is in one of the groups that are `known` by then.
+#:   * A process of any user can have a line break in its name, and so write
+#:     lines of its own into the list. Under `/proc` the number is therefore
+#:     taken from the name of the file, and its last line counts. `ps` escapes.
+#:   * dash's `kill` rejects `--` before a negative number, and a redirection that
+#:     fails on a special builtin ends dash, so `.cancel` is left by `touch`: a
+#:     full disk must not prevent the stop.
+#:   * zsh splits an unquoted command substitution into words, not a variable.
+#:   * The awk program is in single quotes and cannot contain one.
+_SSH_STOP = r"""
+LC_ALL=C; export LC_ALL
+if [ -r /proc/self/stat ]; then
+  table() { grep -a "" /dev/null /proc/[0-9]*/stat 2>/dev/null; }
+  words=$(cat "/proc/$pid/cmdline" 2>/dev/null | tr "\000" " ")
+else
+  table() { ps -A -o pid= -o ppid= -o pgid= -o stat= -o comm= 2>/dev/null; }
+  words=$(ps -o args= -p "$pid" 2>/dev/null)
+fi
+[ -n "$pgid" ] || pgid=$pid
+case "$words" in ""|*"$mark"*) ;; *) pid= ;; esac
+[ -z "$dir" ] || set -- $(cat "$dir/.pgid" 2>/dev/null)
+limit=${3:-} known=-
+look() {
+  set -- "${1:-}" $(table | awk -v me=$$ -v job="$pid" -v recorded="$pgid" \
+    -v limit="$limit" -v known="$known" -v signal="${1:-}" '
+    function join(g) {
+      if (g + 0 < 2 || (g in ours)) return
+      ours[g] = 1; order[++joined] = g
+    }
+    function take(p) {
+      if (p in mine) return
+      mine[p] = 1; list[++found] = p; join(group[p])
+    }
+    {
+      if ($0 ~ /^\//) {
+        p = $0; sub(/\/stat:.*$/, "", p); sub(/^.*\//, "", p)
+        name = $0; sub(/^[^(]*\(/, "", name); sub(/\)[^)]*$/, "", name)
+        sub(/^.*\) /, "")
+        state = $1; up[p] = $2; group[p] = $3; session[p] = $4; threads = $18
+      } else {
+        p = $1; name = $NF; sub(/^.*\//, "", name)
+        state = $4; up[p] = $2; group[p] = $3; session[p] = $3; threads = 1
+      }
+      relay[p] = (name ~ /^g?timeout$/)
+      if (state ~ /^[ZXx]/ && threads + 0 < 2) delete group[p]
+    }
+    END {
+      if (!(me in group)) exit
+      above[1] = 1
+      for (p = me; (p in up) && !(p in above); p = up[p]) above[p] = 1
+      if ((job in group) && group[job] + 0 > 1) take(job)
+      if (!(recorded in group)) join(recorded)
+      if (!(limit in group) || (relay[limit] && (up[limit] in above))) join(limit)
+      count = split(known, before, ",")
+      for (i = 1; i <= count; i++) join(before[i])
+      do {
+        had = found
+        for (p in group)
+          if ((group[p] in ours) || (session[p] in ours) || (up[p] in mine)) take(p)
+      } while (found > had)
+      for (i = 1; i <= found; i++) {
+        p = list[i]; live[group[p]] = 1; live[session[p]] = 1
+        if (relay[p] && signal != "KILL") apart[group[p]] = 1
+      }
+      left = "-"
+      for (i = 1; i <= joined; i++) if (order[i] in live) left = left "," order[i]
+      to = ""
+      for (i = 1; signal && i <= found; i++) {
+        p = list[i]; g = group[p]
+        if (!(g in ours) || (g in apart)) {
+          if (!relay[p] || signal == "KILL") to = to " " p
+        } else if (!(g in told)) { told[g] = 1; to = to " -" g }
+      }
+      print found + 0, left to
+    }')
+  if [ $# -lt 3 ]; then
+    echo "this host does not list its processes, so what is left is not known" >&2
+    exit 1
+  fi
+  sig=$1 left=$2 known=$3
+  shift 3
+  [ $# -eq 0 ] || kill "-$sig" "$@" 2>/dev/null
+  [ "$left" -gt 0 ]
+}
+over() {
+  [ -n "$dir" ] || exit 0
+  [ -f "$dir/.cancel" ] && set -- stopped
+  rc=$(cat "$dir/.rc" 2>/dev/null)
+  case "$rc" in [0-9]|[0-9][0-9]|[0-9][0-9][0-9]) set -- ended "$rc" ;; esac
+  echo "$tag $*"
+  exit 0
+}
+look || over vanished
+[ -z "$dir" ] || touch "$dir/.cancel" 2>/dev/null
+look TERM || over stopped
+pid=
+for _ in 1 2 3 4 5 6 7 8 9 10; do look || over stopped; sleep 1; done
+for _ in 1 2 3; do look KILL || over stopped; sleep 1; done
+look || over stopped
+echo "process group survived SIGKILL: ${known#-,}" >&2
+exit 1
+"""
+
+
 def _ssh_cancel_script(pgid: str, pid: str = "", workdir: str = "") -> str:
-    """TERM the job's process group, escalate to KILL, then confirm.
+    """Stop every process of the job, then confirm that none is left.
 
-    Four things this replaces, all of which let a cancel report success over a
-    job that was still running:
+    Exit 0 is that confirmation, and it rests on the host's own process list.
+    Each of these has reported success over a job that was still running:
 
-      * ``kill -TERM <pid>`` signalled only the outer ``bash -c``. The whole
-        command tree — `run.sh` and every process it started, which are the
-        ones actually holding the allocation — lives in the job's process
-        group, and only ``kill -- -<pgid>`` reaches it.
-      * the pgid was *assumed* to equal ``$!``. It does not in a
-        non-interactive login shell, so the group being signalled frequently
-        did not exist. This script is now handed the group the host itself
-        reported at submit.
-      * a process that ignores SIGTERM was never escalated to SIGKILL.
-      * nothing checked afterwards. The final ``kill -0`` is what makes the
-        non-zero exit — and therefore the caller's ``unknown_state`` — mean
-        "we looked, and it is still there".
+      * signalling only the wrapper's pid, which reaches none of the processes
+        that hold the allocation;
+      * taking ``$!`` for the process group. In a non-interactive login shell it
+        is not, and the group that was signalled often did not exist. ``pgid``
+        is the group the host itself read back at submit;
+      * never escalating to SIGKILL;
+      * not looking again afterwards;
+      * looking for that one group. ``timeout_seconds`` puts the command under
+        timeout(1), which leads a process group of its own, and a command can
+        do as much by itself.
 
-    ``pid`` is the job's own process, signalled alongside the group as a belt:
-    if the group turned out to be shared or stale, the leader still dies, and
-    the confirmation below checks both.
+    So the job is worked out from the whole list: the recorded group and the
+    session of the same number, every descendant of the wrapper, and all the
+    groups these are in. That also finds a job an earlier release submitted.
+    macOS lists no sessions, so once the wrapper is gone there, the deadline's
+    group is known only because ``.pgid`` names it. A process that left its
+    parent, its group and its session, as a daemon does, is not found. Nor is
+    one that another service runs for the job, such as a container.
 
-    Exit 0 means that nothing of the job is left, and says nothing about who
-    ended it: a job that had finished an hour earlier was reported as
-    cancelled, with its results still on the host. Given the ``workdir``, the
-    script therefore prints what it found as well:
+    Numbers are used again, and the record may be days old. One that a process
+    has as its pid today counts only if that process is the job's: the wrapper,
+    known by how its command line begins, or the deadline, known by its name and
+    by having lost its parent. 0 is "my own group" and 1 is init's, so neither
+    ever counts.
+
+    Exit 0 says nothing about who ended the job: one that had finished an hour
+    earlier was reported as cancelled, with its results still on the host. Given
+    the ``workdir``, the script therefore prints what it found as well:
 
       * ``ended <code>``: the job left an exit code of its own, before the
         stop or during it. One killed by the signal leaves none, because the
-        shell that writes ``.rc`` is in the group too;
+        shell that writes ``.rc`` is signalled too;
       * ``stopped``: it left none, and this stop or an earlier one had
-        signalled it (``.cancel`` is that note);
+        signalled it (``.cancel`` is that note). The note is looked for once the
+        job is seen to be gone, never before: a stop running beside this one
+        leaves its note first and signals second;
       * ``vanished``: it left none, and no stop had.
     """
-    group = shlex.quote(str(pgid))
-    leader = shlex.quote(str(pid or ""))
-    note, over = "", "exit 0"
-    if workdir:
-        # `touch`, not `: > file`: a redirection that fails on a special
-        # builtin ends dash, and a full disk must not prevent the stop.
-        note = f"touch {workdir}/.cancel 2>/dev/null; "
-        over = (
-            # Looked for once the job is seen to be gone, never before: a stop
-            # running beside this one leaves its note first and signals second.
-            f"[ -f {workdir}/.cancel ] && set -- stopped; "
-            f"rc=$(cat {workdir}/.rc 2>/dev/null); "
-            f'case "$rc" in [0-9]|[0-9][0-9]|[0-9][0-9][0-9]) '
-            f'set -- ended "$rc" ;; esac; '
-            f'echo "{_SSH_CANCEL_TAG} $*"; exit 0'
-        )
     return (
-        f"pgid={group}; pid={leader}; "
-        # A job submitted before the pgid was recorded still has one; ask the
-        # host for it rather than falling back to signalling the pid as if it
-        # were a group. If the process is already gone `ps` says nothing, and
-        # `alive` below is then false — which is a successful cancel.
-        f'[ -n "$pgid" ] || pgid=$(ps -o pgid= -p "$pid" 2>/dev/null '
-        f"| tr -d ' \\t\\n'); "
-        # 0 means "my own process group" and 1 is init's. Signalling either is
-        # catastrophic and neither can ever be a job's group, so an
-        # unresolvable pgid becomes *no* group rather than a dangerous one.
-        f"case \"$pgid\" in ''|0|1|-*) pgid= ;; esac; "
-        # `kill -0` first: a job that already finished is not an error, and it
-        # is not signalled. Both identities are probed, because either one
-        # going quiet is not on its own proof the other did.
-        #
-        # No `--` before the negative pid. dash's `kill` builtin rejects it
-        # outright ("Illegal number: -"), and every signal here was wrapped in
-        # `2>/dev/null`, so on a dash login shell — Debian/Ubuntu's /bin/sh,
-        # and the login shell of most slim containers — nothing was ever
-        # signalled, the follow-up `kill -0` failed the same way, and the
-        # script exited 0. The user was told the allocation was freed. The
-        # signal name already consumed the option slot, so `-PGID` is
-        # unambiguous without it, and this form works in dash, ash and bash.
-        f"alive() {{ "
-        f'if [ -n "$pgid" ] && kill -0 -"$pgid" 2>/dev/null; then return 0; fi; '
-        f'[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; }}; '
-        f"sig() {{ "
-        f'[ -n "$pgid" ] && kill -"$1" -"$pgid" 2>/dev/null; '
-        f'[ -n "$pid" ] && kill -"$1" "$pid" 2>/dev/null; return 0; }}; '
-        f"over() {{ {over}; }}; "
-        f"alive || over vanished; "
-        f"{note}sig TERM; "
-        f"for _ in 1 2 3 4 5 6 7 8 9 10; do "
-        f"alive || over stopped; sleep 1; done; "
-        f"sig KILL; sleep 1; "
-        f"if alive; then "
-        f"echo 'process group survived SIGKILL' >&2; exit 1; fi; over stopped"
+        f"pgid={shlex.quote(str(pgid))}; pid={shlex.quote(str(pid or ''))}; "
+        f"dir={workdir}; mark={_SSH_WRAPPER_MARK}; tag={_SSH_CANCEL_TAG};{_SSH_STOP}"
     )
 
 
@@ -2901,8 +2979,13 @@ class ComputeManager:
             # -k gives the job a grace period to flush before SIGKILL.
             # `gtimeout` is the same binary under the name Homebrew's coreutils
             # installs, so a macOS host is not silently denied a deadline.
+            # `timeout` leads a process group of its own, so the command is not
+            # in the group recorded below. The number of that group is the pid of
+            # `timeout`, which `exec` lets us write down before it starts. A stop
+            # needs it once the wrapper is gone (see `_ssh_cancel_script`).
             body = (
                 "_o4s_to=$(command -v timeout || command -v gtimeout); "
+                """sh -c 'printf " %s" "$$" 2>/dev/null >> .pgid; exec "$@"' sh """
                 f'"$_o4s_to" -k 10 -s TERM {timeout_s} bash run.sh'
             )
             # The deadline writes its OWN marker, and the host reads that
@@ -2931,8 +3014,10 @@ class ComputeManager:
         # tree that kept running. Reading the real pgid back off the host is
         # the only thing that makes the group we signal verifiable.
         inner = (
-            "_o4s_pg=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' \\t\\n'); "
-            'printf "%s %s" "$$" "$_o4s_pg" > .pgid.tmp; mv -f .pgid.tmp .pgid; '
+            f"{_SSH_WRAPPER_MARK}$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' \\t\\n'); "
+            # 0 for a group nobody could read: the deadline's comes third.
+            'printf "%s %s" "$$" "${_o4s_pg:-0}" > .pgid.tmp; '
+            "mv -f .pgid.tmp .pgid; "
             "_o4s_t0=$(date +%s); "
             f"{body} > stdout.log 2> stderr.log; rc=$?; "
             "_o4s_wall=$(( $(date +%s) - _o4s_t0 )); "
@@ -3999,7 +4084,7 @@ class ComputeManager:
 
     # --- cancel / close / ssh command / scp -------------------------------
     def _terminate_ssh_job(self, job: dict) -> _AlreadyOver | None:
-        """Signal the job's process group and confirm it is gone.
+        """Stop every process of the job and confirm that none is left.
 
         Raises on anything short of confirmation. There is no "probably".
         Returns None when the job was stopped, and what it left when there was
@@ -4033,7 +4118,7 @@ class ComputeManager:
         if proc.returncode != 0:
             # A kill we could not deliver is not a cancellation. Claiming one
             # leaves the caller believing the allocation is freed. The script
-            # exits non-zero when the group outlived SIGKILL too, so this also
+            # exits non-zero when anything outlived SIGKILL too, so this also
             # covers "signalled but still there".
             raise ComputeError(
                 f"cancel failed on {job['alias']} (exit {proc.returncode}): "

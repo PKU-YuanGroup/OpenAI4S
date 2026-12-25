@@ -47,7 +47,7 @@ provider，并删除这条 staging 行，所以同一个 idempotency key 可以�
 1. `submit` 校验 provider 家族、检查并发计数，走 `ssh:*` 时还会拒绝用户从未交出来过的目标主机。job 行在真正发起远程调用*之前*就已占位，所以这次提交无论以哪种方式结束，都留下了可供对账的东西。
 2. BYOC 提交会新建或复用一个 provider 沙箱，用 wrapper、command 和输入拼出 `in.tar.gz`，然后调用 helper 的 create 与 submit 操作。提交里带着容器的绝对到期时刻，连同 harvest margin 与 term grace 一起递过去，wrapper 的看门狗这才真正上膛：以前 Host 侧根本不产出这几个值，容器可能在 job 跑到一半时被回收，结果一并带走。SSH 提交则建一个远程工作目录，用 `nohup` 起 `run.sh`。
 3. `result` 轮询本 session 拥有的那个确切 job。BYOC 路径上，helper 的 wait 会暂存出 `out.tar.gz`；SSH 路径则在远端自己把工作目录打成归档再拉回来。两者都要过同一个抗恶意输入的解包器，最终落到 `hpc/<job_id>/`。SSH 的工作目录本身仍留在远端，被删掉的只有那份暂存的 tarball。
-4. `cancel` 给远程 process group 发信号并确认它确实没了，或者终止 BYOC 沙箱。两者都会先弄清这个 job 是否早已结束，因为没有东西会去轮询它，在有人询问之前，它那一行一直写着 `running`。如果早已结束，就什么也不取消：`_settle` 像 `result` 那样回收它，记下它自己的结局；没有留下退出码的，记为 `failed` 加 `no_exit_code`。文件取不回来时，第一次让这一行保持存活，第二次才放弃文件。`close` 逐个终止每个 job，只有确认之后才标成 `cancelled`；没能确认的仍然算存活、继续占着并发槽，并被点名回报给调用方。又因为 BYOC 的 job 每个 provider 共用一个沙箱，一次确认成功的沙箱终止会结束骑在它上面的每一个存活 job——包括这个 handle 从未点过名的那些。
+4. `cancel` 停掉 SSH job 的全部进程，并从远端的进程表确认一个不剩，或者终止 BYOC 沙箱。提交时记下的 process group 不等于整个 job：执行 `timeout_seconds` 的 `timeout(1)` 自成一组，命令启动的任何东西也可能如此。两者都会先弄清这个 job 是否早已结束，因为没有东西会去轮询它，在有人询问之前，它那一行一直写着 `running`。如果早已结束，就什么也不取消：`_settle` 像 `result` 那样回收它，记下它自己的结局；没有留下退出码的，记为 `failed` 加 `no_exit_code`。文件取不回来时，第一次让这一行保持存活，第二次才放弃文件。`close` 逐个终止每个 job，只有确认之后才标成 `cancelled`；没能确认的仍然算存活、继续占着并发槽，并被点名回报给调用方。又因为 BYOC 的 job 每个 provider 共用一个沙箱，一次确认成功的沙箱终止会结束骑在它上面的每一个存活 job——包括这个 handle 从未点过名的那些。
 
 ## 持久化、审批与成熟度边界
 
