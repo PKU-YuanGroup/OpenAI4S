@@ -123,10 +123,16 @@ unarmed, because a guessed deadline would kill jobs early.
 `timeout_seconds` is enforced on the remote, by wrapping the job body in
 `timeout(1)` (or `gtimeout`). A host with neither refuses the submit rather
 than running an unbounded job while you believe a limit applies. On expiry the
-job reports `timed_out` with exit code 124. On the `ssh:*` path the job also
-runs under job control, so it owns a process group and `cancel` signals the
-whole tree — `run.sh` and everything it started — then escalates to SIGKILL
-and confirms the group is gone before reporting the cancellation.
+job reports `timed_out` with exit code 124.
+
+On the `ssh:*` path, `cancel` and `close` stop every process of the job:
+`run.sh` and everything it started, whatever process groups these are in. The
+group recorded at submit is not the whole job, because `timeout(1)` makes one of
+its own. The work is sent SIGTERM once, and SIGKILL ten seconds later if any of
+it is left. The job is reported as cancelled only when the host's own process
+list shows none of it; otherwise the stop is unconfirmed and the job stays live.
+A process that detached itself from the job, as a daemon does, is not found, and
+neither is one that another service runs for it, such as a container.
 
 A job's row says `running` until something contacts the remote, so `cancel`
 and `close` first find out whether the job had already ended. If it had,

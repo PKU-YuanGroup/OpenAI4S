@@ -108,6 +108,20 @@ What else changes:
   1.0.4 recorded as cancelled are not looked at again. If one of them had in
   fact finished, its results are still on the host, in
   `~/.openai4s-jobs/<job_id>/`.
+- **Cancelling a remote job that has a time limit.** 1.0.4 recorded a job
+  submitted over SSH with `timeout_seconds` as cancelled while its work went on
+  on the other machine, until it finished or reached the limit. The same
+  happened without a limit when the command used `timeout` itself, or gave its
+  workers sessions of their own. A cancel, or `close()` in a Cell, now ends
+  every process of the job and is confirmed only when none is left. That
+  includes a job that 1.0.4 submitted and that is still running. A process that
+  detached itself from the job, such as a daemon or a container, is still not
+  found. Jobs that 1.0.4 recorded as cancelled are not looked at again. To see
+  whether the work of one with a limit is still running, run this on that host:
+  `ps -A -o pid,ppid,etime,args | grep '[t]imeout -k 10 -s TERM'`. Each line is
+  such a job, and one whose second number is 1 has lost the process that kept
+  its record, as after such a cancel. `kill -TERM -<pid>`, with the first number
+  of that line after the minus sign, ends its work.
 - **Stopping a kernel.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
