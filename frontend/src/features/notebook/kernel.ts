@@ -33,6 +33,7 @@ import { copyFailedText, copyText } from "../chrome/clipboard";
 import { askConfirm } from "../chrome/dialog";
 import {
   askToStop,
+  forgetStopLine,
   recentStopLine,
   rememberStopLine,
   stopSessionKernels,
@@ -481,15 +482,16 @@ async function stopKernel(sid: string): Promise<void> {
   const outcome = await stopSessionKernels(sid, (id) => notebookFetch(`/frames/${id}/kernel/stop`, { method: "POST" }));
   if (currentId.value !== sid) return;
   if (outcome.kind === "refused") hint(t("nb.kernel.opFailed", outcome.error), true);
-  else if (outcome.kind === "unconfirmed") hint(nbT("nb.kernel.stopUnconfirmed"), true);
   else if (outcome.kind === "none") hint(nbT("nb.kernel.stopNone"));
   else if (outcome.kind !== "busy") {
-    const line =
-      outcome.kind === "stopped"
+    const unconfirmed = outcome.kind === "unconfirmed";
+    const line = unconfirmed
+      ? nbT("nb.kernel.stopUnconfirmed")
+      : outcome.kind === "stopped"
         ? nbT(outcome.cancelled === 1 ? "nb.kernel.stopped.one" : "nb.kernel.stopped", outcome.cancelled)
         : nbT("nb.kernel.stoppedUncounted");
-    hint(line);
-    rememberStopLine(sid, line);
+    hint(line, unconfirmed);
+    rememberStopLine(sid, line, unconfirmed);
   }
 }
 
@@ -1157,8 +1159,15 @@ function dropInspectedNamespaces(languages: string[]): void {
 
 /** kernel_status WS body. app.js:5347-5356 */
 export function handleKernelStatus(m: WsMessage): void {
+  if (m.status === "started" || m.status === "restarted") forgetStopLine();
   if (m.status === "restarted") hint(t("kernel.restarted", m.generation || "?"));
-  else if (m.status === "stopped") hint(recentStopLine(currentId.value) || t("kernel.stopped"));
+  else if (m.status === "stopped") {
+    // The answer to the stop says more than this event, unless it was lost.
+    const said = recentStopLine(currentId.value);
+    const line = said.text && !said.error ? said.text : t("kernel.stopped");
+    hint(line);
+    rememberStopLine(currentId.value || "", line);
+  }
   else if (m.status === "started") hint(t("kernel.started"));
   else if (m.status === "env_changed") {
     const env = m.env as { name?: string } | undefined;

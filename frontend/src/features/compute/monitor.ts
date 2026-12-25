@@ -317,23 +317,39 @@ export async function stopSessionKernels(
   }
 }
 
-/** How long after the answer the socket's event for the same stop may still arrive. */
+/** How long after the answer the end of the same stop may still arrive over the socket. */
 const STOP_EVENT_LAG_MS = 10_000;
 
-let saidStopped = { frameId: "", line: "", at: 0 };
+/** What the page last said about how a stop ended; `error` when it could not be confirmed. */
+interface StopLine {
+  text: string;
+  error: boolean;
+}
 
-/** Remember the line that told the user how a stop asked for on this page ended. */
-export function rememberStopLine(frameId: string, line: string): void {
-  saidStopped = { frameId, line, at: Date.now() };
+const NO_STOP_LINE: StopLine = { text: "", error: false };
+let saidStopped = { ...NO_STOP_LINE, frameId: "", at: 0 };
+
+/** Remember the line that told the user how a kernel stop ended. */
+export function rememberStopLine(frameId: string, text: string, error = false): void {
+  saidStopped = { text, error, frameId, at: Date.now() };
 }
 
 /**
- * That line, for the socket's "kernel stopped" to repeat: the event and the
- * answer come over two connections, and the general line would otherwise write
- * over the number of cancelled items. "" for a stop nobody asked for here.
+ * That line, for whatever of the same stop is still to come. The answer and the
+ * events travel over two connections, and the socket's "kernel stopped", the
+ * end of the stopped turn and the re-read of its transcript would each write
+ * over, or clear, the number of cancelled items. Empty when this session was
+ * not stopped just now, or something has started in it since.
  */
-export function recentStopLine(frameId: string | null | undefined): string {
-  return saidStopped.frameId === frameId && Date.now() - saidStopped.at < STOP_EVENT_LAG_MS ? saidStopped.line : "";
+export function recentStopLine(frameId: string | null | undefined): StopLine {
+  return saidStopped.frameId === frameId && Date.now() - saidStopped.at < STOP_EVENT_LAG_MS
+    ? { text: saidStopped.text, error: saidStopped.error }
+    : NO_STOP_LINE;
+}
+
+/** A turn or a kernel has started: how the last stop ended is no longer the news. */
+export function forgetStopLine(): void {
+  saidStopped = { ...NO_STOP_LINE, frameId: "", at: 0 };
 }
 
 /** Tests. */
@@ -342,5 +358,5 @@ export function resetKernelMonitor(): void {
   kernelMonitorError.value = "";
   stoppingSessions.value = new Set();
   askingToStop.clear();
-  saidStopped = { frameId: "", line: "", at: 0 };
+  forgetStopLine();
 }

@@ -34,6 +34,7 @@ vi.mock("./index", async (original) => ({
 import { LANG, setLang } from "../../i18n/runtime";
 import { currentId } from "../../stores/session";
 import { handleKernelStatus } from "../notebook/kernel";
+import { turnDone } from "../send/turn";
 import { KernelCard, MonitorBody, SessionBlock } from "./ComputePanel";
 import { openKernelMonitor } from "./index";
 import { ComputeSummary, summaryText } from "./Summary";
@@ -427,6 +428,23 @@ describe("the panel's Stop", () => {
       await vi.waitFor(() => expect(ui.hints).toHaveLength(1));
       handleKernelStatus({ type: "kernel_status", status: "stopped", frame_id: "f-1" });
       expect(said).toEqual(["已停止「Clustering run」的内核，取消了 2 项排队中的工作。"]);
+    } finally {
+      currentId.value = open;
+    }
+  });
+
+  it.each<[string, () => Response | Promise<Response>, string, boolean]>([
+    ["a receipt", json(stopReceipt()), "已停止「Clustering run」的内核，取消了 2 项排队中的工作。", false],
+    ["a lost connection", () => Promise.reject(new TypeError("Failed to fetch")), zhUnconfirmed, true],
+  ])("leaves the same line when the stopped turn ends after it (%s)", async (_name, reply, line, isError) => {
+    answer = reply;
+    const open = currentId.value;
+    currentId.value = "f-1";
+    try {
+      clickStop();
+      await vi.waitFor(() => expect(ui.hints).toHaveLength(1));
+      turnDone("cancelled", { type: "frame_update", status: "cancelled" });
+      expect(ui.hints).toEqual([[line, isError], [line, isError]]);
     } finally {
       currentId.value = open;
     }

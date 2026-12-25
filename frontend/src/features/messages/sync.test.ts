@@ -8,16 +8,24 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// The confirmation before a kernel stop is the workbench's own dialog.
+vi.mock("../chrome/dialog", async (original) => ({
+  ...(await original<typeof import("../chrome/dialog")>()),
+  askConfirm: async () => true,
+}));
 import { setLang } from "../../i18n/runtime";
 import { artifacts } from "../../stores/artifacts";
-import { _openGen, currentId } from "../../stores/session";
+import { _openGen, currentId, historyLoad } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
 import { _replayGap, _seqSeen, _streamEpoch, permCards, planPending, running, stream } from "../../stores/stream";
+import { resetKernelMonitor } from "../compute/monitor";
+import { handleKernelStatus, kernelCtl } from "../notebook/kernel";
 import { installSend } from "../send";
 import { resetSendHandlers } from "../send/handlers";
 import { newRequestId } from "../send/send";
 import { renderStoredPermission } from "../send/permission";
 import { renderStoredStep } from "../send/step";
+import { hint } from "../sessions/chrome";
 import { handleIncomingMessage } from "../ws/connect";
 import { registerBuiltinHandlers } from "../ws/handlers";
 import { onEvent, resetWsHandlers } from "../ws/registry";
@@ -1641,6 +1649,111 @@ describe("a finished turn and its stored rows", () => {
     turnDone("completed", { type: "frame_update", status: "completed" });
     await Promise.resolve();
     expect(asked).toEqual([["f-1", _openGen.value, "Done: fitted."]]);
+  });
+
+  describe("after the kernel was stopped under it", () => {
+    const COUNT = "Kernel stopped; 2 queued items were cancelled.";
+    const UNCONFIRMED = "Error: Stop not confirmed. Check the kernel's status before you stop it again.";
+    const line = (): string => document.getElementById("composer-hint")?.textContent || "";
+    const settle = (): Promise<unknown> => new Promise((resolve) => setTimeout(resolve, 0));
+
+    /**
+     * One stop of a running turn with two messages queued behind it. The
+     * turn's end and the kernel's event come over the socket, the stop's
+     * answer and the re-read of the transcript over requests of their own, so
+     * only "the end comes first" is given. Returns the status line as it stood
+     * after the answer and after each step that followed it.
+     */
+    async function stopped(order: string[], { lost = false, ended = "cancelled" } = {}): Promise<string[]> {
+      let answer: () => void = () => undefined;
+      let read: () => void = () => undefined;
+      const answered = new Promise<void>((resolve) => (answer = resolve));
+      const readable = new Promise<void>((resolve) => (read = resolve));
+      vi.stubGlobal("hint", hint);
+      vi.stubGlobal("reconcileFinishedTurn", reconcileFinishedTurn);
+      vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+        const url = String(input);
+        if (url.endsWith("/kernel/stop")) {
+          await answered;
+          if (lost) throw new TypeError("Failed to fetch");
+          return json({ ok: true, state: "stopped", frame_id: "f-1", cancelled_queued: ["exec-a", "exec-b"] });
+        }
+        await readable;
+        if (url.endsWith("/status")) return json({ running: false, status: ended });
+        if (url.endsWith("/steps")) return json({ steps: [] });
+        if (url.endsWith("/approvals")) return json({ approvals: [] });
+        if (!url.includes("/messages")) return json({});
+        return json({ messages: [{ role: "user", content: "Fit it", seq: 1, message_id: "m-1" }], has_earlier: false });
+      }));
+      resetKernelMonitor();
+      historyLoad.value = null;
+      running.value = true;
+      onEvent({ type: "text_reset", root_frame_id: "f-1" });
+      onEvent({ type: "text_chunk", root_frame_id: "f-1", block_type: "text", chunk: "Loading the" });
+      const stop = kernelCtl("stop");
+      await settle();
+      const steps: Record<string, () => void> = {
+        end: () => onEvent({ type: "frame_update", root_frame_id: "f-1", frame_id: "f-1", status: ended }),
+        event: () => handleKernelStatus({ type: "kernel_status", status: "stopped", frame_id: "f-1" }),
+        answer,
+        read,
+      };
+      const said: string[] = [];
+      for (const step of order) {
+        steps[step]!();
+        for (let i = 0; i < 6; i += 1) await settle();
+        // The re-read is what used to clear the line: it is over before the next step.
+        if (step === "read") {
+          await vi.waitFor(() => expect((historyLoad.value as { status?: string } | null)?.status).toBe("loaded"));
+        }
+        if (step === "answer" || said.length) said.push(line());
+      }
+      await stop;
+      return said;
+    }
+
+    const ORDERS = [
+      ["answer", "end", "event", "read"],
+      ["answer", "end", "read", "event"],
+      ["end", "answer", "event", "read"],
+      ["end", "answer", "read", "event"],
+      ["end", "event", "answer", "read"],
+      ["end", "event", "read", "answer"],
+      ["end", "read", "answer", "event"],
+      ["end", "read", "event", "answer"],
+    ];
+
+    it.each(ORDERS)("goes on saying how many queued items were cancelled (%s, %s, %s, %s)", async (...order) => {
+      const rest = order.slice(order.indexOf("answer"));
+      expect(await stopped(order)).toEqual(rest.map(() => COUNT));
+    });
+
+    it.each(ORDERS)("goes on saying what is known when the answer was lost (%s, %s, %s, %s)", async (...order) => {
+      // The kernel's own event settles a lost answer, unless it had come before.
+      const rest = order.slice(order.indexOf("answer"));
+      const settled = rest.indexOf("event");
+      expect(await stopped(order, { lost: true })).toEqual(
+        rest.map((_step, at) => (settled >= 0 && at >= settled ? t("kernel.stopped") : UNCONFIRMED)),
+      );
+    });
+
+    it("stays when the turn had just finished, and gives way when it failed", async () => {
+      expect(await stopped(["answer", "end", "event", "read"], { ended: "completed" })).toEqual([COUNT, COUNT, COUNT, COUNT]);
+      running.value = true;
+      turnDone("failed", { type: "frame_update", status: "failed", request_id: "req-9" });
+      expect(line()).toBe("Error: " + t("turn.failed") + " " + t("turn.supportId", "req-9"));
+    });
+
+    it.each<[string, () => void]>([
+      ["turn", () => onEvent({ type: "frame_update", root_frame_id: "f-1", frame_id: "f-1", status: "processing" })],
+      ["kernel", () => handleKernelStatus({ type: "kernel_status", status: "started", frame_id: "f-1" })],
+    ])("says nothing of that stop once a new %s has started and was stopped too", async (_what, start) => {
+      expect(await stopped(["end", "event", "answer", "read"])).toEqual([COUNT, COUNT]);
+      start();
+      running.value = true;
+      turnDone("cancelled", { type: "frame_update", status: "cancelled" });
+      expect(line()).toBe("");
+    });
   });
 });
 

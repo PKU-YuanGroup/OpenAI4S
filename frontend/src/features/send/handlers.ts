@@ -11,6 +11,7 @@ import { t } from "../../i18n/runtime";
 import { _openGen } from "../../stores/session";
 import { running } from "../../stores/stream";
 import { autoModeHint } from "../automode/hints";
+import { forgetStopLine } from "../compute/monitor";
 import { isMemoryStep, noteLiveMemoryStep } from "../messages/memoryNote";
 import { notePassingHint, syncTurnStatus } from "../messages/turnStatus";
 import { hint } from "../sessions/chrome";
@@ -166,7 +167,10 @@ function handleCandidateResolved(m: WsMessage): void {
  */
 export function handleFrameUpdateTurn(m: WsMessage): void {
   const fid = eventFrameId(m);
-  if (m.status === "processing") activateTurnTicket(m.request_id, m.execution_id);
+  if (m.status === "processing") {
+    activateTurnTicket(m.request_id, m.execution_id);
+    forgetStopLine();
+  }
   if (m.status === "processing" && !running.value) {
     running.value = true;
     enableComposer(false);

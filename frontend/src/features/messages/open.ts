@@ -84,6 +84,7 @@ import {
 } from "../../stores/timeline";
 import { activeTab, openTabs, provMode } from "../../stores/ui";
 import { renderDockTabs, showDockPane } from "../artifacts/ui";
+import { recentStopLine } from "../compute/monitor";
 import { resetNotebookCellCaches } from "../notebook/chrome";
 import { invalidateKernelCache } from "../notebook/kernel";
 import { renderPlanCard } from "../send/plan";
@@ -462,7 +463,9 @@ async function loadHistory(fid: string, gen: number): Promise<HistoryLoadResult>
       // live here, whose terminal event was missed, gets the line.
       const last =
         liveAtRead && runState.value.status === "failed" ? lastTerminalFailure() : null;
-      hint(last ? failureHint(last) : "", !!last);
+      // How a kernel stop ended is not the turn's line either, so it stays.
+      const stop = recentStopLine(fid);
+      hint(last ? failureHint(last) : stop.text, !!last || stop.error);
       if (liveAtRead) {
         // The terminal events were missed (replay gap, watchdog): finish
         // what they would have done for the Notebook and the Files pane.
