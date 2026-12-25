@@ -444,6 +444,24 @@ HARVEST_RETRY_WINDOW_S = 900
 # are missing. A stop reads it back, to tell a first failure from a second.
 _HARVEST_PENDING = "harvest pending: "
 
+# What a live row says once a poll has found the job over and nothing shows how
+# it went. The row stays live, because the job may have done all its work; this
+# is why it still says `running`, and what a person can do. The first one ends
+# with the job's directory. The page looks both up by their text, to say them in
+# the reader's language (`SERVICE_REASONS` in the timeline's `copy.ts`).
+_NO_PROCESS = (
+    "no process of this job was found on the host, and no exit code that can be "
+    "read (it may have been killed, or its host restarted), so its outcome is not "
+    "known; cancelling records it as failed; before submitting it again, look at "
+    "what it left on the host in: "
+)
+_NO_CODE_IN_SANDBOX = (
+    "the sandbox reports this job as over, but no exit code can be read, so its "
+    "outcome is not known and its files were not collected; the sandbox may still "
+    "be billing; cancelling records the job as failed and destroys the sandbox "
+    "with its files"
+)
+
 # How much of a remote command's stderr is ever kept. Only a tail is reported,
 # and the transfer runs for as long as its timeout allows, so a remote that
 # writes stderr continuously would otherwise grow the daemon's heap without
@@ -1734,6 +1752,18 @@ class ComputeManager:
             return
         job["reason"] = reason
         self._persist(job["job_id"], status=row["status"], reason=reason)
+
+    def _note_no_process(self, job: dict, *, found: bool) -> None:
+        """Say on a live ssh job that its process is gone, or take that back.
+
+        One host name can stand for several login nodes, and each poll reaches
+        one of them. So the process can be missing today and there tomorrow,
+        which is one more reason why a poll must not call the job failed.
+        """
+        if not found:
+            self._note_live(job, f"{_NO_PROCESS}{job['workdir']}")
+        elif str(self._recorded(job).get("reason") or "").startswith(_NO_PROCESS):
+            self._note_live(job, "")
 
     @staticmethod
     def _files_pending(row: dict) -> bool:
@@ -3227,7 +3257,10 @@ class ComputeManager:
                 # stay free to resolve it. It also keeps the job inside
                 # _live_count() — a job we cannot account for is conservatively
                 # still occupying its slot, rather than freeing capacity we
-                # have no evidence is free.
+                # have no evidence is free. What the row gets is a note, and
+                # only when the sandbox has not been given to a later job.
+                if self._last_in_sandbox(job):
+                    self._note_live(job, _NO_CODE_IN_SANDBOX)
                 return {
                     "status": "unknown",
                     "job_id": job["job_id"],
@@ -3478,11 +3511,13 @@ class ComputeManager:
             )
         out = check.stdout.decode("utf-8", "replace").strip()
         if out == "RUNNING":
+            self._note_no_process(job, found=True)
             return {"status": "running", "job_id": job["job_id"]}
         if out == "NORC":
             # The process is gone but left no exit code: OOM-killed, host
             # rebooted, or SIGKILLed. Reporting success here is exactly the
             # false-success this state exists to prevent.
+            self._note_no_process(job, found=False)
             return self._ssh_unknown(
                 job,
                 "remote process is no longer alive but wrote no exit code "
@@ -3498,6 +3533,10 @@ class ComputeManager:
         try:
             exit_code = int(rc_text)
         except ValueError:
+            if parts[:1] == ["RC"]:
+                # The probe did look, and found no process. Any other text, such
+                # as a login banner, says nothing about the job.
+                self._note_no_process(job, found=False)
             return self._ssh_unknown(job, f"unparseable exit code {rc_text!r}")
 
         # Extract and hash under a host-owned staging dir, never the kernel-
