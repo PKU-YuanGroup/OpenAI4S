@@ -15,7 +15,7 @@ import subprocess
 import sys
 import threading
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Container, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
@@ -3797,6 +3797,24 @@ class ArtifactManager:
                 result[str(path)] = fingerprint
         return result
 
+    def files_in(self, workspace: Path, folder: str) -> WorkspaceSnapshot:
+        """The identity of every file in one folder of the workspace.
+
+        A folder that is reached through a link holds none: what lies behind it
+        is somewhere else in the workspace, or outside.
+        """
+        root = workspace / folder
+        found: WorkspaceSnapshot = {}
+        if os.path.realpath(root) != os.path.join(os.path.realpath(workspace), folder):
+            return found
+        for parent, _folders, names in os.walk(root):
+            for name in names:
+                path = os.path.join(parent, name)
+                identity = self._live_fingerprint(Path(path))
+                if identity is not None:
+                    found[path] = identity
+        return found
+
     @staticmethod
     def _content_fingerprints_required(path: Path | None = None) -> bool:
         """Whether the snapshot must read bytes rather than trust the metadata.
@@ -4390,8 +4408,9 @@ class ArtifactManager:
         artifact_receipts: Mapping[str, Mapping[str, Any]] | None = None,
         cell_failed: bool = False,
         producer_for_path: Callable[[Path], str | None] | None = None,
+        only: Container[str] | None = None,
     ) -> CaptureResult:
-        """Register the files a Cell changed.
+        """Register the files a Cell changed, or ``only`` the ones named.
 
         ``producer_for_path`` (H-76) names, per changed file, a delegated
         child frame whose own kernel wrote it; that file is registered under
@@ -4432,7 +4451,7 @@ class ArtifactManager:
         changed = [
             Path(path)
             for path, fingerprint in after.items()
-            if before.get(path) != fingerprint
+            if before.get(path) != fingerprint and (only is None or path in only)
         ]
         if honor_delegated_claims:
             workspace_key = self._claim_workspace_key(session.workspace)
@@ -4646,12 +4665,11 @@ class ArtifactManager:
         drain_remote_provenance: Callable[[], Any] | None = None,
         artifact_receipts: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> CaptureResult:
-        """Register exactly ``paths``, which are in the workspace already.
+        """Register exactly ``paths``, which a remote job left in the workspace.
 
-        :meth:`capture` compares the workspace with a snapshot from before the
-        work. A cancel cannot take one: that it collected files at all is known
-        only afterwards, and a Cell may have been writing all the while. So the
-        snapshot is taken now, and these files are the only ones it leaves out.
+        :meth:`capture` takes whatever changed since a snapshot. A refresh or a
+        cancel cannot go by that, because a Cell may have been writing other
+        files all the while, and may still be.
         """
         home = os.path.realpath(session.workspace)
         collected = {
@@ -4662,15 +4680,12 @@ class ArtifactManager:
             session,
             session.cell_index,
             None,
-            {
-                path: identity
-                for path, identity in self.snapshot(session.workspace).items()
-                if path not in collected
-            },
+            {},
             emit,
             language="native",
             drain_remote_provenance=drain_remote_provenance,
             artifact_receipts=artifact_receipts,
+            only=collected,
         )
 
     #: How many deleted paths one Cell's reconciliation looks up at most.

@@ -462,6 +462,12 @@ _NO_CODE_IN_SANDBOX = (
     "with its files"
 )
 
+
+def harvest_dir_name(job_id: str) -> str:
+    """The folder that a job's files are brought into, under the workspace's ``hpc``."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", str(job_id or "")).strip("._") or "job"
+
+
 # How much of a remote command's stderr is ever kept. Only a tail is reported,
 # and the transfer runs for as long as its timeout allows, so a remote that
 # writes stderr continuously would otherwise grow the daemon's heap without
@@ -1552,7 +1558,7 @@ class ComputeManager:
         is re-checked for containment against the root resolved at construction
         — before any cell had run.
         """
-        name = re.sub(r"[^A-Za-z0-9._-]+", "_", str(job_id or "")).strip("._") or "job"
+        name = harvest_dir_name(job_id)
         if os.path.islink(self._hpc_root):
             raise ComputeError(
                 "the harvest root is a symlink; refusing to write through it",
@@ -1581,7 +1587,7 @@ class ComputeManager:
         cell cannot pre-create it. This is where the *trusted* manifest is
         built — the workspace copy is only for `save_artifact` reachability.
         """
-        name = re.sub(r"[^A-Za-z0-9._-]+", "_", str(job_id or "")).strip("._") or "job"
+        name = harvest_dir_name(job_id)
         return Path(tempfile.mkdtemp(prefix=f"{name}-", dir=str(self._hpc_stage_root)))
 
     def _publish_harvest(self, staging: Path, dest: Path) -> None:

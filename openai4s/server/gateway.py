@@ -3800,12 +3800,11 @@ class SessionRunner:
         doing, which is the whole reason the listing beside this does not poll.
 
         The manager does **not** register artifacts -- this docstring used to say
-        it did, and nothing on this route took a snapshot, so a person clicking
-        Refresh got the bytes published into `hpc/<job_id>/` and no Artifact
-        version, no Timeline entry and no lineage. Capture is bracketed around the
-        harvest here, the same way the native control-tool wrapper does it for
-        `compute_result`; the mtime diff needs a `before` taken while the files do
-        not exist yet, so it cannot be added after the fact.
+        it did, so a person clicking Refresh got the bytes published into
+        `hpc/<job_id>/` and no Artifact version, no Timeline entry and no lineage.
+        The files are registered here, and only those that this call collected: a
+        Cell may be writing others meanwhile. A call that fails halfway does not
+        say which it had, so the job's folder is read before it as well.
 
         The manager is built with this session's workspace, so its owner scope
         is the same one the listing reads. A job id belonging to another
@@ -3833,9 +3832,12 @@ class SessionRunner:
             raise GatewayError(
                 503, "remote compute is not available here", "no_provider"
             ) from error
+        from openai4s.compute.manager import harvest_dir_name
+
         st = self._state(root_frame_id, "default")
         emit = self.hub.emitter(root_frame_id)
-        before = self.artifacts.snapshot(workspace)
+        folder = f"hpc/{harvest_dir_name(job_id)}"
+        before = self.artifacts.files_in(workspace, folder)
         self.artifacts.protect_latest(st)
         outcome: dict[str, Any] | None = None
         recorded_row: dict[str, Any] | None = None
@@ -3932,13 +3934,12 @@ class SessionRunner:
             # a capture here would attribute unrelated workspace writes to it.
             if recorded_row is None:
                 try:
-                    self.artifacts.capture(
+                    self.artifacts.capture_collected(
                         st,
-                        st.cell_index,
-                        None,
-                        before,
+                        compute_tasks.collected_files(
+                            before, self.artifacts.files_in(workspace, folder), outcome
+                        ),
                         emit,
-                        language="native",
                         # The legacy remote-environment drain remains per capture;
                         # exact harvest identity comes only from the scoped receipts
                         # below, never from a later post-event row update.
