@@ -346,6 +346,8 @@ describe("Markdown export requires confirmed reads", () => {
       it.each<[string, unknown]>([
         ["an older log without bindings", undefined],
         ["no binding for the file", []],
+        ["bindings that are not a list", { filename: "plot.png", artifact_id: "a-plot", version_id: "v-one" }],
+        ["a binding that names no file, and an empty one", [{ artifact_id: "a-plot", version_id: "v-one" }, null]],
         ["two versions of one file", [saved("plot.png", "a-plot", "v-one"), saved("plot.png", "a-plot", "v-two")]],
         ["one version id under two artifacts", [saved("plot.png", "a-plot", "v-one"), saved("plot.png", "a-copy", "v-one")]],
         ["an empty version id", [saved("plot.png", "a-plot", "")]],

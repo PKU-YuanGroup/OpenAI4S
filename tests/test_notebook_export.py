@@ -1451,6 +1451,10 @@ class _CountedStore(_CleanStore):
         self.reads["list_versions"] += 1
         return super().list_versions(artifact_id)
 
+    def list_artifact_capture_observations(self, *, artifact_id):
+        self.reads["list_artifact_capture_observations"] += 1
+        return []
+
     def lineage_inputs(self, version_id, *, producing_cell_id=None):
         self.reads["lineage_inputs"] += 1
         return []
@@ -1477,6 +1481,7 @@ def test_the_raw_notebook_asks_for_the_output_list_once(monkeypatch, extra_cells
     assert store.reads == {
         "list_artifacts": 2,
         "list_versions": 2,
+        "list_artifact_capture_observations": 2,
         "lineage_inputs": 1,
     }
     assert len(_listed(document)) == 6 + extra_cells
@@ -1489,7 +1494,11 @@ def test_the_clean_notebook_reads_the_outputs_once(extra_cells):
     store = _CountedStore(extra_cells)
     document = NotebookExportService(store).clean_notebook("root-1", "python")
 
-    assert store.reads == {"list_artifacts": 1, "list_versions": 1}
+    assert store.reads == {
+        "list_artifacts": 1,
+        "list_versions": 1,
+        "list_artifact_capture_observations": 1,
+    }
     assert len(_listed(document)) == 2 + extra_cells
 
 
