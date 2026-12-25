@@ -452,14 +452,14 @@ _HARVEST_PENDING = "harvest pending: "
 _NO_PROCESS = (
     "no process of this job was found on the host, and no exit code that can be "
     "read (it may have been killed, or its host restarted), so its outcome is not "
-    "known; cancelling records it as failed; before submitting it again, look at "
-    "what it left on the host in: "
+    "known; its record says running until a cancel is confirmed; before submitting "
+    "it again, look at what it left on the host in: "
 )
 _NO_CODE_IN_SANDBOX = (
     "the sandbox reports this job as over, but no exit code can be read, so its "
     "outcome is not known and its files were not collected; the sandbox may still "
-    "be billing; cancelling records the job as failed and destroys the sandbox "
-    "with its files"
+    "be billing; its record says running until a cancel is confirmed, and a cancel "
+    "destroys the sandbox with everything in it, other jobs included"
 )
 
 
@@ -3520,12 +3520,21 @@ class ComputeManager:
         # writes it only when the deadline it was given is what ended the run,
         # so the host never has to infer a walltime kill from the number 124 —
         # which a command is free to exit with on its own, deadline or not.
+        # `LEFT` says that a wrapper without an exit code left something running.
+        # It is not the whole job: it can be killed on its own, and a stop ends
+        # it first while the rest still saves its files.
         probe = (
             f"if kill -0 {shlex.quote(pid)} 2>/dev/null; then echo RUNNING; "
             f"elif [ -f {workdir}/.rc ]; then "
             f'printf "RC %s %s\\n" "$(cat {workdir}/.rc)" '
             f'"$([ -f {workdir}/.timeout ] && echo TIMEOUT || echo -)"; '
-            f"else echo NORC; fi"
+            f"else _o4s_left=; "
+            f"for _o4s_g in {shlex.quote(str(job.get('pgid') or ''))} "
+            f"$(cat {workdir}/.pgid 2>/dev/null); do "
+            # -0 is the group of this very shell, and -1 is every process.
+            f'case "$_o4s_g" in 0|1) ;; '
+            f'*) kill -0 -"$_o4s_g" 2>/dev/null && _o4s_left=" LEFT" ;; esac; '
+            f'done; echo "NORC$_o4s_left"; fi'
         )
         try:
             check = _run_capped(self._ssh_argv(alias, probe), timeout=30)
@@ -3545,11 +3554,11 @@ class ComputeManager:
         if out == "RUNNING":
             self._note_no_process(job, found=True)
             return {"status": "running", "job_id": job["job_id"]}
-        if out == "NORC":
+        if out in ("NORC", "NORC LEFT"):
             # The process is gone but left no exit code: OOM-killed, host
             # rebooted, or SIGKILLed. Reporting success here is exactly the
             # false-success this state exists to prevent.
-            self._note_no_process(job, found=False)
+            self._note_no_process(job, found=out != "NORC")
             return self._ssh_unknown(
                 job,
                 "remote process is no longer alive but wrote no exit code "

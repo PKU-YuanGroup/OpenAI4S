@@ -23,6 +23,7 @@ import gc
 import io
 import os
 import shutil
+import signal
 import sqlite3
 import threading
 from pathlib import Path
@@ -43,8 +44,10 @@ from tests.test_compute_cancel_ended_job import (
     _ended,
     _ends_recorded,
     _Failed,
+    _group_is_gone,
     _has_words,
     _is_probe,
+    _is_stop,
     _is_transfer,
     _refresh,
     _rent,
@@ -121,10 +124,18 @@ def _says_that_nobody_knows(task) -> bool:
         "no process" in note
         and "no exit code" in note
         and "outcome is not known" in note
-        and "cancelling records it as failed" in note
+        and "says running until a cancel is confirmed" in note
         and note.endswith(f" ~/.openai4s-jobs/{task['job_id']}")
         and _has_words(note)
     )
+
+
+def _is_gone(pid: str) -> bool:
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return True
+    return False
 
 
 def test_a_refresh_says_that_the_process_is_gone(client, lab):
@@ -146,6 +157,106 @@ def test_a_refresh_says_that_the_process_is_gone(client, lab):
     assert _ends_recorded(client, job_id) == []
     assert _collected(client, frame, job_id) == []
     assert _registered(client, frame) == {}
+
+
+@pytest.mark.parametrize("known_to", ["both", "the record", "the host"])
+def test_a_job_that_outlived_its_wrapper_is_still_running(client, lab, known_to):
+    """Only the wrapper writes `.rc`, so none will come, but the work goes on.
+
+    A stop that lets the job save its files makes the same state: it ends the
+    wrapper at once and the rest up to ten seconds later. Saying that nothing of
+    the job is there would send a person off to submit it a second time.
+    """
+    frame = client.session()
+    job_id = _submit(client, frame, "echo half > partial.txt; sleep 600")
+    _until((lab.job_dir(job_id) / "partial.txt").exists, "the job to start")
+    row = client.store.get_compute_job(job_id)
+    os.kill(int(row["pid"]), signal.SIGKILL)
+    _until(lambda: _is_gone(row["pid"]), "the wrapper to go")
+    assert not _group_is_gone(row["pgid"])
+    if known_to == "the record":
+        (lab.job_dir(job_id) / ".pgid").unlink()
+    elif known_to == "the host":
+        # A submit gives up on reading it back after ten seconds.
+        client.store.update_compute_job(job_id, pgid="")
+
+    try:
+        status, task = _refresh(client, frame, job_id)
+        assert (status, task["status"]) == (200, states.RUNNING)
+        assert "reason" not in task
+    finally:
+        os.killpg(int(row["pgid"]), signal.SIGKILL)
+
+    _until(lambda: _group_is_gone(row["pgid"]), "the rest of the job to go")
+    assert _says_that_nobody_knows(_refresh(client, frame, job_id)[1])
+
+
+@pytest.mark.parametrize("number", ["", "0", "1", "-1", "garbage"])
+def test_a_number_that_names_no_group_does_not_keep_a_job_running(client, lab, number):
+    """To `kill`, 0 is the group that asks and 1 is every process there is."""
+    frame = client.session()
+    job_id = _vanished(client, lab, frame)
+    on_the_host = lab.job_dir(job_id) / ".pgid"
+    on_the_host.write_text(f"{number}\n")
+    client.store.update_compute_job(job_id, pgid=number)
+
+    task = _refresh(client, frame, job_id)[1]
+    on_the_host.unlink()  # the lab reads it when it cleans up
+    assert _says_that_nobody_knows(task)
+
+
+def test_a_job_that_left_a_process_behind_is_over_all_the_same(client, lab):
+    """A daemon that a job started must not keep the job running for ever."""
+    frame = client.session()
+    job_id = _submit(client, frame, "echo 42 > answer.txt; sleep 600 &")
+    _until((lab.job_dir(job_id) / ".rc").exists, "the job to end")
+    row = client.store.get_compute_job(job_id)
+    _until(lambda: _is_gone(row["pid"]), "the wrapper to go")
+    assert not _group_is_gone(row["pgid"])
+
+    status, task = _refresh(client, frame, job_id)
+    assert (status, task["status"]) == (200, states.SUCCEEDED)
+    assert _registered(client, frame) == _results_of(job_id)
+
+
+def _stopped_without_a_word(client, lab, frame) -> str:
+    """A job that a cancel ended, while the answer to the cancel was lost.
+
+    The page then says that the cancel was not confirmed, and to refresh later.
+    """
+    job_id = _submit(client, frame, "sleep 600")
+
+    def lose_the_answer(script, run):
+        if not _is_stop(script):
+            return None
+        run().wait()
+        return _Failed()
+
+    lab.answer = lose_the_answer
+    assert _cancel(client, frame, job_id)[0] == 202
+    lab.answer = lambda script, run: None
+    return job_id
+
+
+@pytest.mark.parametrize(
+    "end, answer",
+    [
+        (_vanished, (409, states.FAILED)),
+        (_stopped_without_a_word, (200, states.CANCELLED)),
+    ],
+    ids=["killed by somebody else", "stopped by an unconfirmed cancel"],
+)
+def test_the_note_does_not_promise_what_a_cancel_will_record(client, lab, end, answer):
+    """The probe cannot tell these two apart, and a cancel can."""
+    frame = client.session()
+    job_id = end(client, lab, frame)
+
+    task = _refresh(client, frame, job_id)[1]
+    assert _says_that_nobody_knows(task), task
+    assert "failed" not in task["reason"]
+
+    status, reply = _cancel(client, frame, job_id)
+    assert (status, reply["task"]["status"]) == answer
 
 
 def test_an_exit_code_that_turns_up_later_still_settles_the_job(client, lab):
@@ -245,7 +356,7 @@ def test_a_sandbox_job_without_a_readable_exit_code_says_so(rented, cloud):
     assert _has_words(note) and len(note) <= compute_tasks.MAX_TEXT_CHARS
 
     # What it says about a cancel is what a cancel does.
-    assert "records the job as failed and destroys the sandbox" in note
+    assert "a cancel destroys the sandbox with everything in it" in note
     assert rented.cancel({"job_id": job_id})["status"] == states.FAILED
     assert list(cloud.sandboxes.values()) == [None]
 
