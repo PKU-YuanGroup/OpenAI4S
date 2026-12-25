@@ -546,6 +546,28 @@ def test_a_job_that_ends_during_an_unconfirmed_cancel_is_reported_as_ended(
     assert client.store.get_compute_job(job_id)["status"] == ended
 
 
+def test_a_job_that_is_lost_from_sight_during_an_unconfirmed_cancel_is_not_called_ended(
+    client, monkeypatch
+):
+    """`unknown` says nothing about the remote, where the job may go on."""
+    frame = client.session()
+    job_id = _submit_ssh_job(client, frame, monkeypatch)
+
+    def unreachable(*a, **k):
+        client.store.update_compute_job(job_id, status=UNKNOWN)
+        raise subprocess.TimeoutExpired(cmd="ssh", timeout=45)
+
+    monkeypatch.setattr("openai4s.compute.manager.subprocess.Popen", unreachable)
+    status, body = client.post(
+        f"/frames/{frame}/compute/tasks/{job_id}/cancel", {"confirm": True}
+    )
+    assert status == 202
+    assert body["outcome"] == "cancel_indeterminate"
+    assert "billing" in body["hint"]
+    assert body["task"]["status"] == UNKNOWN
+    assert body["task"]["live"] is True
+
+
 @pytest.mark.stubbed_backend
 def test_unsupported_cancel_is_indeterminate(client, monkeypatch):
     frame = client.session()

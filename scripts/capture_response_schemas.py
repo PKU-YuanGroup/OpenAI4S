@@ -92,6 +92,9 @@ UNMARKED_STUB_EXCEPTIONS: dict[str, str] = {
         _REMOTE_SSH
     ),
     "tests/test_compute_task_centre.py::"
+    "test_a_job_that_is_lost_from_sight_during_an_unconfirmed_cancel_"
+    "is_not_called_ended": _REMOTE_SSH,
+    "tests/test_compute_task_centre.py::"
     "test_cancel_after_restart_still_requires_an_explicit_confirm": _REMOTE_SSH,
     "tests/test_compute_task_centre.py::"
     "test_confirmed_cancel_writes_cancelled_and_contacts_the_remote": _REMOTE_SSH,

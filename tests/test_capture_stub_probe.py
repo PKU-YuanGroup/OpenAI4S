@@ -41,6 +41,9 @@ PINNED_EXCEPTIONS = {
     "tests/test_compute_task_centre.py::"
     "test_a_job_that_ends_during_an_unconfirmed_cancel_is_reported_as_ended",
     "tests/test_compute_task_centre.py::"
+    "test_a_job_that_is_lost_from_sight_during_an_unconfirmed_cancel_"
+    "is_not_called_ended",
+    "tests/test_compute_task_centre.py::"
     "test_cancel_after_restart_still_requires_an_explicit_confirm",
     "tests/test_compute_task_centre.py::"
     "test_confirmed_cancel_writes_cancelled_and_contacts_the_remote",
