@@ -431,9 +431,9 @@ let computeTasksScope: ComputeTasksScope | null = null;
 /** Counts what was written into the list, so an answer knows it was overtaken. */
 let computeTasksWrites = 0;
 /**
- * How each job ended that a list or an answer has shown as ended here, for
- * this session. A job never leaves its end state, so this also holds once the
- * row is gone, as it is from "In flight".
+ * The end state of each job that a list or an answer has shown as ended. A job
+ * never leaves its end state, so this holds for as long as the page is open:
+ * once the row is gone, on another branch and in another session too.
  */
 const computeTasksEnds = new Map<string, string>();
 type ComputeWord = { text: string; warning: boolean };
@@ -489,8 +489,12 @@ export function resetComputeTasks(): void {
   computeTasksLoadingMore = false;
   computeTasksMoreError = "";
   computeTasksScope = null;
-  computeTasksEnds.clear();
   S.computeTasks = null;
+}
+
+/** Tests give the same few ids to other jobs. */
+export function resetComputeTaskEndsForTests(): void {
+  computeTasksEnds.clear();
 }
 
 function noteComputeTaskEnds(tasks: ComputeTask[]): void {
@@ -3816,15 +3820,18 @@ function applyComputeTask(task: ComputeTask, overlapped: boolean): void {
   scheduleComputeTasksRender();
 }
 
-/** Whether every job that the service counts as in flight is listed, and this one is not. */
-function computeTaskLeftFlight(jobId: string): boolean {
+/**
+ * Whether every job that the service counts as in flight is listed and this one
+ * is not, or `undefined` when the list on screen cannot tell. Even then the job
+ * need not have ended: no list says whose jobs it has, and the branch may have
+ * been changed in another window.
+ */
+function computeTaskUnlisted(jobId: string): boolean | undefined {
   const view = computeTasksForCurrent();
-  return (
-    view?.status === "ok" &&
-    view.state === "live" &&
-    view.data.live_count === view.data.total_live_count &&
-    !view.data.tasks.some((row) => row.job_id === jobId)
-  );
+  if (view?.status !== "ok") return undefined;
+  if (view.data.tasks.some((row) => row.job_id === jobId)) return false;
+  const { has_more, live_count, total_live_count } = view.data;
+  return view.state === "live" ? !has_more && live_count === total_live_count : undefined;
 }
 
 /** Whether the status line still says what this panel last put there; `hint` puts "Error" before a warning. */
@@ -3841,11 +3848,16 @@ function reviseComputeTaskWord(): void {
   const now = computeTaskSaid?.again();
   if (!computeTaskSaid || !now?.text || now.text === computeTaskSaid.text) return;
   if (computeTaskWordStands()) hint(now.text, now.warning);
-  computeTaskSaid = { ...computeTaskSaid, ...now };
+  Object.assign(computeTaskSaid, now);
 }
 
-/** Where a refresh or cancel was sent from, and what had been written by then. */
-type ComputeTaskOrigin = { id: string; scope: ComputeTasksScope | null; writes: number };
+/** Where a refresh or cancel is sent from, and what had been written and said by then. */
+const computeTaskOrigin = (id: string) => ({
+  id,
+  scope: computeTasksScope,
+  writes: computeTasksWrites,
+  said: computeTaskSaid,
+});
 
 /**
  * Finish one refresh or cancel. The row takes the answer at once, on whichever
@@ -3855,29 +3867,36 @@ type ComputeTaskOrigin = { id: string; scope: ComputeTasksScope | null; writes: 
  * `task` is the job as answered, or `null` when the answer proves nothing
  * about it. `say` gets the end state that is known, or "", and returns what to
  * tell the user, or ""; `news` is false for an end that was known before and
- * that this answer does not name. What the open session's lists have shown
- * about the job goes before the answer. Once the user has left the list the
- * request was sent from, the answer changes no row and claims no result, but
- * a request that was refused, lost or not confirmed is reported all the same.
+ * that this answer does not name. What a list has shown about the job goes
+ * before the answer. Once the user has left the list the request was sent
+ * from, the answer changes no row and claims no result, but a request that was
+ * refused, lost or not confirmed is reported all the same.
  */
 async function settleComputeTask(
   jobId: string,
-  from: ComputeTaskOrigin,
+  from: ReturnType<typeof computeTaskOrigin>,
   task: ComputeTask | null,
+  error: unknown,
   say: (ended: string, news: boolean) => string,
 ): Promise<void> {
   const answered = task && computeTaskEnded(task) ? task.status : "";
+  // A job that the service has no record of is on no list, whatever became of it.
+  const recorded = !(error instanceof ApiError && error.status === 404);
+  let unlisted = false;
   const word = (news: boolean): ComputeWord => {
     const here = from.id === S.currentId;
-    const ended = (here && computeTasksEnds.get(jobId)) || "";
-    const text = say(ended || answered, news);
-    if (!text || ended) return { text, warning: false };
     const job = shortRuntime(jobId);
+    const told = (text: string, warning: boolean): ComputeWord => ({
+      text: here ? text : computeRecordsT("compute.otherSession", text),
+      warning,
+    });
+    const ended = computeTasksEnds.get(jobId) || "";
+    const text = say(ended || answered, news);
+    if (!text) return { text, warning: false };
+    if (ended) return told(text, false);
     if (answered) return { text: computeRecordsT("compute.viewChanged", job), warning: false };
-    if (!here) return { text: computeRecordsT("compute.otherSession", text), warning: true };
-    if (computeTaskLeftFlight(jobId))
-      return { text: computeRecordsT("compute.leftFlight", job), warning: false };
-    return { text, warning: true };
+    if (here && recorded) unlisted = computeTaskUnlisted(jobId) ?? unlisted;
+    return told(unlisted ? computeRecordsT("compute.unlisted", job) : text, true);
   };
   const here = from.id === S.currentId;
   const news = !!answered || !computeTasksEnds.has(jobId);
@@ -3887,9 +3906,9 @@ async function settleComputeTask(
   if (now.text) {
     hint(now.text, now.warning);
     computeTaskSaid = here ? { ...now, jobId, again: () => word(true) } : null;
-  } else if (computeTaskSaid?.warning && computeTaskSaid.jobId === jobId) {
-    // The row says it all: an earlier "not confirmed" would read as if this
-    // request had failed too.
+  } else if (computeTaskSaid?.warning && computeTaskSaid.jobId === jobId && computeTaskSaid === from.said) {
+    // The row says it all: a "not confirmed" from before this request would
+    // read as if this one had failed too. One said since is not its to take back.
     if (computeTaskWordStands()) hint("");
     computeTaskSaid = null;
   }
@@ -3912,7 +3931,7 @@ function computeFailureText(error: unknown, jobId: string, unconfirmed: string):
 async function refreshComputeTask(jobId: string, button: HTMLButtonElement): Promise<void> {
   const id = S.currentId;
   if (!id || !jobId) return;
-  const from = { id, scope: computeTasksScope, writes: computeTasksWrites };
+  const from = computeTaskOrigin(id);
   computeRefreshInFlight.add(jobId);
   button.disabled = true;
   scheduleComputeTasksRender();
@@ -3928,7 +3947,7 @@ async function refreshComputeTask(jobId: string, button: HTMLButtonElement): Pro
     } catch (caught) {
       error = caught;
     }
-    await settleComputeTask(jobId, from, task, (ended, news) => {
+    await settleComputeTask(jobId, from, task, error, (ended, news) => {
       if (!ended) return task ? "" : computeFailureText(error, jobId, "compute.refreshUnconfirmed");
       // Under "In flight" the row goes, so say why.
       return news ? computeRecordsT("compute.ended", shortRuntime(jobId), computeStatusText(ended)) : "";
@@ -3956,7 +3975,7 @@ async function cancelComputeTask(jobId: string, button: HTMLButtonElement): Prom
     computeCancelAsking.delete(jobId);
   }
   if (!confirmed) return;
-  const from = { id, scope: computeTasksScope, writes: computeTasksWrites };
+  const from = computeTaskOrigin(id);
   computeCancelInFlight.add(jobId);
   button.disabled = true;
   scheduleComputeTasksRender();
@@ -3975,7 +3994,7 @@ async function cancelComputeTask(jobId: string, button: HTMLButtonElement): Prom
       else error = caught;
     }
     const { outcome, reason, task } = answer || {};
-    await settleComputeTask(jobId, from, computeTaskAnswer(task, jobId), (ended) =>
+    await settleComputeTask(jobId, from, computeTaskAnswer(task, jobId), error, (ended) =>
       error && !ended
         ? computeFailureText(error, jobId, "compute.cancelUnconfirmed")
         : computeCancelText(shortRuntime(jobId), ended, outcome, reason),

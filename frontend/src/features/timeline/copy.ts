@@ -63,10 +63,10 @@ const COPY: CopyTable = {
       "No usable record of job {0} was found. That does not mean the job has stopped. Check it on the remote itself.",
     "compute.notChecked":
       "Job {0} cannot be checked right now. It may still be running and billing. Try again later.",
-    "compute.leftFlight":
-      "Job {0} is no longer in flight. The list under All shows how it ended.",
+    "compute.unlisted":
+      "Whether job {0} has ended was not confirmed. It is no longer listed under In flight, so look it up under All in its session and branch. Unless it shows as ended there, it may still be running and billing.",
     "compute.viewChanged":
-      "The answer for job {0} came back after you left its list, so the result is not confirmed here. The list under All in its session shows the job.",
+      "The answer for job {0} came back after you left its list, so the result is not confirmed here. The list under All in its session and branch shows the job.",
     "compute.otherSession": "In the session you left: {0}",
   },
   zh: {
@@ -114,9 +114,10 @@ const COPY: CopyTable = {
     "compute.refreshUnconfirmed": "远程任务 {0} 的状态未获确认，任务可能仍在运行并计费。请稍后再次刷新。",
     "compute.noRecord": "找不到远程任务 {0} 的可用记录，这不代表任务已经停止。请直接在远端查看。",
     "compute.notChecked": "暂时无法核实远程任务 {0}，任务可能仍在运行并计费。请稍后再试。",
-    "compute.leftFlight": "远程任务 {0} 已不在进行中，它的结局见「全部」列表。",
+    "compute.unlisted":
+      "远程任务 {0} 是否已结束，未获确认。「进行中」列表里已经没有它，请到它所属会话和分支的「全部」列表中查看；如果那里没有显示它已结束，任务可能仍在运行并计费。",
     "compute.viewChanged":
-      "远程任务 {0} 的结果返回时，你已离开它所在的列表，这里无法确认结果。请在它所属会话的「全部」列表中查看。",
+      "远程任务 {0} 的结果返回时，你已离开它所在的列表，这里无法确认结果。请在它所属会话和分支的「全部」列表中查看。",
     "compute.otherSession": "在你离开的会话中：{0}",
   },
 };

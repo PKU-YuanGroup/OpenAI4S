@@ -21,6 +21,7 @@ import {
   relabelActionTimeline,
   renderActionTimeline,
   renderComputeTasksPanel,
+  resetComputeTaskEndsForTests,
   resetComputeTasks,
 } from "./island";
 import { localDateTime } from "../chrome/dom";
@@ -236,6 +237,7 @@ beforeEach(() => {
   resetStoreFields();
   installDom();
   resetComputeTasks();
+  resetComputeTaskEndsForTests();
   S.currentId = "f";
   activeTab.value = "timeline";
 });
@@ -1370,17 +1372,18 @@ describe("a refresh or a cancel updates the row it was for", () => {
     return new TypeError("Failed to fetch");
   };
 
-  const SETTLED: { filter: ComputeTaskFilter; verb: Verb; said: string }[] = [
-    { filter: "all", verb: "cancel", said: "Job job-1 has ended: cancelled." },
-    { filter: "all", verb: "refresh", said: "Job job-1 has ended: completed." },
-    ...(["cancel", "refresh"] as const).map((verb) => ({
-      filter: "live" as const,
-      verb,
-      said: "Job job-1 is no longer in flight. The list under All shows how it ended.",
-    })),
+  /** A list of every job in flight that is without this one proves no end: it may be another branch's. */
+  const NOT_LISTED =
+    "Whether job job-1 has ended was not confirmed. It is no longer listed under In flight, so look it up under All in its session and branch. Unless it shows as ended there, it may still be running and billing.";
+
+  const SETTLED: { filter: ComputeTaskFilter; verb: Verb; said: { text: string; warning: boolean } }[] = [
+    { filter: "all", verb: "cancel", said: { text: "Job job-1 has ended: cancelled.", warning: false } },
+    { filter: "all", verb: "refresh", said: { text: "Job job-1 has ended: completed.", warning: false } },
+    { filter: "live", verb: "cancel", said: { text: NOT_LISTED, warning: true } },
+    { filter: "live", verb: "refresh", said: { text: NOT_LISTED, warning: true } },
   ];
   for (const { filter, verb, said } of SETTLED) {
-    it(`a ${verb} whose answer was lost is not left in doubt once "${filter}" shows its end`, async () => {
+    it(`a ${verb} whose answer was lost says what "${filter}" shows of the job by then`, async () => {
       const service = fakeService({ f: jobs(["job-1", "job-2"]) });
       await open(filter);
       service.act = lostAnswer(service);
@@ -1393,7 +1396,7 @@ describe("a refresh or a cancel updates the row it was for", () => {
       listed();
       await settle();
       expect(rowsOf("job-1")).toEqual(filter === "live" ? [] : [expect.stringMatching(/ - -$/)]);
-      expect(hints.slice(1)).toEqual([{ text: said, warning: false }]);
+      expect(hints.slice(1)).toEqual([said]);
       expect(service.posts()).toHaveLength(1);
       // Said once, however often the list is read after that.
       await loadComputeTasks("f");
@@ -1417,12 +1420,20 @@ describe("a refresh or a cancel updates the row it was for", () => {
     click(buttonOf("cancel", "job-1"));
     await settle();
     expect(hints).toEqual([{ text: NOT_CONFIRMED, warning: true }]);
+    // The rows of the last good read are still there. They say nothing about now.
+    service.act = () => new TypeError("Failed to fetch");
+    click(buttonOf("refresh", "job-1"));
+    await settle();
+    expect(hints.slice(1)).toEqual([{ text: computeRecordsT("compute.refreshUnconfirmed", "job-1"), warning: true }]);
     service.list = list;
     await speak("zh");
     click(findAction(panelNow(), "compute-retry"));
     await settle();
-    expect(hints.slice(1)).toEqual([
-      { text: "远程任务 job-1 已不在进行中，它的结局见「全部」列表。", warning: false },
+    expect(hints.slice(2)).toEqual([
+      {
+        text: "远程任务 job-1 是否已结束，未获确认。「进行中」列表里已经没有它，请到它所属会话和分支的「全部」列表中查看；如果那里没有显示它已结束，任务可能仍在运行并计费。",
+        warning: true,
+      },
     ]);
   });
 
@@ -1469,6 +1480,259 @@ describe("a refresh or a cancel updates the row it was for", () => {
     expect(shown()).toEqual(["job-7 running on on"]);
     expect(hints.map((said) => said.text)).toEqual([NOT_CONFIRMED, "In the session you left: " + NOT_CONFIRMED]);
     expect(hints.every((said) => said.warning)).toBe(true);
+  });
+
+  for (const filter of ["all", "live"] as const) {
+    it(`says the same of a job in another session as "${filter}" did in its own`, async () => {
+      const service = fakeService({ f: jobs(["job-1", "job-2"]), g: jobs(["job-7"]) });
+      await open(filter);
+      service.act = lostAnswer(service);
+      click(buttonOf("cancel", "job-1"));
+      await settle();
+      expect(hints).toHaveLength(2);
+      const { text, warning } = hints[1]!;
+      expect(warning).toBe(filter === "live");
+      S.currentId = "g";
+      await open(filter);
+      expect(shown()).toEqual(["job-7 running on on"]);
+      expect(hints.slice(2)).toEqual([{ text: "In the session you left: " + text, warning }]);
+    });
+  }
+
+  // The service lists the jobs of the branch that is open, and only those. No
+  // list says whose jobs it has, and the branch can be changed in another window.
+  for (const { name, late } of [
+    { name: "sent before the change", late: true },
+    { name: "sent from the old rows after it", late: false },
+  ]) {
+    it(`does not take a job for ended because another branch is open: a cancel ${name}`, async () => {
+      const own = jobs(["job-1", "job-2"]);
+      const sessions = { f: own };
+      const service = fakeService(sessions);
+      await open("live");
+      service.act = () => new TypeError("Failed to fetch");
+      const change = () => (sessions.f = jobs(["job-9"]));
+      const release = service.hold(isPost);
+      if (!late) change();
+      click(buttonOf("cancel", "job-1"));
+      await settle();
+      if (late) {
+        change();
+        resetComputeTasks();
+        await open("live");
+      }
+      release();
+      await settle();
+      expect(shown()).toEqual(["job-9 running on on"]);
+      expect(statusLine!.textContent).toBe(errorPrefix() + NOT_LISTED);
+      // Its own branch is open again, and there it still runs.
+      sessions.f = own;
+      await loadComputeTasks("f");
+      expect(shown()).toEqual(["job-1 running on on", "job-2 running on on"]);
+      expect(statusLine!.textContent).toBe(errorPrefix() + NOT_CONFIRMED);
+      expect(hints.every((said) => said.warning)).toBe(true);
+    });
+  }
+
+  it("believes a list that shows a job in flight again", async () => {
+    const own = jobs(["job-1"]);
+    const sessions = { f: own };
+    const service = fakeService(sessions);
+    await open("live");
+    service.act = (_verb, jobId) => unconfirmed(service, jobId, "remote_unreachable");
+    const said = { text: computeRecordsT("compute.unconfirmed.remote_unreachable", "job-1"), warning: true };
+    for (let time = 1; time <= 2; time += 1) {
+      click(buttonOf("cancel", "job-1"));
+      await settle();
+      expect(hints.at(-1)).toEqual(said);
+      sessions.f = [];
+      await loadComputeTasks("f");
+      expect(hints.at(-1)).toEqual({ text: NOT_LISTED, warning: true });
+      sessions.f = own;
+      await loadComputeTasks("f");
+      expect(shown()).toEqual(["job-1 running on on"]);
+      expect(hints.at(-1)).toEqual(said);
+    }
+  });
+
+  it("says only while the list has every job in flight that one is not listed", async () => {
+    const rows = jobs(["job-1"]);
+    const service = fakeService({ f: rows });
+    await open("live");
+    service.act = () => new TypeError("Failed to fetch");
+    const [own] = rows.splice(0, 1);
+    click(buttonOf("cancel", "job-1"));
+    await settle();
+    expect(statusLine!.textContent).toBe(errorPrefix() + NOT_LISTED);
+    // Back, but on a later page than the one that is read.
+    rows.push(...jobs(["job-8", "job-9"]), own!);
+    await loadComputeTasks("f");
+    expect(shown()).toEqual(["job-8 running on on", "job-9 running on on"]);
+    expect(statusLine!.textContent).toBe(errorPrefix() + NOT_CONFIRMED);
+  });
+
+  it("does not say that a job is not listed while the list has more pages", async () => {
+    const service = fakeService({ f: jobs(ORIGINAL.slice(0, 5)) });
+    await open("all", 3);
+    service.act = () => new TypeError("Failed to fetch");
+    click(buttonOf("cancel", "job-5"));
+    await settle();
+    const said = errorPrefix() + NOT_CONFIRMED.replace("job-1", "job-5");
+    expect(statusLine!.textContent).toBe(said);
+    click(findAction(panelNow(), "compute-filter-live"));
+    await settle();
+    click(findAction(panelNow(), "compute-load-more"));
+    await settle();
+    // It ended, but its old row still counts, in place of the job that no loaded page has.
+    service.write("job-1", { status: "succeeded" });
+    await loadComputeTasks("f");
+    expect(shown().map((row) => row.split(" ")[0])).toEqual(["job-2", "job-3", "job-1", "job-4"]);
+    expect([heldData().live_count, heldData().total_live_count]).toEqual([4, 4]);
+    expect(statusLine!.textContent).toBe(said);
+    click(findAction(panelNow(), "compute-load-more"));
+    await settle();
+    expect(shown().at(-1)).toBe("job-5 running on on");
+    expect(statusLine!.textContent).toBe(said);
+  });
+
+  it.each<[string, (listed: number) => number | undefined]>([
+    ["does not say how many jobs are in flight", () => undefined],
+    ["counts more jobs in flight than it lists", (listed) => listed + 1],
+    ["counts fewer jobs in flight than it lists", (listed) => listed - 1],
+  ])("does not say that a job is not listed when the service %s", async (_name, count) => {
+    const rows = jobs(["job-1", "job-2", "job-3"]);
+    const service = fakeService({ f: rows }, 3);
+    const list = service.list;
+    service.list = (fid, state, cursor) => {
+      const body = list(fid, state, cursor).body as Record<string, unknown>;
+      return { body: { ...body, total_live_count: count(body.total_live_count as number) } };
+    };
+    await open("live");
+    service.act = () => {
+      rows.shift();
+      return new TypeError("Failed to fetch");
+    };
+    click(buttonOf("cancel", "job-1"));
+    await settle();
+    expect(shown()).toEqual(["job-2 running on on", "job-3 running on on"]);
+    expect(hints).toEqual([{ text: NOT_CONFIRMED, warning: true }]);
+  });
+
+  for (const verb of ["refresh", "cancel"] as const) {
+    it(`does not say where a job's end is listed when the service has no record to ${verb}`, async () => {
+      const rows = jobs(["job-1", "job-2"]);
+      const service = fakeService({ f: rows });
+      await open("live");
+      service.act = () => {
+        rows.shift();
+        return refused(404, "not_found", "no such job job-1");
+      };
+      click(buttonOf(verb, "job-1"));
+      await settle();
+      expect(shown()).toEqual(["job-2 running on on"]);
+      expect(hints).toEqual([{ text: computeRecordsT("compute.noRecord", "job-1"), warning: true }]);
+    });
+
+    // The end is known from a later request, and the reader has moved on by the
+    // time the first one fails.
+    for (const place of ["session", "branch"] as const) {
+      it(`does not doubt a job's end that was shown when an older ${verb} fails in another ${place}`, async () => {
+        const sessions = { f: jobs(["job-1", "job-2"]), g: jobs(["job-7"]) };
+        const service = fakeService(sessions);
+        await open("all");
+        service.act = (sent, jobId) =>
+          sent === verb ? new TypeError("Failed to fetch") : lostAnswer(service)(sent, jobId);
+        const late = service.hold(isPost);
+        click(buttonOf(verb, "job-1"));
+        await settle();
+        click(buttonOf(verb === "refresh" ? "cancel" : "refresh", "job-1"));
+        await settle();
+        expect(hints.map((said) => said.warning)).toEqual([true, false]);
+        resetComputeTasks();
+        if (place === "session") S.currentId = "g";
+        else sessions.f = jobs(["job-9"]);
+        await open("all");
+        late();
+        await settle();
+        expect(hints.map((said) => said.warning).slice(1)).not.toContain(true);
+      });
+    }
+  }
+
+  it("does not doubt a job's end that was seen between two visits to another session", async () => {
+    const service = fakeService({ f: jobs(["job-1", "job-2"]), g: jobs(["job-7"]) });
+    const visit = async (fid: string) => {
+      resetComputeTasks();
+      S.currentId = fid;
+      await open("all");
+    };
+    await open("all");
+    service.act = lostAnswer(service);
+    const late = service.hold(isPost);
+    click(buttonOf("cancel", "job-1"));
+    await settle();
+    await visit("g");
+    await visit("f");
+    expect(shown()[0]).toBe("job-1 cancelled - -");
+    await visit("g");
+    late();
+    await settle();
+    expect(hints).toEqual([{ text: "In the session you left: Job job-1 has ended: cancelled.", warning: false }]);
+  });
+
+  it("still says where to look when \"All\" has the job on a later page", async () => {
+    const service = fakeService({ f: jobs(["job-1", "job-2", "job-3"]) });
+    for (const jobId of ["job-1", "job-2"]) service.write(jobId, { status: "succeeded" });
+    await open("live");
+    service.act = lostAnswer(service);
+    click(buttonOf("cancel", "job-3"));
+    await settle();
+    const said = errorPrefix() + NOT_LISTED.replace("job-1", "job-3");
+    expect(statusLine!.textContent).toBe(said);
+    click(findAction(panelNow(), "compute-filter-all"));
+    await settle();
+    expect(shown()).toEqual(["job-1 succeeded - -", "job-2 succeeded - -"]);
+    expect(statusLine!.textContent).toBe(said);
+    click(findAction(panelNow(), "compute-load-more"));
+    await settle();
+    expect(statusLine!.textContent).toBe("Job job-3 has ended: cancelled.");
+  });
+
+  it("keeps its warning about a cancel when a refresh sent before it is answered", async () => {
+    const service = fakeService({ f: jobs(["job-1", "job-2"]) });
+    await open("all");
+    service.act = (verb, jobId) =>
+      verb === "refresh" ? refreshed(service, jobId, {}) : new TypeError("Failed to fetch");
+    const late = service.hold(isPost);
+    click(buttonOf("refresh", "job-1"));
+    await settle();
+    click(buttonOf("cancel", "job-1"));
+    await settle();
+    late();
+    await settle();
+    expect(statusLine!.textContent).toBe(errorPrefix() + NOT_CONFIRMED);
+    // The next refresh was sent knowing of it.
+    click(buttonOf("refresh", "job-1"));
+    await settle();
+    expect(statusLine!.textContent).toBe("");
+  });
+
+  it("takes back its warning also when it was put in another language after the refresh was sent", async () => {
+    const service = fakeService({ f: jobs(["job-1", "job-2"]) });
+    await open("all");
+    service.act = (verb, jobId) =>
+      verb === "refresh" ? refreshed(service, jobId, {}) : new TypeError("Failed to fetch");
+    click(buttonOf("cancel", "job-1"));
+    await settle();
+    const late = service.hold(isPost);
+    click(buttonOf("refresh", "job-1"));
+    await settle();
+    await setLang("zh");
+    await open("all");
+    expect(statusLine!.textContent).toContain("job-1 的取消未获确认");
+    late();
+    await settle();
+    expect(statusLine!.textContent).toBe("");
   });
 
   it("takes back its warning about a job when the next refresh of it is answered", async () => {
@@ -1626,7 +1890,7 @@ describe("a refresh or a cancel updates the row it was for", () => {
     body: { outcome: "cancel_confirmed", task: task(jobId, { status: "cancelled", live: false }) },
   });
   const VIEW_CHANGED =
-    "The answer for job job-1 came back after you left its list, so the result is not confirmed here. The list under All in its session shows the job.";
+    "The answer for job job-1 came back after you left its list, so the result is not confirmed here. The list under All in its session and branch shows the job.";
 
   it("an answer that comes back in another session leaves that session alone", async () => {
     const service = fakeService({ f: jobs(ORIGINAL), g: jobs(["job-7", "job-1"]) });
