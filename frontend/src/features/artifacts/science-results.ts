@@ -5,7 +5,7 @@
  * captures it as a versioned Artifact:
  *
  *   { query, endpoint|request_url, retrieved_at, source_checksum|response_sha256,
- *     accessions, result: { database, request_url, provenance{...}, next_cursor,
+ *     accessions, result: { database, request_url, provenance{...}, next_cursor, note,
  *                           results: [{ id, title, url, type, attributes }] } }
  *
  * `readScienceSearchEnvelope` accepts exactly that shape: the top-level key set
@@ -18,11 +18,11 @@
  * next page, the record list never claims to be a database total, and the raw
  * JSON stays one click away on the same exact version.
  *
- * Everything the file supplies is untrusted: titles, ids, types and attributes
- * render as scrubbed text (credential-shaped substrings removed), external
- * links must parse as http(s) without credentials and lose credential-shaped
- * query parameters, and their display text is scrubbed. The raw JSON tab keeps
- * the original bytes.
+ * Everything the file supplies is untrusted: the search's note, titles, ids,
+ * types and attributes render as scrubbed text (credential-shaped substrings
+ * removed), external links must parse as http(s) without credentials and lose
+ * credential-shaped query parameters, and their display text is scrubbed. The
+ * raw JSON tab keeps the original bytes.
  */
 
 import { publicText as scrubbedText } from "../scrub/scrub";
@@ -65,6 +65,8 @@ export type ScienceRecord = {
 export type ScienceSearch = {
   /** Non-empty when the file records that the search has later pages. */
   nextCursor: string;
+  /** What the search said about its answer, e.g. papers missing from it; "" when nothing. */
+  note: string;
   /** Canonical/legacy field pairs whose recorded values disagree. */
   conflicts: string[];
   records: ScienceRecord[];
@@ -74,6 +76,7 @@ const CREDENTIAL_QUERY_KEY =
   /^(?:key|api[_-]?key|token|access[_-]?token|refresh[_-]?token|secret|signature|sig|password|passwd|auth)$/i;
 const HIDDEN_DIGEST = /<redacted|\[redacted\]|^hidden$/i;
 const ATTRIBUTE_SCALAR_LIMIT = 8;
+const NOTE_LIMIT = 500;
 
 function record(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -213,6 +216,8 @@ export function readScienceSearchEnvelope(text: string): ScienceSearch | null {
   // panel already shows them from the server's redacted source projection.
   return {
     nextCursor: typeof result.next_cursor === "string" ? result.next_cursor.trim() : "",
+    // One that is not text is no note, and no reason to refuse the records.
+    note: typeof result.note === "string" ? result.note.trim() : "",
     conflicts,
     records,
   };
@@ -380,6 +385,17 @@ export function renderScienceResults(
   recordsPane.appendChild(
     noteBox(filesT(countKey("science.records.saved", search.records.length), countText(search.records.length))),
   );
+  // Next to the count it qualifies: "2 records" may be two of the three asked for.
+  if (search.note) {
+    const note = noteBox(filesT("science.records.note", publicText(search.note, NOTE_LIMIT)));
+    // It can quote a search term with no space in it, longer than a narrow page.
+    note.style.overflowWrap = "anywhere";
+    recordsPane.appendChild(note);
+    // Measured on the scrubbed text, which is what the limit cuts.
+    if (publicText(search.note, Infinity).length > NOTE_LIMIT) {
+      recordsPane.appendChild(noteBox(filesT("science.records.noteCut")));
+    }
+  }
   if (search.conflicts.length) {
     recordsPane.appendChild(
       noteBox(filesT("science.conflictNote", search.conflicts.join(", "))),
