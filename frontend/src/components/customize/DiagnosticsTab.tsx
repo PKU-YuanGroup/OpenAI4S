@@ -38,6 +38,8 @@ const COPY = {
     secrets: "Credential store", knobs: "Environment variables",
     unreported: "Not enough information: the server did not report this, or reported a value this page does not recognise.",
     noReason: "The reason is not stated here.",
+    assumesSelfTest: "This assumes that the sandbox passes its self-test when the kernel starts.",
+    measured: "The Action Timeline shows what was measured.",
     // H-55: the daemon's own Python, moved here from Compute (where it read
     // as the Python sessions run).
     service: "OpenAI4S service", serviceDetail: "version {0} · its own Python {1} · {2}",
@@ -58,6 +60,8 @@ const COPY = {
     secrets: "凭证存储", knobs: "环境变量",
     unreported: "信息不足：服务没有返回这一项，或返回了本页不认识的值。",
     noReason: "原因未说明。",
+    assumesSelfTest: "前提是内核启动时的沙箱自检通过。",
+    measured: "以行动时间线里的实测为准。",
     // H-55
     service: "OpenAI4S 服务", serviceDetail: "版本 {0} · 服务自身的 Python {1} · {2}",
   },
@@ -69,8 +73,8 @@ const COPY = {
  * those knobs are now the secondary line.
  *
  * `kernelNet.<state>` and `kernelWhy.<state>.<reason>` are the answers of
- * `expected_cell_network` (egress_proxy.py). A code without words here is
- * never shown raw.
+ * `expected_cell_network` (egress_proxy.py), and `kernelIf.<state>` is its
+ * `if_self_test_fails`. A code without words here is never shown raw.
  */
 const POSTURE_WORDS: Record<"en" | "zh", Record<string, string>> = {
   en: {
@@ -89,6 +93,7 @@ const POSTURE_WORDS: Record<"en" | "zh", Record<string, string>> = {
     "kernelNet.open": "Expected to connect to the internet directly.",
     "kernelNet.proxy": "Expected to reach the allowed hosts through OpenAI4S's own proxy on this machine.",
     "kernelNet.none": "Expected to have no network access.",
+    "kernelNet.no_cells": "Expected to run no cells, so there is no network access either.",
     "kernelWhy.open.raw_network_or_no_sandbox":
       "Kernels here run without a sandbox, or the server lets them connect directly.",
     "kernelWhy.proxy.seatbelt_loopback_proxy":
@@ -105,6 +110,15 @@ const POSTURE_WORDS: Record<"en" | "zh", Record<string, string>> = {
       "The kernel sandbox blocks direct connections, and under WSL it cannot use OpenAI4S's proxy.",
     "kernelWhy.none.unsupported_backend":
       "The kernel sandbox blocks direct connections, and this type of sandbox cannot use OpenAI4S's proxy.",
+    "kernelWhy.no_cells.sandbox_setting_invalid":
+      "The server's kernel sandbox or direct-connection setting is not recognised, so kernels will not start.",
+    "kernelWhy.no_cells.sandbox_unavailable":
+      "Kernels here must run in a sandbox, and no working one is available, so they will not start.",
+    "kernelWhy.no_cells.allowlist_needs_sandbox":
+      "With the outbound allowlist set to Allowlist only, a cell runs only when a sandbox is proven to block direct connections, and kernels here have none.",
+    "kernelWhy.no_cells.platform_unsupported": "Kernels do not run on this server's operating system.",
+    "kernelIf.open": "If it fails, the kernel starts without a sandbox and connects to the internet directly.",
+    "kernelIf.no_cells": "If it fails, no cell runs.",
     "store.macos-keychain": "macOS Keychain", "store.secret-service": "system keyring (Secret Service)",
     "store.windows-dpapi": "Windows account protection", "store.env-injection": "environment variables",
     "store.plaintext-db": "the database, unencrypted", "store.memory": "memory only (not kept)",
@@ -129,6 +143,7 @@ const POSTURE_WORDS: Record<"en" | "zh", Record<string, string>> = {
     "kernelNet.open": "预计可直接联网。",
     "kernelNet.proxy": "预计经 OpenAI4S 的本机代理访问放行范围。",
     "kernelNet.none": "预计没有网络通道。",
+    "kernelNet.no_cells": "预计无法运行单元，因此也不会联网。",
     "kernelWhy.open.raw_network_or_no_sandbox": "内核没有启用沙箱，或服务器允许内核直接联网。",
     "kernelWhy.proxy.seatbelt_loopback_proxy": "macOS 沙箱阻止内核直接联网，只放行这个代理。",
     "kernelWhy.proxy.bubblewrap_unix_socket_bridge":
@@ -138,6 +153,13 @@ const POSTURE_WORDS: Record<"en" | "zh", Record<string, string>> = {
     "kernelWhy.none.team_mode": "内核沙箱阻止直接联网，而这台服务器处于团队模式，不为内核提供代理。",
     "kernelWhy.none.wsl_no_bridge": "内核沙箱阻止直接联网，而 WSL 下的沙箱无法使用 OpenAI4S 的代理。",
     "kernelWhy.none.unsupported_backend": "内核沙箱阻止直接联网，而这类沙箱无法使用 OpenAI4S 的代理。",
+    "kernelWhy.no_cells.sandbox_setting_invalid": "服务器上的内核沙箱设置或直接联网设置无法识别，内核将无法启动。",
+    "kernelWhy.no_cells.sandbox_unavailable": "这台服务器上的内核必须在沙箱里运行，而没有可用的沙箱，内核将无法启动。",
+    "kernelWhy.no_cells.allowlist_needs_sandbox":
+      "出网白名单设为「仅白名单」时，只有证实沙箱能阻止直接联网，单元才会运行，而这里的内核没有这样的沙箱。",
+    "kernelWhy.no_cells.platform_unsupported": "服务器的操作系统不支持运行内核。",
+    "kernelIf.open": "如果不通过，内核会不带沙箱启动，可以直接联网。",
+    "kernelIf.no_cells": "如果不通过，单元不会运行。",
     "store.macos-keychain": "macOS 钥匙串", "store.secret-service": "系统密钥环（Secret Service）",
     "store.windows-dpapi": "Windows 账户保护", "store.env-injection": "环境变量",
     "store.plaintext-db": "数据库（未加密）", "store.memory": "仅内存（不保留）",
@@ -191,10 +213,16 @@ function resolvedRows(security: Record<string, unknown>, lang: "en" | "zh"): Pos
   // From `kernel_network` alone: with the app mode off, a new kernel can be
   // cut off (sandboxed, no proxy) or wide open (no sandbox).
   const reach = known("kernelNet", network.state);
-  const why = known("kernelWhy", network.state, network.reason) ?? text.noReason;
+  const answer = [reach, known("kernelWhy", network.state, network.reason) ?? text.noReason];
+  // Whether the sandbox works is known only once a kernel has tested it. Until
+  // this server has seen that, it also says what a failure would come to.
+  const otherwise = network.if_self_test_fails;
+  if (typeof otherwise === "string" && otherwise !== network.state) {
+    answer.push(text.assumesSelfTest, known("kernelIf", otherwise), text.measured);
+  }
   rows.push({
     key: "kernel_network", name: text.kernelNetwork,
-    desc: reach ? reach + (lang === "zh" ? "" : " ") + why : text.unreported,
+    desc: reach ? answer.filter(Boolean).join(lang === "zh" ? "" : " ") : text.unreported,
   });
   const store = part("secret_store");
   const backend = word("store." + String(store.backend));

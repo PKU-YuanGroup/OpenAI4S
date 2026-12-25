@@ -232,6 +232,10 @@ describe("DiagnosticsTab resolved posture", () => {
       zh: "预计经 OpenAI4S 的本机代理访问放行范围。",
     },
     none: { en: "Expected to have no network access.", zh: "预计没有网络通道。" },
+    no_cells: {
+      en: "Expected to run no cells, so there is no network access either.",
+      zh: "预计无法运行单元，因此也不会联网。",
+    },
   };
   const NO_REASON = { en: " The reason is not stated here.", zh: "原因未说明。" };
 
@@ -293,11 +297,81 @@ describe("DiagnosticsTab resolved posture", () => {
     ["none", "unsupported_backend",
       " The kernel sandbox blocks direct connections, and this type of sandbox cannot use OpenAI4S's proxy.",
       "内核沙箱阻止直接联网，而这类沙箱无法使用 OpenAI4S 的代理。"],
+    ["no_cells", "sandbox_setting_invalid",
+      " The server's kernel sandbox or direct-connection setting is not recognised, so kernels will not start.",
+      "服务器上的内核沙箱设置或直接联网设置无法识别，内核将无法启动。"],
+    ["no_cells", "sandbox_unavailable",
+      " Kernels here must run in a sandbox, and no working one is available, so they will not start.",
+      "这台服务器上的内核必须在沙箱里运行，而没有可用的沙箱，内核将无法启动。"],
+    ["no_cells", "allowlist_needs_sandbox",
+      " With the outbound allowlist set to Allowlist only, a cell runs only when a sandbox is proven to block direct connections, and kernels here have none.",
+      "出网白名单设为「仅白名单」时，只有证实沙箱能阻止直接联网，单元才会运行，而这里的内核没有这样的沙箱。"],
+    ["no_cells", "platform_unsupported",
+      " Kernels do not run on this server's operating system.",
+      "服务器的操作系统不支持运行内核。"],
   ] as const)("says how a new kernel is expected to connect, and why: %s, %s", async (state, reason, en, zh) => {
     for (const lang of LANGS) {
-      const { kernel, page } = await network({ egress: { mode: "ask" }, kernel_network: { state, reason } }, lang);
-      expect(kernel).toEqual([KERNEL[lang] + STATE[state][lang] + { en, zh }[lang]]);
-      expect(page).not.toContain(reason);
+      // An older server sends no `if_self_test_fails`; a newer one repeats the
+      // state in it where no self-test is outstanding.
+      for (const settled of [{}, { if_self_test_fails: state }]) {
+        const kernel_network = { state, reason, ...settled };
+        const { kernel, page } = await network({ egress: { mode: "ask" }, kernel_network }, lang);
+        expect(kernel).toEqual([KERNEL[lang] + STATE[state][lang] + { en, zh }[lang]]);
+        expect(page).not.toContain(reason);
+      }
+    }
+  });
+
+  // Whether the sandbox works is known only once a kernel has tested it. Until
+  // then the row says what the answer assumes, what a failure would make of it,
+  // and where the measured answer is.
+  const ASSUMES = {
+    en: " This assumes that the sandbox passes its self-test when the kernel starts.",
+    zh: "前提是内核启动时的沙箱自检通过。",
+  };
+  const OTHERWISE = {
+    open: {
+      en: " If it fails, the kernel starts without a sandbox and connects to the internet directly.",
+      zh: "如果不通过，内核会不带沙箱启动，可以直接联网。",
+    },
+    no_cells: { en: " If it fails, no cell runs.", zh: "如果不通过，单元不会运行。" },
+  };
+  const MEASURED = {
+    en: " The Action Timeline shows what was measured.",
+    zh: "以行动时间线里的实测为准。",
+  };
+
+  it.each([
+    ["proxy", "seatbelt_loopback_proxy", "open"],
+    ["proxy", "bubblewrap_unix_socket_bridge", "no_cells"],
+    ["none", "egress_off", "open"],
+    ["none", "team_mode", "no_cells"],
+    ["open", "raw_network_or_no_sandbox", "no_cells"],
+  ] as const)("does not promise %s (%s) before a self-test has run: %s if it fails", async (state, reason, otherwise) => {
+    for (const lang of LANGS) {
+      const settled = await network({ kernel_network: { state, reason, if_self_test_fails: state } }, lang);
+      const { kernel, page } = await network({ kernel_network: { state, reason, if_self_test_fails: otherwise } }, lang);
+      expect(kernel).toEqual([settled.kernel[0] + ASSUMES[lang] + OTHERWISE[otherwise][lang] + MEASURED[lang]]);
+      expect(page).not.toContain(otherwise === "open" ? "if_self_test_fails" : otherwise);
+    }
+  });
+
+  it("points at the measured answer for an outcome it does not know, and never shows it raw", async () => {
+    for (const lang of LANGS) {
+      const { kernel, page } = await network(
+        { kernel_network: { state: "proxy", reason: "seatbelt_loopback_proxy", if_self_test_fails: "filtered" } }, lang);
+      expect(kernel[0]).toContain(STATE.proxy[lang]);
+      expect(kernel[0]?.endsWith(ASSUMES[lang] + MEASURED[lang])).toBe(true);
+      expect(page).not.toContain("filtered");
+    }
+  });
+
+  it.each([[null], [["open"]], [{ state: "open" }], [1]])("ignores an outcome that is not text: %j", async (value) => {
+    for (const lang of LANGS) {
+      const { kernel } = await network(
+        { kernel_network: { state: "none", reason: "team_mode", if_self_test_fails: value } }, lang);
+      expect(kernel[0]).not.toContain(ASSUMES[lang]);
+      expect(kernel[0]).not.toContain(MEASURED[lang]);
     }
   });
 
@@ -328,6 +402,10 @@ describe("DiagnosticsTab resolved posture", () => {
 
   it.each([
     ["values it does not know", { mode: "audit" }, { state: "filtered", reason: "team_mode" }],
+    ["a state it does not know, with an outcome it does", { mode: "audit" },
+      { state: "filtered", reason: "team_mode", if_self_test_fails: "open" }],
+    ["an answer the server could not work out", undefined,
+      { state: "unknown", reason: "unknown", if_self_test_fails: "unknown" }],
     ["missing fields", undefined, undefined],
     ["null fields", null, null],
     ["objects without the value", {}, { reason: "team_mode" }],
