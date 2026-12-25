@@ -423,7 +423,8 @@ export type ComputeTasksView =
       fid: string;
       state: ComputeTaskFilter;
       error: string;
-      stale?: { data: ComputeTasks; at: number };
+      /** `pages` as above, so the next good read continues from them. */
+      stale?: { data: ComputeTasks; at: number; pages?: number };
     };
 
 export type TimelineSpanSegment = {

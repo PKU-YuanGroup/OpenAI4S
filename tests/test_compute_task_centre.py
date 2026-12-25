@@ -972,7 +972,9 @@ def test_page_load_and_ordinary_stop_never_post_cancel():
     assert cancel_fn.index("await askConfirm(") < cancel_fn.index("/cancel")
     assert "computeCancelInFlight" in island
     assert "JSON.stringify({ confirm: true })" in island
-    assert "may still be running and billing" in island
+    # The wording is beside the panel's other texts, in both languages.
+    copy = Path("frontend/src/features/timeline/copy.ts").read_text(encoding="utf-8")
+    assert "may still be running and billing" in copy
     # Stop the turn / delete the session: different verbs, different resources.
     assert "/compute/tasks/" not in actions
     assert "compute/tasks" not in deletion

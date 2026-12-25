@@ -39,7 +39,7 @@ import {
   ACTION_TIMELINE_PAGE_SIZE,
   ACTION_TIMELINE_ROW_HEIGHT,
 } from "../../stores/timeline";
-import { api, apiErrorText, hint, laneCall, optionalApi } from "./api";
+import { api, ApiError, apiErrorText, hint, laneCall, optionalApi } from "./api";
 import { $, bytes, el, ghostIconBtn, iconEl, svgElement } from "./dom";
 import {
   ACTION_TIMELINE_BOTTOM_THRESHOLD,
@@ -74,7 +74,10 @@ import { askConfirm, askText } from "../chrome/dialog";
 import { nbLabelT } from "../notebook/copy";
 import {
   actionErrorText,
+  computeCancelText,
+  computeReasonText,
   computeRecordsT,
+  computeStatusText,
   restartDecisionTitle,
   timelineStatusText,
   timelineT,
@@ -99,9 +102,12 @@ import {
   sanitizeContext,
   sanitizeDelegations,
   sanitizeExecutionQueue,
+  computeTaskAnswer,
+  computeTaskEnded,
   mergeComputeTaskPages,
+  readComputeTaskPage,
   refreshFirstComputeTaskPage,
-  sanitizeComputeTasks,
+  updateComputeTask,
   sanitizeRecovery,
   sanitizeRecoveryActions,
   sanitizeRevertMutationResult,
@@ -414,6 +420,21 @@ let computeTasksLoading = false;
 let computeTasksLoadingMore = false;
 /** A failed "load more": page 1 is still a successful read, so it stays `ok`. */
 let computeTasksMoreError = "";
+type ComputeTasksScope = { fid: string; state: ComputeTaskFilter };
+/**
+ * The list the user is looking at: one object per opened session and chosen
+ * filter. It is known before the first page arrives, so a reread follows the
+ * filter just chosen; and a refresh or cancel that took it along can tell,
+ * when its answer comes, whether that list is still the one on screen.
+ */
+let computeTasksScope: ComputeTasksScope | null = null;
+/** Counts what was written into the list, so an answer knows it was overtaken. */
+let computeTasksWrites = 0;
+/** Jobs with a request on its way. A repaint builds new buttons from these. */
+const computeRefreshInFlight = new Set<string>();
+const computeCancelInFlight = new Set<string>();
+/** Jobs whose cancel is being asked about, before any request. */
+const computeCancelAsking = new Set<string>();
 
 function computeTasksPath(
   fid: string,
@@ -433,9 +454,19 @@ function computeTasksForCurrent(): ComputeTasksView | null {
   return view && view.fid === S.currentId ? view : null;
 }
 
-function computeTasksFilterFor(fid: string): ComputeTaskFilter {
+function computeTasksFilterFor(fid: string | null): ComputeTaskFilter {
+  return computeTasksScope && computeTasksScope.fid === fid ? computeTasksScope.state : "all";
+}
+
+/** The pages read last for this list, also after a later read failed. */
+function heldComputeTasks(
+  fid: string,
+  state: ComputeTaskFilter,
+): { data: ComputeTasks; at: number; pages: number } | null {
   const view = S.computeTasks as ComputeTasksView | null;
-  return view && view.fid === fid ? view.state : "all";
+  if (!view || view.fid !== fid || view.state !== state) return null;
+  const held = view.status === "ok" ? view : view.stale;
+  return held ? { data: held.data, at: held.at ?? 0, pages: held.pages ?? 1 } : null;
 }
 
 function scheduleComputeTasksRender(): void {
@@ -448,6 +479,7 @@ export function resetComputeTasks(): void {
   computeTasksLoading = false;
   computeTasksLoadingMore = false;
   computeTasksMoreError = "";
+  computeTasksScope = null;
   S.computeTasks = null;
 }
 
@@ -456,14 +488,16 @@ function computeTasksSectionKey(): string {
   return [
     String(S.currentId),
     view ? view.fid : "",
-    view ? view.state : "",
+    computeTasksFilterFor(S.currentId),
     view ? view.status : "",
     view && view.status === "error" ? view.error : "",
-    view && view.status === "error" && view.stale ? "stale" : "",
+    view && view.status === "error" && view.stale ? identityKey(view.stale.data) : "",
     view && view.status === "ok" ? identityKey(view.data) : "",
     computeTasksLoading ? "loading" : "",
     computeTasksLoadingMore ? "more" : "",
     computeTasksMoreError,
+    [...computeRefreshInFlight].join(","),
+    [...computeCancelInFlight].join(","),
   ].join("|");
 }
 
@@ -471,12 +505,14 @@ function computeTasksSectionKey(): string {
  * Read one page of the session's remote-task record. Never `optionalApi`: a
  * 503, a network failure or any other non-2xx becomes `{status:"error"}`, and
  * a previous success for the same session/filter is kept aside as `stale`
- * instead of being replaced by "no tasks". `cursor` appends the next page;
- * session, filter and a monotonic request token own the answer.
+ * instead of being replaced by "no tasks". An answer without a list is such a
+ * failure too. `cursor` appends the next page; session, filter and a monotonic
+ * request token own the answer.
  *
  * A same-scope first-page reread (every workbench refresh) refreshes the rows
  * it read and keeps the older rows a "load more" already appended, so a
- * background refresh never takes the user back to page one.
+ * background refresh never takes the user back to page one, unless the
+ * service says that the first page is now the whole list.
  */
 async function readComputeTasks(
   fid: string,
@@ -488,6 +524,8 @@ async function readComputeTasks(
   const seq = ++computeTasksSeq;
   const previous = S.computeTasks as ComputeTasksView | null;
   const sameScope = !!previous && previous.fid === fid && previous.state === state;
+  if (computeTasksScope?.fid !== fid || computeTasksScope.state !== state)
+    computeTasksScope = { fid, state };
   // Switching session or filter starts from unknown; a same-scope reread keeps
   // the held page visible until the answer arrives.
   if (!append && !sameScope) S.computeTasks = null;
@@ -495,23 +533,29 @@ async function readComputeTasks(
   if (append) computeTasksLoadingMore = true;
   else computeTasksLoading = true;
   scheduleComputeTasksRender();
+  const writes = computeTasksWrites;
   try {
     const payload = await api(computeTasksPath(fid, state, cursor));
     if (seq !== computeTasksSeq || fid !== S.currentId) return;
-    const page = sanitizeComputeTasks(payload);
-    const held = S.computeTasks as ComputeTasksView | null;
-    const heldOk =
-      held && held.status === "ok" && held.fid === fid && held.state === state ? held : null;
-    const heldPages = heldOk?.pages ?? 1;
-    let data = page;
+    const read = readComputeTaskPage(payload);
+    if (!read) throw new Error(computeRecordsT("compute.recordsBroken"));
+    // A refresh or cancel answered while this page was on its way: the page
+    // may show that job as it was before.
+    const overlapped = writes !== computeTasksWrites;
+    const held = heldComputeTasks(fid, state);
+    let data = read.page;
     let pages = 1;
-    if (append && heldOk) {
-      data = mergeComputeTaskPages(heldOk.data, page);
-      pages = heldPages + 1;
-    } else if (!append && heldOk && heldPages > 1) {
-      data = refreshFirstComputeTaskPage(heldOk.data, page);
-      pages = heldPages;
+    if (held && append) {
+      data = mergeComputeTaskPages(held.data, read.page, overlapped);
+      pages = held.pages + 1;
+    } else if (held) {
+      pages = read.whole ? 1 : held.pages;
+      data = refreshFirstComputeTaskPage(held.data, read.page, {
+        onePage: pages === 1,
+        overlapped,
+      });
     }
+    computeTasksWrites += 1;
     S.computeTasks = {
       status: "ok",
       fid,
@@ -523,22 +567,15 @@ async function readComputeTasks(
     };
   } catch (error) {
     if (seq !== computeTasksSeq || fid !== S.currentId) return;
-    const held = S.computeTasks as ComputeTasksView | null;
-    const heldScope = !!held && held.fid === fid && held.state === state;
-    if (append && heldScope && held?.status === "ok") {
+    const view = computeTasksForCurrent();
+    if (append && view?.status === "ok" && view.state === state) {
       // The page already shown was read successfully; only the next one failed.
       computeTasksMoreError = apiErrorText(error);
       return;
     }
     // The last successful read survives repeated failures, with the time it
     // was actually read rather than the time it stopped being refreshable.
-    const stale = !heldScope
-      ? undefined
-      : held?.status === "ok"
-        ? { data: held.data, at: held.at ?? 0 }
-        : held?.status === "error"
-          ? held.stale
-          : undefined;
+    const stale = heldComputeTasks(fid, state);
     S.computeTasks = {
       status: "error",
       fid,
@@ -3749,72 +3786,148 @@ function kernelNetworkText(policy: unknown, notStarted: boolean, egressProxy?: u
   return workbenchT("wb.security.net.unknown");
 }
 
+/** Put an answered job into the list on screen. Returns its row as it now stands. */
+function applyComputeTask(
+  jobId: string,
+  task: ComputeTask | null,
+  overlapped: boolean,
+): ComputeTask | null {
+  const view = computeTasksForCurrent();
+  const held = view && heldComputeTasks(view.fid, view.state);
+  if (!view || !held) return task;
+  const data = task ? updateComputeTask(held.data, task, overlapped) : held.data;
+  if (data !== held.data) {
+    computeTasksWrites += 1;
+    S.computeTasks =
+      view.status === "ok" ? { ...view, data } : { ...view, stale: { ...held, data } };
+    scheduleComputeTasksRender();
+  }
+  return data.tasks.find((row) => row.job_id === jobId) || task;
+}
+
+/** Where a refresh or cancel was sent from, and what had been written by then. */
+type ComputeTaskOrigin = { id: string; scope: ComputeTasksScope | null; writes: number };
+
+/**
+ * Finish one refresh or cancel. The row takes the answer at once, on whichever
+ * page it is, and then the list is read again for the session's total. The
+ * action itself is never repeated.
+ *
+ * `task` is the job as answered, or `null` when the answer proves nothing
+ * about it. `say` gets the end state on record, or "", and returns what to
+ * tell the user, or "". Once the user has left that list, the answer changes
+ * no row and claims no result, but a job that may still be running is reported
+ * all the same.
+ */
+async function settleComputeTask(
+  jobId: string,
+  from: ComputeTaskOrigin,
+  task: ComputeTask | null,
+  say: (ended: string) => string,
+): Promise<void> {
+  const here = from.id === S.currentId;
+  const sameList = here && !!from.scope && from.scope === computeTasksScope;
+  const known = sameList ? applyComputeTask(jobId, task, from.writes !== computeTasksWrites) : task;
+  const ended = known && computeTaskEnded(known) ? known.status : "";
+  let text = say(ended);
+  if (text && ended && !sameList) text = computeRecordsT("compute.viewChanged", shortRuntime(jobId));
+  else if (text && !here) text = computeRecordsT("compute.otherSession", text);
+  if (text) hint(text, !ended);
+  // A session that was left is read when it is opened again. Without a usable
+  // answer only the list is read, on its own: a workbench read of one part
+  // would discard a full one that is still running.
+  if (here) await (task ? loadWorkbenchState(from.id, true) : loadComputeTasks(from.id));
+}
+
+/** Why there is no usable answer; `unconfirmed` is the sentence for every other reason. */
+function computeFailureText(error: unknown, jobId: string, unconfirmed: string): string {
+  // Nothing came back at all: the browser's own words for that help nobody.
+  if (!(error instanceof ApiError)) return unconfirmed;
+  if (error.status === 404) return computeRecordsT("compute.noRecord", shortRuntime(jobId));
+  if (error.status === 503) return computeRecordsT("compute.notChecked", shortRuntime(jobId));
+  return unconfirmed + " — " + publicText(apiErrorText(error), 240);
+}
+
 async function refreshComputeTask(jobId: string, button: HTMLButtonElement): Promise<void> {
   const id = S.currentId;
   if (!id || !jobId) return;
+  const from = { id, scope: computeTasksScope, writes: computeTasksWrites };
+  computeRefreshInFlight.add(jobId);
   button.disabled = true;
+  scheduleComputeTasksRender();
   try {
-    await api(`/frames/${id}/compute/tasks/${encodeURIComponent(jobId)}/refresh`, {
-      method: "POST",
-      body: "{}",
+    let task: ComputeTask | null = null;
+    let failure = computeRecordsT("compute.refreshUnconfirmed", shortRuntime(jobId));
+    try {
+      const answer = await api(`/frames/${id}/compute/tasks/${encodeURIComponent(jobId)}/refresh`, {
+        method: "POST",
+        body: "{}",
+      });
+      task = computeTaskAnswer(answer, jobId);
+    } catch (error) {
+      failure = computeFailureText(error, jobId, failure);
+    }
+    const found = !!task && computeTaskEnded(task);
+    await settleComputeTask(jobId, from, task, (ended) => {
+      if (!ended) return task ? "" : failure;
+      // Under "In flight" the row goes, so say why; a job that the list already
+      // showed as ended needs no word.
+      return found
+        ? computeRecordsT("compute.ended", shortRuntime(jobId), computeStatusText(ended))
+        : "";
     });
-    await loadWorkbenchState(id, true);
-  } catch (e) {
-    hint(t("compute.refreshFailed") + " — " + apiErrorText(e), true);
   } finally {
+    computeRefreshInFlight.delete(jobId);
     button.disabled = false;
+    scheduleComputeTasksRender();
   }
 }
 
-const computeCancelInFlight = new Set<string>();
-
-const COMPUTE_MAY_STILL_BILL =
-  "The remote job may still be running and billing.";
+type ComputeCancelAnswer = { outcome?: unknown; reason?: unknown; task?: unknown };
 
 async function cancelComputeTask(jobId: string, button: HTMLButtonElement): Promise<void> {
   const id = S.currentId;
   if (!id || !jobId) return;
-  if (computeCancelInFlight.has(jobId)) return;
-  const promptText =
-    tOptional("compute.cancelConfirm") ||
-    "Cancel this remote job? If the remote does not confirm, it may still be running and billing.";
-  if (!(await askConfirm(promptText, { danger: true })) || computeCancelInFlight.has(jobId)) return;
+  // An open question counts too: a double click would ask twice, and each
+  // "yes" would send a cancel of its own.
+  if (computeCancelInFlight.has(jobId) || computeCancelAsking.has(jobId)) return;
+  computeCancelAsking.add(jobId);
+  let confirmed = false;
+  try {
+    confirmed = await askConfirm(computeRecordsT("compute.cancelConfirm"), { danger: true });
+  } finally {
+    computeCancelAsking.delete(jobId);
+  }
+  if (!confirmed) return;
+  const from = { id, scope: computeTasksScope, writes: computeTasksWrites };
   computeCancelInFlight.add(jobId);
   button.disabled = true;
+  scheduleComputeTasksRender();
   try {
-    const result = (await api(
-      `/frames/${id}/compute/tasks/${encodeURIComponent(jobId)}/cancel`,
-      { method: "POST", body: JSON.stringify({ confirm: true }) },
-    )) as {
-      outcome?: string;
-      hint?: string;
-      task?: { status?: string };
-    };
-    // `already_terminal` arrives as HTTP 409, which `api()` throws; it is
-    // handled in the catch below, not here.
-    if (result && result.outcome === "cancel_indeterminate") {
-      hint(result.hint || COMPUTE_MAY_STILL_BILL, true);
+    let answer: ComputeCancelAnswer | null = null;
+    let failure = "";
+    try {
+      answer = (await api(`/frames/${id}/compute/tasks/${encodeURIComponent(jobId)}/cancel`, {
+        method: "POST",
+        body: JSON.stringify({ confirm: true }),
+      })) as ComputeCancelAnswer | null;
+    } catch (error) {
+      // "Already ended" is a 409, which `api()` throws with the job in its body.
+      const body = error instanceof ApiError ? (error.body as ComputeCancelAnswer | null) : null;
+      if (body && body.outcome === "already_terminal") answer = body;
+      else {
+        const unconfirmed = computeRecordsT("compute.cancelUnconfirmed", shortRuntime(jobId));
+        failure = computeFailureText(error, jobId, unconfirmed);
+      }
     }
-    await loadWorkbenchState(id, true);
-  } catch (e) {
-    const body = (e as { body?: { outcome?: string; status?: string; task?: { status?: string } } })
-      .body;
-    if (body && body.outcome === "already_terminal") {
-      hint(
-        "The job already ended as " +
-          String((body.task && body.task.status) || body.status || "terminal") +
-          ".",
-      );
-      await loadWorkbenchState(id, true);
-    } else {
-      hint(
-        (tOptional("compute.cancelFailed") || "Cancel failed") + " — " + apiErrorText(e),
-        true,
-      );
-    }
+    const { outcome, reason, task } = answer || {};
+    await settleComputeTask(jobId, from, computeTaskAnswer(task, jobId), (ended) =>
+      failure && !ended ? failure : computeCancelText(shortRuntime(jobId), ended, outcome, reason),
+    );
   } finally {
     computeCancelInFlight.delete(jobId);
     button.disabled = false;
+    scheduleComputeTasksRender();
   }
 }
 
@@ -3826,7 +3939,7 @@ function computeTaskRow(task: ComputeTask): HTMLElement {
     el(
       "span",
       "timeline-status " + String(task.status).toLowerCase(),
-      tOptional("compute.status." + task.status) || task.status,
+      computeStatusText(task.status),
     ),
   );
   if (task.provider) head.appendChild(el("span", "timeline-pill", task.provider));
@@ -3849,19 +3962,25 @@ function computeTaskRow(task: ComputeTask): HTMLElement {
         t("compute.outputs", task.outputs.file_count, bytes(task.outputs.total_bytes)),
       ),
     );
-  if (task.reason) row.appendChild(el("div", "compute-task-message", task.reason));
+  // A remote that could not be reached does not mean that the job stopped.
+  if (task.status === "unknown")
+    row.appendChild(el("div", "compute-task-message", computeRecordsT("compute.mayStillBill")));
+  if (task.reason)
+    row.appendChild(el("div", "compute-task-message", computeReasonText(task.reason)));
   if (task.live) {
     const refresh = focusKey(
       ghostIconBtn("refresh", t("compute.refresh")),
       "compute-refresh:" + task.job_id,
     );
+    refresh.disabled = computeRefreshInFlight.has(task.job_id);
     refresh.onclick = () => refreshComputeTask(task.job_id, refresh);
     row.appendChild(refresh);
     const cancel = focusKey(
-      ghostIconBtn("stop", tOptional("compute.cancel") || "Cancel remote job"),
+      ghostIconBtn("stop", computeRecordsT("compute.cancel")),
       "compute-cancel:" + task.job_id,
     );
     cancel.className += " compute-task-cancel";
+    cancel.disabled = computeCancelInFlight.has(task.job_id);
     cancel.onclick = () => cancelComputeTask(task.job_id, cancel);
     row.appendChild(cancel);
   }
@@ -3881,10 +4000,12 @@ function appendComputeTaskPage(
   allowMore: boolean,
 ): void {
   const legacyPage = data.total_live_count === undefined;
-  // An old service ignores `state=live`; filter its page here rather than show
-  // terminal rows as in-flight. Counts stay explicitly page-scoped below.
+  // "In flight" leaves out what has ended. A job that ended after its page was
+  // read stays in `data`, so that a slower answer cannot bring it back; and an
+  // old service ignores `state=live` and sends ended rows. Counts stay
+  // explicitly page-scoped below.
   const visible =
-    state === "live" && legacyPage ? data.tasks.filter((task) => task.live) : data.tasks;
+    state === "live" ? data.tasks.filter((task) => !computeTaskEnded(task)) : data.tasks;
   const summary = el("div", "compute-summary");
   summary.appendChild(
     el(
@@ -3896,9 +4017,16 @@ function appendComputeTaskPage(
     ),
   );
   panel.appendChild(summary);
-  if (!visible.length) {
-    // Only a successful read may claim there is no remote task.
-    panel.appendChild(el("div", "workbench-empty", computeRecordsT("compute.recordsNone")));
+  if (!visible.length && !(data.has_more && data.next_cursor)) {
+    // Only a successful read may claim there is no remote task, and under
+    // "In flight" the session may well have some that ended.
+    panel.appendChild(
+      el(
+        "div",
+        "workbench-empty",
+        computeRecordsT(state === "live" ? "compute.recordsNoneLive" : "compute.recordsNone"),
+      ),
+    );
   }
   visible.forEach((task) => panel.appendChild(computeTaskRow(task)));
   if (allowMore && data.has_more && data.next_cursor) {
@@ -3934,7 +4062,7 @@ function appendComputeTaskPage(
 export function renderComputeTasksPanel(): HTMLElement {
   const panel = panelShell(t("timeline.panel.compute"), "compute-panel");
   const view = computeTasksForCurrent();
-  const filter = view ? view.state : "all";
+  const filter = computeTasksFilterFor(S.currentId);
 
   // The filter is always offered: after a failed read the user still needs it,
   // and it is also how they learn which view they are looking at.

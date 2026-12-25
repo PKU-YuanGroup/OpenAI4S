@@ -21,11 +21,51 @@ const COPY: CopyTable = {
     "compute.recordsPageLive": "{0} in flight on this page",
     "compute.recordsUpdated": "record updated {0}",
     "compute.recordsNone": "No remote compute tasks in this session.",
+    "compute.recordsNoneLive": "No remote compute tasks in flight in this session.",
     "compute.recordsFilterAll": "All",
     "compute.recordsFilterLive": "In flight",
     "compute.recordsLoadMore": "Load more",
     "compute.recordsLoadingMore": "Loading more…",
     "compute.recordsLoadMoreFailed": "Could not load more records",
+    "compute.recordsBroken": "The service's answer did not contain a task list",
+    // `unknown` has its words in the dictionary.
+    "compute.status.queued": "queued",
+    "compute.status.staging": "preparing",
+    "compute.status.submitted": "submitted",
+    "compute.status.running": "running",
+    "compute.status.succeeded": "completed",
+    "compute.status.failed": "failed",
+    "compute.status.timed_out": "timed out",
+    "compute.status.cancelled": "cancelled",
+    "compute.mayStillBill": "This job may still be running and billing.",
+    "compute.reason.unconfirmed":
+      "The cancellation was not confirmed; the job may still be running and billing.",
+    "compute.reason.requested": "Cancelled on request.",
+    "compute.reason.released": "Cancelled when the session released its remote compute.",
+    "compute.cancel": "Cancel remote job",
+    "compute.cancelConfirm":
+      "Cancel this remote job? If the remote does not confirm, it may still be running and billing.",
+    "compute.cancelled": "Job {0} was cancelled, and the remote confirmed it.",
+    "compute.alreadyCancelled": "Job {0} had already been cancelled earlier.",
+    "compute.alreadyEnded": "Job {0} had already ended ({1}), so nothing was cancelled.",
+    "compute.ended": "Job {0} has ended: {1}.",
+    "compute.unconfirmed.remote_unreachable":
+      "The remote could not be reached, so the cancellation of job {0} was not confirmed. The job may still be running and billing.",
+    "compute.unconfirmed.provider_cancel_unsupported":
+      "The compute provider does not support cancelling job {0} from here. The job may still be running and billing.",
+    "compute.unconfirmed.receipt_unconfirmed":
+      "The remote did not confirm that job {0} has stopped. The job may still be running and billing.",
+    "compute.cancelUnconfirmed":
+      "The cancellation of job {0} was not confirmed. The job may still be running and billing.",
+    "compute.refreshUnconfirmed":
+      "The state of job {0} was not confirmed. The job may still be running and billing.",
+    "compute.noRecord":
+      "No usable record of job {0} was found in this session. That does not mean the job has stopped.",
+    "compute.notChecked":
+      "Job {0} cannot be checked right now. It may still be running and billing.",
+    "compute.viewChanged":
+      "The answer for job {0} came back after you left its list, so the result is not confirmed here. Check the job in that list.",
+    "compute.otherSession": "In the session you left: {0}",
   },
   zh: {
     "compute.recordsLoading": "正在读取任务记录…",
@@ -37,15 +77,98 @@ const COPY: CopyTable = {
     "compute.recordsPageLive": "本页进行中 {0}",
     "compute.recordsUpdated": "记录更新于 {0}",
     "compute.recordsNone": "本会话没有远程任务。",
+    "compute.recordsNoneLive": "本会话没有进行中的远程任务。",
     "compute.recordsFilterAll": "全部",
     "compute.recordsFilterLive": "进行中",
     "compute.recordsLoadMore": "加载更多",
     "compute.recordsLoadingMore": "正在加载更多…",
     "compute.recordsLoadMoreFailed": "加载更多记录失败",
+    "compute.recordsBroken": "服务返回的内容里没有任务列表",
+    "compute.status.queued": "排队中",
+    "compute.status.staging": "准备中",
+    "compute.status.submitted": "已提交",
+    "compute.status.running": "运行中",
+    "compute.status.succeeded": "已完成",
+    "compute.status.failed": "失败",
+    "compute.status.timed_out": "已超时",
+    "compute.status.cancelled": "已取消",
+    "compute.mayStillBill": "任务可能仍在运行并计费。",
+    "compute.reason.unconfirmed": "取消未获确认，任务可能仍在运行并计费。",
+    "compute.reason.requested": "已按请求取消。",
+    "compute.reason.released": "会话释放远程计算资源时一并取消。",
+    "compute.cancel": "取消远程任务",
+    "compute.cancelConfirm": "要取消这个远程任务吗？如果远端没有确认，任务可能仍在运行并计费。",
+    "compute.cancelled": "远程任务 {0} 已取消，远端已确认。",
+    "compute.alreadyCancelled": "远程任务 {0} 此前已经取消。",
+    "compute.alreadyEnded": "远程任务 {0} 此前已结束（{1}），这次没有取消任何任务。",
+    "compute.ended": "远程任务 {0} 已结束：{1}。",
+    "compute.unconfirmed.remote_unreachable":
+      "联系不上远端，远程任务 {0} 的取消未获确认，任务可能仍在运行并计费。",
+    "compute.unconfirmed.provider_cancel_unsupported":
+      "运行远程任务 {0} 的计算服务不支持从这里取消，任务可能仍在运行并计费。",
+    "compute.unconfirmed.receipt_unconfirmed":
+      "远端没有确认远程任务 {0} 已停止，任务可能仍在运行并计费。",
+    "compute.cancelUnconfirmed": "远程任务 {0} 的取消未获确认，任务可能仍在运行并计费。",
+    "compute.refreshUnconfirmed": "远程任务 {0} 的状态未获确认，任务可能仍在运行并计费。",
+    "compute.noRecord": "在本会话中找不到远程任务 {0} 的可用记录，这不代表任务已经停止。",
+    "compute.notChecked": "暂时无法核实远程任务 {0}，任务可能仍在运行并计费。",
+    "compute.viewChanged":
+      "远程任务 {0} 的结果返回时，你已离开它所在的列表，这里无法确认结果。请在该列表中查看任务状态。",
+    "compute.otherSession": "在你离开的会话中：{0}",
   },
 };
 
 export const computeRecordsT = copyLookup(COPY);
+
+/** A remote job's state in the UI language; one this page has no word for is shown as sent. */
+export function computeStatusText(status: string): string {
+  const key = "compute.status." + status;
+  const word = computeRecordsT(key);
+  return word === key ? status : word;
+}
+
+/** What the service itself writes on a job that was, or could not be, cancelled. */
+const SERVICE_REASONS: ReadonlyMap<string, string> = new Map([
+  [
+    "cancel could not be confirmed; the job may still be running and billing",
+    "compute.reason.unconfirmed",
+  ],
+  ["user_cancelled", "compute.reason.requested"],
+  ["handle_closed", "compute.reason.released"],
+]);
+
+/** A record's reason in the UI language; a provider's own text is shown as sent. */
+export function computeReasonText(reason: string): string {
+  const key = SERVICE_REASONS.get(reason);
+  return key ? computeRecordsT(key) : reason;
+}
+
+/**
+ * What to tell the person who cancelled `job`. `ended` is the end state a
+ * record proves, or "": without one, nothing here may read as "stopped". A
+ * job that ended by itself, or was cancelled before, is not this cancel's doing.
+ */
+export function computeCancelText(
+  job: string,
+  ended: string,
+  outcome: unknown,
+  reason: unknown,
+): string {
+  if (!ended) {
+    const key = "compute.unconfirmed." + (outcome === "cancel_indeterminate" ? reason : "");
+    const text = computeRecordsT(key, job);
+    return text === key ? computeRecordsT("compute.cancelUnconfirmed", job) : text;
+  }
+  if (ended === "cancelled" && outcome === "cancel_confirmed")
+    return computeRecordsT("compute.cancelled", job);
+  if (ended === "cancelled" && outcome === "already_terminal")
+    return computeRecordsT("compute.alreadyCancelled", job);
+  return computeRecordsT(
+    outcome === "already_terminal" ? "compute.alreadyEnded" : "compute.ended",
+    job,
+    computeStatusText(ended),
+  );
+}
 
 /** The queued follow-up strip above the composer (`queue.ts`). */
 const QUEUE_COPY: CopyTable = {
