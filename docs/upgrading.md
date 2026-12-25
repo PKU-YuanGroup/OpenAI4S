@@ -103,8 +103,11 @@ What else changes:
   that panel.
 - **Diagnostics.** The page shows what the app's network policy does with a
   request (`ask` included) and which network a new local kernel is expected to
-  have. Saving on Settings → Network marks the last check out of date until you
-  run it again.
+  have. It says so when no Cell can run with the current settings and, until the
+  server has seen the sandbox's self-test, what a failed one would change. The
+  agent, too, is now told when no Cell can run; 1.0.4 could tell it that the
+  network was open. Saving on Settings → Network marks the last check out of
+  date until you run it again.
 - **Notebook downloads.** In both `.ipynb` forms, each Cell that ran carries
   `metadata.openai4s.output_versions`: the file name, artifact id and version
   id of each file it left behind. An empty list means that no version is
@@ -121,7 +124,11 @@ What else changes:
   an end. 1.0.4 answered 404 `not_found` in both cases. It is also 409 when the
   job ends while a cancel is on its way that the remote then does not confirm;
   1.0.4 answered 202. A job of another session, or one that does not exist, is
-  still 404.
+  still 404. In `GET /diagnostics/status`, `security.resolved.kernel_network`
+  answers `state` `no_cells`, with one of four new reasons, where a new kernel
+  would not start or would refuse every Cell; 1.0.4 answered as if its Cells
+  ran. It now always carries `if_self_test_fails`, the `state` if the sandbox
+  fails the self-test that a new kernel runs.
 
 ## Upgrading to 1.0.4 (schema 52, no migration)
 

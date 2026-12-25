@@ -381,9 +381,20 @@ All three are admin-only in team mode on every verb (`403 admin_only`, never
 
 | Method & path | Behavior |
 | --- | --- |
-| `GET /diagnostics/status` | Passive security posture (`security`, `environment`, `request_id`): permission stats plus the sandbox / egress / secret-store / confinement env knobs, and `security.resolved`: what those knobs resolved to in this daemon (sandbox mode and the backend found on PATH, the sandbox self-test as `not_run` or `failed` when this daemon already saw it fail, egress mode, how a new local kernel is expected to be networked (`kernel_network`: `state` `open`, `proxy` or `none`, with a `reason`; a prediction, not a measurement), and the credential store the daemon's Store resolved, else `not_resolved`). No network, no child process, no Store open. |
+| `GET /diagnostics/status` | Passive security posture (`security`, `environment`, `request_id`): permission stats plus the sandbox / egress / secret-store / confinement env knobs, and `security.resolved`: what those knobs resolved to in this daemon (sandbox mode and the backend found on PATH, the sandbox self-test as `not_run`, or `failed` when the last one this daemon saw failed, egress mode, how a new local kernel is expected to be networked (`kernel_network`; a prediction, not a measurement), and the credential store the daemon's Store resolved, else `not_resolved`). No network, no child process, no Store open. |
 | `POST /diagnostics/checks` | The full `doctor.report()` — the same probes the CLI `doctor` runs, side effects included (a temp sandbox self-test, environment root walks). `{"status","checks":[…],"request_id"}`. |
 | `POST /diagnostics/bundle` | Streams the redacted support zip (`application/zip`, `Content-Disposition: attachment`). The body is ignored — the client cannot name the output path. One generation in flight per process and one per principal per 60 s (`429 rate_limited`; a 413 or a failed generation does not spend the cooldown); `413 payload_too_large` above 32 MiB. |
+
+`security.resolved.kernel_network` has three fields, each `unknown` if the
+answer could not be worked out:
+
+- `state`: `open` (Cells connect directly), `proxy` (only to allowed hosts,
+  through OpenAI4S's proxy), `none` (no network) or `no_cells` (the kernel does
+  not start, or refuses every Cell).
+- `reason`: a code for why. New codes may be added.
+- `if_self_test_fails`: the `state` if the sandbox fails the self-test that a
+  new kernel runs. It is the same as `state` once this daemon has seen that
+  self-test, or where the result makes no difference.
 
 ### OpenMHS simulated lab (Lab panel)
 
