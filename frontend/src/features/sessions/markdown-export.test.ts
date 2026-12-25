@@ -2,9 +2,12 @@
  * TEAM-12: the Markdown export reads outside the app -- one section per turn,
  * the code and output that ran, figures embedded, no links into the daemon.
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
-import { buildSessionMarkdown, embedImages, markdownT, portableLinks } from "./markdown-export";
+import { setArtifactsFetch } from "../artifacts/api";
+import { buildSessionMarkdown, EMBED_BYTES, embedImages, markdownT, portableLinks } from "./markdown-export";
+
+afterEach(() => setArtifactsFetch(null));
 
 describe("session Markdown export", () => {
   const messages = [
@@ -35,7 +38,7 @@ describe("session Markdown export", () => {
     title: "Random points",
     messages,
     cells,
-    images: [{ filename: "scatter.png", dataUri: "data:image/png;base64,iVBORw0KGgo=" }],
+    images: [{ cell: cells[1]!, filename: "scatter.png", artifactId: "a-1", versionId: "v-1", dataUri: "data:image/png;base64,iVBORw0KGgo=" }],
     otherArtifacts: [{ filename: "points.csv", content_type: "text/csv" }],
   });
 
@@ -78,24 +81,28 @@ describe("session Markdown export", () => {
     );
   });
 
-  it("embeds only images, within the size budget", async () => {
-    const reads: string[] = [];
-    const images = await embedImages(
-      [
-        { id: "a1", filename: "fig.png", size_bytes: 3 },
-        { id: "a2", filename: "huge.png", size_bytes: 50 * 1024 * 1024 },
-        { id: "a3", filename: "table.csv", size_bytes: 3 },
-      ],
-      async (id) => {
-        reads.push(id);
-        return new Uint8Array([1, 2, 3]).buffer;
-      },
-      (n) => `${n} B`,
-    );
-    expect(reads).toEqual(["a1"]);
-    expect(images).toEqual([
-      { filename: "fig.png", dataUri: "data:image/png;base64,AQID" },
-      { filename: "huge.png", skipped: `${50 * 1024 * 1024} B` },
+  it("reads only pictures, in the order the document shows their cells, so the first ones get the budget", async () => {
+    const asked: string[] = [];
+    setArtifactsFetch(async (url) => {
+      asked.push(url);
+      return new Response(new Uint8Array(EMBED_BYTES));
+    });
+    const bound = (filename: string, version: string) => ({ filename, artifact_id: `a-${filename}`, version_id: version, url: "" });
+    const cell = (at: number) => ({
+      source: `run(${at})`,
+      created_at: at,
+      files_written: ["table.csv", "fig.png"],
+      output_artifacts: [bound("table.csv", `v-table-${at}`), bound("fig.png", `v-${at}`)],
+    });
+    // Five full-size pictures, room for four; the cell that ran first is listed last.
+    const images = await embedImages({ messages: [], cells: [20, 30, 40, 50, 10].map(cell) });
+    expect(images.map((image) => [image.cell.source, image.filename, "missing" in image ? image.missing : "shown"])).toEqual([
+      ["run(10)", "fig.png", "shown"],
+      ["run(20)", "fig.png", "shown"],
+      ["run(30)", "fig.png", "shown"],
+      ["run(40)", "fig.png", "shown"],
+      ["run(50)", "fig.png", "total"],
     ]);
+    expect(asked).toEqual([10, 20, 30, 40].map((at) => `/api/v1/artifacts/versions/v-${at}`));
   });
 });
