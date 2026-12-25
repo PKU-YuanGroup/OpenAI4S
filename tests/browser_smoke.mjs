@@ -708,6 +708,32 @@ async function correctnessScenes(projectId) {
       await page.evaluate((lang) => lang === null ? localStorage.removeItem("os-lang") : localStorage.setItem("os-lang", lang), priorLang);
       await page.reload({ waitUntil: "networkidle" });
     }
+    // The Network page's other route: a mode chosen and saved there leaves the
+    // last result and its time in place, out of date until a check succeeds.
+    const egress = (await api("/network/settings")).egress;
+    assert.notEqual(egress.source, "env", "this scene saves an egress mode; start the daemon without OPENAI4S_EGRESS");
+    const nextMode = egress.mode === "off" ? "ask" : "off";
+    try {
+      await page.evaluate(() => window.openCust("diagnostics"));
+      await page.locator("[data-diagnostics-run]").press("Enter");
+      await page.locator('[data-diagnostics-results="current"]').waitFor();
+      const checkedAt = await page.locator("[data-diagnostics-results] time").getAttribute("datetime");
+      await page.locator('.cust-tab[data-tab="network"]').click();
+      const modeSaved = page.waitForResponse((response) => response.url().endsWith("/api/v1/network/settings") && response.request().method() === "PUT");
+      await page.locator("[data-egress-setting] .seg-btn").nth(egress.modes.indexOf(nextMode)).click();
+      assert.ok((await modeSaved).ok());
+      await page.locator(`[data-egress-setting="${nextMode}"]`).waitFor();
+      await page.locator('.cust-tab[data-tab="diagnostics"]').click();
+      await page.locator('[data-diagnostics-results="previous"] [data-diagnostics-stale]').waitFor();
+      assert.equal(await page.locator("[data-diagnostics-results] time").getAttribute("datetime"), checkedAt);
+      assert.equal(checks, 4, "saving an egress mode does not run checks automatically");
+      await page.locator("[data-diagnostics-run]").press("Enter");
+      await page.locator('[data-diagnostics-results="current"]').waitFor();
+      assert.equal(await page.locator("[data-diagnostics-stale]").count(), 0);
+      assert.equal(checks, 5);
+    } finally {
+      await api("/network/settings", { method: "PUT", data: { egress_mode: egress.mode } });
+    }
   } finally {
     await page.unroute(checksUrl);
     // Close Settings only if it is still open. A reload leaves it closed, and
@@ -718,7 +744,7 @@ async function correctnessScenes(projectId) {
     if (await page.locator("#cust:not(.hidden)").count()) await page.locator("#cust-close").click();
     await api("/network/status", { method: "PUT", data: { enabled: false } });
   }
-  console.log("C5 browser: passive open, keyboard checks, remedy/settings, facts limits, safe text, retained results, config invalidation and 403 passed");
+  console.log("C5 browser: passive open, keyboard checks, remedy/settings, facts limits, safe text, retained results, config invalidation (app networking and egress mode) and 403 passed");
   await executionHistoryRaceScene(fid, projectId);
 
 }

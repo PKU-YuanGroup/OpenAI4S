@@ -28,7 +28,7 @@ vi.mock("preact/hooks", () => ({
 }));
 
 const mocks = vi.hoisted(() => ({
-  checks: vi.fn(), passive: vi.fn(), fetch: vi.fn(), custTab: vi.fn(),
+  checks: vi.fn(), passive: vi.fn(), settings: vi.fn(), fetch: vi.fn(), custTab: vi.fn(),
   alive: (): boolean => true, lang: "en",
 }));
 vi.mock("../../features/customize/actions", () => ({ custTab: (...args: unknown[]) => mocks.custTab(...args) }));
@@ -36,6 +36,7 @@ vi.mock("../../i18n", () => ({ get LANG() { return mocks.lang; }, t: (key: strin
 vi.mock("./use-timer-lease", () => ({ useAlive: () => mocks.alive }));
 
 import { DiagnosticsTab } from "./DiagnosticsTab";
+import { EgressModeSetting } from "./NetworkSettings";
 import { copyFailedText } from "../../features/chrome/clipboard";
 import { api, runDiagnosticsChecks } from "../../features/customize/api";
 import { CUST_LOAD_TIMEOUT_MS } from "../../features/customize/load";
@@ -98,12 +99,16 @@ beforeEach(() => {
   mocks.passive.mockReset().mockImplementation(() => Promise.resolve(response({
     security: { kernel_sandbox: "auto", egress: "off" }, environment: {}, request_id: "req-passive",
   })));
+  mocks.settings.mockReset().mockImplementation(() => Promise.resolve(response({
+    egress: { mode: "allowlist", source: "setting", env_value: null, modes: ["off", "ask", "allowlist"] },
+  })));
   mocks.custTab.mockReset(); mocks.lang = "en"; mocks.alive = () => true;
   customizeGeneration.value = 0; diagnosticsAttempt.value = 0; diagnosticsConfigRevision.value = 0;
   diagnosticsResult.value = null; diagnosticsFailure.value = null; diagnosticsRequest.value = null;
   mocks.fetch.mockReset().mockImplementation((url: string) => {
     if (url.endsWith("/diagnostics/status")) return mocks.passive();
     if (url.endsWith("/diagnostics/checks")) return mocks.checks();
+    if (url.endsWith("/network/settings")) return mocks.settings();
     return Promise.resolve(response({}));
   });
   vi.stubGlobal("fetch", mocks.fetch);
@@ -195,6 +200,125 @@ describe("DiagnosticsTab resolved posture", () => {
     ]);
     const failed = await opened({ resolved: { ...RESOLVED, kernel_sandbox: { mode: "auto", backend: "bubblewrap", self_test: "failed" } } });
     expect(rows(failed)[0]).toBe("Kernel sandboxAutomatic · bubblewrap · its self-test failed on this machine");
+  });
+});
+
+// A saved network setting changes what the last check measured: the result is
+// kept with its time, and only a check the user runs makes it current again.
+describe("DiagnosticsTab after a network settings save", () => {
+  const CHECKED_AT = 1234567890000;
+  const SAVED_AT = CHECKED_AT + 3_600_000;
+  const MODES = ["off", "ask", "allowlist"];
+  const at = (tree: unknown) => nodes(tree, (node) => node.type === "time").map((node) => node.props?.dateTime);
+  const results = (tree: unknown) => tagged(tree, "data-diagnostics-results").map((node) => node.props?.["data-diagnostics-results"]);
+  const stale = (tree: unknown) => tagged(tree, "data-diagnostics-stale").map(content);
+
+  /** An hour later, leave for Settings -> Network and choose a mode with that page's own control. */
+  async function chooseEgressMode(mode: string) {
+    vi.spyOn(Date, "now").mockReturnValue(SAVED_AT);
+    remount(); hookCursor = 0;
+    const onSaved = vi.fn();
+    const setting = EgressModeSetting({
+      state: { mode: "ask", source: "setting", envValue: null, modes: MODES }, readOnly: false, onSaved,
+    });
+    nodes(setting, (node) => node.type === "button")[MODES.indexOf(mode)]?.props?.onClick?.();
+    const busy = () => hookState[0];
+    expect(busy()).toBe(true);
+    await vi.waitFor(() => expect(busy()).toBe(false));
+    remount();
+    return onSaved;
+  }
+
+  beforeEach(() => { vi.spyOn(Date, "now").mockReturnValue(CHECKED_AT); });
+
+  it.each([
+    ["en", "Configuration changed — run checks again.", "Previous results"],
+    ["zh", "配置已改变，需要重新检查。", "上次结果"],
+  ])("keeps the last result and its time, marks it out of date and checks nothing itself (%s)", async (lang, note, previous) => {
+    mocks.lang = lang;
+    await check();
+    const kept = diagnosticsResult.value;
+    expect(await chooseEgressMode("allowlist")).toHaveBeenCalledTimes(1);
+    render(); flushEffects();
+    await vi.waitFor(() => expect(tagged(render(), "data-diagnostics-knobs")).toHaveLength(1));
+    const tree = render();
+    expect(results(tree)).toEqual(["previous"]);
+    expect(stale(tree)).toEqual([note]);
+    expect(content(tree)).toContain(previous);
+    expect(content(tree)).toContain("missing key");
+    expect(at(tree)).toEqual([new Date(CHECKED_AT).toISOString()]);
+    expect(diagnosticsResult.value).toBe(kept);
+    // The user's check, their save, and one passive read on coming back.
+    expect(mocks.fetch.mock.calls.map(([url, init]) => `${init?.method || "GET"} ${url}`)).toEqual([
+      "POST /api/v1/diagnostics/checks", "PUT /api/v1/network/settings", "GET /api/v1/diagnostics/status",
+    ]);
+  });
+
+  it("becomes current again only through a check that succeeds", async () => {
+    await check();
+    await chooseEgressMode("off");
+    mocks.checks.mockResolvedValue(response({ error: "check runner unavailable" }, 500));
+    const failed = await check();
+    expect(content(failed)).toContain("check runner unavailable");
+    expect(results(failed)).toEqual(["previous"]);
+    expect(stale(failed)).toHaveLength(1);
+    expect(at(failed)).toEqual([new Date(CHECKED_AT).toISOString()]);
+
+    mocks.checks.mockResolvedValue(response(valid("model", "ok", "configured")));
+    const fresh = await check();
+    expect(results(fresh)).toEqual(["current"]);
+    expect(stale(fresh)).toEqual([]);
+    expect(at(fresh)).toEqual([new Date(SAVED_AT).toISOString()]);
+  });
+
+  it("does not take the answer of a check the save overtook", async () => {
+    await check();
+    const kept = diagnosticsResult.value;
+    const wait = deferred<Response>(); mocks.checks.mockReturnValue(wait.promise);
+    click(render(), "data-diagnostics-run");
+    await api("/network/settings", { method: "PUT", body: "{}" });
+    wait.resolve(response(valid("model", "ok", "measured before the save"))); await settled();
+    const tree = render();
+    expect(diagnosticsResult.value).toBe(kept);
+    expect(content(tree)).not.toContain("measured before the save");
+    expect(results(tree)).toEqual(["previous"]);
+    expect(stale(tree)).toHaveLength(1);
+  });
+
+  it("marks a check out of date when it answers before a save that was already under way", async () => {
+    const save = deferred<Response>(); mocks.settings.mockReturnValue(save.promise);
+    const saving = api("/network/settings", { method: "PUT", body: "{}" });
+    expect(results(await check())).toEqual(["current"]);
+    save.resolve(response({})); await saving;
+    expect(results(render())).toEqual(["previous"]);
+    expect(stale(render())).toHaveLength(1);
+  });
+
+  it.each([
+    ["OPENAI4S_EGRESS decides the mode", 409, "egress_mode_env_locked"],
+    ["the user may not change it", 403, "admin_only"],
+    ["the server fails", 500, "internal_error"],
+  ])("leaves the last result current when the save is refused because %s", async (_why, status, code) => {
+    await check();
+    mocks.settings.mockResolvedValue(response({ error: "not saved", code }, status));
+    expect(await chooseEgressMode("allowlist")).not.toHaveBeenCalled();
+    expect(mocks.settings).toHaveBeenCalledTimes(1);
+    expect(results(render())).toEqual(["current"]);
+    expect(stale(render())).toEqual([]);
+  });
+
+  it("leaves the last result current when the save never reaches the server", async () => {
+    await check();
+    mocks.settings.mockRejectedValue(new TypeError("offline"));
+    expect(await chooseEgressMode("allowlist")).not.toHaveBeenCalled();
+    expect(results(render())).toEqual(["current"]);
+  });
+
+  it("leaves the last result current when the settings are only read", async () => {
+    await check();
+    await api("/network/settings");
+    expect(mocks.settings).toHaveBeenCalledTimes(1);
+    expect(results(render())).toEqual(["current"]);
   });
 });
 
@@ -354,7 +478,7 @@ describe("diagnostics response and configuration contracts", () => {
 
   it.each([
     ["/model-profiles", "POST"], ["/model-profiles/example", "PATCH"], ["/model-profiles/example/activate", "POST"],
-    ["/network/status", "PUT"], ["/search/config", "POST"], ["/connectors", "POST"],
+    ["/network/status", "PUT"], ["/network/settings", "PUT"], ["/search/config", "POST"], ["/connectors", "POST"],
     ["/connectors/example/enabled", "PUT"], ["/connectors/example", "DELETE"],
     ["/compute/remote", "POST"], ["/compute/remote/example", "DELETE"], ["/permissions", "POST"],
     ["/doubao-search/config", "POST"], ["/datapro/config", "POST"], ["/volcengine/configure", "POST"],
@@ -368,6 +492,7 @@ describe("diagnostics response and configuration contracts", () => {
     ["/model-profiles", "GET"], ["/model-profiles/example/probe", "POST"], ["/connectors/example/probe", "POST"],
     ["/compute/jobs", "POST"], ["/compute/jobs/example/cancel", "POST"], ["/volcengine/refresh", "POST"],
     ["/doubao-search/search", "POST"], ["/datapro/search", "POST"], ["/kernel/install", "POST"],
+    ["/network/settings", "GET"],
   ])("does not invalidate for reads/probes/jobs: %s %s", async (path, method) => {
     await api(path, { method }); expect(diagnosticsConfigRevision.value).toBe(0);
   });
