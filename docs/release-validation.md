@@ -312,15 +312,17 @@ that job (the nightly bundle smoke exercises the HTTP scenario without it),
 and `browser_open` is part of the same report the receipt binds.
 
 The release job also runs an upgrade scenario after the fresh-install one,
-with `--baseline-bundle` and `--baseline-sha256`. The previous stable Linux
-x86_64 bundle is pinned once, by name, version and SHA-256, in the
-`linux-runtime-smoke` job's `env`; the job downloads it into `$RUNNER_TEMP`,
+with `--baseline-bundle` and `--baseline-sha256`. It starts from a fixed
+earlier release, the baseline, whose Linux x86_64 bundle is pinned once, by
+name, version and SHA-256, in the `linux-runtime-smoke` job's `env`. The
+workflow and the receipts call it the previous bundle; it need not be the
+release just before the candidate. The job downloads it into `$RUNNER_TEMP`,
 never into `dist/`, and a failed download leaves no file. The smoke copies it
 into its own temporary directory and compares the digest before unpacking
 anything, so a missing file is `baseline_unavailable` and other bytes are
 `baseline_digest_mismatch`. The two bundles are unpacked into separate
 directories and share one isolated `HOME`, environment and data directory path.
-The previous bundle writes a project, a session, three Cells and two versions
+The baseline bundle writes a project, a session, three Cells and two versions
 of one CSV, and stops with its process group gone. The whole data directory is
 then copied and the copy's manifest digest is recorded. The candidate takes over the same path
 and migrates it; `preflight_schema`, loaded from each bundle's own
@@ -328,13 +330,68 @@ and migrates it; `preflight_schema`, loaded from each bundle's own
 ids, every Cell record and both CSV versions must read back byte for byte, and
 again after a candidate restart with the same execution count. Finally the
 copy replaces the migrated directory at the same path, its manifest must match,
-and the previous bundle must read the same data from it; the copy itself must
+and the baseline bundle must read the same data from it; the copy itself must
 still be unchanged. These fourteen checks, both bundles' names, versions,
 SHA-256s and schemas, and the ids and raw digests read back are the report's
 `upgrade_readback`. The scenario has its own 600 s total and keeps F16's
 per-step budgets. It covers the Linux x86_64 bundle only; the wheel, the
 container image, the Windows package and the macOS image keep their own
 evidence.
+
+### Upgrade paths: fixed baseline and adjacent release
+
+The scenario proves one path, the fixed baseline. Data written by the stable
+release just before the candidate, the adjacent release, is a second path, and
+nothing in the workflow reads it back.
+
+| | Fixed baseline | Adjacent release |
+| --- | --- | --- |
+| Question it answers | Does data from an older schema migrate and read back? | Does data from the release just before this one read back? |
+| Version | 1.0.2 | To be verified |
+| Linux x86_64 bundle | `OpenAI4S-1.0.2-linux-x86_64.tar.gz` | To be verified |
+| SHA-256 | The one pinned in `release.yml` | To be verified |
+| Schema it writes | 45 | To be verified |
+| `linux-runtime-smoke` job time | 2 min 5 s in the [1.0.4 release run](https://github.com/PKU-YuanGroup/OpenAI4S/actions/runs/49301479964) | To be verified |
+| Blocks a release | Yes, as `upgrade_readback` | No |
+
+At candidate freeze the release owner fills in the open cells in that
+release's own record, from what was published and what was measured:
+
+- **Version, bundle, SHA-256.** The newest published GitHub Release (not a
+  draft or a pre-release) with a lower version than the candidate that carries
+  a Linux x86_64 bundle. The file name comes from its assets and the SHA-256
+  from its published `SHA256SUMS`.
+- **Schema.** Read by `preflight_schema` from data that bundle wrote.
+- **Job time.** The `linux-runtime-smoke` duration of a finished run, against
+  the job's 45-minute limit.
+
+The version in `pyproject.toml`, `SCHEMA_VERSION` and a tag describe source,
+not a published bundle, so none of them fills a cell. A value nobody has
+checked stays "to be verified".
+
+The adjacent path can become a release gate once all of this holds:
+
+1. Both paths ran against the same candidate tarball, each in its own data
+   directory: one `run_upgrade_readback` call per starting bundle
+   (`scripts/installed_runtime_smoke.py`).
+2. Each result passed `normalize_upgrade_readback`
+   (`scripts/release_receipts.py`) with that bundle's own `baseline_pin` and
+   the candidate's `artifact_name` and `artifact_sha256`. Without an explicit
+   `baseline_pin` the function compares with the pin in `release.yml` and
+   refuses the adjacent bundle.
+3. On each path the project and session ids, the three Cells and both CSV
+   versions, ids and bytes, matched after the first upgrade, after the restart
+   and after the backup was restored.
+4. The refusals were rehearsed for the adjacent bundle too: missing
+   (`baseline_unavailable`), other bytes (`baseline_digest_mismatch`), and a
+   starting version that is not older than the candidate.
+
+What blocks it now: the adjacent bundle's name, version and SHA-256 have not
+been checked for a candidate; nobody has measured the job with a second
+download and a second scenario of up to 600 s; and a receipt holds one
+`upgrade_readback`. Until these are settled the adjacent path adds no gate and
+the fixed baseline stays as it is. Say that an upgrade from the adjacent
+release was verified only where that path has its own read-back record.
 
 ## Windows package
 
@@ -426,9 +483,9 @@ skip, a `not_run` or a timeout is a refusal rather than an omission. The stored
 copy is canonicalised to those fields, so no log text or unbounded diagnostic
 enters the receipt. A receipt for a tarball whose file name carries a version
 after 1.0.1 must also carry `upgrade_readback`, bound to that tarball's digest
-and to the previous bundle pinned in `release.yml`, with all fourteen checks
+and to the baseline bundle pinned in `release.yml`, with all fourteen checks
 `passed`, both CSV versions and the three Cell ids recorded, and a schema that
-did not go backwards. An unavailable previous bundle, a wrong digest, a
+did not go backwards. An unavailable baseline bundle, a wrong digest, a
 scenario that did not run and a failed check are each refused with their own
 message. The receipt schema stays 3, because the requirement follows the
 version the receipt is for: receipts for 1.0.1 and older stay verifiable

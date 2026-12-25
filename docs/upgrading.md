@@ -23,9 +23,10 @@ works the same way: the first open runs every migration in between, so read
 each section from the release after yours up to the one you install. A 0.3.0
 install that goes straight to 1.0.1 also crosses schema 33, which rewrites
 stored judge rows (see "Upgrading to 0.3.1"). Each release after 1.0.1 is
-tested on one upgrade path before it is published; "How a release tests the
-upgrade" at the end of this page says which data and which channel that covers
-and how to roll back.
+tested on one upgrade path before it is published. That path starts from a
+fixed earlier release, which may not be the one just before it; "How a release
+tests the upgrade" at the end of this page says which data and which channel
+that covers and how to roll back.
 
 ## Upgrading to 1.0.4 (schema 52, no migration)
 
@@ -2059,16 +2060,18 @@ and every daemon requires its access token, including one bound to
 ## How a release tests the upgrade
 
 Before a release after 1.0.1 is published, the release workflow opens data
-written by the previous stable release with the new one. This runs in the
-workflow's Linux x86_64 job, `linux-runtime-smoke`:
+written by one fixed earlier release, the baseline, with the new one. The
+baseline is 1.0.2 (schema 45). It is not always the release just before the
+new one: 1.0.3 and 1.0.4, both schema 52, were published after it. This runs
+in the workflow's Linux x86_64 job, `linux-runtime-smoke`:
 
-1. The previous stable Linux x86_64 bundle is pinned by file name, version and
+1. The baseline's Linux x86_64 bundle is pinned by file name, version and
    SHA-256 in `.github/workflows/release.yml`. The job downloads it into the
    runner's temporary directory, not into the directory that holds the
    release's own files. The smoke copies it into its own directory and checks
-   the SHA-256 against the pin before it unpacks anything. The previous bundle
+   the SHA-256 against the pin before it unpacks anything. The baseline bundle
    and the new one are unpacked into separate directories.
-2. The previous bundle starts on an empty data directory, with the same
+2. The baseline bundle starts on an empty data directory, with the same
    isolated `HOME`, environment and loopback port as the fresh-install check.
    It creates a project and a session, runs three Cells and writes two versions
    of one CSV file. It then stops through `openai4s stop`, and the check waits
@@ -2080,24 +2083,35 @@ workflow's Linux x86_64 job, `linux-runtime-smoke`:
    unchanged, byte for byte. The new bundle is restarted and must report the
    same execution history and the same bytes.
 5. After the new bundle stops, the copy replaces the migrated directory at the
-   same path, and the previous bundle must read the same project, session,
+   same path, and the baseline bundle must read the same project, session,
    Cells and both CSV versions from it.
 
 The result is stored as `upgrade_readback` in the Linux bundle's build receipt:
 both bundles' names, versions and SHA-256s, both schemas, every check, and the
 project, session, Cell, Artifact and CSV version ids with each version's raw
 SHA-256. A Linux bundle whose receipt lacks it is not released. Neither is one
-whose previous bundle could not be downloaded, did not match the pinned
+whose baseline bundle could not be downloaded, did not match the pinned
 SHA-256, or failed a check, and each of these stops the release with its own
 error.
 
-The tested data is what the pinned previous release (1.0.2, schema 45) wrote,
-opened by the release being published. The tested channel is the Linux x86_64
-bundle. This check does not cover the PyPI wheel, the container image, the
-Windows/WSL2 package or the macOS app, data written by a release older than the
-pinned one, or a data directory moved to another path. An upgrade across
-several releases runs every migration in between; `tests/test_schema_migrations.py`
-tests those steps on their own.
+Two upgrade paths matter to users, and the workflow tests the first one only:
+
+| Upgrade path | Data written by | State |
+| --- | --- | --- |
+| Fixed baseline | 1.0.2, schema 45 | Tested before every release, as above |
+| Adjacent release | The stable release just before the new one | To be verified; not part of the check |
+
+A release that passes the check has read back what 1.0.2 wrote. That does not
+show that data written by the release just before it reads back whole, so copy
+the data directory before every upgrade, whichever release you come from.
+[`release-validation.md`](release-validation.md#upgrade-paths-fixed-baseline-and-adjacent-release)
+lists what has to be established before the second path can be tested too.
+
+The tested channel is the Linux x86_64 bundle. This check does not cover the
+PyPI wheel, the container image, the Windows/WSL2 package or the macOS app,
+data written by any other release than the baseline, or a data directory moved
+to another path. An upgrade across several releases runs every migration in
+between; `tests/test_schema_migrations.py` tests those steps on their own.
 
 To roll back a Linux bundle install the way the check does, stop the new
 release, then put the copy you made before upgrading back at the same path:

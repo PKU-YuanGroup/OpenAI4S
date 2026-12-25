@@ -122,6 +122,46 @@ def test_concrete_version_examples_match_the_tree_or_are_placeholders():
     )
 
 
+# -- the upgrade check: a fixed baseline is not the adjacent release -----------
+
+UPGRADE_PATHS = "### Upgrade paths: fixed baseline and adjacent release"
+
+
+def test_the_upgrade_docs_name_the_baseline_the_release_workflow_pins():
+    """The upgrade check opens data written by the bundle `release.yml` pins.
+
+    1.0.3 and 1.0.4 came out after that bundle while these pages still called
+    it "the previous stable release". Moving the pin without the pages would
+    make them wrong again, so they are held to the pin itself."""
+    from scripts.release_receipts import pinned_upgrade_baseline
+
+    pin = pinned_upgrade_baseline()
+    linux = _section(RELEASE_VALIDATION, "## Linux app bundle")
+    assert UPGRADE_PATHS in linux, "the two upgrade paths are no longer told apart"
+    paths = linux.split(UPGRADE_PATHS, 1)[1]
+    assert f"| Version | {pin['version']} |" in paths
+    assert f"| Linux x86_64 bundle | `{pin['name']}` |" in paths
+    pages = {
+        "english": (
+            _section(UPGRADING, "## How a release tests the upgrade"),
+            f"| Fixed baseline | {pin['version']}, schema ",
+            f"The baseline is {pin['version']} (schema ",
+            "previous stable release",
+        ),
+        "chinese": (
+            _section(UPGRADING_ZH, "## 发版前如何实测升级"),
+            f"| 固定基线 | {pin['version']}，schema ",
+            f"基线目前是 {pin['version']}（schema ",
+            "上一个稳定版",
+        ),
+    }
+    for language, (section, row, sentence, claim) in pages.items():
+        section = " ".join(section.split())
+        assert row in section, f"{language}: the table does not name the pin"
+        assert sentence in section, f"{language}: the text does not name the pin"
+        assert claim not in section, f"{language}: the baseline is called {claim!r}"
+
+
 # -- the pre-approval Windows host acceptance (P1-4) ---------------------------
 
 WINDOWS_ACCEPTANCE = "### Windows host acceptance before approval"
