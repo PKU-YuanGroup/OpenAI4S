@@ -520,6 +520,32 @@ def test_unreachable_cancel_is_indeterminate_and_does_not_write_cancelled(
     assert calls, "unreachable is a remote attempt, not a skipped one"
 
 
+@pytest.mark.parametrize("ended", [SUCCEEDED, FAILED, TIMED_OUT, CANCELLED])
+def test_a_job_that_ends_during_an_unconfirmed_cancel_is_reported_as_ended(
+    client, monkeypatch, ended
+):
+    """The record outranks a remote that could not be asked: "it may still be
+    running and billing" would be untrue of a job that is known to be over."""
+    frame = client.session()
+    job_id = _submit_ssh_job(client, frame, monkeypatch)
+
+    def unreachable(*a, **k):
+        # A refresh in another window gets its answer before this cancel does.
+        client.store.update_compute_job(job_id, status=ended, terminal_at=1)
+        raise subprocess.TimeoutExpired(cmd="ssh", timeout=45)
+
+    monkeypatch.setattr("openai4s.compute.manager.subprocess.Popen", unreachable)
+    status, body = client.post(
+        f"/frames/{frame}/compute/tasks/{job_id}/cancel", {"confirm": True}
+    )
+    assert status == 409
+    assert body["outcome"] == "already_terminal"
+    assert body["task"]["status"] == ended
+    assert body["task"]["live"] is False
+    assert "billing" not in json.dumps(body)
+    assert client.store.get_compute_job(job_id)["status"] == ended
+
+
 @pytest.mark.stubbed_backend
 def test_unsupported_cancel_is_indeterminate(client, monkeypatch):
     frame = client.session()

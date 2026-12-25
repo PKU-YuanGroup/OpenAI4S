@@ -4031,7 +4031,7 @@ class SessionRunner:
             ) from error
 
         from openai4s.compute.manager import CANCEL_INDETERMINATE_REASONS, ComputeError
-        from openai4s.compute.states import REASON_CANCEL_UNCONFIRMED
+        from openai4s.compute.states import REASON_CANCEL_UNCONFIRMED, is_terminal
 
         try:
             outcome = manager.cancel({"job_id": job_id})
@@ -4060,6 +4060,9 @@ class SessionRunner:
                 error, surface="compute:cancel", request_id=correlation_id()
             )
             record = self.store.get_compute_job(job_id) or {"job_id": job_id}
+            if is_terminal(record.get("status")):
+                # It ended while this cancel was on its way.
+                return compute_tasks.already_terminal(compute_tasks.public_task(record))
             # `ComputeManager.cancel` already maps every failure onto the
             # closed cancel-reason set (`_cancel_failure`); anything that
             # arrives without one of those kinds is an unconfirmed receipt.
