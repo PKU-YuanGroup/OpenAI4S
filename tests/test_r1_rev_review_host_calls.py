@@ -147,6 +147,30 @@ def test_unrecorded_calls_an_answer_rests_on_reach_the_packet(monkeypatch, tmp_p
     assert "Label abstract 2" in calls["llm"]["output"]
 
 
+def test_a_cancel_is_reported_as_asked_for_not_as_done(monkeypatch, tmp_path):
+    """The job may have ended first; the call then only brought its files back."""
+    hub, runner, store, fid, st = _context(tmp_path)
+    store.add_message(
+        root_frame_id=fid, frame_id=fid, role="user", content="Stop the fold."
+    )
+    time.sleep(0.01)
+    _call(
+        store,
+        fid,
+        "compute_cancel",
+        {"job_id": "job-7"},
+        result={
+            "status": "succeeded",
+            "conflict": {"requested": "cancelled", "actual": "succeeded"},
+        },
+    )
+
+    _evidence, packet = _packet(monkeypatch, runner, hub, fid, st)
+
+    [stop] = [s for s in packet["tool_evidence"] if s["kind"] == "host_calls"]
+    assert "(asked to cancel a remote compute job)" in stop["summary"]
+
+
 def test_every_named_method_records_no_step():
     """The list names only calls that would otherwise leave nothing."""
 
