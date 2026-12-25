@@ -80,8 +80,12 @@ const POSTURE_WORDS: Record<"en" | "zh", Record<string, string>> = {
     "backend.none": "no sandbox tool found",
     "selfTest.not_run": "its self-test runs with Run checks",
     "selfTest.failed": "its self-test failed on this machine",
-    "egress.off": "Not restricted", "egress.allowlist": "Only domains on the allowlist",
-    "egress.ask": "Asks for approval before contacting a host that is not already allowed",
+    "egress.off": "Not restricted while App networking is on.",
+    "egress.allowlist": "Only domains on the allowlist, while App networking is on.",
+    "egress.ask":
+      "While App networking is on, reading a page or downloading a file asks first when its host is not already allowed; web search and the science databases do not ask.",
+    "appNetworking.off":
+      "App networking is switched off: web search, reading pages, downloads and the science databases are refused.",
     "kernelNet.open": "Expected to connect to the internet directly.",
     "kernelNet.proxy": "Expected to reach the allowed hosts through OpenAI4S's own proxy on this machine.",
     "kernelNet.none": "Expected to have no network access.",
@@ -117,8 +121,11 @@ const POSTURE_WORDS: Record<"en" | "zh", Record<string, string>> = {
     "backend.none": "没有找到沙箱工具",
     "selfTest.not_run": "自检在「运行检查」时进行",
     "selfTest.failed": "这台机器上的自检未通过",
-    "egress.off": "不限制", "egress.allowlist": "只允许白名单里的域名",
-    "egress.ask": "已放行范围之外的请求会先询问",
+    "egress.off": "「应用联网」开启时不限制。",
+    "egress.allowlist": "「应用联网」开启时，只允许白名单里的域名。",
+    "egress.ask":
+      "「应用联网」开启时，读取网页或下载文件遇到已放行范围之外的网站会先询问；网页搜索和科学数据库不询问。",
+    "appNetworking.off": "「应用联网」已关闭：网页搜索、读取网页、下载和科学数据库的请求都会被拒绝。",
     "kernelNet.open": "预计可直接联网。",
     "kernelNet.proxy": "预计经 OpenAI4S 的本机代理访问放行范围。",
     "kernelNet.none": "预计没有网络通道。",
@@ -172,10 +179,17 @@ function resolvedRows(security: Record<string, unknown>, lang: "en" | "zh"): Pos
   // must not read as a known one.
   const known = (...codes: unknown[]) =>
     codes.every((code) => typeof code === "string") ? word(codes.join(".")) : undefined;
-  rows.push({ key: "egress", name: text.egress, desc: known("egress", part("egress").mode) ?? text.unreported });
+  const network = part("kernel_network");
+  // The answer names the App networking switch only as a reason for the
+  // kernel's row. Without that reason the switch may be on or off, so the
+  // words for each mode say "while it is on".
+  const switchedOff = network.reason === "network_disabled";
+  rows.push({
+    key: "egress", name: text.egress,
+    desc: (switchedOff ? word("appNetworking.off") : known("egress", part("egress").mode)) ?? text.unreported,
+  });
   // From `kernel_network` alone: with the app mode off, a new kernel can be
   // cut off (sandboxed, no proxy) or wide open (no sandbox).
-  const network = part("kernel_network");
   const reach = known("kernelNet", network.state);
   const why = known("kernelWhy", network.state, network.reason) ?? text.noReason;
   rows.push({

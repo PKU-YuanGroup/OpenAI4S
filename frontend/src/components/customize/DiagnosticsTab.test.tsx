@@ -191,7 +191,7 @@ describe("DiagnosticsTab resolved posture", () => {
     });
     const text = rows(tree);
     expect(text[0]).toBe("Kernel sandboxAutomatic · macOS Seatbelt · its self-test runs with Run checks");
-    expect(text[1]).toBe("Network egress (app requests)Not restricted");
+    expect(text[1]).toBe(APP.en + "Not restricted while App networking is on.");
     expect(text[2]).toBe("Networking for new local kernels (expected, not measured)Expected to have no network access. "
       + "The kernel sandbox blocks direct connections, and OpenAI4S provides no proxy while the outbound allowlist is Off.");
     expect(text[3]).toBe("Credential storemacOS Keychain (secure)");
@@ -211,7 +211,7 @@ describe("DiagnosticsTab resolved posture", () => {
     }, "zh");
     expect(rows(tree)).toEqual([
       "内核沙箱必须启用 · 没有找到沙箱工具",
-      "网络出口（应用请求）只允许白名单里的域名",
+      "网络出口（应用请求）「应用联网」开启时，只允许白名单里的域名。",
       KERNEL.zh + UNREPORTED.zh,
       "凭证存储尚未使用（自动选择）",
     ]);
@@ -235,16 +235,37 @@ describe("DiagnosticsTab resolved posture", () => {
   };
   const NO_REASON = { en: " The reason is not stated here.", zh: "原因未说明。" };
 
+  const NOT_RESTRICTED = { en: "Not restricted while App networking is on.", zh: "「应用联网」开启时不限制。" };
+
+  // The mode rules only while App networking is on, and this answer names that
+  // switch only as a reason for the kernel's row.
   it.each([
-    ["ask", "Asks for approval before contacting a host that is not already allowed", "已放行范围之外的请求会先询问"],
-    ["allowlist", "Only domains on the allowlist", "只允许白名单里的域名"],
-    ["off", "Not restricted", "不限制"],
+    ["ask",
+      "While App networking is on, reading a page or downloading a file asks first when its host is not already allowed; web search and the science databases do not ask.",
+      "「应用联网」开启时，读取网页或下载文件遇到已放行范围之外的网站会先询问；网页搜索和科学数据库不询问。"],
+    ["allowlist", "Only domains on the allowlist, while App networking is on.", "「应用联网」开启时，只允许白名单里的域名。"],
+    ["off", NOT_RESTRICTED.en, NOT_RESTRICTED.zh],
   ])("says what app requests may reach when the mode is %s", async (mode, en, zh) => {
     for (const lang of LANGS) {
-      const { app } = await network({ egress: { mode } }, lang);
-      expect(app).toEqual([APP[lang] + { en, zh }[lang]]);
+      for (const kernel_network of [undefined, { state: "proxy", reason: "seatbelt_loopback_proxy" }]) {
+        const { app } = await network({ egress: { mode }, kernel_network }, lang);
+        expect(app).toEqual([APP[lang] + { en, zh }[lang]]);
+      }
     }
   });
+
+  it.each(["ask", "allowlist", "a mode it does not know"])(
+    "says that app requests are refused while App networking is off, whatever the mode: %s", async (mode) => {
+      const refused = {
+        en: "App networking is switched off: web search, reading pages, downloads and the science databases are refused.",
+        zh: "「应用联网」已关闭：网页搜索、读取网页、下载和科学数据库的请求都会被拒绝。",
+      };
+      for (const lang of LANGS) {
+        const { app } = await network({ egress: { mode }, kernel_network: { state: "none", reason: "network_disabled" } }, lang);
+        expect(app).toEqual([APP[lang] + refused[lang]]);
+      }
+    },
+  );
 
   // Every pair the server can answer (`expected_cell_network`), in both languages.
   it.each([
@@ -285,7 +306,7 @@ describe("DiagnosticsTab resolved posture", () => {
   ] as const)("takes the kernel row from the server, not from an app mode of off: %s", async (state, reason) => {
     for (const lang of LANGS) {
       const { app, kernel } = await network({ egress: { mode: "off" }, kernel_network: { state, reason } }, lang);
-      expect(app).toEqual([APP[lang] + { en: "Not restricted", zh: "不限制" }[lang]]);
+      expect(app).toEqual([APP[lang] + NOT_RESTRICTED[lang]]);
       expect(kernel).toEqual([expect.stringContaining(KERNEL[lang] + STATE[state][lang])]);
     }
   });

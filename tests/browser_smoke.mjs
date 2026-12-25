@@ -713,6 +713,7 @@ async function correctnessScenes(projectId) {
     const egress = (await api("/network/settings")).egress;
     assert.notEqual(egress.source, "env", "this scene saves an egress mode; start the daemon without OPENAI4S_EGRESS");
     const nextMode = egress.mode === "off" ? "ask" : "off";
+    await api("/network/status", { method: "PUT", data: { enabled: true } });
     try {
       await page.evaluate(() => window.openCust("diagnostics"));
       await page.locator("[data-diagnostics-run]").press("Enter");
@@ -730,7 +731,7 @@ async function correctnessScenes(projectId) {
       // This daemon's own answers: the mode just saved, and words for whatever
       // it expects of a new kernel here.
       const appRow = await page.locator('[data-diagnostics-posture="egress"] .ds').innerText();
-      assert.match(appRow, nextMode === "off" ? /^(Not restricted|不限制)$/ : /^Asks for approval|会先询问/);
+      assert.match(appRow, nextMode === "off" ? /^Not restricted while|开启时不限制/ : /asks first when|会先询问/);
       const kernelRow = await page.locator('[data-diagnostics-posture="kernel_network"] .ds').innerText();
       assert.match(kernelRow, /^(Expected to |预计)/);
       assert.doesNotMatch(kernelRow, /The reason is not stated here|原因未说明/);
