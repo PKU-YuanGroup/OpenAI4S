@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import uuid
+import weakref
 from collections.abc import Container, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -342,6 +343,22 @@ class ArtifactSession(Protocol):
 
 WorkspaceFileState = tuple[int, int, int, int, int, str | None]
 WorkspaceSnapshot = dict[str, WorkspaceFileState]
+
+
+class _Baseline(dict[str, WorkspaceFileState]):
+    """A snapshot that a run is compared with when it is over.
+
+    ``collected`` is what the run must not take for its own work: files of a
+    remote job that a refresh or a cancel brought in meanwhile and registers
+    itself, each with the identity it had then.
+    """
+
+    __slots__ = ("__weakref__", "collected", "workspace")
+
+    def __init__(self, workspace: str) -> None:
+        super().__init__()
+        self.workspace = workspace
+        self.collected: WorkspaceSnapshot = {}
 
 
 @dataclass(frozen=True)
@@ -1045,6 +1062,13 @@ class ArtifactManager:
         self._delegated_claims: dict[str, dict[str, _DelegatedCaptureClaim]] = {}
         self._delegated_claim_lock = threading.Lock()
         self._delegated_claim_overflow: set[str] = set()
+        # The baselines of the runs under way: a Cell, a tool that writes, a
+        # sub-agent's call, a background job. Weak, so that one goes with its
+        # run, and what was noted on it for that run goes too.
+        self._open_baselines: weakref.WeakValueDictionary[int, _Baseline] = (
+            weakref.WeakValueDictionary()
+        )
+        self._baseline_lock = threading.Lock()
         # Upload spans immutable bytes, a live workspace path, and SQLite.  A
         # per-manager lock makes the journal below an exact single-writer
         # protocol for a filename instead of allowing two HTTP workers to
@@ -3746,9 +3770,7 @@ class ArtifactManager:
         """
         after = self.snapshot(session.workspace)
         records: list[dict] = []
-        for raw in sorted(
-            path for path, mark in after.items() if before.get(path) != mark
-        ):
+        for raw in sorted(self._changed_since(before, after)):
             path = Path(raw)
             try:
                 relative = str(path.relative_to(session.workspace))
@@ -3782,11 +3804,14 @@ class ArtifactManager:
         rather than to workspace bytes. Multi-gigabyte scientific inputs retain
         the constant-I/O metadata path everywhere.
         """
+        result = _Baseline(self._claim_workspace_key(workspace))
+        with self._baseline_lock:
+            # Before the walk: files can arrive in a part that it has passed.
+            self._open_baselines[id(result)] = result
         try:
             repo_roots = {git_dir.parent for git_dir in workspace.rglob(".git")}
         except OSError:
             repo_roots = set()
-        result: WorkspaceSnapshot = {}
         for path in workspace.rglob("*"):
             if ignored_artifact_path(path.relative_to(workspace)):
                 continue
@@ -3814,6 +3839,51 @@ class ArtifactManager:
                 if identity is not None:
                     found[path] = identity
         return found
+
+    def _changed_since(
+        self, before: WorkspaceSnapshot, after: WorkspaceSnapshot
+    ) -> list[str]:
+        """What a run changed, by the workspace before and after it.
+
+        A remote job's files that a refresh or a cancel brought in meanwhile are
+        theirs to register, for as long as the run does not write to them.
+        """
+        with self._baseline_lock:
+            collected = dict(getattr(before, "collected", {}))
+        return [
+            path
+            for path, identity in after.items()
+            if identity not in (before.get(path), collected.get(path))
+        ]
+
+    @contextmanager
+    def _kept_from_runs(self, workspace: Path, paths: Iterable[str]) -> Iterator[None]:
+        """Keep the runs under way from registering these files as their own.
+
+        They are told first, since registering a large file takes seconds and a
+        run can end in them. It is taken back when registering fails: such a run
+        is then the last one that can put the files on the list.
+        """
+        key = self._claim_workspace_key(workspace)
+        collected = {
+            path: identity
+            for path in paths
+            if (identity := self._live_fingerprint(Path(path))) is not None
+        }
+        with self._baseline_lock:
+            runs = [
+                run for run in self._open_baselines.values() if run.workspace == key
+            ]
+            for run in runs:
+                run.collected.update(collected)
+        try:
+            yield
+        except BaseException:
+            with self._baseline_lock:
+                for run in runs:
+                    for path in collected:
+                        run.collected.pop(path, None)
+            raise
 
     @staticmethod
     def _content_fingerprints_required(path: Path | None = None) -> bool:
@@ -3987,12 +4057,10 @@ class ArtifactManager:
         size/mtime/ctime fingerprint changes and the stale claim is discarded.
         """
 
-        after = self.snapshot(workspace)
-        for raw_path, fingerprint in after.items():
-            if before.get(raw_path) != fingerprint:
-                self._put_delegated_claim(
-                    Path(raw_path), workspace=workspace, failed=failed
-                )
+        for raw_path in self._changed_since(before, self.snapshot(workspace)):
+            self._put_delegated_claim(
+                Path(raw_path), workspace=workspace, failed=failed
+            )
 
     def _matches_delegated_claim(
         self,
@@ -4450,8 +4518,8 @@ class ArtifactManager:
         after = self.snapshot(session.workspace)
         changed = [
             Path(path)
-            for path, fingerprint in after.items()
-            if before.get(path) != fingerprint and (only is None or path in only)
+            for path in self._changed_since(before, after)
+            if only is None or path in only
         ]
         if honor_delegated_claims:
             workspace_key = self._claim_workspace_key(session.workspace)
@@ -4669,24 +4737,26 @@ class ArtifactManager:
 
         :meth:`capture` takes whatever changed since a snapshot. A refresh or a
         cancel cannot go by that, because a Cell may have been writing other
-        files all the while, and may still be.
+        files all the while, and may still be. That Cell in turn will find these
+        files when it ends, and must not register them again as its own.
         """
         home = os.path.realpath(session.workspace)
         collected = {
             str(session.workspace / os.path.relpath(os.path.realpath(path), home))
             for path in paths
         }
-        return self.capture(
-            session,
-            session.cell_index,
-            None,
-            {},
-            emit,
-            language="native",
-            drain_remote_provenance=drain_remote_provenance,
-            artifact_receipts=artifact_receipts,
-            only=collected,
-        )
+        with self._kept_from_runs(session.workspace, collected):
+            return self.capture(
+                session,
+                session.cell_index,
+                None,
+                {},
+                emit,
+                language="native",
+                drain_remote_provenance=drain_remote_provenance,
+                artifact_receipts=artifact_receipts,
+                only=collected,
+            )
 
     #: How many deleted paths one Cell's reconciliation looks up at most.
     _REMOVED_LOOKUP_MAX = 64

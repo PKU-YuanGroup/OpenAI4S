@@ -708,12 +708,32 @@ def _parse_ssh_submit_ack(stdout: str) -> tuple[str, str]:
 # because every HTTP request builds its own: a cancel and a refresh would then
 # build the same archive in the same remote directory, each deleting the other's.
 _COLLECT_LOCKS_GUARD = threading.Lock()
-_COLLECT_LOCKS: dict[str, threading.Lock] = {}
+_COLLECT_LOCKS: dict[str, threading.RLock] = {}
+_HOLDING = threading.local()
 
 
-def _collect_lock(job_id: str) -> threading.Lock:
+def _collect_lock(job_id: str) -> threading.RLock:
     with _COLLECT_LOCKS_GUARD:
-        return _COLLECT_LOCKS.setdefault(job_id, threading.Lock())
+        return _COLLECT_LOCKS.setdefault(job_id, threading.RLock())
+
+
+@contextmanager
+def hold_collected_jobs() -> Iterator[None]:
+    """Keep every job that this thread collects locked until the block is over.
+
+    For a caller that registers the files itself. A run that waits for the job is
+    answered as soon as the lock is free, and may end right then. Files that are
+    not registered by that time it takes for its own.
+    """
+    outer = getattr(_HOLDING, "locks", None)
+    locks: list[threading.RLock] = []
+    _HOLDING.locks = locks
+    try:
+        yield
+    finally:
+        _HOLDING.locks = outer
+        for lock in locks:
+            lock.release()
 
 
 _SSH_CANCEL_TAG = "OPENAI4S_CANCEL"
@@ -3204,6 +3224,12 @@ class ComputeManager:
 
     def _collect(self, job: dict) -> dict:
         """Probe one job and, if it is over, collect it. Under its lock."""
+        held = getattr(_HOLDING, "locks", None)
+        if held is not None:
+            # Once more, so that it is not free yet when our caller gives it back.
+            lock = _collect_lock(job["job_id"])
+            lock.acquire()
+            held.append(lock)
         if self._split(job["provider"])[0] == "ssh":
             return self._result_ssh(job)
         return self._result_byoc(job)

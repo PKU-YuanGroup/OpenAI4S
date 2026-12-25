@@ -67,6 +67,7 @@ from openai4s.agent.recovery import (
 )
 from openai4s.agent.runtime import ChatModel, CompactionPolicy, CompletionSignal
 from openai4s.agent.task_modes import TaskMode, resolve_task_mode, task_mode_prompt
+from openai4s.compute.manager import hold_collected_jobs
 from openai4s.config import (
     DATA_ROOT_USERS_DIR,
     Config,
@@ -3791,6 +3792,7 @@ class SessionRunner:
         )
         return project_browser_child(stored or result)
 
+    @hold_collected_jobs()
     def refresh_compute_task(self, root_frame_id: str, job_id: str) -> dict:
         """Contact the remote for ONE job, because a person asked.
 
@@ -3990,6 +3992,7 @@ class SessionRunner:
         task["polled"] = True
         return task
 
+    @hold_collected_jobs()
     def cancel_compute_task(
         self, root_frame_id: str, job_id: str, body: dict | None = None
     ) -> dict:
@@ -10266,12 +10269,13 @@ class SessionRunner:
         if name in ("compute_cancel", "compute_close"):
             # Not under the capture lease below, which is refused while a
             # background Cell runs: what this stops may be billing.
-            try:
-                return invoke()
-            finally:
-                manager = getattr(st.dispatcher, "_compute", None)
-                self._register_stop_harvests(st.root_frame_id, manager, st, emit)
-                self.recovery.touch(st)
+            with hold_collected_jobs():
+                try:
+                    return invoke()
+                finally:
+                    manager = getattr(st.dispatcher, "_compute", None)
+                    self._register_stop_harvests(st.root_frame_id, manager, st, emit)
+                    self.recovery.touch(st)
         tool = get_tool(name)
         metadata_for = getattr(st.dispatcher, "control_tool_execution_metadata", None)
         metadata = metadata_for(str(name)) if callable(metadata_for) else {}
