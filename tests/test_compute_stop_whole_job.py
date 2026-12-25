@@ -221,7 +221,13 @@ class _Machine(_Lab):
             os.kill(pid, signal.SIGKILL)
 
 
-@pytest.fixture(params=["linux", "mac"])
+#: Which of the two machines a test runs on. The list of the second is ps(1)'s.
+MAC = pytest.param(
+    "mac", marks=pytest.mark.skipif(not shutil.which("ps"), reason="needs ps(1)")
+)
+
+
+@pytest.fixture(params=["linux", MAC])
 def lab(request, tmp_path_factory, monkeypatch):
     home = tmp_path_factory.mktemp("lab-home")
     machine = _Machine(home, request.param, monkeypatch)
@@ -273,14 +279,19 @@ def worker(tmp_path):
 
 def _table() -> dict[int, tuple[int, str]]:
     """Every process of this computer: its parent and its state."""
-    rows = subprocess.run(
-        ["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "stat="],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    fields = (row.split() for row in rows.splitlines())
-    return {int(pid): (int(parent), state) for pid, parent, state in fields}
+    table = {}
+    if ON_LINUX:  # where a slim image has no ps(1)
+        for file in Path("/proc").glob("[0-9]*/stat"):
+            with contextlib.suppress(OSError):
+                state, parent = file.read_text("latin-1").rpartition(")")[2].split()[:2]
+                table[int(file.parent.name)] = (int(parent), state)
+        return table
+    listing = ["/bin/ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "stat="]
+    rows = subprocess.run(listing, capture_output=True, text=True).stdout
+    for row in rows.splitlines():
+        pid, parent, state = row.split()
+        table[int(pid)] = (int(parent), state)
+    return table
 
 
 def _still_there(pids) -> set[int]:
@@ -515,6 +526,20 @@ def test_a_session_leads_to_the_work_of_an_earlier_release(client, lab, worker):
         client, lab, frame, command, "one", timeout_seconds=600
     )
     _stopped_without_its_wrapper(client, lab, frame, job_id, processes)
+
+
+@with_and_without_a_deadline
+@pytest.mark.parametrize("lab", ["linux"], indirect=True)
+def test_a_machine_without_ps(client, lab, worker, spec):
+    """A slim container has none, so the submit could not read the group back.
+    The stop then signalled the wrapper alone, and confirmed that."""
+    lab.install("ps", "raise SystemExit(127)")
+    frame = client.session()
+    job_id, processes = _started(client, lab, frame, worker("one"), "one", **spec)
+    assert not client.store.get_compute_job(job_id)["pgid"]
+    assert _stop(client, frame, job_id) is True
+    assert _still_there(processes) == set()
+    _asked_once(lab, job_id, "one")
 
 
 @needs_timeout
