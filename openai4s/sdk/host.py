@@ -604,6 +604,8 @@ class _Science:
         ``next_cursor`` back as ``cursor`` for the next page. A filter the
         database does not support is an error, not ignored. ``provenance``
         records the source, the request URL and when it was retrieved.
+        ``note``, when there is one, says what the page leaves out: papers
+        whose details did not come, or a term searched without.
         """
         return self._call(
             "science_search",

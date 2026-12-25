@@ -263,7 +263,7 @@ def test_the_model_reads_an_error_when_no_pubmed_details_came_back(
         "error: PubMed matched papers but sent no details for this page (3 "
         "records requested, 0 returned); this is not an empty result -- to "
         "check again, repeat the search with the same query, filters and limit, "
-        "and cursor '0'"
+        "and cursor '0'; the next page starts at cursor '3'"
     )
     # Nothing is kept that could be opened later as an empty search.
     assert files == []

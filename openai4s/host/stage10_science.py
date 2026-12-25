@@ -402,10 +402,14 @@ def search_pubmed(
         f"'{start}'"
     )
     if not records:
+        # Later papers stay within reach of a caller that pages through a
+        # search: an error carries no `next_cursor`.
+        onward = start + len(ids)
         raise ScienceConnectorError(
             f"PubMed matched papers but sent no details for this page ({len(ids)} "
             f"record{'' if len(ids) == 1 else 's'} requested, 0 returned); this is "
             f"not an empty result -- to check again, {repeat}"
+            + (f"; the next page starts at cursor '{onward}'" if onward < count else "")
         )
     if missing:
         # Ahead of the term notes and with the counts first: a view that keeps

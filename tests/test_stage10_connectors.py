@@ -401,7 +401,8 @@ def test_a_pubmed_page_with_no_details_at_all_is_an_error_a_repeat_can_clear(ins
     assert str(refused.value) == (
         "PubMed matched papers but sent no details for this page (3 records "
         "requested, 0 returned); this is not an empty result -- to check again, "
-        "repeat the search with the same query, filters and limit, and cursor '0'"
+        "repeat the search with the same query, filters and limit, and cursor '0'; "
+        "the next page starts at cursor '3'"
     )
     assert _nothing_cached()
 
@@ -446,13 +447,22 @@ def test_a_later_pubmed_page_names_the_cursor_it_started_from():
     )
     assert last["note"].endswith("cursor '6'")
 
-    ncbi.instead = dict.fromkeys(("104", "105", "106"), {})
-    with pytest.raises(ScienceConnectorError, match=r"cursor '3'$"):
+    # A page without any details is an error, which has no `next_cursor`: it
+    # names the page after it, so the papers behind it are not lost.
+    ncbi.instead = dict.fromkeys(("104", "105", "106", "107", "108"), {})
+    with pytest.raises(
+        ScienceConnectorError,
+        match=r"cursor '3'; the next page starts at cursor '6'$",
+    ):
         _pubmed_page(ncbi, cursor="3")
+    # Nothing follows the last page.
+    with pytest.raises(ScienceConnectorError, match=r"and cursor '6'$"):
+        _pubmed_page(ncbi, cursor="6")
 
-    # The cursor each message names is the one that gets the page back.
+    # The cursors the messages name are the ones that get the pages back.
     ncbi.instead.clear()
     assert _ids(_pubmed_page(ncbi, cursor="3")) == ["104", "105", "106"]
+    assert _ids(_pubmed_page(ncbi, cursor="6")) == ["107", "108"]
 
 
 @pytest.mark.stubbed_backend

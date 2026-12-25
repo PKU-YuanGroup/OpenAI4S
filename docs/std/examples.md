@@ -710,6 +710,8 @@ print([d["id"] for d in dbs["databases"]])
 res = host.science.search("openalex", "base editing off-target", limit=20, filters={"year_from": 2020})
 for rec in res["results"]:
     print(rec["id"], rec["title"])
+if res.get("note"):  # what this page leaves out
+    print(res["note"])
 ```
 
 ```python

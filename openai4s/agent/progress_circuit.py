@@ -252,6 +252,10 @@ _PROVIDER_TRANSIENT_MARKERS = (
     # on one reaches the parent only through this message.
     "llm connection error",
     "llm connection or response headers failed",
+    # PubMed matched papers and sent no details for any of them
+    # (``host/stage10_science.py``). The message asks for a repeat, and a
+    # different search can meet the same gap right after it.
+    "pubmed matched papers but sent no details",
 )
 
 
