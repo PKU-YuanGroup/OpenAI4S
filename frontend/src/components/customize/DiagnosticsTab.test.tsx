@@ -159,8 +159,21 @@ describe("DiagnosticsTab resolved posture", () => {
   const RESOLVED = {
     kernel_sandbox: { mode: "auto", backend: "seatbelt", self_test: "not_run" },
     egress: { mode: "off" },
+    kernel_network: { state: "none", reason: "egress_off" },
     secret_store: { mode: "auto", backend: "macos-keychain", secure: true },
   };
+  // The two network rows. The second one names what it is: an expectation for
+  // the next kernel, not a measurement of a running one.
+  const APP = { en: "Network egress (app requests)", zh: "网络出口（应用请求）" };
+  const KERNEL = {
+    en: "Networking for new local kernels (expected, not measured)",
+    zh: "新启动的本地内核联网（预计，不是实测）",
+  };
+  const UNREPORTED = {
+    en: "Not enough information: the server did not report this, or reported a value this page does not recognise.",
+    zh: "信息不足：服务没有返回这一项，或返回了本页不认识的值。",
+  };
+  const LANGS = ["en", "zh"] as const;
   async function opened(security: Record<string, unknown>, lang = "en") {
     hookState.length = 0; effects.length = 0;
     mocks.lang = lang;
@@ -178,8 +191,11 @@ describe("DiagnosticsTab resolved posture", () => {
     });
     const text = rows(tree);
     expect(text[0]).toBe("Kernel sandboxAutomatic · macOS Seatbelt · its self-test runs with Run checks");
-    expect(text[1]).toBe("Network egressNot restricted");
-    expect(text[2]).toBe("Credential storemacOS Keychain (secure)");
+    expect(text[1]).toBe("Network egress (app requests)Not restricted");
+    expect(text[2]).toBe("Networking for new local kernels (expected, not measured)Expected to have no network access. "
+      + "The kernel sandbox blocks direct connections, and OpenAI4S provides no proxy while the outbound allowlist is Off.");
+    expect(text[3]).toBe("Credential storemacOS Keychain (secure)");
+    expect(text).toHaveLength(4);
     // The environment knobs are still there, as a secondary detail line.
     const raw = content(tagged(tree, "data-diagnostics-knobs")[0]);
     expect(raw).toBe("Environment variableskernel_sandbox=(default) · egress=(default) · secret_store_mode=(default) · compute_confinement=(default)");
@@ -195,11 +211,150 @@ describe("DiagnosticsTab resolved posture", () => {
     }, "zh");
     expect(rows(tree)).toEqual([
       "内核沙箱必须启用 · 没有找到沙箱工具",
-      "网络出口只允许白名单里的域名",
+      "网络出口（应用请求）只允许白名单里的域名",
+      KERNEL.zh + UNREPORTED.zh,
       "凭证存储尚未使用（自动选择）",
     ]);
     const failed = await opened({ resolved: { ...RESOLVED, kernel_sandbox: { mode: "auto", backend: "bubblewrap", self_test: "failed" } } });
     expect(rows(failed)[0]).toBe("Kernel sandboxAutomatic · bubblewrap · its self-test failed on this machine");
+  });
+
+  /** Both network rows as the page shows them for `security.resolved`. */
+  async function network(resolved: Record<string, unknown>, lang: "en" | "zh") {
+    const tree = await opened({ resolved }, lang);
+    const row = (key: string) => tagged(tree, "data-diagnostics-posture", key).map(content);
+    return { app: row("egress"), kernel: row("kernel_network"), page: content(tree) };
+  }
+  const STATE = {
+    open: { en: "Expected to connect to the internet directly.", zh: "预计可直接联网。" },
+    proxy: {
+      en: "Expected to reach the allowed hosts through OpenAI4S's own proxy on this machine.",
+      zh: "预计经 OpenAI4S 的本机代理访问放行范围。",
+    },
+    none: { en: "Expected to have no network access.", zh: "预计没有网络通道。" },
+  };
+  const NO_REASON = { en: " The reason is not stated here.", zh: "原因未说明。" };
+
+  it.each([
+    ["ask", "Asks for approval before contacting a host that is not already allowed", "已放行范围之外的请求会先询问"],
+    ["allowlist", "Only domains on the allowlist", "只允许白名单里的域名"],
+    ["off", "Not restricted", "不限制"],
+  ])("says what app requests may reach when the mode is %s", async (mode, en, zh) => {
+    for (const lang of LANGS) {
+      const { app } = await network({ egress: { mode } }, lang);
+      expect(app).toEqual([APP[lang] + { en, zh }[lang]]);
+    }
+  });
+
+  // Every pair the server can answer (`expected_cell_network`), in both languages.
+  it.each([
+    ["open", "raw_network_or_no_sandbox",
+      " Kernels here run without a sandbox, or the server lets them connect directly.",
+      "内核没有启用沙箱，或服务器允许内核直接联网。"],
+    ["proxy", "seatbelt_loopback_proxy",
+      " The macOS sandbox blocks direct connections and lets kernels reach only this proxy.",
+      "macOS 沙箱阻止内核直接联网，只放行这个代理。"],
+    ["proxy", "bubblewrap_unix_socket_bridge",
+      " The Linux sandbox (bubblewrap) blocks direct connections and passes requests to this proxy.",
+      "Linux 沙箱（bubblewrap）阻止内核直接联网，只把请求转给这个代理。"],
+    ["none", "egress_off",
+      " The kernel sandbox blocks direct connections, and OpenAI4S provides no proxy while the outbound allowlist is Off.",
+      "内核沙箱阻止直接联网，而出网白名单设为「关闭」时，OpenAI4S 不提供代理。"],
+    ["none", "network_disabled",
+      " App networking is switched off, which also turns off OpenAI4S's proxy for kernels.",
+      "「应用联网」已关闭，OpenAI4S 给内核用的代理也随之停用。"],
+    ["none", "team_mode",
+      " The kernel sandbox blocks direct connections, and this server runs in team mode, which gives kernels no proxy.",
+      "内核沙箱阻止直接联网，而这台服务器处于团队模式，不为内核提供代理。"],
+    ["none", "wsl_no_bridge",
+      " The kernel sandbox blocks direct connections, and under WSL it cannot use OpenAI4S's proxy.",
+      "内核沙箱阻止直接联网，而 WSL 下的沙箱无法使用 OpenAI4S 的代理。"],
+    ["none", "unsupported_backend",
+      " The kernel sandbox blocks direct connections, and this type of sandbox cannot use OpenAI4S's proxy.",
+      "内核沙箱阻止直接联网，而这类沙箱无法使用 OpenAI4S 的代理。"],
+  ] as const)("says how a new kernel is expected to connect, and why: %s, %s", async (state, reason, en, zh) => {
+    for (const lang of LANGS) {
+      const { kernel, page } = await network({ egress: { mode: "ask" }, kernel_network: { state, reason } }, lang);
+      expect(kernel).toEqual([KERNEL[lang] + STATE[state][lang] + { en, zh }[lang]]);
+      expect(page).not.toContain(reason);
+    }
+  });
+
+  it.each([
+    ["none", "egress_off"], ["open", "raw_network_or_no_sandbox"],
+  ] as const)("takes the kernel row from the server, not from an app mode of off: %s", async (state, reason) => {
+    for (const lang of LANGS) {
+      const { app, kernel } = await network({ egress: { mode: "off" }, kernel_network: { state, reason } }, lang);
+      expect(app).toEqual([APP[lang] + { en: "Not restricted", zh: "不限制" }[lang]]);
+      expect(kernel).toEqual([expect.stringContaining(KERNEL[lang] + STATE[state][lang])]);
+    }
+  });
+
+  it.each([
+    ["open, a reason it does not know", "open", "vpn_split_tunnel"],
+    ["proxy, a reason it does not know", "proxy", "vpn_split_tunnel"],
+    ["none, a reason it does not know", "none", "vpn_split_tunnel"],
+    ["none, a reason that explains another state", "none", "seatbelt_loopback_proxy"],
+    ["none, a reason that is not text", "none", ["team_mode"]],
+    ["none, no reason", "none", undefined],
+  ] as const)("shows the state alone, and never the raw reason, for %s", async (_case, state, reason) => {
+    for (const lang of LANGS) {
+      const { kernel, page } = await network({ egress: { mode: "ask" }, kernel_network: { state, reason } }, lang);
+      expect(kernel).toEqual([KERNEL[lang] + STATE[state][lang] + NO_REASON[lang]]);
+      expect(page).not.toContain(String(reason));
+    }
+  });
+
+  it.each([
+    ["values it does not know", { mode: "audit" }, { state: "filtered", reason: "team_mode" }],
+    ["missing fields", undefined, undefined],
+    ["null fields", null, null],
+    ["objects without the value", {}, { reason: "team_mode" }],
+    ["text where an object belongs", "off", "open"],
+    ["lists where an object belongs", ["off"], ["open"]],
+    ["lists where text belongs", { mode: ["off"] }, { state: ["open"], reason: "raw_network_or_no_sandbox" }],
+    ["objects where text belongs", { mode: { toString: 1 } }, { state: { toString: 1 }, reason: { toString: 1 } }],
+  ])("claims neither open nor restricted for %s", async (_case, egress, kernel_network) => {
+    for (const lang of LANGS) {
+      const { app, kernel, page } = await network({ egress, kernel_network }, lang);
+      expect(app).toEqual([APP[lang] + UNREPORTED[lang]]);
+      expect(kernel).toEqual([KERNEL[lang] + UNREPORTED[lang]]);
+      for (const raw of ["audit", "filtered", "team_mode", "raw_network"]) expect(page).not.toContain(raw);
+    }
+  });
+
+  it.each([
+    ["only the environment knobs", { kernel_sandbox: "auto", egress: "off" }],
+    ["a null posture", { resolved: null }],
+    ["no posture at all", undefined],
+  ])("says so in both network rows when an older server sends %s", async (_case, security) => {
+    for (const lang of LANGS) {
+      expect(rows(await opened(security as Record<string, unknown>, lang)))
+        .toEqual([APP[lang] + UNREPORTED[lang], KERNEL[lang] + UNREPORTED[lang]]);
+    }
+  });
+
+  it("shows no network row before the status has arrived, and reads it once", async () => {
+    const wait = deferred<Response>(); mocks.passive.mockReturnValue(wait.promise);
+    render(); flushEffects();
+    await vi.waitFor(() => expect(mocks.passive).toHaveBeenCalledTimes(1));
+    expect(rows(render())).toEqual([]);
+    expect(content(render())).not.toContain("Not enough information");
+    wait.resolve(response({ security: { resolved: RESOLVED }, environment: {}, request_id: "r" }));
+    await vi.waitFor(() => expect(rows(render())).toHaveLength(4));
+    flushEffects();
+    expect(mocks.fetch.mock.calls.map(([url, init]) => [url, init.method || "GET"]))
+      .toEqual([["/api/v1/diagnostics/status", "GET"]]);
+  });
+
+  it.each([
+    [403, "Diagnostics are available to the operator only."], [500, "status unavailable"],
+  ])("shows no network row when the status read answers %i", async (status, message) => {
+    mocks.passive.mockResolvedValue(response({ error: "status unavailable" }, status));
+    render(); flushEffects();
+    await vi.waitFor(() => expect(tagged(render(), "data-diagnostics-error").map(content)).toEqual([message]));
+    expect(rows(render())).toEqual([]);
+    expect(content(render())).not.toContain("Not enough information");
   });
 });
 

@@ -33,7 +33,11 @@ const COPY = {
     invalid: "The diagnostics response is incomplete or invalid. Run checks again.",
     failed: "The diagnostics request failed.", timeout: "The diagnostics request timed out. Run checks again.",
     noChecks: "No check items were returned.",
-    sandbox: "Kernel sandbox", egress: "Network egress", secrets: "Credential store", knobs: "Environment variables",
+    sandbox: "Kernel sandbox", egress: "Network egress (app requests)",
+    kernelNetwork: "Networking for new local kernels (expected, not measured)",
+    secrets: "Credential store", knobs: "Environment variables",
+    unreported: "Not enough information: the server did not report this, or reported a value this page does not recognise.",
+    noReason: "The reason is not stated here.",
     // H-55: the daemon's own Python, moved here from Compute (where it read
     // as the Python sessions run).
     service: "OpenAI4S service", serviceDetail: "version {0} · its own Python {1} · {2}",
@@ -49,7 +53,11 @@ const COPY = {
     received: "本次获取时间", previous: "上次结果", stale: "配置已改变，需要重新检查。",
     invalid: "诊断响应不完整或格式错误，请重新检查。", failed: "诊断请求失败。",
     timeout: "诊断请求超时，请重新检查。", noChecks: "没有返回检查项。",
-    sandbox: "内核沙箱", egress: "网络出口", secrets: "凭证存储", knobs: "环境变量",
+    sandbox: "内核沙箱", egress: "网络出口（应用请求）",
+    kernelNetwork: "新启动的本地内核联网（预计，不是实测）",
+    secrets: "凭证存储", knobs: "环境变量",
+    unreported: "信息不足：服务没有返回这一项，或返回了本页不认识的值。",
+    noReason: "原因未说明。",
     // H-55
     service: "OpenAI4S 服务", serviceDetail: "版本 {0} · 服务自身的 Python {1} · {2}",
   },
@@ -59,6 +67,10 @@ const COPY = {
  * SET-3: the resolved posture (`security.resolved`) in words. The row used to
  * echo the environment ("kernel_sandbox=(default) · egress=(default) …");
  * those knobs are now the secondary line.
+ *
+ * `kernelNet.<state>` and `kernelWhy.<state>.<reason>` are the answers of
+ * `expected_cell_network` (egress_proxy.py). A code without words here is
+ * never shown raw.
  */
 const POSTURE_WORDS: Record<"en" | "zh", Record<string, string>> = {
   en: {
@@ -69,6 +81,26 @@ const POSTURE_WORDS: Record<"en" | "zh", Record<string, string>> = {
     "selfTest.not_run": "its self-test runs with Run checks",
     "selfTest.failed": "its self-test failed on this machine",
     "egress.off": "Not restricted", "egress.allowlist": "Only domains on the allowlist",
+    "egress.ask": "Asks for approval before contacting a host that is not already allowed",
+    "kernelNet.open": "Expected to connect to the internet directly.",
+    "kernelNet.proxy": "Expected to reach the allowed hosts through OpenAI4S's own proxy on this machine.",
+    "kernelNet.none": "Expected to have no network access.",
+    "kernelWhy.open.raw_network_or_no_sandbox":
+      "Kernels here run without a sandbox, or the server lets them connect directly.",
+    "kernelWhy.proxy.seatbelt_loopback_proxy":
+      "The macOS sandbox blocks direct connections and lets kernels reach only this proxy.",
+    "kernelWhy.proxy.bubblewrap_unix_socket_bridge":
+      "The Linux sandbox (bubblewrap) blocks direct connections and passes requests to this proxy.",
+    "kernelWhy.none.egress_off":
+      "The kernel sandbox blocks direct connections, and OpenAI4S provides no proxy while the outbound allowlist is Off.",
+    "kernelWhy.none.network_disabled":
+      "App networking is switched off, which also turns off OpenAI4S's proxy for kernels.",
+    "kernelWhy.none.team_mode":
+      "The kernel sandbox blocks direct connections, and this server runs in team mode, which gives kernels no proxy.",
+    "kernelWhy.none.wsl_no_bridge":
+      "The kernel sandbox blocks direct connections, and under WSL it cannot use OpenAI4S's proxy.",
+    "kernelWhy.none.unsupported_backend":
+      "The kernel sandbox blocks direct connections, and this type of sandbox cannot use OpenAI4S's proxy.",
     "store.macos-keychain": "macOS Keychain", "store.secret-service": "system keyring (Secret Service)",
     "store.windows-dpapi": "Windows account protection", "store.env-injection": "environment variables",
     "store.plaintext-db": "the database, unencrypted", "store.memory": "memory only (not kept)",
@@ -86,6 +118,19 @@ const POSTURE_WORDS: Record<"en" | "zh", Record<string, string>> = {
     "selfTest.not_run": "自检在「运行检查」时进行",
     "selfTest.failed": "这台机器上的自检未通过",
     "egress.off": "不限制", "egress.allowlist": "只允许白名单里的域名",
+    "egress.ask": "已放行范围之外的请求会先询问",
+    "kernelNet.open": "预计可直接联网。",
+    "kernelNet.proxy": "预计经 OpenAI4S 的本机代理访问放行范围。",
+    "kernelNet.none": "预计没有网络通道。",
+    "kernelWhy.open.raw_network_or_no_sandbox": "内核没有启用沙箱，或服务器允许内核直接联网。",
+    "kernelWhy.proxy.seatbelt_loopback_proxy": "macOS 沙箱阻止内核直接联网，只放行这个代理。",
+    "kernelWhy.proxy.bubblewrap_unix_socket_bridge":
+      "Linux 沙箱（bubblewrap）阻止内核直接联网，只把请求转给这个代理。",
+    "kernelWhy.none.egress_off": "内核沙箱阻止直接联网，而出网白名单设为「关闭」时，OpenAI4S 不提供代理。",
+    "kernelWhy.none.network_disabled": "「应用联网」已关闭，OpenAI4S 给内核用的代理也随之停用。",
+    "kernelWhy.none.team_mode": "内核沙箱阻止直接联网，而这台服务器处于团队模式，不为内核提供代理。",
+    "kernelWhy.none.wsl_no_bridge": "内核沙箱阻止直接联网，而 WSL 下的沙箱无法使用 OpenAI4S 的代理。",
+    "kernelWhy.none.unsupported_backend": "内核沙箱阻止直接联网，而这类沙箱无法使用 OpenAI4S 的代理。",
     "store.macos-keychain": "macOS 钥匙串", "store.secret-service": "系统密钥环（Secret Service）",
     "store.windows-dpapi": "Windows 账户保护", "store.env-injection": "环境变量",
     "store.plaintext-db": "数据库（未加密）", "store.memory": "仅内存（不保留）",
@@ -102,9 +147,9 @@ type PostureRow = { key: string; name: string; desc: string };
 function resolvedRows(security: Record<string, unknown>, lang: "en" | "zh"): PostureRow[] {
   const words = POSTURE_WORDS[lang];
   const text = lang === "zh" ? COPY.zh : COPY.en;
+  // An older server has no `resolved`: the network rows below then say so.
   const resolved = security.resolved && typeof security.resolved === "object"
-    ? security.resolved as Record<string, unknown> : null;
-  if (!resolved) return [];
+    ? security.resolved as Record<string, unknown> : {};
   const part = (name: string): Record<string, unknown> => {
     const value = resolved[name];
     return value && typeof value === "object" ? value as Record<string, unknown> : {};
@@ -123,8 +168,20 @@ function resolvedRows(security: Record<string, unknown>, lang: "en" | "zh"): Pos
     }
     rows.push({ key: "kernel_sandbox", name: text.sandbox, desc: bits.join(" · ") });
   }
-  const egress = word("egress." + String(part("egress").mode));
-  if (egress) rows.push({ key: "egress", name: text.egress, desc: egress });
+  // Only text is looked up: `String(["off"])` is "off", and a malformed value
+  // must not read as a known one.
+  const known = (...codes: unknown[]) =>
+    codes.every((code) => typeof code === "string") ? word(codes.join(".")) : undefined;
+  rows.push({ key: "egress", name: text.egress, desc: known("egress", part("egress").mode) ?? text.unreported });
+  // From `kernel_network` alone: with the app mode off, a new kernel can be
+  // cut off (sandboxed, no proxy) or wide open (no sandbox).
+  const network = part("kernel_network");
+  const reach = known("kernelNet", network.state);
+  const why = known("kernelWhy", network.state, network.reason) ?? text.noReason;
+  rows.push({
+    key: "kernel_network", name: text.kernelNetwork,
+    desc: reach ? reach + (lang === "zh" ? "" : " ") + why : text.unreported,
+  });
   const store = part("secret_store");
   const backend = word("store." + String(store.backend));
   if (backend) {

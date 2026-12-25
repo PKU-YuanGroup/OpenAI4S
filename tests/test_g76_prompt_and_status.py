@@ -72,6 +72,48 @@ def test_team_mode_and_off_mode_keep_cells_offline(monkeypatch):
     assert ep.expected_cell_network(_SEATBELT)["reason"] == "egress_off"
 
 
+_NO_SANDBOX = {"mode": "off", "backend": None, "raw_network": False}
+_OTHER = {"mode": "auto", "backend": "another sandbox", "raw_network": False}
+
+#: Every answer, with a configuration that gives it. Settings -> Diagnostics
+#: words a reason only together with its state, so a reason that moved to
+#: another state would lose its sentence there.
+_ANSWERS = [
+    (_RAW, {}, False, ("open", "raw_network_or_no_sandbox")),
+    (
+        _NO_SANDBOX,
+        {"OPENAI4S_EGRESS": "off"},
+        False,
+        ("open", "raw_network_or_no_sandbox"),
+    ),
+    (_SEATBELT, {}, False, ("proxy", "seatbelt_loopback_proxy")),
+    (_BWRAP, {}, False, ("proxy", "bubblewrap_unix_socket_bridge")),
+    (_SEATBELT, {"OPENAI4S_EGRESS": "off"}, False, ("none", "egress_off")),
+    (_SEATBELT, {"OPENAI4S_ALLOW_NETWORK": "0"}, False, ("none", "network_disabled")),
+    (_SEATBELT, {"OPENAI4S_TEAM_MODE": "1"}, False, ("none", "team_mode")),
+    (_BWRAP, {}, True, ("none", "wsl_no_bridge")),
+    (_OTHER, {}, False, ("none", "unsupported_backend")),
+]
+
+
+@pytest.mark.parametrize("posture, env, on_wsl, answer", _ANSWERS)
+def test_each_configuration_gives_its_state_and_reason(
+    monkeypatch, posture, env, on_wsl, answer
+):
+    from openai4s.security import wsl
+
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(wsl, "is_wsl", lambda: on_wsl)
+    state, reason = answer
+    assert ep.expected_cell_network(posture) == {"state": state, "reason": reason}
+
+
+def test_no_state_or_reason_is_missing_from_those_answers():
+    assert {answer[0] for *_config, answer in _ANSWERS} == ep.CELL_NETWORK_STATES
+    assert {answer[1] for *_config, answer in _ANSWERS} == ep.CELL_NETWORK_REASONS
+
+
 def test_the_proxy_paragraph_names_the_reachable_hosts_and_the_way_to_ask():
     text = web_networking_paragraph(_SEATBELT)
     assert text == web_network_proxy_paragraph()

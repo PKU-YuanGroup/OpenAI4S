@@ -727,6 +727,13 @@ async function correctnessScenes(projectId) {
       await page.locator('[data-diagnostics-results="previous"] [data-diagnostics-stale]').waitFor();
       assert.equal(await page.locator("[data-diagnostics-results] time").getAttribute("datetime"), checkedAt);
       assert.equal(checks, 4, "saving an egress mode does not run checks automatically");
+      // This daemon's own answers: the mode just saved, and words for whatever
+      // it expects of a new kernel here.
+      const appRow = await page.locator('[data-diagnostics-posture="egress"] .ds').innerText();
+      assert.match(appRow, nextMode === "off" ? /^(Not restricted|不限制)$/ : /^Asks for approval|会先询问/);
+      const kernelRow = await page.locator('[data-diagnostics-posture="kernel_network"] .ds').innerText();
+      assert.match(kernelRow, /^(Expected to |预计)/);
+      assert.doesNotMatch(kernelRow, /The reason is not stated here|原因未说明/);
       await page.locator("[data-diagnostics-run]").press("Enter");
       await page.locator('[data-diagnostics-results="current"]').waitFor();
       assert.equal(await page.locator("[data-diagnostics-stale]").count(), 0);
@@ -744,7 +751,7 @@ async function correctnessScenes(projectId) {
     if (await page.locator("#cust:not(.hidden)").count()) await page.locator("#cust-close").click();
     await api("/network/status", { method: "PUT", data: { enabled: false } });
   }
-  console.log("C5 browser: passive open, keyboard checks, remedy/settings, facts limits, safe text, retained results, config invalidation (app networking and egress mode) and 403 passed");
+  console.log("C5 browser: passive open, keyboard checks, remedy/settings, facts limits, safe text, retained results, config invalidation (app networking and egress mode), network rows and 403 passed");
   await executionHistoryRaceScene(fid, projectId);
 
 }

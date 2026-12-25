@@ -134,6 +134,19 @@ def _post_extra(
     return _speak(port, ("\r\n".join(lines) + "\r\n\r\n").encode("ascii") + payload)
 
 
+def _put(port: int, path: str, body: dict, *, cookie: str):
+    payload = json.dumps(body).encode("utf-8")
+    lines = [
+        f"PUT {path} HTTP/1.1",
+        f"Host: 127.0.0.1:{port}",
+        "Content-Type: application/json",
+        f"Content-Length: {len(payload)}",
+        f"Cookie: {cookie}",
+        "Connection: close",
+    ]
+    return _speak(port, ("\r\n".join(lines) + "\r\n\r\n").encode("ascii") + payload)
+
+
 # ---------------------------------------------------------------------------
 # inventory / policy
 # ---------------------------------------------------------------------------
@@ -326,6 +339,44 @@ def test_single_user_still_requires_the_access_token(tmp_path):
         assert "security" in _json_body(raw)
     finally:
         node.close()
+
+
+def test_status_follows_the_egress_mode_and_reports_the_kernel_apart(
+    tmp_path, monkeypatch
+):
+    """The two network fields the Diagnostics page puts in words.
+
+    With no kernel sandbox a new kernel connects directly whatever the mode of
+    app requests is, so the page cannot work one out from the other.
+    """
+    from openai4s import egress
+
+    monkeypatch.delenv("OPENAI4S_EGRESS", raising=False)
+    monkeypatch.setenv("OPENAI4S_KERNEL_SANDBOX", "off")
+    direct = {"state": "open", "reason": "raw_network_or_no_sandbox"}
+    node, admin, _member = _admin_daemon(tmp_path)
+
+    def network_fields():
+        status, raw = _get(node.port, "/api/v1/diagnostics/status", cookie=admin)
+        assert status == 200, raw[:300]
+        resolved = _json_body(raw)["security"]["resolved"]
+        return resolved["egress"], resolved["kernel_network"]
+
+    try:
+        # Nothing saved yet, so this is the mode a new install runs with.
+        assert network_fields() == ({"mode": "ask"}, direct)
+        for mode in ("off", "allowlist", "ask"):
+            status, raw = _put(
+                node.port,
+                "/api/v1/network/settings",
+                {"egress_mode": mode},
+                cookie=admin,
+            )
+            assert status == 200, raw[:300]
+            assert network_fields() == ({"mode": mode}, direct)
+    finally:
+        node.close()
+        egress.attach_settings_store(None)
 
 
 # ---------------------------------------------------------------------------
