@@ -1,8 +1,27 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("preact/hooks", () => ({
   useRef: (initial: unknown) => ({ current: initial }),
   useEffect: () => undefined,
+}));
+
+// What the panel's Stop asks and says: the dialog's text, and the line under the composer.
+const ui = vi.hoisted(() => ({
+  answer: (): boolean | Promise<boolean> => false,
+  dialogs: [] as string[],
+  hints: [] as Array<[string, boolean]>,
+}));
+vi.mock("../chrome/dialog", () => ({
+  askConfirm: async (text: string) => {
+    ui.dialogs.push(text);
+    return ui.answer();
+  },
+  askText: async () => null,
+  showNotice: async () => undefined,
+}));
+vi.mock("../sessions/chrome", async (original) => ({
+  ...(await original<typeof import("../sessions/chrome")>()),
+  hint: (text?: string | null, err?: boolean) => void ui.hints.push([text || "", err === true]),
 }));
 
 // The dock mounts the panel with Preact; the wiring test only needs to see it asked.
@@ -12,7 +31,9 @@ vi.mock("./index", async (original) => ({
   mountCompute,
 }));
 
-import { setLang } from "../../i18n/runtime";
+import { LANG, setLang } from "../../i18n/runtime";
+import { currentId } from "../../stores/session";
+import { handleKernelStatus } from "../notebook/kernel";
 import { KernelCard, MonitorBody, SessionBlock } from "./ComputePanel";
 import { openKernelMonitor } from "./index";
 import { ComputeSummary, summaryText } from "./Summary";
@@ -23,6 +44,7 @@ import {
   kernelMonitor,
   kernelMonitorError,
   parseMonitor,
+  readStopReceipt,
   refreshKernelMonitor,
   resetKernelMonitor,
   sparklinePoints,
@@ -144,20 +166,277 @@ describe("G-72 kernel monitor data", () => {
   });
 
   it("stops a session once at a time and reports a refusal", async () => {
-    let release: () => void = () => undefined;
-    const post = vi.fn(() => new Promise<void>((resolve) => (release = resolve)));
+    let release: (receipt: unknown) => void = () => undefined;
+    const post = vi.fn(() => new Promise<unknown>((resolve) => (release = resolve)));
     const first = stopSessionKernels("f-1", post);
     expect(stoppingSessions.value.has("f-1")).toBe(true);
-    expect(await stopSessionKernels("f-1", post)).toEqual({ ok: false });
-    release();
-    expect(await first).toEqual({ ok: true });
+    expect(await stopSessionKernels("f-1", post)).toEqual({ kind: "busy" });
+    release(stopReceipt());
+    expect(await first).toEqual({ kind: "stopped", cancelled: 2 });
     expect(stoppingSessions.value.has("f-1")).toBe(false);
     expect(post).toHaveBeenCalledTimes(1);
+    // As `api` reports the server's 403: the status is what makes it a refusal.
     const refused = await stopSessionKernels("f-1", async () => {
-      throw new Error("only the session owner or an admin may control its kernel");
+      throw Object.assign(new Error("only the session owner or an admin may control its kernel"), { status: 403 });
     });
-    expect(refused.ok).toBe(false);
-    expect(refused.error).toContain("owner");
+    expect(refused).toEqual({ kind: "refused", error: "only the session owner or an admin may control its kernel" });
+    expect(stoppingSessions.value.has("f-1")).toBe(false);
+  });
+
+  it("an answer with no body does not confirm a stop", async () => {
+    const post = vi.fn(async () => undefined);
+    expect(await stopSessionKernels("f-1", post)).toEqual({ kind: "unconfirmed" });
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  const httpError = (status: number) => Object.assign(new Error("no"), { status });
+  it.each<[string, Error, unknown]>([
+    ["a 400", httpError(400), { kind: "refused", error: "no" }],
+    ["a 409", httpError(409), { kind: "refused", error: "no" }],
+    ["a 499", httpError(499), { kind: "refused", error: "no" }],
+    ["a 500", httpError(500), { kind: "unconfirmed" }],
+    ["a 504", httpError(504), { kind: "unconfirmed" }],
+    ["a timeout", new DOMException("The operation timed out.", "TimeoutError"), { kind: "unconfirmed" }],
+    ["an answer that was cut off", new SyntaxError("Unexpected end of JSON input"), { kind: "unconfirmed" }],
+  ])("tells a refusal from a lost answer (%s)", async (_name, error, outcome) => {
+    const post = vi.fn(async () => {
+      throw error;
+    });
+    expect(await stopSessionKernels("f-1", post)).toEqual(outcome);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(stoppingSessions.value.has("f-1")).toBe(false);
+  });
+});
+
+/** The daemon's answer to a stop with two executions queued behind the running one. */
+function stopReceipt(over: Record<string, unknown> = {}) {
+  return { ok: true, state: "stopped", frame_id: "f-1", cancelled_queued: ["exec-a", "exec-b"], ...over };
+}
+
+describe("what a stop's answer proves", () => {
+  it.each([
+    ["two queued items", stopReceipt(), { kind: "stopped", cancelled: 2 }],
+    ["one queued item", stopReceipt({ cancelled_queued: ["exec-a"] }), { kind: "stopped", cancelled: 1 }],
+    ["an empty queue", stopReceipt({ cancelled_queued: [] }), { kind: "stopped", cancelled: 0 }],
+    ["no list", stopReceipt({ cancelled_queued: undefined }), { kind: "stopped_uncounted" }],
+    ["a null list", stopReceipt({ cancelled_queued: null }), { kind: "stopped_uncounted" }],
+    ["a number for the list", stopReceipt({ cancelled_queued: 2 }), { kind: "stopped_uncounted" }],
+    ["a string for the list", stopReceipt({ cancelled_queued: "exec-a" }), { kind: "stopped_uncounted" }],
+    ["an id that is not a string", stopReceipt({ cancelled_queued: ["exec-a", 7] }), { kind: "stopped_uncounted" }],
+    ["an empty id", stopReceipt({ cancelled_queued: ["exec-a", ""] }), { kind: "stopped_uncounted" }],
+    ["a repeated id", stopReceipt({ cancelled_queued: ["exec-a", "exec-a"] }), { kind: "stopped_uncounted" }],
+    ["no resident kernel", stopReceipt({ state: "none", cancelled_queued: [] }), { kind: "none" }],
+    ["another session", stopReceipt({ frame_id: "f-2" }), { kind: "unconfirmed" }],
+    ["another session with no kernel", stopReceipt({ frame_id: "f-2", state: "none" }), { kind: "unconfirmed" }],
+    ["no session", stopReceipt({ frame_id: undefined }), { kind: "unconfirmed" }],
+    ["ok: false", stopReceipt({ ok: false }), { kind: "unconfirmed" }],
+    ["ok that is not true", stopReceipt({ ok: "true" }), { kind: "unconfirmed" }],
+    ["no state", stopReceipt({ state: undefined }), { kind: "unconfirmed" }],
+    ["a state it does not know", stopReceipt({ state: "stopping" }), { kind: "unconfirmed" }],
+    ["an array", [stopReceipt()], { kind: "unconfirmed" }],
+    ["a page of HTML", "<html>Bad gateway</html>", { kind: "unconfirmed" }],
+    ["an empty answer", null, { kind: "unconfirmed" }],
+    ["nothing", undefined, { kind: "unconfirmed" }],
+  ])("%s", (_name, body, outcome) => {
+    expect(readStopReceipt(body, "f-1")).toEqual(outcome);
+  });
+});
+
+describe("the panel's Stop", () => {
+  const stops: unknown[] = [];
+  let reads = 0;
+  let answer: () => Response | Promise<Response>;
+  let before = LANG;
+
+  const json = (body: unknown, status = 200) => () => new Response(JSON.stringify(body), { status });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+  const session = (over: Record<string, unknown> = {}) =>
+    groupKernels(parseMonitor(view([row(over)]))!.kernels)[0]!.sessions[0]!;
+  const stopButton = (over: Record<string, unknown> = {}) =>
+    find(SessionBlock({ session: session(over) }), (n) => n.props?.["data-action"] === "stop-session-kernels")!;
+  const clickStop = (over: Record<string, unknown> = {}) => (stopButton(over).props!.onClick as () => void)();
+
+  beforeEach(async () => {
+    before = LANG;
+    await setLang("zh");
+    ui.answer = () => true;
+    ui.dialogs.length = 0;
+    ui.hints.length = 0;
+    stops.length = 0;
+    reads = 0;
+    answer = json(stopReceipt());
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith("/kernels/monitor/stop")) {
+        stops.push(JSON.parse(String(init?.body)));
+        return answer();
+      }
+      expect(String(url)).toMatch(/\/kernels\/monitor$/);
+      reads += 1;
+      return new Response(JSON.stringify(view([])));
+    });
+  });
+
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    await setLang(before);
+  });
+
+  it("says before it is confirmed what stops, what is cancelled and what is kept", async () => {
+    ui.answer = () => false;
+    for (const [lang, name, facts] of [
+      ["zh", "「Clustering run」", ["停止正在执行的智能体回合或单元", "取消排队中的消息和单元", "重新启动内核后也不会再执行", "清空内存中的变量", "会话、Notebook 和文件都保留"]],
+      ["en", "“Clustering run”", ["stops the agent turn or cell that is running", "cancels queued messages and cells", "will not run after a restart", "clears the variables in memory", "session, Notebook and files are kept"]],
+    ] as const) {
+      await setLang(lang);
+      ui.dialogs.length = 0;
+      clickStop();
+      await settle();
+      expect(ui.dialogs).toHaveLength(1);
+      for (const fact of [name, ...facts]) expect(ui.dialogs[0]).toContain(fact);
+      // The queue can change while the dialog is open: no count is promised.
+      expect(ui.dialogs[0]).not.toMatch(/\d/);
+    }
+    // `turn_running` is also true for the user's own cell, so the text does not depend on it.
+    clickStop({ turn_running: true });
+    await settle();
+    expect(ui.dialogs[1]).toBe(ui.dialogs[0]);
+  });
+
+  const zhUnconfirmed = "「Clustering run」的停止结果未确认，请先查看内核状态，再决定是否重新停止。";
+  const enUnconfirmed = "Stop not confirmed for “Clustering run”. Check its kernels' status before you stop them again.";
+  const zhUncounted = "已停止「Clustering run」的内核，取消的排队项数未知。";
+  const enUncounted = "Stopped the kernels of “Clustering run”; how many queued items were cancelled is not known.";
+  it.each<[string, () => Response | Promise<Response>, string, string, boolean]>([
+    [
+      "two queued items",
+      json(stopReceipt()),
+      "已停止「Clustering run」的内核，取消了 2 项排队中的工作。",
+      "Stopped the kernels of “Clustering run”; 2 queued items were cancelled.",
+      false,
+    ],
+    [
+      "one queued item",
+      json(stopReceipt({ cancelled_queued: ["exec-a"] })),
+      "已停止「Clustering run」的内核，取消了 1 项排队中的工作。",
+      "Stopped the kernels of “Clustering run”; 1 queued item was cancelled.",
+      false,
+    ],
+    [
+      "an empty queue",
+      json(stopReceipt({ cancelled_queued: [] })),
+      "已停止「Clustering run」的内核，取消了 0 项排队中的工作。",
+      "Stopped the kernels of “Clustering run”; 0 queued items were cancelled.",
+      false,
+    ],
+    ["no count", json(stopReceipt({ cancelled_queued: undefined })), zhUncounted, enUncounted, false],
+    ["a count that is not a list", json(stopReceipt({ cancelled_queued: 2 })), zhUncounted, enUncounted, false],
+    ["a repeated id", json(stopReceipt({ cancelled_queued: ["exec-a", "exec-a"] })), zhUncounted, enUncounted, false],
+    ["an empty id", json(stopReceipt({ cancelled_queued: ["exec-a", ""] })), zhUncounted, enUncounted, false],
+    [
+      "no resident kernel",
+      json(stopReceipt({ state: "none", cancelled_queued: [] })),
+      "「Clustering run」没有运行中的内核。",
+      "“Clustering run” has no kernel running.",
+      false,
+    ],
+    ["another session's receipt", json(stopReceipt({ frame_id: "f-2" })), zhUnconfirmed, enUnconfirmed, true],
+    ["no state", json(stopReceipt({ state: undefined })), zhUnconfirmed, enUnconfirmed, true],
+    ["an empty body", () => new Response("", { status: 200 }), zhUnconfirmed, enUnconfirmed, true],
+    ["a proxy's page", () => new Response("<html>sign in</html>", { status: 200 }), zhUnconfirmed, enUnconfirmed, true],
+    ["a 503", json({ error: "upstream unavailable", status: 503 }, 503), zhUnconfirmed, enUnconfirmed, true],
+    ["a lost connection", () => Promise.reject(new TypeError("Failed to fetch")), zhUnconfirmed, enUnconfirmed, true],
+    [
+      "a 403",
+      json({ error: "only the session owner may stop it", status: 403, request_id: "r-1" }, 403),
+      "无法停止内核：only the session owner may stop it [r-1]",
+      "Could not stop the kernels: only the session owner may stop it [r-1]",
+      true,
+    ],
+    ["a 404", json({ error: "not found", status: 404 }, 404), "无法停止内核：not found", "Could not stop the kernels: not found", true],
+  ])("reports %s, once, and reads the kernels again", async (_name, reply, zh, en, isError) => {
+    answer = reply;
+    for (const [lang, line] of [["zh", zh], ["en", en]] as const) {
+      await setLang(lang);
+      ui.hints.length = 0;
+      stops.length = 0;
+      reads = 0;
+      clickStop();
+      await vi.waitFor(() => expect(reads).toBe(1));
+      await settle();
+      expect(ui.hints).toEqual([[line, isError]]);
+      // Nothing is sent again: a second stop could cancel work queued since.
+      expect(stops).toEqual([{ frame_id: "f-1" }]);
+      expect(reads).toBe(1);
+      expect(stoppingSessions.value.has("f-1")).toBe(false);
+    }
+  });
+
+  it.each(["zh", "en"] as const)("sends nothing when the dialog is cancelled, and can be asked again (%s)", async (lang) => {
+    await setLang(lang);
+    ui.answer = () => false;
+    clickStop();
+    await settle();
+    expect(stops).toEqual([]);
+    expect(ui.hints).toEqual([]);
+    ui.answer = () => true;
+    clickStop();
+    await vi.waitFor(() => expect(ui.hints).toHaveLength(1));
+    expect(ui.dialogs).toHaveLength(2);
+    expect(stops).toHaveLength(1);
+  });
+
+  it.each([
+    ["zh", "正在停止…", "已停止「Clustering run」的内核，取消了 2 项排队中的工作。"],
+    ["en", "Stopping…", "Stopped the kernels of “Clustering run”; 2 queued items were cancelled."],
+  ] as const)("asks once and sends once however often Stop is clicked (%s)", async (lang, stopping, line) => {
+    await setLang(lang);
+    let confirm: (yes: boolean) => void = () => undefined;
+    ui.answer = () => new Promise((resolve) => (confirm = resolve));
+    let reply: (response: Response) => void = () => undefined;
+    answer = () => new Promise((resolve) => (reply = resolve));
+    clickStop();
+    clickStop();
+    await settle();
+    expect(ui.dialogs).toHaveLength(1);
+    expect(stops).toHaveLength(0);
+    confirm(true);
+    await vi.waitFor(() => expect(stops).toHaveLength(1));
+    // In flight: the button is off, and a click that still reaches it does nothing.
+    expect(stopButton().props!.disabled).toBe(true);
+    expect(textOf(stopButton())).toBe(stopping);
+    ui.answer = () => true;
+    clickStop();
+    await settle();
+    expect(ui.dialogs).toHaveLength(1);
+    expect(stops).toHaveLength(1);
+    reply(json(stopReceipt())());
+    await vi.waitFor(() => expect(ui.hints).toHaveLength(1));
+    expect(ui.hints).toEqual([[line, false]]);
+    expect(stops).toHaveLength(1);
+    expect(stopButton().props!.disabled).toBe(false);
+  });
+
+  it("keeps the count when the socket's own 'kernel stopped' arrives after the answer", async () => {
+    // The event is for the open session and writes to the same line.
+    const said: string[] = [];
+    vi.stubGlobal("hint", (text: string) => void said.push(text));
+    const open = currentId.value;
+    currentId.value = "f-1";
+    try {
+      clickStop();
+      await vi.waitFor(() => expect(ui.hints).toHaveLength(1));
+      handleKernelStatus({ type: "kernel_status", status: "stopped", frame_id: "f-1" });
+      expect(said).toEqual(["已停止「Clustering run」的内核，取消了 2 项排队中的工作。"]);
+    } finally {
+      currentId.value = open;
+    }
+  });
+
+  it("names a session that has no title", async () => {
+    clickStop({ session_title: null });
+    await vi.waitFor(() => expect(ui.hints).toHaveLength(1));
+    expect(ui.dialogs[0]).toContain("「未命名会话」");
+    expect(ui.hints[0]![0]).toContain("「未命名会话」");
   });
 });
 

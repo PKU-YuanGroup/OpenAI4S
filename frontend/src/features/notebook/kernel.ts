@@ -31,6 +31,13 @@ import { activeTab, dock } from "../../stores/ui";
 import { t } from "../../i18n/runtime";
 import { copyFailedText, copyText } from "../chrome/clipboard";
 import { askConfirm } from "../chrome/dialog";
+import {
+  askToStop,
+  recentStopLine,
+  rememberStopLine,
+  stopSessionKernels,
+  stoppingSessions,
+} from "../compute/monitor";
 import { forkFromCell } from "../execution/branch";
 import { mintClientRequestId } from "../receipts/receipts";
 import { publicText } from "../scrub/scrub";
@@ -460,13 +467,38 @@ export const forkBusy = computed(() => !!forkPending.value && forkPending.value 
  */
 export const kernelAction = field<{ sid: string; action: string } | null>(() => null);
 
+/**
+ * Ask before a Stop. While a stop of this session is already out -- the
+ * Compute panel's too -- a click is told so and asks nothing.
+ */
+async function confirmStop(sid: string): Promise<boolean> {
+  if (stoppingSessions.value.has(sid)) hint(nbT("nb.kernel.action.stop"));
+  return askToStop(sid, () => askConfirm(nbLabelT("nb.kernel.stopConfirm"), { danger: true }));
+}
+
+/** Stop the kernel and say what the answer proves, unless another session was opened meanwhile. */
+async function stopKernel(sid: string): Promise<void> {
+  const outcome = await stopSessionKernels(sid, (id) => notebookFetch(`/frames/${id}/kernel/stop`, { method: "POST" }));
+  if (currentId.value !== sid) return;
+  if (outcome.kind === "refused") hint(t("nb.kernel.opFailed", outcome.error), true);
+  else if (outcome.kind === "unconfirmed") hint(nbT("nb.kernel.stopUnconfirmed"), true);
+  else if (outcome.kind === "none") hint(nbT("nb.kernel.stopNone"));
+  else if (outcome.kind !== "busy") {
+    const line =
+      outcome.kind === "stopped"
+        ? nbT(outcome.cancelled === 1 ? "nb.kernel.stopped.one" : "nb.kernel.stopped", outcome.cancelled)
+        : nbT("nb.kernel.stoppedUncounted");
+    hint(line);
+    rememberStopLine(sid, line);
+  }
+}
+
 /** app.js:9911-9918 */
 export async function kernelCtl(action: string): Promise<void> {
   const sid = currentId.value;
   if (!sid) return;
-  const confirmKey =
-    action === "restart" ? "nb.kernel.restartConfirm" : action === "stop" ? "nb.kernel.stopConfirm" : "";
-  if (confirmKey && !(await askConfirm(t(confirmKey), { danger: true }))) return;
+  if (action === "restart" && !(await askConfirm(t("nb.kernel.restartConfirm"), { danger: true }))) return;
+  if (action === "stop" && !(await confirmStop(sid))) return;
   if (currentId.value !== sid) return;
   const ticket = { sid, action };
   kernelAction.value = ticket;
@@ -480,7 +512,8 @@ export async function kernelCtl(action: string): Promise<void> {
       if (identityForOwner(executionQueue.value, "user_repl")) await interruptRepl();
       else if (identityForOwner(executionQueue.value, "agent")) hint(nbT("nb.kernel.restartWaits"));
     }
-    await notebookFetch(`/frames/${sid}/kernel/${action}`, { method: "POST" });
+    if (action === "stop") await stopKernel(sid);
+    else await notebookFetch(`/frames/${sid}/kernel/${action}`, { method: "POST" });
   } catch (e) {
     hint(t("nb.kernel.opFailed", apiErrorText(e)), true);
   } finally {
@@ -1125,7 +1158,7 @@ function dropInspectedNamespaces(languages: string[]): void {
 /** kernel_status WS body. app.js:5347-5356 */
 export function handleKernelStatus(m: WsMessage): void {
   if (m.status === "restarted") hint(t("kernel.restarted", m.generation || "?"));
-  else if (m.status === "stopped") hint(t("kernel.stopped"));
+  else if (m.status === "stopped") hint(recentStopLine(currentId.value) || t("kernel.stopped"));
   else if (m.status === "started") hint(t("kernel.started"));
   else if (m.status === "env_changed") {
     const env = m.env as { name?: string } | undefined;

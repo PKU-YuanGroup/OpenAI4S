@@ -14,6 +14,7 @@ import { askConfirm } from "../chrome/dialog";
 import { hint } from "../sessions/chrome";
 import { computeCount, computeT } from "./copy";
 import {
+  askToStop,
   formatBytes,
   formatIdle,
   groupKernels,
@@ -21,6 +22,7 @@ import {
   kernelMonitor,
   kernelMonitorError,
   refreshKernelMonitor,
+  rememberStopLine,
   sparklinePoints,
   stopSessionKernels,
   stoppingSessions,
@@ -109,12 +111,21 @@ export function KernelCard({ row }: { row: KernelRow }) {
 
 async function confirmAndStop(session: SessionGroup): Promise<void> {
   const name = session.title || computeT("compute.untitled");
-  const message =
-    computeT("compute.stopConfirm", name) + (session.turn_running ? " " + computeT("compute.stopConfirmTurn") : "");
-  if (!(await askConfirm(message, { danger: true, okLabel: computeT("compute.stop") }))) return;
-  const result = await stopSessionKernels(session.frame_id);
-  if (result.ok) hint(computeT("compute.stopped", name));
-  else if (result.error) hint(computeT("compute.stopFailed", result.error), true);
+  const ask = () =>
+    askConfirm(computeT("compute.stopConfirm", name), { danger: true, okLabel: computeT("compute.stop") });
+  if (!(await askToStop(session.frame_id, ask))) return;
+  const outcome = await stopSessionKernels(session.frame_id);
+  if (outcome.kind === "refused") hint(computeT("compute.stopFailed", outcome.error), true);
+  else if (outcome.kind === "unconfirmed") hint(computeT("compute.stopUnconfirmed", name), true);
+  else if (outcome.kind === "none") hint(computeT("compute.stopNone", name));
+  else if (outcome.kind !== "busy") {
+    const line =
+      outcome.kind === "stopped"
+        ? computeCount("compute.stopped", outcome.cancelled, name)
+        : computeT("compute.stoppedUncounted", name);
+    hint(line);
+    rememberStopLine(session.frame_id, line);
+  }
   await refreshKernelMonitor();
 }
 

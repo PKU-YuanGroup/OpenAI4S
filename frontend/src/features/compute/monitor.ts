@@ -3,7 +3,9 @@
  * daemon from outside the workers and rate-limited there; this module reads
  * it, keeps the last answer in a signal the panel (and the sidebar summary)
  * render from, groups the kernels by project and session, and stops a
- * session's kernels through `POST /kernels/monitor/stop`.
+ * session's kernels through `POST /kernels/monitor/stop`. The Notebook's Stop
+ * goes through the same functions with its own route, so the two share one
+ * request per session and one reading of the answer.
  */
 import { signal } from "@preact/signals";
 import { api, apiErrorText } from "../timeline/api";
@@ -241,19 +243,73 @@ export function sparklinePoints(values: readonly number[], width: number, height
     .join(" ");
 }
 
-/** Stop a session's kernels; the caller has already asked the user. */
+/** What the daemon's answer to a stop proves about the session that was asked about. */
+export type StopReceipt =
+  /** Stopped; `cancelled` queued executions were dropped, the running one not counted. */
+  | { kind: "stopped"; cancelled: number }
+  /** Stopped, but the answer does not say how many queued executions were dropped. */
+  | { kind: "stopped_uncounted" }
+  /** The daemon holds no kernel for the session. */
+  | { kind: "none" }
+  /** Whether the kernel stopped is not known. */
+  | { kind: "unconfirmed" };
+
+/** A receipt, or why there is none: the server refused, or this page is already stopping that session. */
+export type StopOutcome = StopReceipt | { kind: "refused"; error: string } | { kind: "busy" };
+
+/**
+ * Read `{ok, state, frame_id, cancelled_queued}`, which both stop routes
+ * answer. The number is shown as fact, so one bad or repeated id makes the
+ * list uncountable instead of one shorter.
+ */
+export function readStopReceipt(raw: unknown, frameId: string): StopReceipt {
+  const body = rec(raw);
+  if (body.ok !== true || body.frame_id !== frameId) return { kind: "unconfirmed" };
+  if (body.state === "none") return { kind: "none" };
+  if (body.state !== "stopped") return { kind: "unconfirmed" };
+  const ids = body.cancelled_queued;
+  if (!Array.isArray(ids) || !ids.every((id) => str(id) != null) || new Set(ids).size !== ids.length)
+    return { kind: "stopped_uncounted" };
+  return { kind: "stopped", cancelled: ids.length };
+}
+
+/** Sessions whose "stop the kernel?" is on screen. */
+const askingToStop = new Set<string>();
+
+/**
+ * Put the question, unless this session's is already on screen or its stop is
+ * already out. True only for the click whose question was answered yes.
+ */
+export async function askToStop(frameId: string, ask: () => Promise<boolean>): Promise<boolean> {
+  if (askingToStop.has(frameId) || stoppingSessions.value.has(frameId)) return false;
+  askingToStop.add(frameId);
+  try {
+    return await ask();
+  } finally {
+    askingToStop.delete(frameId);
+  }
+}
+
+/**
+ * Stop a session's kernels; the caller has already asked the user. Sent once:
+ * a lost answer, a 5xx and an answer that is no receipt leave open whether the
+ * kernel stopped, and a second stop could cancel work queued since the first.
+ * Only a 4xx is the server saying that it stopped nothing.
+ */
 export async function stopSessionKernels(
   frameId: string,
   post: (frameId: string) => Promise<unknown> = (id) =>
     api("/kernels/monitor/stop", { method: "POST", body: JSON.stringify({ frame_id: id }) }),
-): Promise<{ ok: boolean; error?: string }> {
-  if (stoppingSessions.value.has(frameId)) return { ok: false };
+): Promise<StopOutcome> {
+  if (stoppingSessions.value.has(frameId)) return { kind: "busy" };
   stoppingSessions.value = new Set([...stoppingSessions.value, frameId]);
   try {
-    await post(frameId);
-    return { ok: true };
+    return readStopReceipt(await post(frameId), frameId);
   } catch (error) {
-    return { ok: false, error: apiErrorText(error) };
+    const status = (error as { status?: unknown } | null)?.status;
+    return typeof status === "number" && status >= 400 && status < 500
+      ? { kind: "refused", error: apiErrorText(error) }
+      : { kind: "unconfirmed" };
   } finally {
     const next = new Set(stoppingSessions.value);
     next.delete(frameId);
@@ -261,9 +317,30 @@ export async function stopSessionKernels(
   }
 }
 
+/** How long after the answer the socket's event for the same stop may still arrive. */
+const STOP_EVENT_LAG_MS = 10_000;
+
+let saidStopped = { frameId: "", line: "", at: 0 };
+
+/** Remember the line that told the user how a stop asked for on this page ended. */
+export function rememberStopLine(frameId: string, line: string): void {
+  saidStopped = { frameId, line, at: Date.now() };
+}
+
+/**
+ * That line, for the socket's "kernel stopped" to repeat: the event and the
+ * answer come over two connections, and the general line would otherwise write
+ * over the number of cancelled items. "" for a stop nobody asked for here.
+ */
+export function recentStopLine(frameId: string | null | undefined): string {
+  return saidStopped.frameId === frameId && Date.now() - saidStopped.at < STOP_EVENT_LAG_MS ? saidStopped.line : "";
+}
+
 /** Tests. */
 export function resetKernelMonitor(): void {
   kernelMonitor.value = null;
   kernelMonitorError.value = "";
   stoppingSessions.value = new Set();
+  askingToStop.clear();
+  saidStopped = { frameId: "", line: "", at: 0 };
 }

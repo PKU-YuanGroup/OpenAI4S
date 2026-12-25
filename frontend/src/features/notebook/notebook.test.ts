@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // M-45: confirmations are the workbench's own dialog; a test answers through dialogMock.
-const dialogMock = vi.hoisted(() => ({ answer: (_text: string): boolean => false }));
+const dialogMock = vi.hoisted(() => ({ answer: (_text: string): boolean | Promise<boolean> => false }));
 vi.mock("../chrome/dialog", () => ({
   askConfirm: async (text: string) => dialogMock.answer(text),
   askText: async () => null,
@@ -50,6 +50,8 @@ import {
 import { currentId } from "../../stores/session";
 import { bytes, PREVIEW_READ_MAX_BYTES } from "../artifacts/api";
 import { filesT } from "../artifacts/copy";
+import { computeT } from "../compute/copy";
+import { resetKernelMonitor, stopSessionKernels, stoppingSessions } from "../compute/monitor";
 import { resetStoreFields } from "../../stores/signal-field";
 import { _replayGap, running } from "../../stores/stream";
 import { branchState, executionQueue, securityState } from "../../stores/timeline";
@@ -743,6 +745,285 @@ describe("F-14 Notebook", () => {
       await copyNotebookCell("print(2)");
       expect(written).toBe("print(2)");
       expect(hints).toEqual([[t("nb.action.copied"), undefined]]);
+    });
+  });
+
+  describe("Stop says what it cancels, and afterwards only what the server confirmed", () => {
+    const posts: string[] = [];
+    const dialogs: string[] = [];
+    const hints: Array<[string, boolean]> = [];
+    let answer: () => Response | Promise<Response>;
+    let before = LANG;
+
+    const STOP = "POST /api/v1/frames/frame-1/kernel/stop";
+    const json = (body: unknown, status = 200) => () => new Response(JSON.stringify(body), { status });
+    /** The daemon's answer to a stop with two executions queued behind the running one. */
+    const receipt = (over: Record<string, unknown> = {}) => ({
+      ok: true,
+      state: "stopped",
+      frame_id: "frame-1",
+      cancelled_queued: ["exec-a", "exec-b"],
+      ...over,
+    });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+    beforeEach(async () => {
+      before = LANG;
+      await setLang("zh");
+      resetKernelMonitor();
+      posts.length = 0;
+      dialogs.length = 0;
+      hints.length = 0;
+      answer = json(receipt());
+      dialogMock.answer = (text) => {
+        dialogs.push(text);
+        return true;
+      };
+      vi.stubGlobal("hint", (msg: string, err?: boolean) => void hints.push([msg, err === true]));
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        posts.push(`${init?.method || "GET"} ${url}`);
+        return answer();
+      });
+    });
+
+    afterEach(async () => {
+      await setLang(before);
+    });
+
+    it("says before it is confirmed what stops, what is cancelled and what is kept", async () => {
+      for (const [lang, facts] of [
+        ["zh", ["停止正在执行的智能体回合或单元", "取消排队中的消息和单元", "重新启动内核后也不会再执行", "清空内存中的变量", "会话、Notebook 和文件都保留"]],
+        ["en", ["stops the agent turn or cell that is running", "cancels queued messages and cells", "will not run after a restart", "clears the variables in memory", "session, Notebook and files are kept"]],
+      ] as const) {
+        await setLang(lang);
+        dialogs.length = 0;
+        await kernelCtl("stop");
+        expect(dialogs).toHaveLength(1);
+        for (const fact of facts) expect(dialogs[0]).toContain(fact);
+        // The queue can change while the dialog is open: no count is promised.
+        expect(dialogs[0]).not.toMatch(/\d/);
+        // The Compute panel's Stop does the same thing, so it says the same thing.
+        const effects = (text: string) => text.slice(text.search(/[？?]/) + 1).trim();
+        expect(effects(computeT("compute.stopConfirm", "Clustering run"))).toBe(effects(dialogs[0]!));
+      }
+    });
+
+    const zhUnconfirmed = "停止结果未确认，请先查看内核状态，再决定是否重新停止。";
+    const enUnconfirmed = "Stop not confirmed. Check the kernel's status before you stop it again.";
+    const zhUncounted = "内核已停止，取消的排队项数未知。";
+    const enUncounted = "Kernel stopped; how many queued items were cancelled is not known.";
+    it.each<[string, () => Response | Promise<Response>, string, string, boolean]>([
+      ["two queued items", json(receipt()), "内核已停止，取消了 2 项排队中的工作。", "Kernel stopped; 2 queued items were cancelled.", false],
+      [
+        "one queued item",
+        json(receipt({ cancelled_queued: ["exec-a"] })),
+        "内核已停止，取消了 1 项排队中的工作。",
+        "Kernel stopped; 1 queued item was cancelled.",
+        false,
+      ],
+      [
+        "an empty queue",
+        json(receipt({ cancelled_queued: [] })),
+        "内核已停止，取消了 0 项排队中的工作。",
+        "Kernel stopped; 0 queued items were cancelled.",
+        false,
+      ],
+      ["no count", json(receipt({ cancelled_queued: undefined })), zhUncounted, enUncounted, false],
+      ["a count that is not a list", json(receipt({ cancelled_queued: 2 })), zhUncounted, enUncounted, false],
+      ["a repeated id", json(receipt({ cancelled_queued: ["exec-a", "exec-a"] })), zhUncounted, enUncounted, false],
+      ["an empty id", json(receipt({ cancelled_queued: ["exec-a", ""] })), zhUncounted, enUncounted, false],
+      [
+        "no resident kernel",
+        json(receipt({ state: "none", cancelled_queued: [] })),
+        "这个会话没有运行中的内核。",
+        "This session has no kernel running.",
+        false,
+      ],
+      ["another session's receipt", json(receipt({ frame_id: "frame-2" })), zhUnconfirmed, enUnconfirmed, true],
+      ["no state", json(receipt({ state: undefined })), zhUnconfirmed, enUnconfirmed, true],
+      ["an empty body", () => new Response("", { status: 200 }), zhUnconfirmed, enUnconfirmed, true],
+      ["a proxy's page", () => new Response("<html>sign in</html>", { status: 200 }), zhUnconfirmed, enUnconfirmed, true],
+      ["a 503", json({ error: "upstream unavailable", status: 503 }, 503), zhUnconfirmed, enUnconfirmed, true],
+      ["a lost connection", () => Promise.reject(new TypeError("Failed to fetch")), zhUnconfirmed, enUnconfirmed, true],
+      [
+        "a 403",
+        json({ error: "notebook REPL is disabled", status: 403, request_id: "r-1" }, 403),
+        "内核操作失败：notebook REPL is disabled [r-1]",
+        "Kernel operation failed: notebook REPL is disabled [r-1]",
+        true,
+      ],
+      ["a 404", json({ error: "not found", status: 404 }, 404), "内核操作失败：not found", "Kernel operation failed: not found", true],
+    ])("reports %s, once, and drops the kernel status it had read", async (_name, reply, zh, en, isError) => {
+      answer = reply;
+      for (const [lang, line] of [["zh", zh], ["en", en]] as const) {
+        await setLang(lang);
+        hints.length = 0;
+        posts.length = 0;
+        rafs.length = 0;
+        _kc.value = { ..._kc.value, id: "frame-1", st: { alive: true } };
+        await kernelCtl("stop");
+        await settle();
+        expect(hints).toEqual([[line, isError]]);
+        // Nothing is sent again: a second stop could cancel work queued since.
+        expect(posts).toEqual([STOP]);
+        // The header reads the status again on the repaint this asks for.
+        expect(_kc.value.st).toBeNull();
+        expect(rafs).toHaveLength(1);
+        flushRaf(rafs);
+        expect(kernelAction.value).toBeNull();
+        expect(stoppingSessions.value.has("frame-1")).toBe(false);
+      }
+    });
+
+    it.each(["zh", "en"] as const)("sends nothing when the dialog is cancelled, and can be asked again (%s)", async (lang) => {
+      await setLang(lang);
+      dialogMock.answer = () => false;
+      await kernelCtl("stop");
+      expect(posts).toEqual([]);
+      expect(hints).toEqual([]);
+      dialogMock.answer = () => true;
+      await kernelCtl("stop");
+      expect(posts).toEqual([STOP]);
+    });
+
+    it.each([
+      ["zh", "正在停止…", "内核已停止，取消了 2 项排队中的工作。"],
+      ["en", "Stopping…", "Kernel stopped; 2 queued items were cancelled."],
+    ] as const)("asks once and sends once however often Stop is clicked (%s)", async (lang, stopping, line) => {
+      await setLang(lang);
+      let confirm: (yes: boolean) => void = () => undefined;
+      dialogMock.answer = (text) => {
+        dialogs.push(text);
+        return new Promise((resolve) => (confirm = resolve));
+      };
+      let reply: (response: Response) => void = () => undefined;
+      answer = () => new Promise((resolve) => (reply = resolve));
+      const first = kernelCtl("stop");
+      const second = kernelCtl("stop");
+      await settle();
+      expect(dialogs).toHaveLength(1);
+      expect(posts).toEqual([]);
+      confirm(true);
+      await vi.waitFor(() => expect(posts).toEqual([STOP]));
+      expect(kernelAction.value).toEqual({ sid: "frame-1", action: "stop" });
+      // In flight: a click that still reaches Stop is answered, not sent.
+      dialogMock.answer = (text) => {
+        dialogs.push(text);
+        return true;
+      };
+      await kernelCtl("stop");
+      expect(dialogs).toHaveLength(1);
+      expect(posts).toEqual([STOP]);
+      expect(hints).toEqual([[stopping, false]]);
+      reply(json(receipt())());
+      await Promise.all([first, second]);
+      expect(hints).toEqual([[stopping, false], [line, false]]);
+      expect(posts).toEqual([STOP]);
+      expect(kernelAction.value).toBeNull();
+    });
+
+    it("shares one stop per session with the Compute panel", async () => {
+      let reply: (body: unknown) => void = () => undefined;
+      const fromPanel = stopSessionKernels("frame-1", () => new Promise((resolve) => (reply = resolve)));
+      await kernelCtl("stop");
+      expect(dialogs).toEqual([]);
+      expect(posts).toEqual([]);
+      // The Notebook's own button is not off for the panel's stop, so the click is answered.
+      expect(hints).toEqual([["正在停止…", false]]);
+      reply(receipt());
+      expect(await fromPanel).toEqual({ kind: "stopped", cancelled: 2 });
+
+      let release: (response: Response) => void = () => undefined;
+      answer = () => new Promise((resolve) => (release = resolve));
+      const fromNotebook = kernelCtl("stop");
+      await vi.waitFor(() => expect(posts).toEqual([STOP]));
+      const post = vi.fn(async () => receipt());
+      expect(await stopSessionKernels("frame-1", post)).toEqual({ kind: "busy" });
+      expect(post).not.toHaveBeenCalled();
+      // Another session's kernel is not held up by it.
+      expect(await stopSessionKernels("frame-2", async () => receipt({ frame_id: "frame-2" }))).toEqual({
+        kind: "stopped",
+        cancelled: 2,
+      });
+      release(json(receipt())());
+      await fromNotebook;
+    });
+
+    it.each<[string, () => Response | Promise<Response>]>([
+      ["a receipt", json(receipt())],
+      ["a refusal", json({ error: "notebook REPL is disabled", status: 403 }, 403)],
+      ["a lost connection", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ])("says nothing on a session opened while the stop was out (%s)", async (_name, reply) => {
+      for (const lang of ["zh", "en"] as const) {
+        await setLang(lang);
+        currentId.value = "frame-1";
+        posts.length = 0;
+        let release: () => void = () => undefined;
+        answer = () => new Promise<void>((resolve) => (release = resolve)).then(reply);
+        const stop = kernelCtl("stop");
+        await vi.waitFor(() => expect(posts).toEqual([STOP]));
+        currentId.value = "frame-2";
+        release();
+        await stop;
+        expect(hints).toEqual([]);
+        expect(posts).toEqual([STOP]);
+      }
+    });
+
+    it("sends nothing when another session was opened behind the dialog", async () => {
+      dialogMock.answer = () => {
+        currentId.value = "frame-2";
+        return true;
+      };
+      await kernelCtl("stop");
+      expect(posts).toEqual([]);
+      expect(hints).toEqual([]);
+    });
+
+    it("keeps the count when the socket's own 'kernel stopped' arrives after the answer", async () => {
+      // Two connections: the event is sent first, but nothing orders their arrival.
+      const line = "内核已停止，取消了 2 项排队中的工作。";
+      const stopped = { type: "kernel_status", status: "stopped", frame_id: "frame-1" };
+      await kernelCtl("stop");
+      handleKernelStatus(stopped);
+      expect(hints[hints.length - 1]).toEqual([line, false]);
+
+      // Someone else's stop has no receipt here, so it stays the general line.
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now + 60_000);
+      try {
+        handleKernelStatus(stopped);
+        expect(hints[hints.length - 1]).toEqual([t("kernel.stopped"), false]);
+      } finally {
+        clock.mockRestore();
+      }
+      await kernelCtl("stop");
+      currentId.value = "frame-2";
+      handleKernelStatus({ ...stopped, frame_id: "frame-2" });
+      expect(hints[hints.length - 1]).toEqual([t("kernel.stopped"), false]);
+    });
+
+    it("lets the socket settle a stop whose answer was lost", async () => {
+      answer = () => Promise.reject(new TypeError("Failed to fetch"));
+      await kernelCtl("stop");
+      expect(hints).toEqual([[zhUnconfirmed, true]]);
+      handleKernelStatus({ type: "kernel_status", status: "stopped", frame_id: "frame-1" });
+      expect(hints[1]).toEqual([t("kernel.stopped"), false]);
+    });
+
+    it("leaves Start and Restart as they were", async () => {
+      answer = json({ ok: true, state: "stopped", frame_id: "frame-1", cancelled_queued: ["exec-a"] });
+      await kernelCtl("start");
+      await kernelCtl("restart");
+      expect(dialogs).toEqual([t("nb.kernel.restartConfirm")]);
+      expect(posts).toEqual([
+        "POST /api/v1/frames/frame-1/kernel/start",
+        "POST /api/v1/frames/frame-1/kernel/restart",
+      ]);
+      expect(hints).toEqual([]);
+      answer = json({ error: "kernel is busy", status: 409 }, 409);
+      await kernelCtl("start");
+      expect(hints).toEqual([["内核操作失败：kernel is busy", true]]);
     });
   });
 
