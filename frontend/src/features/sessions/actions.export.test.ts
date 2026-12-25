@@ -201,7 +201,8 @@ describe("Markdown export requires confirmed reads", () => {
       expect(asked).toEqual([at("v-one"), at("v-two")]);
     });
 
-    it("shows a picture saved under a title, as the kind of image its own bytes are", async () => {
+    // The server guesses a file's type by its name. A title gives none, unless the cell that saved the file also wrote it.
+    it.each([["image/png"], [null]])("shows a picture saved under a title, as the kind of image its own bytes are (listed as %s)", async (type) => {
       const kinds: Record<string, Buffer<ArrayBuffer>> = {
         "image/png": RED,
         "image/jpeg": Buffer.from("ffd8ffe000104a464946", "hex"),
@@ -215,17 +216,100 @@ describe("Markdown export requires confirmed reads", () => {
         // Its artifact is an image by now. The versions these cells saved were a table and a page.
         cell(8, { files_written: ["raw"], output_artifacts: [saved("raw", "a-raw", "v-table")] }),
         cell(9, { files_written: ["raw"], output_artifacts: [saved("raw", "a-raw", "v-page")] }),
+        // Files whose type nobody knows, but that are no pictures by their names.
+        cell(10, { output_artifacts: [saved("v1.2/counts.h5ad", "a-counts", "v-counts"), saved("fit.Rds", "a-fit", "v-fit"), saved("notes", "a-notes", "v-notes")] }),
       ], { ...Object.fromEntries(Object.values(kinds).map((bytes, index) => [`v-${index}`, png(bytes)])), "v-table": png(Buffer.from("dose,count\n1,2\n")), "v-page": png(Buffer.from("<!doctype html>\n<p>dose</p>")) }, [
-        { id: "a-dose", filename: "Dose response", content_type: "image/png" }, { id: "a-raw", filename: "raw", content_type: "image/png" }, { id: "a-notes", filename: "notes", content_type: "text/plain" },
+        { id: "a-dose", filename: "Dose response", content_type: type }, { id: "a-raw", filename: "raw", content_type: type },
+        { id: "a-counts", filename: "v1.2/counts.h5ad", content_type: null }, { id: "a-fit", filename: "fit.Rds", content_type: null },
+        { id: "a-notes", filename: "notes", content_type: "text/plain" },
       ]);
       const md = await exported();
       expect([...md.matchAll(/!\[Dose response\]\(data:([^;]+);base64,([^)]*)\)/g)].map((match) => [match[1], match[2]]))
         .toEqual(Object.entries(kinds).map(([kind, bytes]) => [kind, bytes.toString("base64")]));
       expect(cells(md)[0]).toContain("\n\nDose response (version v-0)\n");
-      expect(cells(md)).toHaveLength(7);
+      expect(cells(md)).toHaveLength(8);
       expect(cells(md).slice(5).join("")).not.toMatch(/\(version|not shown|data:/);
-      expect(tail(md)).toBe("- raw\n- notes (text/plain)\n\n");
+      expect(tail(md)).toBe("- raw\n- v1.2/counts.h5ad\n- fit.Rds\n- notes (text/plain)\n\n");
       expect(asked).toEqual([...versions, "v-table", "v-page"].map(at));
+    });
+
+    it.each([
+      ["cannot be read", null, refused(503, { error: "busy" }), "this version could not be read just now; export again later"],
+      ["is a picture over the limit", "image/png", png(Buffer.alloc(4 * MIB + 1)), "it is over the 4.0 MB limit for one image; it is in the session's artifacts"],
+    ])("says why a file saved under a title is not shown when its version %s", async (_why, content_type, answer, reason) => {
+      const title = "Effect at 0.5";
+      daemon([cell(1, { output_artifacts: [saved(title, "a-effect", "v-one")] })], { "v-one": answer }, [{ id: "a-effect", filename: title, content_type }]);
+      const md = await exported();
+      expect(cells(md)[0]).toContain(`\n- ${title} (version v-one) — not shown: ${reason}\n`);
+      expect(tail(md)).toBe("");
+    });
+
+    it("shows a picture whose title ends in the number of a figure", async () => {
+      const titles = ["Fig.1A", "Fig.1b", "Fig.S2", "Figure 3.", "plot v1.2"];
+      daemon(
+        titles.map((title, index) => cell(index + 1, { output_artifacts: [saved(title, `a-${index}`, `v-${index}`)] })),
+        Object.fromEntries(titles.map((_title, index) => [`v-${index}`, png(RED)])),
+        titles.map((filename, index) => ({ id: `a-${index}`, filename, content_type: null })),
+      );
+      const md = await exported();
+      expect(cells(md).map(pictures)).toEqual(titles.map(() => ["RED"]));
+      expect(tail(md)).toBe("");
+    });
+
+    // Nobody knows what such a file is until it has been read, and a limit for images can keep it from being read.
+    it.each([
+      ["is read", 1, 0],
+      ["is over the limit for one image", 400_000, 0],
+      ["comes once the images have used up the room", 1, 4],
+    ])("does not take a table saved under a title for a picture when it %s", async (_when, rows, images) => {
+      const table = cell(images ? 5 : 0, { figures: ["plot.png"], output_artifacts: [saved("Raw counts", "a-raw", "v-table")] });
+      const plots = [1, 2, 3, 4].map((n) => cell(n, { figures: ["plot.png"], output_artifacts: [saved("plot.png", "a-plot", `v-${n}`)] }));
+      const whole = png(Buffer.alloc(4 * MIB));
+      daemon([table, ...plots], {
+        "v-1": whole, "v-2": whole, "v-3": whole, "v-4": whole, "v-table": png(Buffer.from("dose,count\n1,2\n".repeat(rows))),
+      }, [PLOT, { id: "a-raw", filename: "Raw counts", content_type: null }]);
+      const md = await exported();
+      // Whether it was read or not, it takes no room from the images.
+      expect(pictures(md)).toEqual(["4 MiB", "4 MiB", "4 MiB", "4 MiB"]);
+      expect(cells(md)[images]).toContain("\n- plot.png — not shown: the execution log does not say which version this cell saved\n");
+      expect(cells(md)[images]).not.toContain("Raw counts");
+      expect(tail(md)).toBe("- Raw counts\n\n");
+    });
+
+    // The list at the end leaves out a file that the document has already, so only its cell can say what became of a version.
+    it.each([
+      ["the first is over the limit", png(Buffer.alloc(4 * MIB + 1)), png(RED), "it is over the 4.0 MB limit for one image; it is in the session's artifacts", null],
+      ["the second is over the limit", png(RED), png(Buffer.alloc(4 * MIB + 1)), null, "it is over the 4.0 MB limit for one image; it is in the session's artifacts"],
+      ["one cannot be read and the other is over the limit", refused(503, { error: "busy" }), png(Buffer.alloc(4 * MIB + 1)),
+        "this version could not be read just now; export again later", "it is over the 4.0 MB limit for one image; it is in the session's artifacts"],
+    ])("says what became of each version of a picture saved twice under a title when %s", async (_when, one, two, ...reasons) => {
+      daemon([1, 2].map((n) => cell(n, { figures: ["km.png"], output_artifacts: [saved("Kaplan-Meier", "a-km", `v-${n}`)] })),
+        { "v-1": one, "v-2": two }, [{ id: "a-km", filename: "Kaplan-Meier", content_type: null }]);
+      const md = await exported();
+      reasons.forEach((reason, index) => {
+        if (reason) expect(cells(md)[index]).toContain(`\n- Kaplan-Meier (version v-${index + 1}) — not shown: ${reason}\n`);
+        else expect(pictures(cells(md)[index]!)).toEqual(["RED"]);
+        expect(cells(md)[index]).toContain("\n- km.png — not shown under this name; it may be another image of this cell");
+      });
+      expect(tail(md)).toBe("");
+    });
+
+    it("says that the room is gone of a picture saved under a title, but not of a table", async () => {
+      const whole = png(Buffer.alloc(4 * MIB));
+      const titled = (version: string, table = "v-table") => ({ output_artifacts: [saved("Dose response", "a-dose", version), saved("raw", "a-raw", table)] });
+      const asked = daemon([
+        cell(1, titled("v-red")), cell(2, titled("v-red", "v-blue")),
+        ...["v-a", "v-b", "v-c", "v-rest"].map((version, index) => cell(3 + index, { output_artifacts: [saved("plot.png", "a-plot", version)] })),
+        cell(7, titled("v-red")), cell(8, titled("v-late")),
+      ], {
+        "v-red": png(RED), "v-blue": png(BLUE), "v-table": png(Buffer.from("dose,count\n1,2\n")),
+        "v-a": whole, "v-b": whole, "v-c": whole, "v-rest": png(Buffer.alloc(4 * MIB - 2 * RED.length - BLUE.length)),
+      }, [PLOT, { id: "a-dose", filename: "Dose response", content_type: null }, { id: "a-raw", filename: "raw", content_type: null }]);
+      const md = await exported();
+      expect(cells(md).map(pictures).slice(0, 2)).toEqual([["RED"], ["RED", "BLUE"]]);
+      const noRoom = "not shown: one export holds up to 16.0 MB of images and has no room left for this one; it is in the session's artifacts";
+      expect(md.match(/^- .*$/gm)).toEqual([`- Dose response (version v-red) — ${noRoom}`, `- Dose response (version v-late) — ${noRoom}`]);
+      expect(asked).toEqual(["v-red", "v-table", "v-blue", "v-a", "v-b", "v-c", "v-rest"].map(at));
     });
 
     it("shows a version once under a cell whose log lists it under two names, and counts it once", async () => {
@@ -279,6 +363,11 @@ describe("Markdown export requires confirmed reads", () => {
         expect(first).toContain(`\n${say.renamed("figures/plot.png")}\n\n![plot.png](data:image/png;base64,`);
         expect(first).not.toContain(say.unconfirmed.split(" — ")[1]);
         expect(pictures(first)).toEqual(["RED"]);
+      });
+
+      it("does not say so either when that picture cannot be read just now", async () => {
+        daemon([cell(1, { files_written: ["figures/plot.png"], output_artifacts: [saved("plot.png", "a-plot", "v-one")] })], { "v-one": refused(503, { error: "busy" }) });
+        expect(cells(await exported())[0]).toContain(`\n${say.renamed("figures/plot.png")}\n`);
       });
 
       it("points past two renames that gave one picture the other's old name", async () => {
@@ -385,6 +474,18 @@ describe("Markdown export requires confirmed reads", () => {
         await vi.advanceTimersByTimeAsync(15_000);
         expectReason(await done, say.unreadable);
         expect(asked).toEqual([at("v-one"), at("v-two")]);
+      });
+
+      it("asks once for a version that two cells saved, also when it could not be read", async () => {
+        let tries = 0;
+        const asked = daemon(
+          [1, 2].map((index) => cell(index, { figures: ["plot.png"], output_artifacts: [saved("plot.png", "a-plot", "v-one")] })),
+          { "v-one": () => (++tries === 1 ? new Response(null, { status: 503 }) : png(RED)()) },
+        );
+        const parts = cells(await exported());
+        expect(parts.map(pictures)).toEqual([[], []]);
+        expect(parts.filter((part) => part.includes(`\n${say.unreadable}\n`))).toHaveLength(2);
+        expect(asked).toEqual([at("v-one")]);
       });
 
       it("the images already in the file take up the whole export, counted at every place they stand", async () => {

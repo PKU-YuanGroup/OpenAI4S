@@ -77,9 +77,11 @@ What else changes:
   say which version the Cell saved, or lists it under another name; the saved
   copy is gone; it could not be read just now; or it is over the limit for one
   image (4 MiB) or for one export (16 MiB). An image that no Cell shown is
-  confirmed to have saved, such as an upload, is only named at the end. Cells
-  stand in the turn they ran in, a background job in the one it ended in. If
-  the execution log cannot be read, the export fails and saves no file.
+  confirmed to have saved, such as an upload, is only named at the end, and so
+  is a file over one of these limits when nothing says that it is an image and
+  the document has no other version of it. Cells stand in the turn they ran in,
+  a background job in the one it ended in. If the execution log cannot be read,
+  the export fails and saves no file.
 - **PubMed searches.** When PubMed sends no details for some of the papers a
   page matched, the result says how many were requested, returned and missing,
   and how to check again. A page with no details for any of them is an error,

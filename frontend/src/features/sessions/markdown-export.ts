@@ -298,9 +298,9 @@ export function listedArtifacts(
   const pictures: Array<{ filename: string }> = [];
   const files: Array<{ filename: string; content_type?: string | null }> = [];
   for (const { id, filename, content_type } of rows) {
-    if (!filename) continue;
-    if (!imageType(filename, content_type)) files.push({ filename, content_type });
-    else if (!confirmed.has(id)) pictures.push({ filename });
+    if (!filename || confirmed.has(id)) continue;
+    if (imageType(filename, content_type)) pictures.push({ filename });
+    else files.push({ filename, content_type });
   }
   return [...pictures, ...files];
 }
@@ -320,6 +320,14 @@ export function imageType(filename: string, contentType?: string | null): string
   if (contentType && /^image\/(png|jpeg|gif|svg\+xml|webp)$/.test(contentType)) return contentType;
   const ext = (filename.split(".").pop() || "").toLowerCase();
   return IMAGE_TYPES[ext] || null;
+}
+
+/**
+ * Whether nothing says what this file is: it is listed without a type, and its
+ * name has no ending. What follows the dot in "Fig.1A" or "Fig.S2" is a number.
+ */
+function isUntyped(row: Pick<ArtifactRow, "filename" | "content_type">): boolean {
+  return !row.content_type && !/\.(?![A-Z]\d)[A-Za-z]\w*$/.test(row.filename || "");
 }
 
 /** The kind of image these bytes are, by how they begin, or null when they are none that can be embedded. */
@@ -349,8 +357,9 @@ function bindings(cell: MarkdownCell): NotebookOutputArtifact[] {
 /**
  * The images a cell's record names, once each: those it drew, wrote, or has a
  * saved version of. A file saved under a title ("Dose response") has no image
- * ending; its artifact being an image now (`pictures`) is reason to read the
- * version, whose own bytes then say what it is.
+ * ending; its artifact being an image now, or a file of no known type
+ * (`pictures`), is reason to read the version, whose own bytes then say what
+ * it is.
  */
 function imageNames(cell: MarkdownCell, pictures: ReadonlySet<string>): string[] {
   const own = ownNames(cell).filter((name) => imageType(name));
@@ -404,23 +413,23 @@ export async function embedImages(input: {
 }): Promise<MarkdownImage[]> {
   const out: MarkdownImage[] = [];
   const reads = new Map<string, Uint8Array | Missing>();
-  const pictures = new Set(input.artifacts.filter((row) => imageType(row.filename || "", row.content_type)).map((row) => row.id));
+  const untyped = new Set(input.artifacts.filter(isUntyped).map((row) => row.id));
+  const pictures = new Set(
+    input.artifacts.filter((row) => imageType(row.filename || "", row.content_type) || untyped.has(row.id)).map((row) => row.id),
+  );
   let used = 0;
   for (const item of documentOrder(input.messages, input.cells)) {
     if (item.kind !== "cell") continue;
     const cell = item.value;
-    const own = new Set(ownNames(cell));
     const rows: Array<{ filename: string; version: ReturnType<typeof savedVersion> }> = [];
     for (const filename of imageNames(cell, pictures)) {
       const version = savedVersion(cell, filename);
       // Own names come first, so a version that has one stands under it.
       if (!version || !rows.some((row) => row.version?.versionId === version.versionId)) rows.push({ filename, version });
     }
-    const renamed = rows.some(({ filename, version }) => version && !own.has(filename));
     for (const { filename, version } of rows) {
       if (!version) {
-        const listed = bindings(cell).some((row) => row.filename === filename);
-        out.push({ cell, filename, missing: renamed && !listed ? "renamed" : "unconfirmed" });
+        out.push({ cell, filename, missing: "unconfirmed" });
         continue;
       }
       const left = EMBED_TOTAL - used;
@@ -430,16 +439,30 @@ export async function embedImages(input: {
         read = await readVersion(version, Math.min(EMBED_BYTES, left));
         reads.set(version.versionId, read);
       }
-      if (!read || (typeof read !== "string" && read.byteLength > left)) read = "total";
+      const type = typeof read === "object" ? imageType(filename) || typeOfBytes(read) : "";
+      if (type === null) continue; // What this cell saved was no image, whatever its artifact is by now.
+      if (!read || (typeof read === "object" && read.byteLength > left)) read = "total";
       if (typeof read === "string") {
         out.push({ cell, filename, ...version, missing: read });
         continue;
       }
-      const type = imageType(filename) || typeOfBytes(read);
-      if (!type) continue; // The artifact is an image by now; the version this cell saved was not.
       used += read.byteLength;
       out.push({ cell, filename, ...version, dataUri: `data:${type};base64,${base64(read)}` });
     }
   }
-  return out;
+  // A limit for images is no word on a file that nobody knows to be one. Such a
+  // file is named in the list at the end, unless the document has it already.
+  const unknown = (image: MarkdownImage) =>
+    "missing" in image && (image.missing === "tooLarge" || image.missing === "total") && untyped.has(image.artifactId || "");
+  const here = new Set(out.filter((image) => !unknown(image)).map((image) => image.artifactId));
+  const kept = out.filter((image) => !unknown(image) || here.has(image.artifactId));
+  // A name the log ties to nothing may be that of a picture it lists under a name the code never used.
+  const elsewhere = new Set(
+    kept.filter((image) => image.versionId && !ownNames(image.cell).includes(image.filename)).map((image) => image.cell),
+  );
+  return kept.map((image) => {
+    const { cell, filename } = image;
+    const renamed = elsewhere.has(cell) && !bindings(cell).some((row) => row.filename === filename);
+    return renamed ? { cell, filename, missing: "renamed" } : image;
+  });
 }

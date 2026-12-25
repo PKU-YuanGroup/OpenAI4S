@@ -118,6 +118,24 @@ describe("session Markdown export", () => {
     expect(listedArtifacts(artifacts, images)).toEqual([]);
   });
 
+  it("goes through a cell's own names once per picture, not once per pair, so a long film does not hold up the page", async () => {
+    setArtifactsFetch(async () => new Response("{}", { status: 503 }));
+    const frames = Array.from({ length: 90 }, (_, at) => `frame${at}.png`);
+    let reads = 0;
+    const film = {
+      source: "draw()",
+      get figures() {
+        reads += 1;
+        return frames;
+      },
+      // Drawn again without a change, the first sixty have no version of this cell.
+      output_artifacts: frames.slice(60).map((filename, at) => ({ filename, artifact_id: `a-${at}`, version_id: `v-${at}` })),
+    };
+    const images = await embedImages({ messages: [], cells: [film], artifacts: [] });
+    expect(images.map((image) => "missing" in image && image.missing)).toEqual([...Array(60).fill("unconfirmed"), ...Array(30).fill("unreadable")]);
+    expect(reads).toBeLessThanOrEqual(frames.length);
+  });
+
   it("reads only pictures, in the order the document shows their cells, so the first ones get the budget", async () => {
     const asked: string[] = [];
     setArtifactsFetch(async (url) => {
