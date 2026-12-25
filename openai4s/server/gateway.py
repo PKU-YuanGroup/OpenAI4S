@@ -4003,6 +4003,12 @@ class SessionRunner:
         confirm a cancel all return ``cancel_indeterminate`` and leave the job
         live: the work may still be running and billing. A race with a natural
         completion reports the real terminal state rather than cancelled.
+
+        The manager loads only jobs that may still be running, so its "no such
+        job" is settled by this session's own record: a job that had ended is
+        409 with its real outcome, a record that is absent or another session's
+        is 404, and one that cannot be read, or that may still be running, is
+        503. None of the three contacts a remote or changes the record.
         """
         if not isinstance(body, Mapping) or body.get("confirm") is not True:
             raise GatewayError(
@@ -4032,7 +4038,24 @@ class SessionRunner:
         except Exception as error:  # noqa: BLE001
             kind = str(getattr(error, "error_kind", "") or "")
             if isinstance(error, ComputeError) and kind == "not_found":
-                raise GatewayError(404, f"no such job {job_id}", "not_found") from error
+                try:
+                    ended = compute_tasks.ended_task(self.store, str(workspace), job_id)
+                except compute_tasks.ComputeRecordsUnavailable as unreadable:
+                    record_diagnostic(
+                        unreadable.__cause__ or unreadable,
+                        surface="compute:cancel_record",
+                        request_id=correlation_id(),
+                    )
+                    raise GatewayError(
+                        503,
+                        "compute task records are temporarily unavailable",
+                        "compute_record_unavailable",
+                    ) from unreadable
+                if ended is None:
+                    raise GatewayError(
+                        404, f"no such job {job_id}", "not_found"
+                    ) from error
+                return compute_tasks.already_terminal(ended)
             record_diagnostic(
                 error, surface="compute:cancel", request_id=correlation_id()
             )
@@ -4066,21 +4089,9 @@ class SessionRunner:
                 or task.get("status")
                 or ""
             )
-            # The real terminal state rides on `task`, not on the envelope.
-            # `status` in an error envelope is the integer HTTP status
-            # everywhere but one pinned legacy route; a second route
-            # declaring both types is the collision
-            # `test_the_envelope_status_is_the_http_status_except_where_a_route_owns_it`
-            # exists to make somebody answer for. `task["status"]` already
-            # carries `actual`, and the UI already reads it from there.
             task = dict(task)
             task.setdefault("status", actual)
-            return {
-                "outcome": "already_terminal",
-                "error": "the job already reached a terminal state",
-                "code": "already_terminal",
-                "task": task,
-            }
+            return compute_tasks.already_terminal(task)
         return {"outcome": "cancel_confirmed", "task": task}
 
     def workspace_for(self, root_frame_id: str) -> Path:

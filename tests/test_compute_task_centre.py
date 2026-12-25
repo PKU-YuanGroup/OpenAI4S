@@ -35,7 +35,14 @@ import pytest
 
 from openai4s.compute import registry
 from openai4s.compute.manager import ComputeError, ComputeManager
-from openai4s.compute.states import CANCELLED, RUNNING, SUCCEEDED
+from openai4s.compute.states import (
+    CANCELLED,
+    FAILED,
+    RUNNING,
+    SUCCEEDED,
+    TIMED_OUT,
+    UNKNOWN,
+)
 from openai4s.config import Config, LLMConfig
 from openai4s.server import compute_tasks
 from openai4s.server import gateway as gateway_mod
@@ -51,6 +58,12 @@ class _Hub:
 
 
 class _Client:
+    #: Sent as `X-Request-Id` when set. The server otherwise mints one per
+    #: request, and two answers can then never be compared byte for byte.
+    request_id = ""
+    #: The last response body exactly as it was sent.
+    sent_bytes = b""
+
     def __init__(self, tmp_path):
         self.cfg = Config(
             data_dir=tmp_path,
@@ -104,6 +117,7 @@ class _Client:
         def _send(code, payload, ctype, extra=None):
             sent["code"] = code
             sent["body"] = json.loads(payload.decode("utf-8"))
+            self.sent_bytes = payload
 
         handler._send = _send
         handler.command = method
@@ -112,6 +126,8 @@ class _Client:
             "Content-Length": "0",
             local_auth.TOKEN_HEADER: self._token,
         }
+        if self.request_id:
+            handler.headers["X-Request-Id"] = self.request_id
         if body is not None:
             handler._body = lambda: body
         handler._route(method)
@@ -568,6 +584,304 @@ def test_a_natural_completion_race_returns_the_real_terminal_state(client, monke
     assert body["status"] == 409
     assert body["task"]["status"] == "succeeded"
     assert client.store.get_compute_job("job-done")["status"] == SUCCEEDED
+
+
+# A manager holds only the jobs that may still be running, so "no such job"
+# from it says nothing about a job that finished, or about one it could not
+# load. These read the answer from the record instead, and reach no remote.
+
+_CANCEL_REMOTE = {
+    "provider": "ssh:lab",
+    "alias": "lab",
+    "workdir": "/scratch/lab/run",
+    "pid": "31337",
+    "pgid": "31337",
+}
+
+
+def _restarted(client, tmp_path):
+    client.store.close()
+    revived = _Client.__new__(_Client)
+    revived.__init__(tmp_path)
+    return revived
+
+
+def _watch_remote(monkeypatch):
+    """Name every step that would signal, probe, adopt or harvest a job.
+
+    `_ssh_argv` and `_run_helper` are the only two ways the manager reaches a
+    remote. The names are collected as well as raised, because `cancel` turns
+    whatever its terminate step raises into an unconfirmed outcome.
+    """
+    touched: list[str] = []
+
+    def trip(name):
+        def called(*_args, **_kwargs):
+            touched.append(name)
+            raise AssertionError(f"{name} must not run for a recorded answer")
+
+        return called
+
+    for name in (
+        "_ssh_argv",
+        "_run_helper",
+        "_terminate_ssh_job",
+        "_terminate_sandbox",
+        "adopt_record",
+        "result",
+    ):
+        monkeypatch.setattr(ComputeManager, name, trip(name), raising=True)
+    monkeypatch.setattr(
+        "openai4s.server.artifacts.ArtifactManager.capture", trip("capture")
+    )
+    return touched
+
+
+def _cancel(client, frame, job_id, body=None):
+    return client.post(
+        f"/frames/{frame}/compute/tasks/{job_id}/cancel",
+        {"confirm": True} if body is None else body,
+    )
+
+
+def _workspace_files(client, frame):
+    """Files only: building a manager makes the empty `hpc` directory."""
+    root = Path(client.owner_key(frame))
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+
+
+@pytest.mark.parametrize("ended_as", [SUCCEEDED, FAILED, TIMED_OUT, CANCELLED])
+def test_cancel_of_a_job_that_already_ended_reports_how_it_ended(
+    client, tmp_path, monkeypatch, ended_as
+):
+    """The page still showed the job as running, so a person asked to stop it.
+
+    It is in the listing they are looking at; "no such job" would deny it. Both
+    confirmations get the recorded outcome, and neither is recorded as a cancel
+    unless the job really was cancelled earlier.
+    """
+    frame = client.session()
+    client.seed(
+        frame,
+        job_id="job-ended",
+        status=ended_as,
+        terminal_at=1700,
+        exit_code=0 if ended_as == SUCCEEDED else 137,
+        reason="how it ended",
+        **_CANCEL_REMOTE,
+    )
+    revived = _restarted(client, tmp_path)
+    row = revived.store.get_compute_job("job-ended")
+    events = revived.store.compute_job_events("job-ended")
+    files = _workspace_files(revived, frame)
+    listed = revived.get(f"/frames/{frame}/compute/tasks")[1]["tasks"]
+    touched = _watch_remote(monkeypatch)
+
+    for _confirmation in range(2):
+        status, body = _cancel(revived, frame, "job-ended")
+        assert status == 409, body
+        assert body["outcome"] == body["code"] == "already_terminal"
+        assert body["error"] == "the job already reached a terminal state"
+        # The integer HTTP status; the job's own state is on `task`.
+        assert body["status"] == 409
+        # The same projection the listing shows, so the page can replace its row.
+        assert body["task"] == listed[0]
+        assert body["task"]["status"] == ended_as
+        assert body["task"]["live"] is False
+        for handle in ("31337", "/scratch/lab/run"):
+            assert handle not in json.dumps(body)
+
+    assert touched == []
+    assert revived.store.get_compute_job("job-ended") == row
+    assert revived.store.compute_job_events("job-ended") == events
+    assert _workspace_files(revived, frame) == files
+
+
+@pytest.mark.stubbed_backend
+def test_a_second_confirmed_cancel_reports_the_first_and_starts_no_process(
+    client, monkeypatch
+):
+    """Two tabs, or a page that missed the first answer. The remote is
+    signalled once; the second confirmation is told the job was cancelled."""
+    frame = client.session()
+    job_id = _submit_ssh_job(client, frame, monkeypatch)
+    started = []
+
+    def fake_run(argv, **kw):
+        started.append(argv)
+        return _Proc(0)
+
+    monkeypatch.setattr("openai4s.compute.manager.subprocess.Popen", fake_run)
+    status, body = _cancel(client, frame, job_id)
+    assert status == 200, body
+    assert body["outcome"] == "cancel_confirmed"
+    signals = len(started)
+    assert signals, "the first confirmation must reach the remote"
+
+    status, body = _cancel(client, frame, job_id)
+    assert status == 409, body
+    assert body["outcome"] == "already_terminal"
+    assert body["task"]["status"] == CANCELLED
+    assert len(started) == signals
+
+
+@pytest.mark.parametrize("theirs_is", [RUNNING, SUCCEEDED])
+def test_another_sessions_job_and_a_missing_one_get_the_same_bytes(
+    client, monkeypatch, theirs_is
+):
+    """Looking the job up by its bare id would answer 409 or 503 for a job of
+    another session, and so confirm that it exists."""
+    mine, theirs = client.session(), client.session()
+    client.request_id = "same-request"
+    touched = _watch_remote(monkeypatch)
+
+    status, body = _cancel(client, mine, "job-x")
+    assert (status, body["code"]) == (404, "not_found")
+    missing = client.sent_bytes
+
+    client.seed(theirs, job_id="job-x", status=theirs_is, **_CANCEL_REMOTE)
+    row = client.store.get_compute_job("job-x")
+    status, _body = _cancel(client, mine, "job-x")
+    assert status == 404
+    assert client.sent_bytes == missing
+    assert touched == []
+    assert client.store.get_compute_job("job-x") == row
+
+
+@pytest.mark.parametrize("body", [{}, {"confirm": False}, {"confirm": "true"}])
+def test_cancel_of_an_ended_job_still_needs_the_confirmation(client, body):
+    """The recorded answer costs nothing, and it is still an answer to a
+    confirmed request: an unconfirmed one learns nothing about the job."""
+    frame = client.session()
+    client.seed(frame, job_id="job-ended", status=SUCCEEDED, terminal_at=1)
+    status, answer = _cancel(client, frame, "job-ended", body)
+    assert status == 400
+    assert answer["code"] == "confirmation_required"
+    assert "task" not in answer
+
+
+def _spoil_text(client, job_id):
+    """Leave bytes that are not UTF-8 in one column of one row.
+
+    Real damage rather than a stand-in store: every read of the row raises, and
+    SQLite quotes the column's own text in the error.
+    """
+    with client.store._lock:
+        client.store._conn.execute(
+            "UPDATE compute_jobs SET reason=CAST(? AS TEXT) WHERE job_id=?",
+            (b"/private/lab/secret.key \xff", job_id),
+        )
+        client.store._conn.commit()
+
+
+@pytest.mark.parametrize("recorded", [SUCCEEDED, RUNNING])
+def test_a_record_that_cannot_be_read_is_not_reported_as_missing(
+    client, monkeypatch, capsys, recorded
+):
+    """Somebody whose job may be billing would read "no such job" as nothing
+    left to stop. The listing already answers this record 503."""
+    frame = client.session()
+    client.seed(frame, job_id="job-torn", status=recorded, **_CANCEL_REMOTE)
+    _spoil_text(client, "job-torn")
+    with pytest.raises(sqlite3.OperationalError, match="secret.key"):
+        client.store.get_compute_job("job-torn")
+    listed_status, listed = client.get(f"/frames/{frame}/compute/tasks")
+    touched = _watch_remote(monkeypatch)
+    monkeypatch.setenv("OPENAI4S_STRUCTURED_LOGS", "1")
+    capsys.readouterr()
+
+    status, body = _cancel(client, frame, "job-torn")
+
+    assert status == listed_status == 503, body
+    assert body["code"] == listed["code"] == "compute_record_unavailable"
+    assert body["error"] == listed["error"]
+    assert set(body) == {"error", "code", "status", "request_id"}
+    assert touched == []
+    # The cause reaches the operator's log, by type only; the text of the row
+    # reaches neither the client nor the log.
+    logged = capsys.readouterr().err
+    records = [
+        json.loads(line)
+        for line in logged.splitlines()
+        if line.startswith("{") and "unhandled_exception" in line
+    ]
+    assert [(r["surface"], r["exception"], r["request_id"]) for r in records] == [
+        ("compute:cancel_record", "OperationalError", body["request_id"])
+    ]
+    for leak in ("secret.key", "/private/lab", "UTF-8", str(client.cfg.data_dir)):
+        assert leak not in json.dumps(body)
+        assert leak not in json.dumps(records)
+
+
+@pytest.mark.parametrize("recorded", [RUNNING, UNKNOWN])
+@pytest.mark.parametrize("because", ["its own row", "another row"])
+def test_a_job_that_may_still_run_but_was_not_loaded_is_not_reported_as_missing(
+    client, monkeypatch, recorded, because
+):
+    """The manager swallows both ways a load can fail: a row it cannot rebuild
+    a handle from is skipped, and one unreadable row fails the whole query, so
+    no running job of the session is loaded. Its "no such job" then covers a
+    job that is still running. The answer is that this cannot be checked now:
+    not "gone", and not "stopped"."""
+    frame = client.session()
+    client.seed(frame, job_id="job-skipped", status=recorded, **_CANCEL_REMOTE)
+    if because == "its own row":
+        # A list column holding a bare number: it reads, but not as a handle.
+        client.store.update_compute_job("job-skipped", input_versions="5")
+    else:
+        client.seed(frame, job_id="job-torn", status=RUNNING)
+        _spoil_text(client, "job-torn")
+    manager = ComputeManager(
+        client.cfg, workspace=client.runner.active_workspace_for(frame)
+    )
+    assert "job-skipped" not in manager._jobs
+    row = client.store.get_compute_job("job-skipped")
+    events = client.store.compute_job_events("job-skipped")
+    touched = _watch_remote(monkeypatch)
+
+    status, body = _cancel(client, frame, "job-skipped")
+
+    assert status == 503, body
+    assert body["code"] == "compute_record_unavailable"
+    assert body["error"] == "compute task records are temporarily unavailable"
+    assert "task" not in body and "outcome" not in body
+    assert touched == []
+    assert client.store.get_compute_job("job-skipped") == row
+    assert client.store.compute_job_events("job-skipped") == events
+
+
+def test_a_state_this_version_does_not_know_is_not_taken_for_an_end(client):
+    """A row written by a newer version. Only the four end states end a job."""
+    frame = client.session()
+    client.seed(frame, job_id="job-new", status=RUNNING)
+    with client.store._lock:
+        client.store._conn.execute(
+            "UPDATE compute_jobs SET status='paused', terminal_at=1 "
+            "WHERE job_id='job-new'"
+        )
+        client.store._conn.commit()
+    status, body = _cancel(client, frame, "job-new")
+    assert status == 503, body
+    assert body["code"] == "compute_record_unavailable"
+
+
+@pytest.mark.stubbed_backend
+def test_cancel_without_a_provider_is_still_its_own_answer(client, monkeypatch):
+    """No manager, no question to ask the record: 503 `no_provider`, even for a
+    job that has ended."""
+    frame = client.session()
+    client.seed(frame, job_id="job-ended", status=SUCCEEDED, terminal_at=1)
+
+    class _NoProvider:
+        @property
+        def compute(self):
+            raise RuntimeError("no provider configured")
+
+    monkeypatch.setattr(gateway_mod, "build_dispatcher", lambda *a, **k: _NoProvider())
+    status, body = _cancel(client, frame, "job-ended")
+    assert status == 503
+    assert body["code"] == "no_provider"
+    assert "task" not in body
 
 
 def test_cancel_after_restart_still_requires_an_explicit_confirm(
