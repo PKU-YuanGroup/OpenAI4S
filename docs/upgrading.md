@@ -87,14 +87,18 @@ What else changes:
   cached. The view of a saved search shows this note, and any other note the
   source left.
 - **Remote jobs in the workbench.** The row you refresh or cancel shows the
-  answer, on any page of the list, and an ended job no longer keeps its Cancel
-  button. A job's state and what a cancel achieved are said in the interface's
+  answer, on any page of the list; if the job has ended, its Cancel button
+  goes. A job's state and what a cancel achieved are said in the interface's
   language, and a cancel that is not confirmed still warns that the job may be
   running and billing.
 - **Stopping a kernel.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
   that the stop is not confirmed and does not send it again.
+- **Narrow windows.** Where the window is 900 px wide or less, the panel on the
+  right covers the whole page. The status line under the composer, which says
+  what a stop, a cancel or a refresh achieved, is now repeated at the foot of
+  that panel.
 - **Diagnostics.** The page shows what the app's network policy does with a
   request (`ask` included) and which network a new local kernel is expected to
   have. Saving on Settings → Network marks the last check out of date until you
@@ -103,15 +107,17 @@ What else changes:
   `metadata.openai4s.output_versions`: the file name, artifact id and version
   id of each file it left behind. An empty list means that no version is
   confirmed. Size and checksum of a download differ from 1.0.4's for this
-  reason. A sub-agent's own notebook now lists, and in the clean form embeds,
-  the files its Cells wrote.
+  reason. A sub-agent's own notebook now lists the files its Cells wrote, and
+  its clean form embeds the images among them.
 - **What an API client sees change.**
   `POST /frames/{fid}/compute/tasks/{job_id}/cancel` answers 409
   `already_terminal`, with how the job ended in `task`, for a job of this
-  session that had already ended, and 503 `compute_record_unavailable` if its
-  record cannot be read or does not show an end. 1.0.4 answered 404
-  `not_found` in both cases. A job of another session, or one that does not
-  exist, is still 404.
+  session that had already ended, and 503 `compute_record_unavailable` when the
+  daemon could not load the job and its record cannot be read or does not show
+  an end. 1.0.4 answered 404 `not_found` in both cases. It is also 409 when the
+  job ends while a cancel is on its way that the remote then does not confirm;
+  1.0.4 answered 202. A job of another session, or one that does not exist, is
+  still 404.
 
 ## Upgrading to 1.0.4 (schema 52, no migration)
 
