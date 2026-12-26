@@ -6,14 +6,14 @@ once for the person, and once more as the Cell's, although the Cell never touche
 it. The server rules that out by refusing such a change until the Cell is over.
 
 `test_gateway_engine.py` tests the refusal with the locks held by hand. Here a
-real Cell runs, everything goes through the routes that the page uses, and what
-counts is the list of versions afterwards, however the Cell ended.
+real Cell runs, it is sent and the files are changed through the routes that the
+page uses, and what counts is the list of versions afterwards, however the Cell
+ended.
 """
 
 from __future__ import annotations
 
 import base64
-import threading
 from contextlib import contextmanager
 
 import pytest
@@ -52,31 +52,25 @@ def _a_cell(client, frame, end="finishes", then=""):
     )
     if end == "fails":
         code += "raise RuntimeError('no result')\n"
-    answer: dict = {}
-
-    def run():
-        status, body = client.post(
-            f"/frames/{frame}/kernel/execute", {"code": code, "wait": True}
-        )
-        answer.update(body, http=status)
-
-    cell = threading.Thread(target=run, daemon=True)
-    cell.start()
+    accepted, ticket = client.post(f"/frames/{frame}/kernel/execute", {"code": code})
+    assert accepted == 202, ticket
+    cell = client.runner._jobs[ticket["job_id"]]
     try:
-        _until(lambda: started.exists() or not cell.is_alive(), "the Cell", 60)
-        assert started.exists(), answer
+        _until(lambda: started.exists() or cell.done.is_set(), "the Cell", 60)
+        assert started.exists(), cell.result
         yield
         if end == "is stopped":
-            owner = client.get(f"/frames/{frame}/execution")[1]["owner"]
-            ticket = {name: owner[name] for name in ("execution_id", "owner")}
-            assert client.post(f"/frames/{frame}/cancel", ticket)[0] == 200
-            cell.join(timeout=60)
+            stopped = client.runner.cancel(
+                frame, ticket["execution_id"], owner=ticket["owner"]
+            )
+            assert stopped["ok"], stopped
+            cell.done.wait(60)
     finally:
         go.touch()
-        cell.join(timeout=60)
-    assert not cell.is_alive(), "the Cell never ended"
+        cell.done.wait(60)
+    assert cell.done.is_set(), "the Cell never ended"
     ended_as = {"finishes": "ok", "fails": "error", "is stopped": "interrupted"}
-    assert answer["cell"]["status"] == ended_as[end], answer
+    assert cell.result["cell"]["status"] == ended_as[end], cell.result
 
 
 def _upload(client, frame, filename, text):
