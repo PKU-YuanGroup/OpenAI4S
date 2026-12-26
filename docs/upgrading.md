@@ -101,6 +101,14 @@ What else changes:
   right covers the whole page. The status line under the composer, which says
   what a stop, a cancel or a refresh achieved, is now repeated at the foot of
   that panel.
+- **The page of a shared session takes clicks again.** Since 0.2.0 its closed
+  preview covered the page, so a mouse reached neither the files nor "Run
+  locally" nor the language button. Sessions that are already shared get the new
+  page when the daemon has been upgraded and restarted; a browser may keep the
+  old one for up to an hour. In the preview of a CSV, a comma or a line break
+  inside a quoted cell no longer splits it. A note says when only the first 200
+  rows, or the first 200,000 characters of a text, are shown, and a file that
+  loads slowly is no longer drawn below the one opened after it.
 - **Tables and formulas.** A quote inside a cell is now text, as it is to
   Python's `csv`. 1.0.4 took the inch mark of `12" pipe` for the beginning of a
   quoted cell: it joined that row to the ones below, up to the next mark, and
@@ -113,12 +121,12 @@ What else changes:
   not a table. The card of a table too large to read whole marks each column
   with its own type; in 1.0.4 it had its neighbour's when the first column had
   no name, as in a table that pandas writes with its index. The card of a large
-  JSON table names its columns, where 1.0.4 listed pieces of the file's text.
-  On the page of a shared session, a comma or a line break inside a quoted cell
-  no longer splits it, and a note says when only the first 200 rows are shown.
-  In Markdown, a code span inside a formula keeps its text; 1.0.4 drew a
-  placeholder in its place, and a link with such a formula in its address led
-  elsewhere.
+  JSON table names its columns, where 1.0.4 listed pieces of the file's text. A
+  CSV whose lines end with a carriage return alone, as Excel's "CSV (Macintosh)"
+  writes them, is shown as a table. One with thousands of blank or equal column
+  names no longer stops the page for seconds. In Markdown, a code span inside a
+  formula keeps its text; 1.0.4 drew a placeholder in its place, and a link with
+  such a formula in its address led elsewhere.
 - **Diagnostics.** The page shows what the app's network policy does with a
   request (`ask` included) and which network a new local kernel is expected to
   have. It says so when no Cell can run with the current settings and, until the
