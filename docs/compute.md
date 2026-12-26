@@ -249,6 +249,15 @@ A restart rehydrates whatever was still live, so a recovered job can still be
 polled, harvested, and cancelled, and still occupies its concurrency slot rather
 than letting the session oversubscribe a provider that is still busy.
 
+A job belongs to the session whose workspace it was submitted from. The record
+names that workspace by its path with links resolved, and a lookup asks whether
+two paths lead to the same directory today and end in the same name. So a data
+directory that is reached through a symbolic link keeps its jobs, and so does one
+that has moved, as long as the old place leads to the new one
+(`ln -s <new> <old>`). Where it does not, the jobs recorded under the old path
+stay in the database, but the page does not list them and a restart does not
+load them.
+
 `host.compute.reconcile()` reports what came back:
 
 ```python
