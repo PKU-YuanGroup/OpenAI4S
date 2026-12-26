@@ -245,9 +245,8 @@ describe("delimited tables keep every column (AUDIT A44)", () => {
 });
 
 describe("undeclared tables, as pandas writes them", () => {
-  // `host.save_artifact(name, content_type="text/tsv")`: the Files tile reads
-  // such a file, and the type does not keep a JSON document from being one.
-  const undeclared = { filename: "table.txt", content_type: "text/tsv" };
+  // Neither the name nor the type says the delimiter, so the reader looks for it.
+  const undeclared = { filename: "table.txt", content_type: "text/plain" };
 
   it("reads a matrix whose blank corner cell stands before a bracketed name", () => {
     const text = "\t[Na+]\t[Cl-]\nplasma\t140\t103\ncytosol\t12\t4\n";
@@ -304,6 +303,13 @@ describe("undeclared tables, as pandas writes them", () => {
     expect(Object.keys(parseTable(text, undeclared)?.[0] ?? {})).toEqual(columns);
     // A quoted name that holds the line break may also hold what looks like a delimiter.
     expect(delimiterFor("t", "", '"dose, total\n(mg)"\tresponse')).toBe("\t");
+  });
+
+  it("takes the delimiter behind a first name with a line break, not what a later name holds", () => {
+    for (const [sep, name] of [["\t", "buffer (NaCl, KCl, Tris)"], [",", "groups (a; b; c)"], [";", "P(x|y|z)"]] as const) {
+      const text = `"dose\n(mg)"${sep}${name}\n5${sep}yes\n10${sep}no\n`;
+      expect(tableShape(text, undeclared)).toMatchObject({ rows: 2, columns: ["dose\n(mg)", name], head: [["5", "yes"], ["10", "no"]] });
+    }
   });
 
   it("finds the delimiter behind a header cell that holds an inch mark", () => {

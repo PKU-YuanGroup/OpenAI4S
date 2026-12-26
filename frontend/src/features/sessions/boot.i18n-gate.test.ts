@@ -93,6 +93,7 @@ afterEach(() => {
 
 describe("bindWorkbench and the locale chunks", () => {
   it("binds the Shell at once but routes only once the dictionaries are ready", async () => {
+    // The first import of the workbench: 10 s in a new checkout on a busy machine.
     const { bindWorkbench } = await import("./boot");
     const ready = bindWorkbench();
     await flush();
@@ -104,7 +105,7 @@ describe("bindWorkbench and the locale chunks", () => {
     gate.release();
     await ready;
     expect(route.routeInitialView).toHaveBeenCalledTimes(1);
-  });
+  }, 30_000);
 
   it("still routes when a locale chunk fails to load", async () => {
     const { bindWorkbench } = await import("./boot");

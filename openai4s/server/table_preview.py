@@ -97,6 +97,8 @@ _CODECS = {
 }
 _DELIMITED_NAMES = ((".tsv", "\t"), (".tab", "\t"), (".csv", ","))
 _SNIFFED_DELIMITERS = ("\t", ",", ";", "|")
+#: A quoted first name, and the delimiter behind its closing quote.
+_QUOTED_FIRST_NAME = re.compile(r'"([^"]*(?:""[^"]*)*)"([\t,;|])')
 
 
 class TablePreviewError(WorkbenchError):
@@ -320,10 +322,16 @@ def _delimiter(name: str, content_type: str, sample: str) -> str | None:
     # in ``_preview_delimited`` ends them.
     lines = list(io.StringIO(sample, newline=""))
     start = next((at for at, line in enumerate(lines) if line.strip()), len(lines))
+    lines = lines[start:]
+    # Behind a first name that runs over a line break stands the delimiter. The
+    # commas of a later name (``buffer (NaCl, KCl, Tris)``) can outnumber it.
+    first = _QUOTED_FIRST_NAME.match("".join(lines))
+    if first and ("\n" in first[1] or "\r" in first[1]):
+        return first[2]
     best: str | None = None
     width = 1
     for candidate in _SNIFFED_DELIMITERS:
-        fields = len(next(csv.reader(lines[start:], delimiter=candidate), []))
+        fields = len(next(csv.reader(lines, delimiter=candidate), []))
         if fields > width:
             best, width = candidate, fields
     return best
