@@ -535,6 +535,18 @@ def test_a_job_that_gave_no_answer_is_asked_about_again(agent, cloud, then):
     assert [_row(agent, job)["reason"] for job in (first, second, target)] == [""] * 3
 
 
+def test_a_job_that_never_answers_is_asked_about_twice(agent, cloud):
+    """Even if no time is lost over it. The sandbox bills, and the others wait."""
+    jobs = [_rent(agent) for _ in range(3)]
+    cloud.refuse["wait"] = "transient"
+    cloud.ops.clear()
+
+    agent.cancel({"job_id": jobs[0]})
+
+    assert cloud.ops.count("wait") == 2 * len(jobs)
+    assert all(_was_not_asked_about(agent, job_id) for job_id in jobs)
+
+
 def test_a_stop_does_not_ask_about_every_job_after_each_that_it_collects(agent, cloud):
     """Each question takes a second or two, and all the while the sandbox bills."""
     agent.set_concurrency({"max_concurrent": 20})
