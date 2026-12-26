@@ -9,8 +9,10 @@
 先停守护进程（`openai4s stop`，再用 `openai4s status` 确认），在没有任何进程运行时复制整个数据目录，包括 `openai4s.db-wal` 或 `openai4s.db-journal`：
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.4
+cp -aH ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.4
 ```
+
+如果 `~/.openai4s` 本身是符号链接，`-H` 会让 `cp` 复制它指向的目录。本页以前写的是 `cp -a`，它只复制出一个链接，不算备份。
 
 数据目录在哪里、容器要备份什么，与下面「升级到 1.0.1」一节相同。
 
@@ -20,6 +22,8 @@ cp -a ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.4
 mv ~/.openai4s ~/.openai4s-after-upgrade
 cp -a ~/.openai4s-before-upgrade-from-1.0.4 ~/.openai4s
 ```
+
+如果 `~/.openai4s` 是符号链接，请保留这个链接，把它指向的目录改名，再把副本恢复到那个目录原来的路径上。已保存的凭据和远程任务都与数据目录的实际路径绑定。
 
 在任何程序打开恢复出来的副本之前，先装回 1.0.4：PyPI 用 `python -m pip install "openai4s[science]==1.0.4"`。
 
@@ -57,7 +61,7 @@ cp -a ~/.openai4s-before-upgrade-from-1.0.4 ~/.openai4s
 先停守护进程（`openai4s stop`，再用 `openai4s status` 确认），在没有任何进程运行时复制整个数据目录，包括 `openai4s.db-wal` 或 `openai4s.db-journal`：
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-1.0.4
+cp -aH ~/.openai4s ~/.openai4s-before-1.0.4
 ```
 
 数据目录在哪里、容器要备份什么，与下面「升级到 1.0.1」一节相同。
@@ -94,7 +98,7 @@ cp -a ~/.openai4s-before-1.0.4 ~/.openai4s
 先停守护进程（`openai4s stop`，再用 `openai4s status` 确认），在没有任何进程运行时复制整个数据目录，包括 `openai4s.db-wal` 或 `openai4s.db-journal`：
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-1.0.3
+cp -aH ~/.openai4s ~/.openai4s-before-1.0.3
 ```
 
 数据目录在哪里、容器要备份什么，与下面「升级到 1.0.1」一节相同。
@@ -234,7 +238,7 @@ API 客户端能看到的变化：
 先停守护进程（`openai4s stop`，再用 `openai4s status` 确认），在没有任何进程运行时复制整个数据目录，包括 `openai4s.db-wal` 或 `openai4s.db-journal`：
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-1.0.2
+cp -aH ~/.openai4s ~/.openai4s-before-1.0.2
 ```
 
 数据目录在哪里、容器要备份什么，与下面「升级到 1.0.1」一节相同。已有的 PyPI 安装：激活原来的环境后运行 `python -m pip install --upgrade "openai4s[science]==1.0.2"`。源码检出：`git fetch --tags && git checkout v1.0.2 && git submodule update --init third_party/OpenMHS`，然后运行 `./setup.sh`。
@@ -270,7 +274,7 @@ API 客户端能看到的变化：
 先停守护进程（`openai4s stop`，再用 `openai4s status` 确认），在没有任何进程运行时复制整个数据目录，包括 `openai4s.db` 旁边的 `openai4s.db-wal` 或 `openai4s.db-journal`：
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-1.0.1
+cp -aH ~/.openai4s ~/.openai4s-before-1.0.1
 ```
 
 数据目录默认是 `~/.openai4s`，除非 `OPENAI4S_DATA_DIR` 指定了别的位置。容器镜像把数据放在 `/data`（`OPENAI4S_DATA_DIR=/data`），也就是 `compose.yaml` 里名为 `openai4s-data` 的命名卷，或 `deploy/kubernetes.yaml` 里名为 `openai4s-data` 的 PersistentVolumeClaim。请先停止容器（或把 Deployment 缩容到 0），备份这个卷或 PVC，再启动 1.0.1 的镜像。
@@ -308,7 +312,7 @@ cp -a ~/.openai4s-before-1.0.1 ~/.openai4s
 包括 `openai4s.db` 旁边的 `openai4s.db-wal` 或 `openai4s.db-journal`：
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-1.0.0
+cp -aH ~/.openai4s ~/.openai4s-before-1.0.0
 ```
 
 已有的 PyPI 安装：激活原来的环境后运行 `python -m pip install --upgrade "openai4s[science]==1.0.0"`。
@@ -334,7 +338,7 @@ schema 33 会改写已经落盘的 judge 审计行，迁移成功之后还会删
 然后在没有任何进程运行时复制整个数据目录。里面有 Artifact、日志和访问令牌，不只有数据库。请把 `openai4s.db` 旁边的 `openai4s.db-wal` 或 `openai4s.db-journal`（如果存在）一起复制：
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-0.3.1
+cp -aH ~/.openai4s ~/.openai4s-before-0.3.1
 ```
 
 数据目录默认是 `~/.openai4s`，除非 `OPENAI4S_DATA_DIR` 指定了别的位置。
@@ -502,7 +506,7 @@ CLI 和子代理的后台 job 不入库，结果里是 `persistent: false`。Web
 2. 复制整个数据目录。里面不只有数据库，还有 Artifact、日志和访问令牌：
 
    ```bash
-   cp -a ~/.openai4s ~/.openai4s-0.2-backup
+   cp -aH ~/.openai4s ~/.openai4s-0.2-backup
    ```
 
    如果目录太大无法整体复制，至少要把 `openai4s.db` 连同旁边的 `openai4s.db-wal` 或 `openai4s.db-journal`（如果存在）一起复制，并且在没有任何进程运行时复制。

@@ -21,9 +21,11 @@ paragraph cannot hide one.
 from __future__ import annotations
 
 import ast
+import os
 import re
 import shutil
 import subprocess
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -554,7 +556,7 @@ def test_the_upgrade_guide_states_the_schema_change_the_backup_and_no_downgrade(
         assert f"schema **{V020_SCHEMA}**" in text
         assert "schema **32**" in text
         assert f"openai4s.db.v{V020_SCHEMA}.bak" in text
-        assert "cp -a ~/.openai4s ~/.openai4s-0.2-backup" in text
+        assert "cp -aH ~/.openai4s ~/.openai4s-0.2-backup" in text
         assert "OPENAI4S_REQUIRE_TOKEN=0" in text
         assert "openai4s url" in text
     assert "Going back to 0.2.x is not supported" in english
@@ -781,7 +783,7 @@ def test_the_102_section_matches_the_migrations_it_describes():
         assert "`openai4s.db.v43.bak`" in text
         assert f"`{FutureSchemaError.code}`" in text
         assert f"`{InstallRuleRefused.code}`" in text
-        assert "cp -a ~/.openai4s ~/.openai4s-before-1.0.2" in text
+        assert "cp -aH ~/.openai4s ~/.openai4s-before-1.0.2" in text
         assert 'python -m pip install --upgrade "openai4s[science]==1.0.2"' in text
         assert 'python -m pip install "openai4s[science]==1.0.1"' in text
     assert "deletes that copy once it succeeds" in english
@@ -830,7 +832,7 @@ def test_the_103_section_matches_the_migrations_it_describes():
         assert "`openai4s.db.v45.bak`" in text
         assert keeps == ("`openai4s.db.pre-upgrade.bak`" in text)
         assert f"`{FutureSchemaError.code}`" in text
-        assert "cp -a ~/.openai4s ~/.openai4s-before-1.0.3" in text
+        assert "cp -aH ~/.openai4s ~/.openai4s-before-1.0.3" in text
         assert "cp -a ~/.openai4s-before-1.0.3 ~/.openai4s" in text
         assert 'python -m pip install --upgrade "openai4s[science]==1.0.3"' in text
         assert "git checkout v1.0.3" in text
@@ -916,7 +918,7 @@ def test_the_104_section_matches_the_code_it_describes():
     worker = (ROOT / "openai4s" / "kernel" / "worker.py").read_text("utf-8")
     assert "f\"host.{method} error: {resp['error']}\"" in worker
     for text in (english, chinese):
-        assert "cp -a ~/.openai4s ~/.openai4s-before-1.0.4" in text
+        assert "cp -aH ~/.openai4s ~/.openai4s-before-1.0.4" in text
         assert "cp -a ~/.openai4s-before-1.0.4 ~/.openai4s" in text
         assert 'python -m pip install --upgrade "openai4s[science]==1.0.4"' in text
         assert "git checkout v1.0.4" in text
@@ -932,6 +934,122 @@ def test_the_104_section_matches_the_code_it_describes():
         for name in ("skill_status", "skill_history", "rollback_skill_version"):
             assert f"`{name}`" in text, name
         assert "`host.stop_child error: 'str' object has no attribute 'get'`" in text
+
+
+# -- the copy a reader makes before an upgrade, and the way back ---------------
+
+AFTER_104_EN = "## Upgrading to the release after 1.0.4 (schema 52, no migration)"
+AFTER_104_ZH = "## 升级到 1.0.4 之后的版本（schema 52，无迁移）"
+
+
+def _upgrade_copies(guide: Path) -> list[tuple[str, str, str]]:
+    """``(heading, copy aside, way back)`` for each section of an upgrade guide
+    that has the reader copy the data directory: the commands as printed, with
+    "" where a section gives no way back."""
+    text = guide.read_text(encoding="utf-8")
+    found = []
+    for section in re.split(r"(?m)^(?=## )", text):
+        blocks = [
+            textwrap.dedent(block)
+            for block in re.findall(r"(?ms)^ *```bash\n(.*?)^ *```$", section)
+        ]
+        aside = [b for b in blocks if re.search(r"(?m)^cp \S+ ~/\.openai4s ", b)]
+        back = [b for b in blocks if re.search(r"(?m)^mv ~/\.openai4s ", b)]
+        if aside:
+            assert len(aside) == 1 and len(back) <= 1, section[:80]
+            found.append((section.splitlines()[0], aside[0], "".join(back)))
+    printed = re.findall(r"(?m)^ *cp \S+ ~/\.openai4s ", text)
+    assert found and len(found) == len(printed), "a copy command was not read"
+    return found
+
+
+def _home_with_data(root: Path, *, linked: bool) -> tuple[Path, Path]:
+    """A home directory and its data directory, which is `~/.openai4s` or, with
+    ``linked``, a directory elsewhere that `~/.openai4s` points to."""
+    home = root / "home"
+    data = root / "disk" / "openai4s" if linked else home / ".openai4s"
+    home.mkdir(parents=True)
+    (data / "envs").mkdir(parents=True)
+    (data / "current").symlink_to("envs")
+    for name in ("openai4s.db", "openai4s.db-wal"):
+        (data / name).write_text("before", encoding="utf-8")
+    if linked:
+        (home / ".openai4s").symlink_to(data)
+    return home, data
+
+
+def _run_in_home(home: Path, commands: str) -> None:
+    done = subprocess.run(
+        [shutil.which("bash"), "-ec", commands],
+        env={"HOME": str(home), "PATH": os.environ.get("PATH", os.defpath)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="runs the commands in bash")
+@pytest.mark.parametrize("linked", [False, True], ids=["directory", "link"])
+@pytest.mark.parametrize("guide", [UPGRADING, UPGRADING_ZH], ids=["en", "zh"])
+def test_the_copy_made_before_an_upgrade_is_a_way_back(tmp_path, guide, linked):
+    """Every section said `cp -a ~/.openai4s <copy>`, and `cp -a` copies a
+    symbolic link as a link. Where `~/.openai4s` is one, as on a machine that
+    keeps its data on another disk, the reader got a second link to the
+    directory about to be upgraded and nothing to go back to. This runs the
+    commands as printed, with a release writing to the data in between."""
+    for number, (heading, aside, back) in enumerate(_upgrade_copies(guide)):
+        home, _data = _home_with_data(tmp_path / str(number), linked=linked)
+        _run_in_home(home, aside)
+        [copy] = [path for path in home.iterdir() if path.name != ".openai4s"]
+        assert not copy.is_symlink(), f"{heading}: the copy is only a link"
+        names = sorted(path.name for path in copy.iterdir())
+        assert names == ["current", "envs", "openai4s.db", "openai4s.db-wal"], heading
+        assert (copy / "current").is_symlink(), f"{heading}: a link inside was followed"
+
+        opened = home / ".openai4s" / "openai4s.db"
+        opened.write_text("after", encoding="utf-8")
+        assert (copy / "openai4s.db").read_text(encoding="utf-8") == "before", heading
+        if back:
+            _run_in_home(home, back)
+            assert opened.read_text(encoding="utf-8") == "before", heading
+            kept = set(home.iterdir()) - {home / ".openai4s", copy}
+            assert [(path / "openai4s.db").read_text("utf-8") for path in kept] == [
+                "after"
+            ], f"{heading}: the upgraded data was not kept"
+
+
+def test_the_way_back_behind_a_link_keeps_the_real_path(tmp_path):
+    """The printed way back puts a real directory where a link was, so the data
+    ends up at another real path. Saved credentials are filed under that path
+    (`store_namespace`) and remote jobs under a workspace inside it, so the
+    restored data would find neither. Both halves say to restore behind the
+    link. Once credentials no longer depend on the path, this fails and the
+    advice can go."""
+    from types import SimpleNamespace
+
+    from openai4s.security.secret_broker import store_namespace
+
+    home, data = _home_with_data(tmp_path, linked=True)
+    store = SimpleNamespace(db_path=home / ".openai4s" / "openai4s.db")
+    filed_under = store_namespace(store)
+    copy = tmp_path / "copy"
+    shutil.copytree(data, copy, symlinks=True)
+
+    data.rename(data.with_name("openai4s-after-upgrade"))
+    shutil.copytree(copy, data, symlinks=True)
+    assert store_namespace(store) == filed_under
+
+    (home / ".openai4s").rename(home / ".openai4s-after-upgrade")
+    shutil.copytree(copy, home / ".openai4s", symlinks=True)
+    assert store_namespace(store) != filed_under
+
+    english = " ".join(_section(UPGRADING, AFTER_104_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, AFTER_104_ZH).split())
+    assert "rename the directory it points to" in english
+    assert "Saved credentials and remote jobs are tied to the real path" in english
+    assert "把它指向的目录改名" in chinese
+    assert "已保存的凭据和远程任务都与数据目录的实际路径绑定" in chinese
 
 
 def _frozen_properties(route: str, *path: str) -> dict:
