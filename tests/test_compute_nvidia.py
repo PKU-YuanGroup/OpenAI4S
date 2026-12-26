@@ -11,6 +11,8 @@ suite runs on a laptop CI runner. What we assert:
   * docker stderr maps onto the right structured ByocError kind
   * credentials never leak into a stdout/stderr tail (token scrub)
   * terminate is idempotent on an already-gone container
+  * a container that was removed or stopped is told from one that is running,
+    and through the manager and the real helper the next job gets a new one
   * env secret scrubbing: baseline before provider import (oneshot + repl),
     provider-declared prefixes in the prologue, operational vars surviving
 """
@@ -20,11 +22,18 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from openai4s.compute.manager import _discover_providers
+from openai4s.compute.manager import (
+    ComputeError,
+    ComputeManager,
+    _discover_providers,
+)
+from openai4s_compute_provider import STAGE_PREFIX, ByocError
 
 _REPO = Path(__file__).resolve().parent.parent
 _PROVIDER_DIR = _REPO / "skills" / "remote-compute-nvidia"
@@ -237,6 +246,224 @@ def test_read_owner_returns_none_when_missing(provider):
     p, _mod, _calls, scripted = provider
     scripted["inspect"] = _FakeCompleted(1, b"", b"Error: No such object: cid-gone")
     assert p.read_owner("cid-gone") is None
+
+
+# --- a container that ended by itself ------------------------------------ #
+
+
+@pytest.mark.parametrize(
+    "docker, ended",
+    [
+        (_FakeCompleted(0, b"true\n"), False),
+        (_FakeCompleted(0, b"false\n"), True),
+        (_FakeCompleted(1, b"", b"error: no such object: cid-gone"), True),
+    ],
+)
+def test_a_removed_or_stopped_container_has_ended(provider, docker, ended):
+    p, _mod, calls, scripted = provider
+    scripted["inspect"] = docker
+    assert p.has_ended("cid") is ended
+    assert calls[-1] == ["docker", "inspect", "-f", "{{.State.Running}}", "cid"]
+
+
+def test_a_docker_that_cannot_be_asked_does_not_say_that_it_ended(provider):
+    p, _mod, _calls, scripted = provider
+    scripted["inspect"] = _FakeCompleted(1, b"", b"Cannot connect to the Docker daemon")
+    with pytest.raises(ByocError):
+        p.has_ended("cid")
+
+
+#: A `docker` command that keeps a file per container. The words are Docker's.
+_FAKE_DOCKER = """\
+#!{python}
+import json, sys
+from pathlib import Path
+
+root, args = Path(__file__).parent / "containers", sys.argv[1:]
+with open(root / "calls.log", "a") as log:
+    log.write(json.dumps(args) + "\\n")
+
+
+def refuse(message):
+    sys.exit(message)
+
+
+if (root / "no-daemon").exists() and args[0] in (root / "no-daemon").read_text():
+    refuse("failed to connect to the docker API at unix:///var/run/docker.sock")
+if args[0] == "run":
+    owner = next(a for a in args if a.startswith("openai4s-install-id="))
+    name, starts = args[args.index("--name") + 1], not (root / "exits-at-once").exists()
+    (root / name).write_text(json.dumps([starts, owner.partition("=")[2]]))
+    if (root / "start-fails").exists():
+        refuse((root / "start-fails").read_text())
+    print(name)
+elif args[0] != "version":
+    at = args[args.index("bash") - 1] if args[0] == "exec" else args[-1]
+    try:
+        running, owner = json.loads((root / at).read_text())
+    except FileNotFoundError:
+        refuse("Error response from daemon: No such container: " + at)
+    if args[0] == "inspect":
+        print(json.dumps(running) if "Running" in args[2] else owner)
+    elif args[0] == "rm":
+        (root / at).unlink()
+    elif not running:
+        refuse("Error response from daemon: container " + at + " is not running")
+    elif "tar -x" in args[-1]:
+        sys.stdin.buffer.read()
+"""
+
+
+@pytest.fixture
+def docker_jobs(tmp_path, monkeypatch):
+    """A session's manager and the stand-in's containers. The manager, the helper
+    and the provider are the shipped ones; `docker` alone is not."""
+    containers = tmp_path / "bin" / "containers"
+    containers.mkdir(parents=True)
+    docker = tmp_path / "bin" / "docker"
+    docker.write_text(_FAKE_DOCKER.format(python=sys.executable), encoding="utf-8")
+    docker.chmod(0o755)
+    helper = tmp_path / "helper.py"
+    helper.write_text(
+        "import runpy, sys\n"
+        "sys.dont_write_bytecode = True\n"
+        f"runpy.run_path({str(_HELPER_MAIN)!r}, run_name='__main__')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("openai4s.compute.manager._HELPER_MAIN", str(helper))
+    monkeypatch.setattr(tempfile, "tempdir", os.path.dirname(STAGE_PREFIX))
+    monkeypatch.setenv("OPENAI4S_COMPUTE_CONFINEMENT", "off")
+    monkeypatch.setenv("PATH", f"{docker.parent}{os.pathsep}{os.environ['PATH']}")
+    (tmp_path / "ws").mkdir()
+    manager = ComputeManager(
+        SimpleNamespace(
+            data_dir=tmp_path,
+            skills_dir=_REPO / "skills",
+            db_path=tmp_path / "compute.db",
+        ),
+        workspace=tmp_path / "ws",
+    )
+    return manager, containers
+
+
+@pytest.mark.parametrize("how", ["removed", "stopped"])
+def test_the_next_job_gets_a_new_container(docker_jobs, how):
+    """A stopped container still shows its owner, and what fails in it is the
+    upload, with exit 1."""
+    manager, containers = docker_jobs
+    job = {"provider": "byoc:nvidia", "command": "true"}
+    first = manager._jobs[manager.submit(job)["job_id"]]["sandbox_id"]
+    if how == "removed":
+        (containers / first).unlink()
+    else:
+        owner = json.loads((containers / first).read_text())[1]
+        (containers / first).write_text(json.dumps([False, owner]))
+
+    reply = manager.submit(job)
+
+    assert reply["status"] == "running"
+    second = manager._jobs[reply["job_id"]]["sandbox_id"]
+    assert second != first
+    calls = map(json.loads, (containers / "calls.log").read_text().splitlines())
+    launched = [c for c in calls if c[0] == "exec" and "_openai4s_wrapper" in c[-1]]
+    assert [c[c.index("bash") - 1] for c in launched] == [first, second]
+
+
+@pytest.mark.parametrize(
+    "container, lost_at",
+    [
+        ("to be made", "version"),
+        ("to be made", "run"),
+        ("running", "version"),
+        ("running", "inspect"),
+        ("running", "exec"),
+    ],
+)
+def test_a_docker_that_does_not_run_costs_no_slot(docker_jobs, container, lost_at):
+    """Nothing of the job was launched. A record left open for it held a slot for
+    good: it named no container, so neither a cancel nor a close could end it."""
+    manager, containers = docker_jobs
+    job = {"provider": "byoc:nvidia", "command": "true"}
+    if container == "running":
+        manager.submit(job)
+    live = manager.status({})["live"]
+    (containers / "no-daemon").write_text(lost_at)
+
+    with pytest.raises(ComputeError) as refused:
+        manager.submit(job)
+
+    assert refused.value.indeterminate is False
+    assert "docker" in str(refused.value) or lost_at == "exec"
+    row = manager._store.compute_jobs_for_owner(manager._owner_key)[0]
+    assert (row["status"], row["sandbox_id"]) == ("failed", None)
+    assert manager.status({})["live"] == live
+    (containers / "no-daemon").unlink()
+    assert manager.submit(job)["status"] == "running"
+    assert len(list(containers.glob("openai4s-nvidia-*"))) == 1
+
+
+@pytest.mark.parametrize("says", ["error during connect", "could not select device"])
+def test_a_container_whose_start_failed_is_removed(docker_jobs, says):
+    """`docker run` had made it before it failed, and gave no id. It has a name."""
+    manager, containers = docker_jobs
+    (containers / "start-fails").write_text(says)
+
+    with pytest.raises(ComputeError, match=says) as refused:
+        manager.submit({"provider": "byoc:nvidia", "command": "true"})
+
+    assert refused.value.indeterminate is False
+    assert manager.status({})["live"] == 0
+    assert list(containers.glob("openai4s-nvidia-*")) == []
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"mode": 5}, {"mode": "self_hosted", "image": ["nim"]}, {"keepalive_image": 5}],
+)
+def test_a_parameter_of_the_wrong_type_costs_no_slot(docker_jobs, params):
+    """The provider broke on it, and that left a record that nothing could end."""
+    manager, _containers = docker_jobs
+    job = {"provider": "byoc:nvidia", "command": "true"}
+
+    with pytest.raises(ComputeError, match="must be a string") as refused:
+        manager.submit({**job, "provider_params": {"nvidia": params}})
+
+    assert refused.value.error_kind == "invalid_request"
+    assert manager.status({})["live"] == 0
+
+
+def test_a_container_that_may_be_there_stays_on_record(docker_jobs):
+    """Nobody could ask Docker for it afterwards."""
+    manager, containers = docker_jobs
+    (containers / "start-fails").write_text("error during connect: EOF")
+    (containers / "no-daemon").write_text("rm")
+
+    with pytest.raises(ComputeError, match="error during connect") as lost:
+        manager.submit({"provider": "byoc:nvidia", "command": "true"})
+
+    assert lost.value.indeterminate is True
+    [row] = manager._store.compute_jobs_for_owner(manager._owner_key)
+    assert row["status"] == "unknown"
+    assert len(list(containers.glob("openai4s-nvidia-*"))) == 1
+
+
+def test_a_container_that_exits_at_once_holds_no_slot(docker_jobs):
+    """A NIM server that cannot start. The container stays, with its logs, until
+    the handle is closed."""
+    manager, containers = docker_jobs
+    (containers / "exits-at-once").touch()
+
+    with pytest.raises(ComputeError) as refused:
+        manager.submit({"provider": "byoc:nvidia", "command": "true"})
+
+    assert refused.value.error_kind == "not_found"
+    assert manager.status({})["live"] == 0
+    [row] = manager._store.compute_jobs_for_owner(manager._owner_key)
+    assert row["status"] == "failed"
+    assert (containers / row["sandbox_id"]).exists()
+    reply = manager.close({"provider": "byoc:nvidia", "job_ids": []})
+    assert reply["sandbox_released"] is True
+    assert not (containers / row["sandbox_id"]).exists()
 
 
 # --- import-time secret scrubbing (PR 02) --------------------------------- #

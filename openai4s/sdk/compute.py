@@ -158,6 +158,11 @@ class _ComputeJob:
         ``conflict`` is set; ``.result()`` then returns the files. One
         that left no exit code is ``failed``, its outcome unknown.
 
+        For byoc this destroys the sandbox, and every job in it ends:
+        ``released`` lists the others it stopped, ``already_terminal``
+        those that had ended and were harvested first. The next
+        submit_job() starts in a new sandbox.
+
         A raised error with ``.indeterminate is True`` (or
         ``error_kind`` in the closed cancel-indeterminate set) means the
         remote did not confirm the stop. Do not treat that as cancelled.
@@ -244,10 +249,10 @@ class _ComputeInstance:
         background on the host's behalf, so a job you never poll is never
         harvested.
 
-        For byoc providers, the FIRST submit_job() on a handle creates the
-        container; subsequent calls reuse it (weights/caches stay warm).
-        Sequential only — submit job N+1 only after ``.result()`` reports job
-        N terminal, since each submit wipes /work.
+        For byoc providers, the FIRST submit_job() creates the container;
+        subsequent calls reuse it (weights/caches stay warm), from another
+        handle too. Sequential only — submit job N+1 only after ``.result()``
+        reports job N terminal, since each submit wipes /work.
 
           intent — REQUIRED one-line approval-modal headline; name tool,
             target, scale, e.g. ``intent='run boltz2 on 3 seqs (A100, ~8min)'``.

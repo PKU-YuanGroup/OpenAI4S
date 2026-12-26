@@ -749,7 +749,7 @@ def test_a_harvested_file_that_cannot_be_read_is_not_a_delivered_output(
 
 
 def test_a_transient_helper_reply_is_indeterminate_not_terminal(byoc, monkeypatch, cfg):
-    """The resident protocol carries only ok/kind/msg, never `indeterminate`.
+    """The helper has not said that it had started nothing (`indeterminate: false`).
 
     A `transient` failure — a `docker run` that timed out — may already have
     created a container. Recording it as terminal `failed` makes reconcile skip

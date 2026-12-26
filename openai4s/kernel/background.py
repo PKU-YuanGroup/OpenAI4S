@@ -982,6 +982,19 @@ class BackgroundExecutor:
         ).start()
         return {"ok": True, "exec_id": job.exec_id, "status": "stopping"}
 
+    def this_cell_stopped(self) -> bool | None:
+        """Whether the cell that this thread runs has been told to stop.
+
+        Asked while one of its Host calls is served, which happens on the thread
+        that runs the cell. None on any other thread.
+        """
+        here = threading.current_thread()
+        with self._lock:
+            for job in self._jobs.values():
+                if job._thread is here:
+                    return job.stop_requested or self._closed
+        return None
+
     @staticmethod
     def _stop_job(job: _BackgroundJob, grace_s: float) -> None:
         kernel = job._kernel

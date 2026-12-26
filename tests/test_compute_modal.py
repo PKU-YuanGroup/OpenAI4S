@@ -336,6 +336,7 @@ class Sandbox:
             "cpu": cpu,
             "memory": memory,
             "terminated": False,
+            "expired": False,
         }
         _save(state)
         if _load()["config"].get("no_id"):
@@ -364,7 +365,7 @@ class Sandbox:
             )
         _record("sandbox_list", app_id=app_id)
         for sid, row in _load()["sandboxes"].items():
-            if row["terminated"] or "ap-" + row["app"] != app_id:
+            if row["terminated"] or row["expired"] or "ap-" + row["app"] != app_id:
                 continue
             if all(row["tags"].get(k) == v for k, v in (tags or {}).items()):
                 yield Sandbox(sid)
@@ -378,6 +379,10 @@ class Sandbox:
 
     def get_tags(self):
         return dict(self._row()[2]["tags"])
+
+    def poll(self):
+        row = self._row()[2]
+        return 137 if row["terminated"] else 124 if row["expired"] else None
 
     def terminate(self, *, wait=False):
         _fail("terminate")
@@ -400,8 +405,9 @@ class Sandbox:
         pty=False,
     ):
         state, sid, row = self._row()
-        if row["terminated"]:
-            raise exception.SandboxTerminatedError("Sandbox has terminated")
+        if self.poll() is not None:
+            # What 1.7.0 raises, whichever way the sandbox ended.
+            raise exception.ConflictError("Sandbox already finished")
         joined = " ".join(args)
         rule = next(
             (r for r in state["config"].get("exec", []) if r["match"] in joined), {}
@@ -430,6 +436,13 @@ class FakeModal:
     def configure(self, **config) -> None:
         state = self.state()
         state["config"].update(config)
+        self.state_path.write_text(json.dumps(state), encoding="utf-8")
+
+    def expire(self) -> None:
+        """The lifetime of every sandbox runs out."""
+        state = self.state()
+        for row in state["sandboxes"].values():
+            row["expired"] = True
         self.state_path.write_text(json.dumps(state), encoding="utf-8")
 
     def calls(self, name: str) -> list[dict]:
@@ -731,13 +744,24 @@ def test_exec_passes_env_and_timeout_and_returns_the_exit_code(provider):
     assert call["env"] == {"A": "1"} and call["timeout"] == 30
 
 
-def test_exec_on_an_ended_sandbox_is_not_found(provider):
-    p, _mod, _fake = provider
+@pytest.mark.parametrize("how", ["terminated", "expired"])
+def test_only_its_exit_status_says_that_a_sandbox_has_ended(provider, how):
+    """An exec in it is refused with the conflict error that Modal uses for
+    other refusals too, and its tags still name the owner."""
+    p, _mod, fake = provider
     sid = p.create_sandbox({}, install_id="inst-1")
-    p.terminate(sid)
+    assert p.has_ended(sid) is False
+    p.terminate(sid) if how == "terminated" else fake.expire()
     with pytest.raises(ByocError) as err:
         p.exec(sid, ["true"])
-    assert err.value.kind == "not_found"
+    assert err.value.kind == "invalid_request"
+    assert p.read_owner(sid) == "inst-1"
+    assert p.has_ended(sid) is True
+
+
+def test_a_sandbox_modal_does_not_know_has_ended(provider):
+    p, _mod, _fake = provider
+    assert p.has_ended("sb-doesnotexist") is True
 
 
 # ── list / owner / terminate ────────────────────────────────────────────────
@@ -809,6 +833,7 @@ def test_a_terminate_modal_refuses_is_not_swallowed(provider):
         ("ConflictError", "invalid_request"),
         ("ConnectionError", "transient"),
         ("SandboxTimeoutError", "not_found"),
+        ("SandboxTerminatedError", "not_found"),
         ("Error", "transient"),
     ],
 )
@@ -819,6 +844,21 @@ def test_modal_exceptions_map_onto_structured_kinds(provider, name, kind):
         p.create_sandbox({}, install_id="inst-1")
     assert err.value.kind == kind
     assert "refused by the stand-in" in err.value.msg
+
+
+@pytest.mark.parametrize(
+    "point, may_have_started", [("lookup", False), ("create", True)]
+)
+def test_a_create_says_whether_it_may_have_started_a_sandbox(
+    provider, point, may_have_started
+):
+    """Modal gives no answer to either. Before the App is found, none was asked for."""
+    p, _mod, fake = provider
+    fake.configure(fail={point: "ConnectionError"})
+    with pytest.raises(ByocError) as lost:
+        p.create_sandbox({}, "inst-1")
+    assert lost.value.kind == "transient"
+    assert lost.value.may_have_started is may_have_started
 
 
 def test_a_rate_limit_is_told_apart_from_a_quota(provider):
@@ -1026,6 +1066,47 @@ def test_a_job_runs_through_the_real_helper_entrypoint(tmp_path):
     assert helper.run("terminate", {"sandbox_id": sid, "install_id": "inst-e2e"})["ok"]
     assert fake.state()["sandboxes"][sid]["terminated"] is True
     assert helper.run("reconcile", {"install_id": "inst-e2e"})["sandboxes"] == []
+
+
+def test_a_job_after_the_lifetime_ran_out_gets_a_new_sandbox(tmp_path, monkeypatch):
+    """The manager, the helper and the provider as shipped. The old sandbox
+    refuses the upload in words that say nothing about its having ended."""
+    fake = FakeModal(tmp_path / "fake")
+    helper = tmp_path / "helper.py"
+    helper.write_text(
+        "import runpy, sys\n"
+        "sys.dont_write_bytecode = True\n"
+        f"sys.path.insert(0, {str(fake.root)!r})\n"
+        f"runpy.run_path({str(_HELPER_MAIN)!r}, run_name='__main__')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("openai4s.compute.manager._HELPER_MAIN", str(helper))
+    monkeypatch.setattr(tempfile, "tempdir", os.path.dirname(STAGE_PREFIX))
+    monkeypatch.setenv("OPENAI4S_COMPUTE_CONFINEMENT", "off")
+    monkeypatch.setenv("MODAL_TOKEN_ID", TOKEN_ID)
+    monkeypatch.setenv("MODAL_TOKEN_SECRET", TOKEN_SECRET)
+    (tmp_path / "ws").mkdir()
+    manager = ComputeManager(
+        SimpleNamespace(
+            data_dir=tmp_path, skills_dir=_SKILLS, db_path=tmp_path / "compute.db"
+        ),
+        workspace=tmp_path / "ws",
+    )
+    job = {"provider": "byoc:modal", "command": "true"}
+    first = manager.submit(job)["job_id"]
+    [old] = fake.state()["sandboxes"]
+    fake.expire()
+
+    reply = manager.submit(job)
+
+    assert reply["status"] == "running"
+    [new] = set(fake.state()["sandboxes"]) - {old}
+    assert manager._jobs[reply["job_id"]]["sandbox_id"] == new
+    launched = [c for c in fake.calls("exec") if "_openai4s_wrapper" in c["argv"][-1]]
+    assert [c["sandbox"] for c in launched] == [old, new], "once each, never twice"
+    # Modal lets the old one be terminated again, so its job can be put to rest.
+    assert manager.cancel({"job_id": first}) == {"status": "cancelled"}
+    assert manager.status({})["live"] == 1
 
 
 def test_a_refused_token_comes_back_unauthorized_through_the_helper(tmp_path):

@@ -1810,7 +1810,8 @@ class HostDispatcher:
         )
         # H-84: the session's reason to end an ``exec_wait`` early ("stopped",
         # "user_message"), or None. The Web session installs it; a CLI wait
-        # ends on the job, the timeout, or nothing else.
+        # ends on the job, the timeout, or nothing else. "stopped" also gives up
+        # a remote job that is on no record yet (``_turn_stopped``).
         self.background_wait_interrupt: Callable[[], str | None] | None = None
         # optional replay recorder: if set, every host_call is taped.
         self.recorder: Any | None = None
@@ -1903,12 +1904,26 @@ class HostDispatcher:
                 self.cfg,
                 workspace=workspace,
                 resource_admission=self._resource_admission,
+                turn_stopped=self._turn_stopped,
             )
             from openai4s.compute.stage11 import official_stage11_enabled
 
             if official_stage11_enabled(self.cfg):
                 self._compute.reconcile()
         return self._compute
+
+    def _turn_stopped(self) -> bool:
+        """Whether somebody has stopped what makes the Host call being served.
+
+        A background Cell has a stop of its own. The turn's says nothing about
+        it: that is set until the next turn begins, whichever turn it ended.
+        """
+        executor = self._bg_executor
+        stopped = executor.this_cell_stopped() if executor is not None else None
+        if stopped is not None:
+            return stopped
+        probe = self.background_wait_interrupt
+        return probe is not None and probe() == "stopped"
 
     @property
     def last_output(self) -> dict | None:

@@ -91,3 +91,8 @@ BASE_ERROR_KINDS = frozenset(
         "result_rejected",
     }
 )
+# How a submit is refused because the sandbox it names is not there. (No owner
+# can be read from a container that was removed.) To the host every kind but
+# `transient` means that nothing of the job has started, and these two that it may
+# send it to a new sandbox.
+SANDBOX_GONE_KINDS = frozenset({"not_found", "ownership_mismatch"})

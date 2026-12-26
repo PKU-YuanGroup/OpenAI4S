@@ -352,8 +352,11 @@ _SKILLS = Path(__file__).resolve().parent.parent / "skills"
 #: Re-pinned again when the generator gained its manifest-schema declaration:
 #: that constant sits above the probe, so its single site moved from 225 to
 #: 262. Same file, same client, same one site; nothing entered or left.
+#: Re-pinned when `remote-compute-nvidia/SKILL.md` said what `not_found` means
+#: now that a submit replaces a container that is gone: three more lines above
+#: its last `curl` mention, which moved from 224 to 227. Nothing else changed.
 _PINNED_SKILL_EGRESS_FINGERPRINT = (
-    "36e2ed60ce8ee5fd33fc4c11ac1c03d0e8d794ca021a0ae177a8f5dcb4267e78"
+    "9fcd2969d10e3d66d62b2e34c20d2a692d213ffd3562fcafb2173075df728cd2"
 )
 
 _SKILL_EGRESS_PATTERNS = (

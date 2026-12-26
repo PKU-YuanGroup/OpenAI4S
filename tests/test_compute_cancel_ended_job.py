@@ -1184,9 +1184,9 @@ def test_a_reused_sandbox_does_not_lend_one_job_the_outcome_of_another(rented, c
     cloud.finish(0, answer_txt="the newer job's\n")
     cloud.ops.clear()
     assert rented.cancel({"job_id": older})["status"] == states.CANCELLED
-    assert "wait" not in cloud.ops
     assert _row(rented, older)["exit_code"] is None
     assert not (rented._hpc_root / older).exists()
+    assert _row(rented, newer)["exit_code"] == 0
 
 
 def test_a_job_that_may_never_have_started_is_not_given_what_was_there(rented, cloud):

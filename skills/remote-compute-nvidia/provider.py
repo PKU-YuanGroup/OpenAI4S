@@ -85,15 +85,22 @@ class NvidiaProvider:
         """No third-party SDK to import — the provider shells out to the
         ``docker`` CLI. Verify it's on PATH so a missing-Docker install fails
         with a clear, structured error instead of a bare FileNotFoundError
-        mid-op."""
-        if not self._docker_available():
+        mid-op. A daemon that does not run shows here too, before the op has
+        started anything."""
+        try:
+            probe = subprocess.run(
+                ["docker", "version"], capture_output=True, timeout=30
+            )
+        except (OSError, subprocess.SubprocessError):
             raise ByocError(
                 "provider_degraded",
                 "the `docker` CLI is not available — the NVIDIA byoc provider "
                 "runs NIM microservices in Docker (self-hosted needs the "
                 "NVIDIA Container Toolkit for --gpus). Install Docker and, for "
                 "the self-hosted GPU form, the NVIDIA Container Toolkit.",
-            )
+            ) from None
+        if probe.returncode != 0:
+            raise self._map_err_output(probe.stderr.decode("utf-8", "replace"))
 
     def install_unauth_hook(self, on_expired: Callable[[], NoReturn]) -> None:
         # REST auth is per-request (the job script carries the key); there is
@@ -105,6 +112,12 @@ class NvidiaProvider:
     def create_sandbox(
         self, spec: dict[str, Any], install_id: str, tags: dict[str, str] | None = None
     ) -> str:
+        for key in ("mode", "image", "keepalive_image"):
+            if not isinstance(spec.get(key) or "", str):
+                raise ByocError(
+                    "invalid_request",
+                    f"nvidia {key} must be a string; got {spec[key]!r}",
+                )
         mode = (spec.get("mode") or "hosted").replace("-", "_")
         if mode not in ("hosted", "self_hosted"):
             raise ByocError(
@@ -121,11 +134,20 @@ class NvidiaProvider:
                 OWNER_LABEL: install_id,
             }
         )
-        if mode == "self_hosted":
-            cid = self._create_self_hosted(spec, name, labels)
-        else:
-            cid = self._create_hosted(spec, name, labels)
-        return cid
+        try:
+            if mode == "self_hosted":
+                return self._create_self_hosted(spec, name, labels)
+            return self._create_hosted(spec, name, labels)
+        except ByocError as e:
+            # An image that does not exist, say. `docker run` can also fail, or
+            # give no answer, once the container is there. So it is removed by its
+            # name, and Docker's word that it is not there leaves nothing open.
+            try:
+                self.terminate(name)
+                e.may_have_started = False
+            except ByocError:
+                pass
+            raise
 
     def _create_self_hosted(self, spec: dict, name: str, labels: list[str]) -> str:
         image = spec.get("image")
@@ -280,15 +302,21 @@ class NvidiaProvider:
                 return  # already gone — terminate is idempotent
             raise
 
-    # ── internals ─────────────────────────────────────────────────────────
-    @staticmethod
-    def _docker_available() -> bool:
+    def has_ended(self, sandbox_id: str) -> bool:
+        """Whether the container was removed, or stopped: its server exited, or
+        Docker was restarted. A stopped one still shows its owner, and running
+        anything in it only exits 1."""
         try:
-            subprocess.run(["docker", "version"], capture_output=True, timeout=30)
-            return True
-        except (OSError, subprocess.SubprocessError):
-            return False
+            running = self._docker(
+                ["inspect", "-f", "{{.State.Running}}", sandbox_id]
+            ).strip()
+        except ByocError as e:
+            if e.kind == "not_found":
+                return True
+            raise
+        return running == "false"
 
+    # ── internals ─────────────────────────────────────────────────────────
     def _docker(
         self, args: list[str], *, stdin: bytes | None = None, env: dict | None = None
     ) -> str:
