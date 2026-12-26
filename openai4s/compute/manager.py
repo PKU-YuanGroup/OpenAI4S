@@ -1175,9 +1175,11 @@ _SSH_WRAPPER_MARK = "_o4s_pg="
 #:     the others may have gone anywhere. The one that has the number as its own
 #:     speaks for all: Linux gives nobody a number that a group still has. macOS
 #:     does not tell. There, a number counts that no process has as its pid, and
-#:     that of a `timeout` without a parent. The same is asked of a wrapper that has
-#:     the job's number, because those of all jobs begin alike. If nobody can tell where
-#:     that works, it is the job's, unless no signal reaches it: another account's.
+#:     that of a `timeout` without a parent.
+#:   * A wrapper that has the job's number may be another job's, too. Its command line
+#:     names its job, and every process list shows that. That of a job of 1.0.4 or
+#:     earlier does not. So Linux is asked where such a one works. If nobody can tell,
+#:     it is the job's, unless no signal reaches it: another account's.
 #:   * With hidepid, Linux keeps a process off the list that another account runs,
 #:     whose group id is not the login's, or that cannot be dumped, although a
 #:     signal may reach it. So the kernel is asked about each group the list does
@@ -1229,7 +1231,6 @@ else
   ask=
 fi
 [ -n "$pgid" ] || pgid=$pid
-case "$words" in *" -c $mark"*) ;; *) pid= ;; esac
 record=$pgid,${2:-},${3:-} known=- last=-
 code() {
   [ ! -f "$dir/.wrapper" ] ||
@@ -1256,8 +1257,14 @@ refuses() {
   case "$(kill -0 "$1" 2>&1)" in *ermitted*|*enied*) return 0 ;; esac
   return 1
 }
-[ -z "$ask" ] || [ -z "$pid" ] || belongs "$pid" ||
-  { [ -z "$at" ] && ! refuses "$pid"; } || pid=
+case "$words" in
+  *" -c $mark${dir##*/};"*) ;;
+  *" -c ${mark}job-"*) pid= ;;
+  *" -c $mark"*)
+    ! refuses "$pid" || pid=
+    [ -z "$ask" ] || [ -z "$pid" ] || belongs "$pid" || [ -z "$at" ] || pid= ;;
+  *) pid= ;;
+esac
 theirs() {
   case ",$noted," in *",$1,"*) return 1 ;; esac
   refuses "$1"
@@ -1390,9 +1397,9 @@ look() {
 #: a zombie can still have, or by now a stranger. `.rc` is the last thing that it
 #: writes, but a command may write a file of that name too, and of a job of 1.0.4
 #: nobody can tell whose it is. So while a wrapper is there that belongs to the job,
-#: the job is running. (Without the file, and on macOS, any wrapper with the number
-#: is taken for this job's.) The file is looked for once more at the end: from bash
-#: 5.1 on, the wrapper ends as the `mv` that puts it in place.
+#: the job is running. (Without the file, one of which nobody can tell is taken for
+#: this job's, and so is any nameless one on macOS.) The file is looked for once more
+#: at the end: from bash 5.1 on, the wrapper ends as the `mv` that puts it in place.
 #: The `.timeout` marker rides back with the exit code: the wrapper writes it only
 #: when the deadline it was given is what ended the run, so the host never has to
 #: infer a walltime kill from the number 124, which a command is free to exit with
@@ -1539,9 +1546,9 @@ def _ssh_cancel_script(pgid: str, pid: str, workdir: str) -> str:
     deadline also if a ``timeout`` without a parent has it. A process that has the
     number of another group of the job, which an earlier stop has noted, is not
     signalled there either, and the stop is not confirmed. 0 is "my own group" and
-    1 is init's, so neither ever counts. All wrappers begin alike, though: on macOS,
-    one of another job that has the number by now is taken for this job's, and that
-    job is stopped.
+    1 is init's, so neither ever counts. One other job can still be stopped in the
+    place of this one: on macOS, if 1.0.4 or earlier has started it and its wrapper
+    has this job's number by now. That one does not say whose it is.
 
     Exit 0 says nothing about who ended the job: one that had finished an hour
     earlier was reported as cancelled, with its results still on the host. The
@@ -4291,6 +4298,8 @@ class ComputeManager:
         # tree that kept running. Reading the real pgid back off the host is
         # the only thing that makes the group we signal verifiable.
         inner = (
+            # Every process list shows it, so nobody takes this for another job's.
+            f"{_SSH_WRAPPER_MARK}{job_id}; "
             f"{_SSH_WRAPPER_MARK}$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' \\t\\n'); "
             # The machine, before anybody can learn that the job is there. In a
             # subshell, because bash 3.2 puts what it could not write, on a full disk,

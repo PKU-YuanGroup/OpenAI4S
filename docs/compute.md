@@ -175,15 +175,18 @@ detached itself from the job, as a daemon does, is not found. Neither is one tha
 another service runs for it, such as a container, nor one that the list has never
 shown and that has a process group of its own.
 
-Process numbers are used again. Once the shell that runs `run.sh` has gone, a
-Linux host is therefore asked about the processes that have the job's numbers. If
-one of them works or writes in the job's directory, or has its path in its
-environment, they are the job's. If none does, they are somebody else's and are
-left alone. If the host does not show such a process, or does not let the account
-read more about it, because `sudo` has started it for instance, or `sg` has
-changed its group, nobody can tell. It is then left alone as well, and the stop
-is unconfirmed unless the job has left an exit code. macOS does not tell at all:
-there a number counts as the job's if no process has it as its own.
+Process numbers are used again. So the shell that runs `run.sh` names its job in
+its command line, and one that names another job is left alone. That of a job from
+1.0.4 or earlier names none. A Linux host tells whose it is by the directory that it
+works in; on macOS it is taken for this job's. Once the shell has gone, a Linux host
+is asked about all processes that have the job's numbers. If one of them works or
+writes in the job's directory, or has its path in its environment, they are the
+job's. If none does, they are somebody else's and are left alone. If the host does
+not show such a process, or does not let the account read more about it, because
+`sudo` has started it for instance, or `sg` has changed its group, nobody can tell.
+It is then left alone as well, and the stop is unconfirmed unless the job has left
+an exit code. macOS does not tell at all: there a number counts as the job's if no
+process has it as its own.
 
 One host name can lead to several login nodes, which share the home directory but
 not the processes. So a job notes the machine that it was started on. When nothing
