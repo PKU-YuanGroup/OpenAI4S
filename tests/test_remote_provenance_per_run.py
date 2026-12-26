@@ -69,6 +69,7 @@ UNKNOWN = {
         "pathlib.Path('.copy').write_text(folded)\n"
         "subprocess.run(['cp', '.copy', {0!r}], check=True)\n"
     ),
+    "rename": "pathlib.Path('.part').write_text(folded)\nos.replace('.part', {0!r})\n",
 }
 
 
@@ -99,6 +100,9 @@ def _nothing(_event) -> None:
 class _Machine:
     """Answers at once, except that a job called `slow` waits to be let go."""
 
+    #: What it says of itself, with every answer.
+    ENVIRONMENT = {"cuda": "12.4", "packages": ["torch==2.5.1"], "temperature": 0.1}
+
     def __init__(self):
         self.asked, self.answer = threading.Event(), threading.Event()
         self.commands: list[str] = []
@@ -108,8 +112,8 @@ class _Machine:
         if "/slow_" in argv[-1]:
             self.asked.set()
             assert self.answer.wait(60), "the machine was never told to answer"
-        scores = "/os-esm/" in argv[-1]
-        return process(mutation_output() if scores else fold_output())
+        output = mutation_output if "/os-esm/" in argv[-1] else fold_output
+        return process(output(provenance=json.dumps(self.ENVIRONMENT)))
 
 
 class _Session:
@@ -285,6 +289,7 @@ def test_a_background_cells_file_names_every_service_and_its_own_kernel(session)
     [version] = session.versions("table.csv")
     env = version["env"]
     assert version["origins"] == ["one", "two", "three"]
+    assert [one["env"] for one in env["remote"]] == [session.machine.ENVIRONMENT] * 3
     assert [(origin["service"], origin["host"]) for origin in env["remote"]] == [
         ("fold", "gpu-box"),
         ("fold", "gpu-box"),
@@ -537,18 +542,18 @@ def test_what_the_agents_own_tool_wrote_last_is_not_put_down_to_a_cell(session):
     assert session.origins("model-write_file.pdb") == ["mine"]
 
 
-def _after_the_next_look(monkeypatch, happens):
+def _after_the_next_look(monkeypatch, happens, at="_file_identities"):
     """Something goes on right after the workspace was looked through, once."""
-    look = ArtifactManager._file_identities
+    look = getattr(ArtifactManager, at)
     first = threading.Lock()
 
-    def look_and_wait(self, workspace):
-        seen = look(self, workspace)
+    def look_and_wait(self, *args):
+        seen = look(self, *args)
         if first.acquire(blocking=False):
             happens()
         return seen
 
-    monkeypatch.setattr(ArtifactManager, "_file_identities", look_and_wait)
+    monkeypatch.setattr(ArtifactManager, at, look_and_wait)
 
 
 @pytest.mark.parametrize("kind", ["foreground", "background"])
@@ -568,6 +573,47 @@ def test_a_file_that_changes_before_it_is_registered_is_not_the_runs(
     other.end()
 
     newest = session.versions("both.pdb")[0]
+    assert (newest["origins"], newest["run"]) == (["other"], other.run_id)
+
+
+@pytest.mark.parametrize("kind", ["foreground", "background"])
+def test_a_file_that_changes_while_its_kernel_is_looked_at_is_not_the_runs(
+    session, monkeypatch, kind
+):
+    """To list what a kernel has installed takes a while, and the other one wrote
+    the file, ended and registered it in that time."""
+    others = {"foreground": "background", "background": "foreground"}[kind]
+    mine = _Held(session, kind, "mine", _fold("mine") + WRITE.format("both.pdb"))
+    other = _Held(session, others, "other", _fold("other") + WRITE.format("both.pdb"))
+    for run in (mine, other):
+        run.start()
+    mine.work()
+    _after_the_next_look(
+        monkeypatch, lambda: (other.work(), other.end()), at="_snapshot_for"
+    )
+    mine.end()
+
+    newest = session.versions("both.pdb")[0]
+    assert (newest["origins"], newest["run"]) == (["other"], other.run_id)
+
+
+def test_who_wrote_a_file_puts_the_list_right_when_it_ends(session, monkeypatch):
+    """The other one had just made sure that the file was its own, and lists it."""
+    mine = _Held(
+        session, "foreground", "mine", _fold("mine") + WRITE.format("both.pdb")
+    )
+    other = _Held(
+        session, "background", "other", _fold("other") + WRITE.format("both.pdb")
+    )
+    for run in (mine, other):
+        run.start()
+    mine.work()
+    _after_the_next_look(monkeypatch, other.work, at="_computed_where")
+    mine.end()
+    other.end()
+
+    newest, earlier = session.versions("both.pdb")
+    assert (earlier["origins"], earlier["run"]) == (["mine"], mine.run_id)
     assert (newest["origins"], newest["run"]) == (["other"], other.run_id)
 
 
@@ -956,6 +1002,23 @@ def test_no_guess_is_made_while_a_sub_agent_is_at_work(session, sub_agent):
         assert session.origins("late.pdb") == []
     finally:
         late.touch()  # or closing the session would wait for it
+
+
+def test_a_note_that_no_run_made_is_not_put_on_a_sub_agents_file(session):
+    """As before. All that is known of it is that it waited in the session."""
+    artifacts = session.client.runner.artifacts
+    before = artifacts.snapshot(session.workspace)
+    for file in ("childs.pdb", "parents.pdb"):
+        (session.workspace / file).write_text(file)
+    artifacts.capture(
+        *(session.state, 1, "cell-parent", before, _nothing),
+        drain_remote_provenance=lambda: [{"remote_dir": "/scratch/nobodys_1"}],
+        producer_for_path=lambda path: (
+            session.frame if path.name == "childs.pdb" else None
+        ),
+    )
+    assert session.origins("childs.pdb") == []
+    assert session.origins("parents.pdb") == ["nobodys"]
 
 
 @pytest.mark.parametrize("session", [STAGE_1], ids=["stage 1"], indirect=True)

@@ -3826,7 +3826,8 @@ class ArtifactManager:
 
         Unless the list is wrong about where they were computed. It says nothing
         when the job saved the file itself, or when a run that ended first found
-        it. And it can name the wrong machine when two runs wrote the file.
+        it. And it can name the wrong machine when two runs wrote the file, or when
+        this one did while another was registering it.
 
         A job can take hours, and the workspace is not its own: the agent goes on,
         and people do. So a file names a machine only if it is known who wrote it.
@@ -3835,7 +3836,9 @@ class ArtifactManager:
         after = self._file_identities(session.workspace)
         changed = self._changed_since(before, after)
         self._settle_run(session, before, after, changed)
-        own = before.remote if isinstance(before, _Baseline) else []
+        own: _Remote = []
+        if isinstance(before, _Baseline) and before.wrote:
+            own = before.remote
         environments: dict[str, str | None] = {}
 
         def environment(remote: _Remote) -> str | None:
@@ -3847,6 +3850,9 @@ class ArtifactManager:
                 )
             return environments[key]
 
+        if own:
+            # Before asking whose a file is, as in ``capture``.
+            environment(own)
         records: list[dict] = []
         for raw in sorted(changed):
             path = Path(raw)
@@ -3855,7 +3861,7 @@ class ArtifactManager:
                 remote = self._computed_where(session, before, raw, after[raw], own)
                 if listed is not None and (
                     remote is None
-                    or bool(remote) == self._names_a_machine(listed)
+                    or remote == self._listed_where(listed)
                     or not self._is_new(before, listed)
                 ):
                     continue
@@ -4009,11 +4015,11 @@ class ArtifactManager:
         head = self.store.version_meta(version_id) if version_id else None
         return head if head and head.get("checksum") == self.checksum(path) else None
 
-    def _names_a_machine(self, version: Mapping[str, Any]) -> bool:
-        """Whether a version says that it was computed on another machine."""
+    def _listed_where(self, version: Mapping[str, Any]) -> _Remote:
+        """Where a version says that it was computed."""
         snapshot_id = version.get("env_snapshot_id")
         snapshot = self.store.get_env_snapshot(snapshot_id) if snapshot_id else None
-        return bool(snapshot and snapshot.get("remote"))
+        return (snapshot or {}).get("remote") or []
 
     def _is_new(self, before: WorkspaceSnapshot, version: Mapping[str, Any]) -> bool:
         """Whether a version has other bytes than the file had before a run.
@@ -4862,6 +4868,12 @@ class ArtifactManager:
                     )
                 return environments[key]
 
+            root = producer_frame_id or getattr(session, "root_frame_id", None)
+            if changed:
+                # The first look at a kernel lists what it has installed. That can
+                # take seconds, and another run may write to a file meanwhile. So
+                # it comes before the question whose a file is.
+                environment(root, language, own or unasked)
             for path in sorted(
                 changed,
                 key=lambda item: (
@@ -4912,11 +4924,7 @@ class ArtifactManager:
                     producer = child
                     env_snapshot_id = environment(child, "python", remote or [])
                 else:
-                    env_snapshot_id = environment(
-                        producer_frame_id or getattr(session, "root_frame_id", None),
-                        language,
-                        remote or unasked,
-                    )
+                    env_snapshot_id = environment(root, language, remote or unasked)
                 metadata = self.register_file(
                     session,
                     path,
