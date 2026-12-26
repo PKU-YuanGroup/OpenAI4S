@@ -108,6 +108,23 @@ What else changes:
   1.0.4 recorded as cancelled are not looked at again. If one of them had in
   fact finished, its results are still on the host, in
   `~/.openai4s-jobs/<job_id>/`.
+- **New jobs after a sandbox is gone.** The jobs of a sandbox provider
+  (`byoc:*`) share one sandbox, and cancelling a job destroys it. In 1.0.4 the
+  agent could not submit to that provider afterwards. Each attempt was refused
+  and left a record that said `unknown` and held a slot, until `close()`; with
+  the NVIDIA provider not even that helped. Now the next job gets a new sandbox,
+  whether the agent cancelled or you did on the page. It also gets one when the
+  sandbox ended by itself, for instance because its lifetime ran out, as long as
+  the provider says so and the job had certainly not started. If the agent did
+  not cancel, it is told that the sandbox is new, because nothing that earlier
+  jobs installed is in it. If a cancel was not confirmed, the old sandbox is
+  used again, so that you do not pay for two. The other jobs in a sandbox that a
+  cancel destroyed went on saying running in 1.0.4. Now one that is found to
+  have finished is collected first, by the rules above, and the rest are recorded
+  as cancelled, for the reason `sandbox_destroyed`. A submit with an input that
+  cannot be read is refused before a sandbox is created for it. One that cannot
+  reach the provider, for instance because Docker is not running, is recorded as
+  failed and holds no slot; in 1.0.4 it held one.
 - **Stopping a kernel.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says

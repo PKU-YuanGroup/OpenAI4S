@@ -40,7 +40,7 @@ result = job.result()   # one non-blocking poll — call it again from a later c
                         # until result['status'] is terminal
 ```
 
-The bundled **Modal** provider ([`skills/remote-compute-modal`](../skills/remote-compute-modal)) runs each handle in a Modal Sandbox on your own Modal account, with or without a GPU. It needs two things, both yours to set up: the `modal` Python package in the interpreter the daemon runs (for a source install, `uv pip install modal` in its environment; a later `uv sync` removes it again, because the lockfile does not list it), and a Modal token pair, `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, saved in **Settings → Compute** or set in the daemon's environment. Missing either is a structured `provider_degraded` or `unauthorized` failure before any sandbox exists. The token reaches the helper over its stdin channel and goes straight to `modal.Client.from_credentials`; it is never placed in an environment variable, and `provider.py` is the only file that imports the SDK, after both scrubs.
+The bundled **Modal** provider ([`skills/remote-compute-modal`](../skills/remote-compute-modal)) runs jobs in a Modal Sandbox on your own Modal account, with or without a GPU. It needs two things, both yours to set up: the `modal` Python package in the interpreter the daemon runs (for a source install, `uv pip install modal` in its environment; a later `uv sync` removes it again, because the lockfile does not list it), and a Modal token pair, `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`, saved in **Settings → Compute** or set in the daemon's environment. Missing either is a structured `provider_degraded` or `unauthorized` failure before any sandbox exists. The token reaches the helper over its stdin channel and goes straight to `modal.Client.from_credentials`; it is never placed in an environment variable, and `provider.py` is the only file that imports the SDK, after both scrubs.
 
 ```python
 c   = host.compute.create("byoc:modal", provider_params={"modal": {"gpu": "A10G", "timeout": 7200}})
@@ -135,9 +135,44 @@ its own outcome is recorded, and that is what the call reports. If the files
 cannot be fetched, the stop counts as not confirmed and the job stays open.
 Poll it again, or stop it a second time: that tries once more and then records
 the outcome without them (`outputs_unverified`). On `ssh:*` they stay in the
-job's directory on the host, on `byoc:*` they go with the sandbox. A `byoc:*`
-sandbox that has been given another job since is not asked, because what is in
-it belongs to that job.
+job's directory on the host, on `byoc:*` they go with the sandbox. A stop does
+not ask a `byoc:*` sandbox about a job if another one was sent there after it,
+because what is in it belongs to the later job.
+
+The jobs that an agent submits to a `byoc:*` provider share one sandbox, whichever
+handle they came from, and are meant to run one after another: each submit clears
+`/work`. Poll a job until it has ended before you submit the next one. Polled
+later, it is answered with what the next one left there.
+
+`cancel` destroys the sandbox, and the other jobs on record there end with it. One
+found to have finished is collected first, by the rules above. The rest become
+`cancelled` with `termination_reason: sandbox_destroyed`, among them an earlier
+job that nobody polled before the next one was sent there. The answer names them
+under `already_terminal` and `released`.
+
+The next submit creates a new sandbox, from its own `provider_params`, whoever
+cancelled: the agent, or a person on the page. So does a submit that finds the
+sandbox gone because its lifetime ran out or somebody removed it. That takes the
+provider's word, given before the job was launched, so no job is sent twice.
+Unless the agent itself had cancelled, `system_note` in the answer says that the
+sandbox is new. If the provider did not confirm the destruction, the sandbox is
+used again, since it may still be billing.
+
+A submit waits while the sandbox is being stopped, because only the end of that
+tells whether it is still there, and while another job is being sent to it. It is
+refused after 45 seconds. Until the wait is over the job is on no record, and a
+Stop of the turn, or of the background Cell that it comes from, refuses it too. A
+refused one leaves nothing to end, and its `idempotency_key` can be used again.
+The same holds for a job with an input that cannot be read: the inputs are packed
+first.
+
+A `byoc:*` job that is on record and certainly did not start is `failed` with
+`termination_reason: submit_rejected` and holds no slot: the provider refused it,
+or could not be reached. If a sandbox had just been created for that job and is
+still there, the record stays open as `unknown` instead and names the sandbox,
+which is billing until `cancel` or `close`. The record also stays open when a
+sandbox was asked for, or the job launched, and no answer came: either may be
+there.
 
 ### Job states
 
@@ -148,7 +183,7 @@ Terminal states are mutually exclusive and never optimistic:
 | `succeeded` | the exit code was read and was 0, **and** every declared output was harvested and hashed |
 | `failed` | the exit code was read and was non-zero, or it was 0 but the outputs could not be accounted for (`termination_reason: outputs_unverified`), or a cancel or `close` found the job gone with no exit code to read (`termination_reason: no_exit_code`): its outcome is then not known |
 | `timed_out` | a deadline or per-job timeout sentinel fired |
-| `cancelled` | a cancel was delivered and confirmed, or the handle was closed over live work (`termination_reason: handle_closed`) |
+| `cancelled` | a cancel was delivered and confirmed, or the handle was closed over live work (`termination_reason: handle_closed`), or the job's sandbox was destroyed to stop another job in it (`termination_reason: sandbox_destroyed`) |
 | `unknown` | **the outcome could not be established** |
 
 `succeeded` is the only state that requires evidence on both halves. A job that
