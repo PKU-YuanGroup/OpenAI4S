@@ -146,6 +146,19 @@ describe("reading a delimited table", () => {
    * quoted cells included, and nothing of the rows below. A quote inside a
    * cell written without quoting (`12" pipe`) is text wherever it stands.
    */
+  it("finds an undeclared delimiter behind a first name with a line break", async () => {
+    // As pandas writes a table: a name that holds another delimiter is not quoted for it.
+    const name = fc.oneof(cellText, fc.constantFrom("buffer (NaCl, KCl, Tris)", "a; b; c", "P(x|y|z)", "a\tb\tc"));
+    await fc.assert(
+      fc.property(fc.constantFrom("dose\n(mg)", "dose, total\n(mg)", 'x\n"y"'), fc.array(name, { minLength: 1, maxLength: 4 }), fc.constantFrom(...DELIMITERS), (first, names, sep) => {
+        const text = [first, ...names].map((cell) => writeCell(cell, sep, false)).join(sep) + "\n" + ["1", ...names.map(() => "2")].join(sep) + "\n";
+        const shape = tableShape(text, { filename: "table", content_type: "text/plain" });
+        expect(shape?.head).toEqual([["1", ...names.map(() => "2")]]);
+        expect(shape?.columns[0]).toBe(first);
+      }),
+    );
+  });
+
   it("ends the header's record where the header ends", async () => {
     const row = fc.array(fc.oneof(cellText.map((cell) => writeCell(cell, ",", true)), inch), { minLength: 1, maxLength: 5 });
     await fc.assert(

@@ -102,13 +102,15 @@ export function delimiterFor(
   if (/\.tsv$/.test(name) || /tab-separated/.test(type)) return "\t";
   if (/\.csv$/.test(name) || /\bcsv\b/.test(type)) return ",";
   // Counted where they end a cell: a quoted name may hold any of them. The first
-  // line decides if it holds one. Behind a line break in a quoted name, the commas
-  // of the next name (`buffer (NaCl, KCl, Tris)`) can outnumber the tabs.
+  // line decides if it holds one. If its only name is quoted and runs on to the
+  // next line, the delimiter stands behind the closing quote. What follows is not
+  // counted: the commas of `buffer (NaCl, KCl, Tris)` can outnumber the tabs.
   const header = String(headerLine || "");
   const ends: Record<string, number> = {};
-  for (let at = 0; at < header.length; ) {
+  for (let at = 0, runsOn = false; at < header.length && !runsOn; ) {
     const { end } = readCell(header, at, DELIMITERS);
-    if (Object.keys(ends).length && header.slice(at, end).includes("\n")) break;
+    runsOn = header.slice(at, end).includes("\n");
+    if (at && runsOn) break;
     const c = header.charAt(end);
     ends[c] = (ends[c] || 0) + 1;
     at = end + 1;

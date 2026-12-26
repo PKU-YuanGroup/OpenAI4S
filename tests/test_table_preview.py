@@ -166,6 +166,14 @@ def test_a_line_break_in_a_header_cell_hides_no_delimiter(tmp_path):
         assert result["columns"] == [dose, "response"], name
         assert result["rows"] == [["5", "0.1"], ["10", "0.4"]], name
 
+    # It stands behind the closing quote, however many others a later name holds.
+    for delimiter, buffer in [("\t", "NaCl, KCl, Tris"), (",", "NaCl; KCl; Tris")]:
+        text = f'"dose\n(mg)"{delimiter}buffer ({buffer})\n5{delimiter}yes\n'
+        path = _write(tmp_path / "buffers.txt", text.encode())
+        result = preview_table(path, filename="buffers.txt")
+        assert result["columns"] == ["dose\n(mg)", f"buffer ({buffer})"]
+        assert result["rows"] == [["5", "yes"]]
+
     unclosed = _write(tmp_path / "said.txt", b'"one\ntwo\tthree\n')
     assert _refusal(unclosed).code == "not_tabular"
 

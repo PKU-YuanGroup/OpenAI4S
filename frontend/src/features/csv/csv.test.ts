@@ -259,6 +259,13 @@ describe("undeclared tables, as pandas writes them", () => {
     expect(delimiterFor("t", "", '"dose, total\n(mg)"\tresponse')).toBe("\t");
   });
 
+  it("takes the delimiter behind a first name with a line break, not what a later name holds", () => {
+    for (const [sep, name] of [["\t", "buffer (NaCl, KCl, Tris)"], [",", "groups (a; b; c)"], [";", "P(x|y|z)"]] as const) {
+      const text = `"dose\n(mg)"${sep}${name}\n5${sep}yes\n10${sep}no\n`;
+      expect(tableShape(text, undeclared)).toMatchObject({ rows: 2, columns: ["dose\n(mg)", name], head: [["5", "yes"], ["10", "no"]] });
+    }
+  });
+
   it("finds the delimiter behind a header cell that holds an inch mark", () => {
     const text = 'pipe 5"\tlength\n1\t2\n';
     expect(parseTable(text, undeclared)).toEqual([{ 'pipe 5"': "1", length: "2" }]);
