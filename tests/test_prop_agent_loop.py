@@ -438,6 +438,16 @@ def _ran(
     results=[],
     grace=False,
 ).via("3ef973ef2")
+@example(
+    steps=[
+        ("finalize", "invalid"),
+        ("finalize", "invalid"),
+        ("malformed", "list_dir"),
+        ("finalize", "invalid"),
+    ],
+    results=[],
+    grace=True,
+)
 def test_the_rebuilt_circuit_is_the_live_circuit(steps, results, grace):
     """After any run, the circuit rebuilt from the ledger is the live one.
 

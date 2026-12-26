@@ -135,6 +135,30 @@ def test_malformed_calls_get_the_note_too():
     assert CORRECTIVE_NOTE_MARKER in results[1] and "malformed" in results[1]
 
 
+@pytest.mark.parametrize(
+    "script, noted, reason",
+    [
+        # A malformed call does not end the error streak, nor undo its note.
+        ("eeme", [False, True, False, False], PROGRESS_REASON_TOOL_ERROR),
+        # The malformed streak is another one, and earns its own.
+        ("eemmm", [False, True, False, True, False], PROGRESS_REASON_MALFORMED),
+    ],
+)
+def test_each_streak_earns_one_note(script, noted, reason):
+    failing = _reads(len(script))
+    malformed = _native_replies(len(script), parse_error="Expecting value")
+    replies = [
+        (failing if kind == "e" else malformed)[at] for at, kind in enumerate(script)
+    ]
+    result = AgentEngine(
+        FakeModel(replies + _reads(1)), ChildExecutor(error=_MISSING), max_turns=10
+    ).run([{"role": "user", "content": "run"}])
+
+    results = _tool_results(result)
+    assert [CORRECTIVE_NOTE_MARKER in text for text in results] == noted
+    assert result.progress_reason == reason
+
+
 def test_the_grace_is_rebuilt_from_the_ledger(tmp_path):
     store = Store(tmp_path / "child.db")
     root = store.new_frame(project_id="default", status="ready")
@@ -150,7 +174,7 @@ def test_the_grace_is_rebuilt_from_the_ledger(tmp_path):
     restored = restore_progress_circuit(store, root)
     # Rebuilt without the configuration, it reads the note off the results.
     assert restored == live
-    assert restored.corrective_noted and not restored.tripped
+    assert restored.error_noted and not restored.tripped
 
     resumed = RunState([user], max_turns=10)
     attach_progress_circuit(resumed, restored)
