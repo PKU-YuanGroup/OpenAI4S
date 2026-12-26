@@ -233,6 +233,8 @@ class _Asked:
             output, exit_code = self.answers.pop(0)
         elif argv == ["cat", "/work/.phase"]:
             output = b"done:143:7"
+        elif "wc -c" in argv[-1]:
+            output = b"0\n"
         if isinstance(output, Exception):
             raise output
         return types.SimpleNamespace(stdout=iter([output]), wait=lambda: exit_code)
@@ -245,15 +247,27 @@ _LOST = ByocError("transient", "no answer"), 0
 @pytest.mark.parametrize(
     "answers, says",
     [
-        ([(b"J", 0)], {"job_timeout_fired": True, "deadline_fired": False}),
-        ([(b"D", 0)], {"job_timeout_fired": False, "deadline_fired": True}),
-        ([(b"", 0)], {"job_timeout_fired": False, "deadline_fired": False}),
-        ([_LOST, (b"D", 0)], {"job_timeout_fired": False, "deadline_fired": True}),
+        ([(b"J.", 0)], {"job_timeout_fired": True, "deadline_fired": False}),
+        ([(b"D.", 0)], {"job_timeout_fired": False, "deadline_fired": True}),
+        ([(b".", 0)], {"job_timeout_fired": False, "deadline_fired": False}),
+        ([_LOST, (b"D.", 0)], {"job_timeout_fired": False, "deadline_fired": True}),
         ([_LOST, _LOST], {"ok": False, "kind": "transient"}),
-        # A `docker exec` that lost its daemon prints nothing and exits 255.
+        # A `docker exec` that lost its daemon prints nothing and exits 255. If only
+        # its stream was closed, it exits with 0.
         ([(b"", 255), (b"", 255)], {"ok": False, "kind": "transient"}),
+        ([(b"", 0), (b"D", 0)], {"ok": False, "kind": "transient"}),
+        ([(b"", 0), (b"D.", 0)], {"job_timeout_fired": False, "deadline_fired": True}),
     ],
-    ids=["its own", "the sandbox's", "neither", "lost once", "lost", "exit 255"],
+    ids=[
+        "its own",
+        "the sandbox's",
+        "neither",
+        "lost once",
+        "lost",
+        "exit 255",
+        "cut off",
+        "cut off once",
+    ],
 )
 def test_the_helper_tells_which_limit_was_reached_or_that_it_cannot(
     look, answers, says
@@ -283,7 +297,7 @@ def test_an_exit_code_that_was_not_read_is_not_made_up(look, lost):
             return super().exec(sandbox_id, argv, stdin)
 
     twice = lost == 2
-    helper = ByocResident(Loses((b"", 0)))
+    helper = ByocResident(Loses((b".", 0)))
     with tempfile.TemporaryDirectory(prefix=STAGE_PREFIX) as stage:
         helper._started_on = stage
         request = {"sandbox_id": "s", "install_id": "this install", "stage": stage}
@@ -389,7 +403,8 @@ class _Uploads:
 
     def exec(self, sandbox_id, argv, stdin=()):
         self.done.append(argv[-1])
-        return types.SimpleNamespace(stdout=[], wait=lambda: 0)
+        says = [b"openai4s-unpacked"] if "tar -x" in argv[-1] else []
+        return types.SimpleNamespace(stdout=says, wait=lambda: 0)
 
 
 @pytest.mark.parametrize(
@@ -566,7 +581,7 @@ def test_a_job_that_nobody_collected_in_time_is_in_nobodys_way(agent, cloud):
     reply = _submit(agent, idempotency_key="k")
 
     assert reply["status"] == states.RUNNING
-    assert "is gone, so this job runs in a new one" in reply["system_note"]
+    assert "has ended, or is not known to the provider" in reply["system_note"]
     assert cloud.ops == ["reconcile", "create", "submit"]
     assert cloud.running == ["sbx-2"]
     assert _row(agent, reply["job_id"])["sandbox_id"] == "sbx-2"
@@ -633,7 +648,10 @@ def test_a_sandbox_that_had_ended_already_is_replaced_too(agent, cloud, gone):
     cloud.gone = gone
     cloud.expire()
 
-    assert "runs in a new one" in _submit(agent)["system_note"]
+    note = _submit(agent)["system_note"]
+
+    # It was not destroyed here, and that the provider does not know it proves little.
+    assert "runs in a new one" in note and "may still be running and billing" in note
 
     assert cloud.ops == ["terminate", "create", "submit"]
     assert cloud.running == ["sbx-2"]
@@ -776,8 +794,9 @@ def test_a_new_sandbox_that_the_upload_wore_out_is_not_kept(agent, cloud):
     assert cloud.ops == ["create", "submit"]
 
 
-def test_it_stays_on_record_until_the_provider_confirms(agent, cloud):
-    """Without that, it may go on billing, and only this job names it. A cancel tries
+@pytest.mark.parametrize("stop", ["cancel", "close"])
+def test_it_stays_on_record_until_the_provider_confirms(agent, cloud, stop):
+    """Without that, it may go on billing, and only this job names it. A stop tries
     again, and then the way is free."""
     _upload_takes(agent, cloud, 3000)
     params = {"provider_params": {"fake": {"timeout": 3600}}}
@@ -793,7 +812,13 @@ def test_it_stays_on_record_until_the_provider_confirms(agent, cloud):
     assert agent.status({})["live"] == 1
     cloud.fail.clear()
     del cloud._run
-    assert agent.cancel({"job_id": row["job_id"]}) == {"status": "cancelled"}
+    if stop == "cancel":
+        assert agent.cancel({"job_id": row["job_id"]}) == {"status": "cancelled"}
+    else:
+        assert agent.close({"provider": "byoc:fake"})["sandbox_released"] is True
+        why = _row(agent, row["job_id"])["reason"]
+        assert "sandbox has been destroyed" in why and "did not confirm" not in why
+        assert _has_words(why)
     assert cloud.running == []
     assert _submit(agent, **params)["status"] == states.RUNNING
 

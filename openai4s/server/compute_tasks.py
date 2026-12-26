@@ -192,20 +192,27 @@ def already_terminal(task: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def sandbox_unconfirmed(task: dict[str, Any]) -> dict[str, Any]:
-    """What a cancel answers when the job had already ended, and it could not be
-    confirmed that its sandbox is gone: a 202 body.
+def sandbox_unconfirmed(task: dict[str, Any], unknown: bool = False) -> dict[str, Any]:
+    """What a cancel answers when the job is over, and it could not be confirmed
+    that its sandbox is gone: a 202 body.
 
     ``task`` says how the job ended. The sandbox may go on billing, and no other
-    record tells of it.
+    record tells of it. ``unknown`` says that the provider does not know it. This
+    cancel may have ended the job then, but on record only.
     """
+    hint = (
+        "the job had already ended, but the end of its sandbox could not be "
+        "confirmed; the sandbox may still be billing"
+    )
+    if unknown:
+        hint = (
+            "the provider does not know the sandbox of this job, so that could not be "
+            "destroyed; it may still be running and billing"
+        )
     return {
         "outcome": "cancel_indeterminate",
         "reason": compute_states.REASON_SANDBOX_UNCONFIRMED,
-        "hint": (
-            "the job had already ended, but the end of its sandbox could not be "
-            "confirmed; the sandbox may still be billing"
-        ),
+        "hint": hint,
         "task": task,
     }
 

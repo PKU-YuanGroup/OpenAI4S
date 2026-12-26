@@ -62,10 +62,17 @@ _SAME_LIST = "readlink /proc/self/ns/pid; cat /proc/sys/kernel/random/boot_id"
 #: The launch makes `.launched` before it starts the wrapper. If there is none, this makes
 #: it. Only one of them can, so a launch that was held up finds that its turn is over, and
 #: a job that is said not to have started does not start later on.
+#:
+#: The name of the job is in every mark. A command may copy the whole directory of an
+#: earlier job into its own, and that one's end is not the end of this one.
 _LOOK = (
     r"""
+me=${PWD##*/}
 ended() {
-  case $(cat .phase) in done:[0-9]* | harvest_failed:[0-9]*) ;; *) return 1 ;; esac
+  case $(cat .phase) in
+    done:[0-9]*:"$me" | harvest_failed:[0-9]*:"$me") ;;
+    *) return 1 ;;
+  esac
 }
 at_work() {
   kill -0 "$1" || return 1
@@ -81,20 +88,20 @@ at_work() {
 all_ended() {
   # Nothing in a sandbox that was started again shows that it had been stopped.
   [ -z "$was_stopped" ] || return 0
-  { read -r wrapper; list=$(cat); } < .launched/pid && [ -n "$wrapper" ] &&
+  { read -r wrapper; list=$(cat); } < ".launched/pid.$me" && [ -n "$wrapper" ] &&
 """
     f'    [ "$list" = "$({_SAME_LIST})" ] &&'
     r"""
-    ! at_work "$wrapper" && ! at_work "$(cat .launched/command)"
+    ! at_work "$wrapper" && ! at_work "$(cat ".launched/command.$me")"
 }
 until ended; do
-  if [ -e .launched/never ]; then
+  if [ -e ".launched/never.$me" ]; then
     exit 3
   elif [ ! -d .launched ] && [ -f _openai4s_wrapper.sh ] && [ ! -e stdout.log ] &&
     # With a log there, it did start, and has deleted the mark itself.
     mkdir .launched; then
     rm -f run.sh
-    touch .launched/never
+    touch ".launched/never.$me"
     exit 3
   elif all_ended; then
     # Unless it ended after the loop had looked.
@@ -110,6 +117,9 @@ exit 0
 
 #: What is missing of a job that will never have an exit code.
 _NOT_THERE = {3: "launch", 4: "directory", 5: "processes"}
+
+#: What the sandbox prints once it has unpacked all files of a job.
+_UNPACKED = "openai4s-unpacked"
 
 
 def _look_for_job(work: str, more: int, was_stopped: bool) -> str:
@@ -249,9 +259,11 @@ class ByocResident:
         if op in ("create", "submit") and not reply["ok"] and not self._starting:
             # Certain, although `transient` alone would mean that it may be there.
             reply["indeterminate"] = False
+        # Not truncated: the host may have kept some room for this, in blanks. They may
+        # follow it, and nothing else can, since each op starts without a reply.
         fd = os.open(
             os.path.join(stage, "reply.json"),
-            os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+            os.O_WRONLY | os.O_CREAT,
             0o600,
         )
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -429,11 +441,12 @@ class ByocResident:
 
     def _op_create(self, req: dict[str, Any]) -> dict[str, Any]:
         # Before anything is paid for: a directory that cannot take the sandbox's
-        # id now would not take the answer either. To the host an empty file is
-        # no id.
+        # id now would not take the answer either. The host has kept the room for
+        # both, which a file that is truncated would give back. To the host, blanks
+        # are no id.
         stage = self._stage(req)
         id_file = os.path.join(stage, "sandbox_id")
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        flags = os.O_WRONLY | os.O_CREAT
         os.close(os.open(id_file, flags, 0o600))
         self._starting = True
         try:
@@ -621,7 +634,13 @@ class ByocResident:
         # go is not this job's business. Nobody reads what a command prints while
         # the upload is fed to it, so `rm` has to be quiet: a full pipe would stop
         # the upload.
-        unpack = f"rm -rf {work} && mkdir -p {work} && cd {work} && tar -xzf -"
+        #
+        # It says when it is through. `docker exec` ends with 0 too if its stream
+        # was closed half way, and the job would run without some of its files.
+        unpack = (
+            f"rm -rf {work} && mkdir -p {work} && cd {work} && tar -xzf - && "
+            f"echo {_UNPACKED}"
+        )
         if clear:
             unpack = f"rm -rf {' '.join(clear)} 2>/dev/null; {unpack}"
         try:
@@ -631,7 +650,10 @@ class ByocResident:
                     ["bash", "-c", unpack],
                     stdin=iter(lambda: f.read(CHUNK), b""),
                 )
-            rc = self._drain_wait(r)
+            told = b"".join(r.stdout)
+            rc = r.wait()
+            if rc == 0 and _UNPACKED.encode() not in told:
+                raise ByocError("transient", "the upload broke off")
         except Exception as e:
             self._refuse_if_ended(sid, stage)
             _disarm_keepalive()
@@ -701,6 +723,9 @@ class ByocResident:
         # `bash run.sh` only, so a job/deadline kill can never take the
         # tar->.phase staging down with it.
         #
+        # The wrapper is read whole before it starts, as it reads run.sh, and for the
+        # same reason. Its first argument stands for its name.
+        #
         # From here on the job may be running, or have run until its sandbox
         # ended, whatever comes back. An exit code proves no more than an error:
         # `docker exec` exits 255 when it loses the daemon behind a job that goes
@@ -710,7 +735,8 @@ class ByocResident:
         if work != WORK:
             # For `_LOOK`: only once, and which process it is.
             take += " && mkdir .launched"
-            note = f"{{ echo $!; {_SAME_LIST}; }} > .launched/pid 2>/dev/null; :; "
+            pid_file = f'".launched/pid.{work.rpartition("/")[2]}"'
+            note = f"{{ echo $!; {_SAME_LIST}; }} > {pid_file} 2>/dev/null; :; "
         try:
             r2 = self._p.exec(
                 sid,
@@ -718,7 +744,8 @@ class ByocResident:
                     "bash",
                     "-c",
                     f"{take} && {{ {launch}"
-                    f"bash _openai4s_wrapper.sh </dev/null >/dev/null 2>&1 & {note}}}",
+                    f"bash -c '. ./_openai4s_wrapper.sh' _openai4s_wrapper.sh "
+                    f"</dev/null >/dev/null 2>&1 & {note}}}",
                 ],
             )
             rc2 = self._drain_wait(r2)
@@ -808,9 +835,13 @@ class ByocResident:
             try:
                 phasecat = self._p.exec(sid, ["cat", f"{work}/.phase"])
                 phase = b"".join(phasecat.stdout).decode("ascii", "replace").strip()
-                # A `docker exec` that lost its daemon prints nothing and exits 255.
+                # A `docker exec` that lost its daemon prints nothing and exits 255. If
+                # only its stream was closed, it exits with 0. But in a directory of
+                # its own the look has just read a mark that ends with the job's name.
                 if (rc := phasecat.wait()) != 0:
                     raise ByocError("transient", f"exit code {rc}")
+                if work != WORK and not phase.endswith(work.rpartition("/")[2]):
+                    raise ByocError("transient", f"not the whole mark: {phase!r}")
                 cat_err = None
                 break
             except Exception as e:
@@ -869,14 +900,17 @@ class ByocResident:
                         f"[ -f {work}/.job_timeout_fired ] && "
                         f"[ ! {work}/.job_timeout_fired -nt {work}/.phase ] && "
                         "printf J; "
-                        "true",
+                        "printf .",
                     ],
                 )
                 flag_bytes = b"".join(flags.stdout)
                 # The script itself always exits 0, so anything else means that
-                # the question never got through, whatever was printed.
+                # the question never got through, whatever was printed. And
+                # without the dot, not all of the answer came back.
                 if (rc := flags.wait()) != 0:
                     raise ByocError("transient", f"exit code {rc}")
+                if not flag_bytes.endswith(b"."):
+                    raise ByocError("transient", "an answer that broke off")
                 deadline_fired = b"D" in flag_bytes
                 job_timeout_fired = b"J" in flag_bytes
                 flags_err = None
@@ -972,13 +1006,18 @@ class ByocResident:
             # Part of an archive can only be recorded as one that cannot be read,
             # and that is final. The whole one is still in the sandbox, unless the
             # wrapper could not make it, or somebody has deleted it since.
-            if (
-                rc != 0
-                and not stream_err
-                and not phase_err
-                and self._is_there(sid, f"{work}/out.tar.gz")
-            ):
-                stream_err = ("transient", f"the download broke off (exit code {rc})")
+            #
+            # An exit code of 0 is no proof that all of it came: `docker exec` ends
+            # like that too if its stream was closed and the engine still answers.
+            if not stream_err and not phase_err:
+                size = self._size(sid, f"{work}/out.tar.gz")
+                if size != -1 and (rc != 0 or size not in (None, written)):
+                    known = "" if size is None else f" of {size}"
+                    stream_err = (
+                        "transient",
+                        f"the download broke off (exit code {rc}, {written}{known} "
+                        f"bytes arrived)",
+                    )
         except Exception as e:
             if stream_err is None:
                 stream_err = (
@@ -1011,13 +1050,22 @@ class ByocResident:
             out["phase_read_error"] = phase_err
         return out
 
-    def _is_there(self, sid: str, path: str) -> bool:
-        """Whether this file is in the sandbox. No answer is a yes."""
-        try:
-            asked = self._p.exec(sid, ["bash", "-c", f"[ -e {path} ] || exit 3"])
-            return self._drain_wait(asked) != 3
-        except Exception:
-            return True
+    def _size(self, sid: str, path: str) -> int | None:
+        """The size of a file in the sandbox, or -1 if it is not there.
+
+        None if the image has nothing to count with. Raises without an answer: the
+        stream before it may have been closed for the same reason.
+        """
+        look = f"[ -e {path} ] || exit 3; wc -c < {path}"
+        asked = self._p.exec(sid, ["bash", "-c", look])
+        told, code = b"".join(asked.stdout), asked.wait()
+        if code == 3:
+            return -1
+        if code == 127:
+            return None
+        if code != 0 or not told.strip().isdigit():
+            raise ByocError("transient", f"nobody could tell its size (exit {code})")
+        return int(told)
 
     def _op_probe_many(self, req: dict[str, Any]) -> dict[str, Any]:
         """Batched probe-only for the host's statusBatch(): probe N sandboxes

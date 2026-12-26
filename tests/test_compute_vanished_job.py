@@ -14,7 +14,7 @@ Now the helper looks for what is left of the job, and only what is certain count
   * a look that fails, or that cannot tell, changes nothing;
   * nor does a sandbox end a job that was only stopped, or that the provider does not
     know. The files may still be there, and the sandbox may bill. The record says so, and
-    a person decides: they can bring it back, or stop the job a second time.
+    somebody decides: they can bring it back, or cancel the job once that is on record.
 
 In the first part the manager, the helper and the wrapper are the shipped ones and the
 commands really run. Only the sandboxes are not: they are folders.
@@ -37,7 +37,7 @@ from typing import NamedTuple
 import pytest
 
 from openai4s.compute import states
-from openai4s.compute.manager import ComputeError
+from openai4s.compute.manager import ComputeError, ComputeManager
 from openai4s.store import get_store
 from openai4s_compute_provider import ByocError
 from tests import test_compute_shared_sandbox as shared
@@ -102,8 +102,10 @@ class PROVIDER(PROVIDER):
             return types.SimpleNamespace(stdout=[], wait=lambda: 126)
         ran = super().exec(sandbox_id, argv, stdin)
         output, _ = b"".join(ran.stdout), ran.wait()
-        output = output[: len(output) // 2] if how == "is cut off" else b""
-        return types.SimpleNamespace(stdout=iter([output]), wait=lambda: 255)
+        output = b"" if how == "is not answered" else output[: len(output) // 2]
+        # If only its stream was closed, `docker exec` ends as if all were well.
+        code = 0 if how == "is closed" else 255
+        return types.SimpleNamespace(stdout=iter([output]), wait=lambda: code)
 """
 
 _LAUNCH, _UPLOAD, _FILES = "_openai4s_wrapper.sh <", "tar -xzf", "/out.tar.gz"
@@ -370,10 +372,10 @@ def test_a_job_that_ends_during_the_look_has_its_exit_code(lab):
     _kill(job.wrapper, job.leader)
 
     def end():
-        (job.directory / ".phase").write_text("done:0:1")
+        (job.directory / ".phase").write_text(f"done:0:1:{job.id}")
         return str(job.leader)
 
-    _read_once(job.directory / ".launched" / "command", end)
+    _read_once(job.directory / ".launched" / f"command.{job.id}", end)
 
     assert session.result({"job_id": job.id})["exit_code"] == 0
 
@@ -386,7 +388,7 @@ def test_a_poll_waits_a_moment_for_a_job_to_end(lab):
 
     def end():
         phase.unlink()
-        phase.write_text("done:0:1")
+        phase.write_text(f"done:0:1:{job.id}")
         return ""
 
     _read_once(phase, end)
@@ -421,16 +423,124 @@ def test_a_number_from_elsewhere_proves_nothing(lab, proc, other):
     assert _row(session, job.id)["status"] == states.RUNNING
 
 
-# --------------------------------------------------------------------------
-# a submit that went wrong
-# --------------------------------------------------------------------------
-
-
 def _lost(session, command: str = "echo 42 > out/answer.txt", **spec) -> dict:
     """The record of a job whose submit is refused, or gets no answer."""
     with pytest.raises(ComputeError):
         _send(session, command, **spec)
     return _rows(session)[-1]
+
+
+# --------------------------------------------------------------------------
+# a job that brings the directory of an earlier one
+# --------------------------------------------------------------------------
+
+
+def _with_all_that_it_left(lab, session, end: str) -> str:
+    """A job that is over, and whose directory stays for the next one."""
+    if end == "it was killed":
+        job = _start(lab, session)
+        _kill(job.wrapper, job.leader)
+        job_id = job.id
+    elif end == "it was never started":
+        lab.fault("is refused", _LAUNCH)
+        job_id = _lost(session)["job_id"]
+    else:
+        limit = {"timeout_seconds": 1} if end == "its time ran out" else {}
+        then = "exec sleep 60" if limit else "exit 0"
+        job_id = _send(session, f"echo 1 > out/earlier.txt; {then}", **limit)
+        directory = _work(lab, session, job_id) / job_id
+        _until((directory / ".phase").exists, "the earlier job to end")
+    if end != "nobody has asked about it":
+        assert session.result({"job_id": job_id})["status"] != states.RUNNING
+    return job_id
+
+
+#: On several lines. They come from memory by then, and not from the file that is new.
+_GOES_ON = """\
+{copy}
+touch copied
+until [ -e go ]; do sleep 0.1; done
+echo 42 > out/answer.txt
+"""
+
+
+def _mark_of(directory: Path) -> str:
+    phase = directory / ".phase"
+    return phase.read_text().strip() if phase.exists() else ""
+
+
+@pytest.mark.parametrize("copy", ["cp -a", "cp -rL"])
+@pytest.mark.parametrize(
+    "earlier",
+    [
+        "its time ran out",
+        "it was killed",
+        "it was never started",
+        "nobody has asked about it",
+    ],
+)
+def test_a_job_may_bring_all_that_an_earlier_one_left(lab, earlier, copy):
+    """To go on from there. It gets the marks of that one too, its archive and its
+    scripts. By them it was over while it was at work: on record it had the end and the
+    files of the other one, and the next submit or stop took its directory away."""
+    session = lab("ws")
+    before = _with_all_that_it_left(lab, session, earlier)
+    job_id = _send(session, _GOES_ON.format(copy=f"{copy} ../{before}/. ."))
+    directory = _work(lab, session, job_id) / job_id
+    _until((directory / "copied").exists, "the copy")
+
+    for who in ("the agent", "the page"):
+        reply = _by(session, who).result({"job_id": job_id})
+        assert reply["status"] == states.RUNNING, reply
+        assert _row(session, job_id)["status"] == states.RUNNING
+
+    (directory / "go").touch()
+    _until(lambda: _mark_of(directory).endswith(job_id), "the job to end")
+    reply = session.result({"job_id": job_id})
+    assert (reply["status"], reply["exit_code"]) == (states.SUCCEEDED, 0)
+    assert _collected_for(session, job_id)["answer.txt"] == "42\n"
+
+
+@pytest.mark.parametrize("earlier", ["its time ran out", "it was killed"])
+def test_such_a_job_can_be_killed_as_well(lab, earlier):
+    """Neither the mark nor the numbers of the other one say what became of it."""
+    session = lab("ws")
+    before = _with_all_that_it_left(lab, session, earlier)
+    job_id = _send(session, _GOES_ON.format(copy=f"cp -a ../{before}/. ."))
+    directory = _work(lab, session, job_id) / job_id
+    _until((directory / "copied").exists, "the copy")
+    marks = directory / ".launched"
+    wrapper = int((marks / f"pid.{job_id}").read_text().split()[0])
+    leader = int((marks / f"command.{job_id}").read_text())
+    lab.jobs.append(_Job(job_id, directory, wrapper, leader))
+
+    _kill(wrapper)
+    assert session.result({"job_id": job_id})["status"] == states.RUNNING
+    _kill(leader)
+    assert session.result({"job_id": job_id})["status"] == states.FAILED
+
+    assert _over_without_a_code(session, job_id, "killed")
+
+
+def test_the_archive_of_an_earlier_job_is_not_taken_for_its_own(lab):
+    """It has deleted `out/`, so there is none. The other one's was in its place."""
+    session = lab("ws")
+    before = _with_all_that_it_left(lab, session, "nobody has asked about it")
+    job_id = _send(session, f"cp -a ../{before}/. .\nrm -r out")
+    directory = _work(lab, session, job_id) / job_id
+    _until(lambda: _mark_of(directory).endswith(job_id), "the job to end")
+
+    reply = session.result({"job_id": job_id})
+
+    assert (reply["status"], reply["exit_code"]) == (states.FAILED, 0)
+    assert "earlier.txt" not in _collected_for(session, job_id)
+    assert session.result({"job_id": before})["status"] == states.SUCCEEDED
+    assert _collected_for(session, before)["earlier.txt"] == "1\n"
+
+
+# --------------------------------------------------------------------------
+# a submit that went wrong
+# --------------------------------------------------------------------------
 
 
 @ANYONE
@@ -505,7 +615,9 @@ def _spoil(stage, *_args, **_fields):
 
 
 @ANYONE
-@pytest.mark.parametrize("fails", ["the archive", "the upload", "the launch"])
+@pytest.mark.parametrize(
+    "fails", ["the archive", "the upload", "the end of the upload", "the launch"]
+)
 def test_a_record_that_leads_to_a_sandbox_stays_until_another_one_does(
     lab, proc, monkeypatch, who, fails
 ):
@@ -518,6 +630,9 @@ def test_a_record_that_leads_to_a_sandbox_stays_until_another_one_does(
             patched.setattr(session, "_stage_inputs", _spoil)
         elif fails == "the upload":
             lab.fault("breaks", _UPLOAD)
+        elif fails == "the end of the upload":
+            # And with it perhaps some of the files. The job was started without them.
+            lab.fault("is closed", _UPLOAD)
         else:
             lab.fault("is refused", _LAUNCH)
         lost = _lost(session)
@@ -709,50 +824,115 @@ def test_a_sandbox_that_the_provider_does_not_know_may_still_run(lab, who):
     assert _collected_for(session, job.id)["a"] == "42\n"
 
 
-@pytest.mark.parametrize("why", ["it was stopped", "it is elsewhere"])
-@pytest.mark.parametrize("stop", ["cancel", "close"])
-def test_only_a_second_stop_gives_up_what_may_still_be_there(lab, why, stop):
-    """The first one may be the first that anybody hears of it. The next one must not
-    be refused for good: then the jobs would hold their slots for good."""
-    session = lab("ws")
-    sandbox, ended, running = _ended_and_running(lab, session)
-    elsewhere = lab.sandboxes.with_name("elsewhere")
+WHY = pytest.mark.parametrize("why", ["it was stopped", "it is elsewhere"])
+
+
+def _put_out_of_reach(lab, sandbox: Path, running: _Job, why: str) -> str:
+    """Returns what the record of each job in there says from then on."""
     if why == "it was stopped":
         _kill(running.wrapper, running.leader)
         (sandbox / "state").write_text("stopped")
-    else:
-        elsewhere.touch()
+        return "was stopped"
+    lab.sandboxes.with_name("elsewhere").touch()
+    return "does not know the sandbox"
 
-    if stop == "cancel":
+
+@WHY
+@pytest.mark.parametrize("first", ["cancel", "close", "a poll"])
+def test_a_cancel_gives_up_what_may_still_be_there_once_that_is_on_record(
+    lab, why, first
+):
+    """Before that, it may be the first that anybody hears of it. After that it must not
+    be refused again and again: the jobs would hold their slots for good."""
+    session = lab("ws")
+    sandbox, ended, running = _ended_and_running(lab, session)
+    note = _put_out_of_reach(lab, sandbox, running, why)
+
+    if first == "cancel":
         with pytest.raises(ComputeError) as refused:
-            _stop(session, stop, running.id)
+            _stop(session, first, running.id)
         assert refused.value.indeterminate is True
-        assert "A second cancel or close ends every job" in str(refused.value)
+        assert "Nothing was cancelled" in str(refused.value)
+        assert "a cancel that comes now gives up" in str(refused.value).lower()
+    elif first == "close":
+        _stop(session, first, running.id)
     else:
-        reply = _stop(session, stop, running.id)
-        assert (reply["released"], reply["sandbox_released"]) == ([], False)
-        assert [job["job_id"] for job in reply["unreleased"]] == [running.id]
-    note = "was stopped" if why == "it was stopped" else "does not know the sandbox"
+        session.result({"job_id": ended})
     for job_id in (ended, running.id):
         assert _is_out_of_reach(session, job_id, note)
     assert sandbox.exists()
 
-    reply = _stop(session, stop, running.id)
+    reply = session.cancel({"job_id": running.id})
 
     assert session.status({})["live"] == 0
+    assert reply["status"] == states.FAILED
+    [beside] = reply["already_terminal"]
+    assert beside["job_id"] == ended and "given up by this cancel" in beside["note"]
     if why == "it was stopped":
         for job_id in (ended, running.id):
-            assert _over_without_a_code(session, job_id, "its sandbox ended")
+            assert _over_without_a_code(session, job_id, "a cancel destroyed it")
         assert not sandbox.exists(), "nobody else would remove it"
-        assert reply.get("sandbox_released", True) is True
+        assert "this cancel has destroyed it" in reply["hint"]
         return
     for job_id in (ended, running.id):
         assert _over_without_a_code(session, job_id, "may still be running")
     assert "over on record only" in reply["hint"]
-    assert reply.get("sandbox_released", False) is False
     # It is still named, and goes once the provider knows it again.
-    elsewhere.unlink()
+    lab.sandboxes.with_name("elsewhere").unlink()
     assert session.close({"provider": "byoc:folders"})["sandbox_released"] is True
+    assert not sandbox.exists()
+
+
+@WHY
+def test_a_close_never_gives_up_what_may_still_be_there(lab, why):
+    """Every script ends with one, whatever it was told of its jobs. It destroyed the
+    results of a job that had finished, because a poll had just found its sandbox
+    stopped, and said that all was released."""
+    session = lab("ws")
+    sandbox, ended, running = _ended_and_running(lab, session)
+    note = _put_out_of_reach(lab, sandbox, running, why)
+    assert session.result({"job_id": ended})["status"] == states.UNKNOWN
+
+    for _ in range(3):
+        reply = _stop(session, "close", running.id)
+        assert (reply["released"], reply["sandbox_released"]) == ([], False)
+        assert [job["job_id"] for job in reply["unreleased"]] == [running.id]
+        assert "already_terminal" not in reply
+        # Not that they may still be running: in a stopped sandbox nothing does.
+        assert note in reply["hint"] and "a close never does" in reply["hint"]
+        for job_id in (ended, running.id):
+            assert _is_out_of_reach(session, job_id, note)
+        assert sandbox.exists()
+
+    (sandbox / "state").unlink(missing_ok=True)
+    lab.sandboxes.with_name("elsewhere").unlink(missing_ok=True)
+    assert session.result({"job_id": ended})["status"] == states.SUCCEEDED
+    assert _collected_for(session, ended)["answer.txt"] == "42\n"
+
+
+def test_a_stopped_sandbox_that_could_not_be_destroyed_is_still_there(lab, monkeypatch):
+    """Docker did not answer when the cancel gave it up. The records must go on saying
+    how to get at what is in there."""
+    session = lab("ws")
+    sandbox, ended, running = _ended_and_running(lab, session)
+    _put_out_of_reach(lab, sandbox, running, "it was stopped")
+    session.result({"job_id": ended})
+    run = session._run_helper
+
+    def refuses(provider, op, *args, **kwargs):
+        if op == "terminate":
+            raise ComputeError("no answer", indeterminate=True)
+        return run(provider, op, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(session, "_run_helper", refuses)
+        with pytest.raises(ComputeError):
+            session.cancel({"job_id": running.id})
+
+    for job_id in (ended, running.id):
+        assert _is_out_of_reach(session, job_id, "was stopped")
+    assert sandbox.exists()
+    assert session.cancel({"job_id": running.id})["status"] == states.FAILED
     assert not sandbox.exists()
 
 
@@ -914,19 +1094,36 @@ def test_a_job_from_before_is_over_too_once_its_sandbox_was_stopped(tmp_path):
 
 
 @pytest.mark.parametrize("asks", ["result", "cancel"])
-def test_a_download_that_broke_off_is_tried_again(lab, asks):
+@pytest.mark.parametrize("how", ["is cut off", "is closed"])
+def test_a_download_that_broke_off_is_tried_again(lab, asks, how):
     """What had arrived was taken for the archive, and could not be read. That went on
     record as the end of a job that had done all its work."""
     session = lab("ws")
     job_id = _send(session, "echo 42 > out/answer.txt")
     _until((_work(lab, session, job_id) / job_id / ".phase").exists, "the job to end")
-    lab.fault("is cut off", _FILES)
+    lab.fault(how, _FILES)
 
     with pytest.raises(ComputeError, match="broke off"):
         getattr(session, asks)({"job_id": job_id})
 
     assert _row(session, job_id)["status"] == states.RUNNING
     assert session.result({"job_id": job_id})["status"] == states.SUCCEEDED
+    assert _collected_for(session, job_id)["answer.txt"] == "42\n"
+
+
+@pytest.mark.parametrize("what", ["/.phase", "_fired"], ids=["the mark", "the limits"])
+def test_half_an_answer_is_not_the_end_of_a_job(lab, what):
+    """`docker exec` ends with 0 if only its stream was closed. Half of 143 is 1, and
+    without a word on its time limits the job had failed by itself. That is final."""
+    session = lab("ws")
+    job_id = _send(session, "echo 42 > out/answer.txt; sleep 60", timeout_seconds=1)
+    _until((_work(lab, session, job_id) / job_id / ".phase").exists, "the job to end")
+    lab.fault("is closed", what)
+
+    reply = session.result({"job_id": job_id})
+
+    assert not lab.sandboxes.with_name("fault").exists(), "it did not come to that"
+    assert (reply["status"], reply["exit_code"]) == (states.TIMED_OUT, 124)
     assert _collected_for(session, job_id)["answer.txt"] == "42\n"
 
 
@@ -945,33 +1142,70 @@ def test_an_archive_that_is_not_there_is_not_waited_for(lab):
     )
 
 
+class _Sends(_Refuses):
+    """A sandbox whose job has ended. It sends this archive, and says this of its size."""
+
+    def __init__(self, archive, size):
+        super().__init__(0, "running")
+        self.archive, self.size = archive, size
+
+    def exec(self, sandbox_id, argv, stdin=()):
+        output, code = b"", 0
+        if argv == ["cat", "/work/job-1/out.tar.gz"]:
+            output, code = self.archive
+        elif argv == ["cat", "/work/job-1/.phase"]:
+            output = b"done:0:7:job-1\n"
+        elif "_fired" in argv[-1]:
+            output = b"."
+        elif "/out.tar.gz" in argv[-1]:
+            if isinstance(self.size, Exception):
+                raise self.size
+            output, code = self.size
+        return types.SimpleNamespace(stdout=iter([output]), wait=lambda: code)
+
+
 @pytest.mark.parametrize(
-    "answer, is_there",
-    [(3, False), (0, True), (255, True), (OSError("no answer"), True)],
-    ids=["it is not", "it is", "exit 255", "no answer"],
+    "size, is_there",
+    [
+        ((b"", 3), False),
+        ((b"7\n", 0), True),
+        ((b"", 0), True),
+        ((b"", 255), True),
+        (OSError("no answer"), True),
+    ],
+    ids=["it is not", "it is", "an answer that was cut off", "exit 255", "no answer"],
 )
-def test_only_the_sandbox_says_that_there_is_no_archive(answer, is_there):
+def test_only_the_sandbox_says_that_there_is_no_archive(size, is_there):
     """Then the job has none for good. After any other answer it is asked for again."""
-
-    class Sandbox(_Refuses):
-        def exec(self, sandbox_id, argv, stdin=()):
-            code, output = 0, b""
-            if argv == ["cat", "/work/job-1/out.tar.gz"]:
-                code = 1
-            elif argv == ["cat", "/work/job-1/.phase"]:
-                output = b"done:0:7"
-            elif "/out.tar.gz" in argv[-1]:
-                code = answer
-            if isinstance(code, Exception):
-                raise code
-            return types.SimpleNamespace(stdout=iter([output]), wait=lambda: code)
-
-    reply = _ask_helper(Sandbox(0, "running"), "wait", workdir="/work/job-1")
+    reply = _ask_helper(_Sends((b"", 1), size), "wait", workdir="/work/job-1")
 
     if is_there:
         assert (reply["ok"], reply["kind"]) == (False, "transient")
     else:
         assert (reply["ok"], reply["job_exit_code"]) == (True, 0)
+
+
+@pytest.mark.parametrize(
+    "size, whole",
+    [
+        ((b"8\n", 0), False),
+        ((b"4\n", 0), True),
+        ((b"", 127), True),
+        ((b"", 255), False),
+        ((b"", 0), False),
+    ],
+    ids=["there is more", "that is all", "no `wc` there", "exit 255", "cut off too"],
+)
+def test_an_archive_is_whole_if_as_much_has_arrived_as_there_is(size, whole):
+    """An exit code of 0 does not prove it: `docker exec` ends with that as well if its
+    stream was closed half way."""
+    reply = _ask_helper(_Sends((b"half", 0), size), "wait", workdir="/work/job-1")
+
+    if whole:
+        assert (reply["ok"], reply["bytes_written"]) == (True, 4)
+    else:
+        assert (reply["ok"], reply["kind"]) == (False, "transient")
+        assert "broke off" in reply["msg"] or "size" in reply["msg"], reply
 
 
 # --------------------------------------------------------------------------
@@ -1203,6 +1437,51 @@ def test_a_stop_ends_nothing_while_that_is_news_for_one_job(agent, cloud, vanish
     assert cloud.running == []
 
 
+def test_another_note_does_not_hide_that_a_sandbox_was_stopped(agent, cloud, vanishes):
+    """Then docker did not know it for a while. Once it runs again, nothing in there shows
+    that the job cannot be at work any more, and it was said to be running for good."""
+    job_id = _rent(agent)
+    vanishes[""] = "stopped"
+    agent.result({"job_id": job_id})
+    vanishes.clear()
+    cloud.refuse["wait"] = "not_found"
+    agent.result({"job_id": job_id})
+    assert _is_out_of_reach(agent, job_id, "does not know the sandbox")
+    cloud.refuse.clear()
+
+    _page(agent).result({"job_id": job_id})
+
+    assert cloud.requests[-1][1]["was_stopped"] is True
+
+
+def test_a_cancel_does_not_act_on_what_another_one_writes_meanwhile(
+    agent, cloud, vanishes, monkeypatch
+):
+    """Two people press it, or a page twice. The second one had begun before anybody was
+    told that the results are still there, and it destroyed them."""
+    ended, target = _rent(agent), _rent(agent)
+    cloud.finish(0, ended, answer_txt="42\n")
+    phase = cloud.sandboxes["sbx-1"][f"/work/{ended}"].pop("phase")
+    vanishes[""] = "stopped"
+    page, look, first = _page(agent), ComputeManager._is_destroyed, []
+
+    def after_the_other_one(self, *at):
+        if self is page and not first:
+            first.append(True)
+            with pytest.raises(ComputeError, match="Nothing was cancelled"):
+                agent.cancel({"job_id": target})
+        return look(self, *at)
+
+    monkeypatch.setattr(ComputeManager, "_is_destroyed", after_the_other_one)
+    with pytest.raises(ComputeError, match="Nothing was cancelled"):
+        page.cancel({"job_id": target})
+
+    assert first and cloud.running == ["sbx-1"]
+    vanishes.clear()
+    cloud.sandboxes["sbx-1"][f"/work/{ended}"]["phase"] = phase
+    assert agent.result({"job_id": ended})["status"] == states.SUCCEEDED
+
+
 @pytest.mark.parametrize("asks", ["result", "cancel"])
 def test_a_job_that_comes_after_the_answer_is_not_meant(
     agent, cloud, vanishes, monkeypatch, asks
@@ -1231,9 +1510,8 @@ def test_a_job_that_comes_after_the_answer_is_not_meant(
     assert agent.result({"job_id": later[0]})["status"] == states.RUNNING
 
 
-@pytest.mark.parametrize("stop", ["cancel", "close"])
-def test_a_second_stop_does_not_end_one_that_comes_after_the_answer(
-    agent, cloud, monkeypatch, stop
+def test_a_cancel_does_not_give_up_a_job_that_comes_after_the_answer(
+    agent, cloud, monkeypatch
 ):
     """The provider has taken it in, so it does know the sandbox by then. Nobody has
     destroyed that, and the job runs in it."""
@@ -1249,10 +1527,7 @@ def test_a_second_stop_does_not_end_one_that_comes_after_the_answer(
 
     monkeypatch.setattr(agent, "_another_stop_destroys", leave_and_let_in)
 
-    if stop == "cancel":
-        reply = agent.cancel({"job_id": first})
-    else:
-        reply = _close(agent, first)
+    reply = agent.cancel({"job_id": first})
 
     cloud.refuse.clear()
     assert _ends(agent, first, *later) == [(states.FAILED, None), ("running", None)]
@@ -1289,18 +1564,28 @@ def test_a_provider_that_was_uninstalled_ends_no_job(agent, cloud):
     assert agent.cancel({"job_id": job_id}) == {"status": "cancelled"}
 
 
-def test_a_stop_waits_for_another_one_but_not_without_an_end(agent, cloud, monkeypatch):
-    """The other one may be collecting files for minutes, or hang itself."""
+@pytest.mark.parametrize("stop", ["cancel", "close"])
+def test_a_stop_waits_for_another_one_but_not_without_an_end(
+    agent, cloud, monkeypatch, stop
+):
+    """The other one may be collecting files for minutes, or hang itself. That the
+    sandbox is not to be found is its doing, then, and no reason to call it lost."""
     job_id = _rent(agent)
     cloud.expire()
     others = iter([1] * 20)
     monkeypatch.setattr(agent, "_CANCEL_TIMEOUT_S", 0.5)
     monkeypatch.setattr(agent, "_stops_at", lambda *_at: next(others, 0))
 
-    with pytest.raises(ComputeError, match="Nothing was cancelled"):
-        agent.cancel({"job_id": job_id})
+    if stop == "cancel":
+        with pytest.raises(ComputeError, match="another cancel or close") as refused:
+            agent.cancel({"job_id": job_id})
+        assert refused.value.indeterminate is True and _has_words(str(refused.value))
+    else:
+        assert _close(agent, job_id)["sandbox_released"] is False
 
     assert next(others, 0), "it waited until the other one had left"
+    row = _row(agent, job_id)
+    assert row["status"] == states.RUNNING and "does not know" not in row["reason"]
 
 
 def test_files_that_stay_away_are_not_given_up_for_the_next_job(agent, cloud, vanishes):
@@ -1319,12 +1604,21 @@ def test_files_that_stay_away_are_not_given_up_for_the_next_job(agent, cloud, va
 
 
 @pytest.mark.parametrize("where", ["alone", "beside another job"])
-@pytest.mark.parametrize("why", ["stopped", "unknown"])
-def test_files_that_a_stop_has_waited_for_are_given_up_by_the_next(
-    agent, cloud, vanishes, why, where
+@pytest.mark.parametrize("asks", ["result", "cancel"])
+@pytest.mark.parametrize(
+    "why, note, whereabouts",
+    [
+        ("stopped", "was stopped", "it had been stopped, and has been destroyed since"),
+        ("unknown", "does not know the sandbox", "may still be running and billing"),
+    ],
+    ids=["stopped", "unknown"],
+)
+def test_files_that_a_stop_has_waited_for_are_given_up_once_that_is_on_record(
+    agent, cloud, vanishes, asks, why, note, whereabouts, where
 ):
-    """Meanwhile the sandbox went out of reach. The record of this job says that it waits
-    for its files, and never that. It must not take that for news again and again."""
+    """Meanwhile the sandbox went out of reach. The record of this job said only that it
+    waits for its files, so nobody learned that a container has to be started again, and
+    the next cancel destroyed it."""
     waits = _collecting_failed(agent, cloud, 3)
     cloud.sandboxes["sbx-1"][f"/work/{waits}"].clear()
     others = [] if where == "alone" else [_rent(agent)]
@@ -1332,10 +1626,16 @@ def test_files_that_a_stop_has_waited_for_are_given_up_by_the_next(
         vanishes[""] = why
     else:
         cloud.refuse["wait"] = "not_found"
-    if others:
+
+    if asks == "result":
+        assert agent.result({"job_id": waits})["status"] == states.UNKNOWN
+    else:
         with pytest.raises(ComputeError, match="Nothing was cancelled"):
             agent.cancel({"job_id": waits})
-        assert _row(agent, waits)["reason"].startswith("harvest pending")
+    for job_id in (waits, *others):
+        assert _is_out_of_reach(agent, job_id, note)
+    assert _row(agent, waits)["reason"].startswith("harvest pending: ")
+    assert cloud.running == ["sbx-1"]
 
     assert agent.cancel({"job_id": waits})["status"] == states.FAILED
 
@@ -1344,7 +1644,27 @@ def test_files_that_a_stop_has_waited_for_are_given_up_by_the_next(
     ]
     row = _row(agent, waits)
     assert row["termination_reason"] == states.REASON_OUTPUTS_UNVERIFIED
-    assert "they go with its sandbox: stream reset" in row["reason"]
+    assert whereabouts in row["reason"] and _has_words(row["reason"]), row["reason"]
+    # `docker start` would find nothing any more, or is not what helps.
+    assert "docker start" not in row["reason"]
+
+
+def test_a_job_that_waited_for_its_files_gets_them_from_a_sandbox_that_runs_again(
+    agent, cloud, vanishes
+):
+    waits = _collecting_failed(agent, cloud, 3)
+    vanishes[""] = "stopped"
+    files = dict(cloud.sandboxes["sbx-1"][f"/work/{waits}"])
+    cloud.sandboxes["sbx-1"][f"/work/{waits}"].clear()
+    agent.result({"job_id": waits})
+    vanishes.clear()
+    cloud.sandboxes["sbx-1"][f"/work/{waits}"].update(files)
+
+    reply = agent.result({"job_id": waits})
+
+    assert (reply["status"], reply["exit_code"]) == (states.FAILED, 3)
+    assert _collected_for(agent, waits) == {"answer.txt": "42\n"}
+    assert _row(agent, waits)["reason"] == ""
 
 
 def test_a_sandbox_without_a_job_is_not_forgotten_either(agent, cloud):

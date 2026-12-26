@@ -861,7 +861,8 @@ class _Failing:
         if at == self.step and isinstance(self.failure, Exception):
             raise self.failure
         rc = self.failure if at == self.step else 0
-        return types.SimpleNamespace(stdout=[], wait=lambda: rc)
+        says = [b"openai4s-unpacked"] if at == "upload" and rc == 0 else []
+        return types.SimpleNamespace(stdout=says, wait=lambda: rc)
 
 
 def _submit_op(provider) -> ByocError:
@@ -980,7 +981,7 @@ class PROVIDER:
 
     def exec(self, sandbox_id, argv, stdin=()):
         self._reach("launch" if "_openai4s_wrapper" in argv[-1] else "upload")
-        return types.SimpleNamespace(stdout=[], wait=lambda: 0)
+        return types.SimpleNamespace(stdout=[b"openai4s-unpacked"], wait=lambda: 0)
 """
 
 
@@ -1767,14 +1768,45 @@ def test_a_sandbox_that_the_provider_does_not_know_may_still_bill_too(
         first = web.press_cancel(job_id)[1]
         assert first["reason"] == states.REASON_CANCEL_UNCONFIRMED
         assert "does not know the sandbox" in first["task"]["reason"]
+        assert first["hint"] == first["task"]["reason"], "and not that it runs"
 
     status, body = web.press_cancel(job_id)
 
     assert (status, body["outcome"]) == (202, "cancel_indeterminate")
     assert body["reason"] == states.REASON_SANDBOX_UNCONFIRMED
-    assert "sandbox may still be billing" in body["hint"]
+    assert "does not know the sandbox" in body["hint"]
+    assert "may still be running and billing" in body["hint"]
     assert body["task"]["status"] == ended_as
     assert cloud.running == ["sbx-1"]
+
+
+@pytest.mark.parametrize("op", ["create", "submit", "wait", "terminate"])
+def test_half_a_reply_of_the_helper_is_none(agent, cloud, op):
+    """The disk was full when it wrote that. So nobody knows what it had done, and a job
+    that may run must not be on record as refused. A poll failed with an error of the
+    JSON reader, and the page with a 500."""
+    run = cloud._run
+    job_id = _rent(agent) if op in ("wait", "terminate") else ""
+
+    def breaks_off(asked, stage):
+        reply = run(asked, stage)
+        if asked != op:
+            return reply
+        (stage / "reply.json").write_text(json.dumps(reply)[:-3])
+        return None
+
+    cloud._run = breaks_off
+    with pytest.raises(ComputeError) as unclear:
+        if op == "wait":
+            agent.result({"job_id": job_id})
+        elif op == "terminate":
+            agent.cancel({"job_id": job_id})
+        else:
+            _rent(agent)
+
+    assert unclear.value.indeterminate is True
+    [row] = _rows(agent)
+    assert states.is_live(row["status"])
 
 
 def test_a_sandbox_that_somebody_else_destroyed_is_no_loose_end(web, cloud):

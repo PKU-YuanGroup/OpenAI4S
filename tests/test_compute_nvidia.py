@@ -328,6 +328,7 @@ elif args[0] != "version":
         refuse("Error response from daemon: container " + at + " is not running")
     elif "tar -x" in args[-1]:
         sys.stdin.buffer.read()
+        print("openai4s-unpacked")
 """
 
 
@@ -450,8 +451,10 @@ def test_the_next_job_gets_a_new_container(docker_jobs, how):
     reply = manager.submit(job)
 
     assert reply["status"] == "running"
-    # What the first job left in one that was stopped is still there.
-    assert "ran in was stopped or is gone, so" in reply["system_note"]
+    # What the first job left in one that was stopped is still there, and Docker does
+    # not know one that runs on another Docker either.
+    assert "was stopped, has ended, or is not known to" in reply["system_note"]
+    assert "Call .result() on the earlier jobs" in reply["system_note"]
     second = manager._jobs[reply["job_id"]]["sandbox_id"]
     assert second != first
     calls = map(json.loads, (containers / "calls.log").read_text().splitlines())

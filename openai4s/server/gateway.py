@@ -4097,6 +4097,7 @@ class SessionRunner:
             # `ComputeManager.cancel` already maps every failure onto the
             # closed cancel-reason set (`_cancel_failure`); anything that
             # arrives without one of those kinds is an unconfirmed receipt.
+            task = compute_tasks.public_task(record)
             return {
                 "outcome": "cancel_indeterminate",
                 "reason": (
@@ -4104,11 +4105,13 @@ class SessionRunner:
                     if kind in CANCEL_INDETERMINATE_REASONS
                     else REASON_CANCEL_UNCONFIRMED
                 ),
-                "hint": (
+                # Its record says why. A provider's own text is not repeated here.
+                "hint": task.get("reason")
+                or (
                     "cancel could not be confirmed; the job may still be "
                     "running and billing"
                 ),
-                "task": compute_tasks.public_task(record),
+                "task": task,
             }
 
         record = self.store.get_compute_job(job_id) or {
@@ -4126,7 +4129,7 @@ class SessionRunner:
             task = dict(task)
             task.setdefault("status", actual)
             if outcome.get(REASON_SANDBOX_UNCONFIRMED):
-                return compute_tasks.sandbox_unconfirmed(task)
+                return compute_tasks.sandbox_unconfirmed(task, unknown=True)
             return compute_tasks.already_terminal(task)
         return {"outcome": "cancel_confirmed", "task": task}
 

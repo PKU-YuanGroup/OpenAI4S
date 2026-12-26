@@ -416,7 +416,8 @@ class Sandbox:
             raise exception.ConflictError("Sandbox already finished")
         joined = " ".join(args)
         rule = next(
-            (r for r in state["config"].get("exec", []) if r["match"] in joined), {}
+            (r for r in state["config"].get("exec", []) if r["match"] in joined),
+            {"stdout": "openai4s-unpacked"} if "tar -x" in joined else {},
         )
         if "raises" in rule:
             raise getattr(exception, rule["raises"])("refused by the stand-in")
@@ -1055,21 +1056,22 @@ def test_a_job_runs_through_the_real_helper_entrypoint(tmp_path):
     }, submitted
     untar, launch = fake.calls("exec")
     assert untar["stdin_len"] == len(tarball) and untar["stdin_eof"] is True
-    assert untar["argv"][-1].endswith("tar -xzf -")
-    assert "bash _openai4s_wrapper.sh" in launch["argv"][-1]
+    assert "&& tar -xzf - && " in untar["argv"][-1]
+    assert "bash -c '. ./_openai4s_wrapper.sh'" in launch["argv"][-1]
 
     fake.configure(
         exec=[
             {"match": "seq", "rc": 0},
             {"match": ".job_env", "stdout": "HF_TOKEN=hf_forwardedSecret123\0"},
             {"match": "cat /work/.phase", "stdout": "done:0:42\n"},
-            {"match": ".deadline_fired", "stdout": ""},
+            {"match": ".deadline_fired", "stdout": "."},
             {
                 "match": "tail -c",
                 "stdout": f"used {TOKEN_ID} and hf_forwardedSecret123"
                 "\0---SEP---\0all good",
             },
             {"match": "cat /work/out.tar.gz", "stdout": "OUTPUT-BYTES" * 100},
+            {"match": "wc -c", "stdout": f"{len('OUTPUT-BYTES' * 100)}\n"},
         ]
     )
     waited = helper.run(

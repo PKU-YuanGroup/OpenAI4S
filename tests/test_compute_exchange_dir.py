@@ -13,6 +13,7 @@ inside the boundary, and the daemon it talks to does not.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -32,6 +33,12 @@ from openai4s.compute import states
 from openai4s.compute.manager import ComputeError, ComputeManager, _exchange_dir
 from openai4s.security import byoc_confinement
 from openai4s_compute_provider import STAGE_PREFIX
+from tests import test_compute_time_limits
+from tests.test_compute_cancel_ended_job import _until
+from tests.test_compute_warm_sandbox import _rows
+
+#: Sandboxes that are folders of this computer, with the shipped manager and helper.
+folders = test_compute_time_limits.folders
 
 _HELPER_MAIN = Path(openai4s_compute_provider.__file__).with_name("__main__.py")
 _NVIDIA = Path(__file__).resolve().parents[1] / "skills" / "remote-compute-nvidia"
@@ -317,6 +324,75 @@ def test_a_directory_that_the_helper_refuses_costs_nothing(agent, docker, monkey
 
 
 # --------------------------------------------------------------------------
+# a disk that is full
+# --------------------------------------------------------------------------
+
+_JOB = {"provider": "byoc:folders", "command": "true"}
+
+#: The disk fills up while a sandbox is created. What is in a file can still be written
+#: over then. But a file that is emptied first has given its room away.
+_FILLS_THE_DISK = """
+
+import errno
+
+_open = os.open
+
+
+def _on_a_full_disk(path, flags, *args, **options):
+    if flags & os.O_TRUNC or (flags & os.O_CREAT and not os.path.exists(path)):
+        raise OSError(errno.ENOSPC, "No space left on device", str(path))
+    return _open(path, flags, *args, **options)
+
+
+class PROVIDER(PROVIDER):
+    def create_sandbox(self, spec, install_id, tags=None):
+        made = super().create_sandbox(spec, install_id, tags)
+        os.open = _on_a_full_disk
+        return made
+"""
+
+
+def test_a_new_sandbox_is_not_lost_on_a_disk_that_is_full_by_then(folders):
+    """It was there and was billed. Neither its id nor the answer could be written down,
+    so nobody knew of it, and nothing could stop it."""
+    provider = folders.sandboxes.with_name("provider.py")
+    provider.write_text(provider.read_text() + _FILLS_THE_DISK)
+    session = folders("ws")
+
+    job = session.submit(_JOB)
+
+    [made] = folders.sandboxes.iterdir()
+    [row] = _rows(session)
+    assert (job["status"], row["sandbox_id"]) == (states.RUNNING, made.name)
+    _until((made / "work" / job["job_id"] / ".phase").exists, "the job to end")
+    session.close({"provider": "byoc:folders"})
+    assert not made.exists()
+
+
+@pytest.mark.parametrize("no_room_for", ["sandbox_id", "reply.json"])
+def test_no_sandbox_is_created_on_a_disk_that_is_full(
+    folders, monkeypatch, no_room_for
+):
+    write = Path.write_bytes
+
+    def write_bytes(path, data):
+        if path.name == no_room_for:
+            raise OSError(errno.ENOSPC, "No space left on device", str(path))
+        return write(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", write_bytes)
+    session = folders("ws")
+
+    with pytest.raises(ComputeError, match="No space left") as refused:
+        session.submit(_JOB)
+
+    assert refused.value.indeterminate is False
+    assert not folders.sandboxes.exists()
+    [row] = _rows(session)
+    assert (row["status"], row["sandbox_id"]) == (states.FAILED, None)
+
+
+# --------------------------------------------------------------------------
 # which one the helper takes
 # --------------------------------------------------------------------------
 
@@ -353,7 +429,14 @@ class PROVIDER:
 
     def exec(self, sandbox_id, argv, stdin=()):
         self._note("exec")
-        return SimpleNamespace(stdout=[b"done:0:1"], wait=lambda: 0)
+        says = b"done:0:1"
+        if "tar -x" in argv[-1]:
+            says = b"openai4s-unpacked"
+        elif "_fired" in argv[-1]:
+            says = b"."
+        elif "wc -c" in argv[-1]:
+            says = b"%d" % len(says)
+        return SimpleNamespace(stdout=[says], wait=lambda: 0)
 
     def read_file(self, root, path):
         self._note("read")

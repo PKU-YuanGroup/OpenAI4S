@@ -426,6 +426,53 @@ def test_files_that_stay_away_keep_the_sandbox_once_and_not_once_each(agent, clo
         assert "stream reset" in row["reason"] and _has_words(row["reason"])
 
 
+def test_a_cancel_that_was_held_back_says_for_which_job(agent, cloud):
+    """It said that its own job "may still be running and billing", and nothing of the one
+    that has to be refreshed first."""
+    ended, target = _rent(agent), _rent(agent)
+    cloud.finish(0, ended, answer_txt="42\n")
+    cloud.fail[f"wait {ended}"] = "stream reset"
+
+    with pytest.raises(ComputeError):
+        agent.cancel({"job_id": target})
+
+    note = _row(agent, target)["reason"]
+    assert note.startswith("nothing was cancelled") and note.endswith(ended)
+    assert _has_words(note)
+    # Once somebody has asked about it again, that is history.
+    cloud.fail.clear()
+    assert agent.result({"job_id": ended})["status"] == states.SUCCEEDED
+    assert agent.result({"job_id": target})["status"] == states.RUNNING
+    assert _row(agent, target)["reason"] == ""
+    assert agent.cancel({"job_id": target}) == {"status": "cancelled"}
+
+
+def test_a_cancel_does_not_give_up_what_another_one_has_just_missed(
+    agent, cloud, monkeypatch
+):
+    """It had begun before that one wrote down that the files did not arrive. To this one
+    it was the second time, and they were lost, although nobody had been told."""
+    ended, target = _rent(agent), _rent(agent)
+    cloud.finish(0, ended, answer_txt="42\n")
+    cloud.fail[f"wait {ended}"] = "stream reset"
+    page, look, first = _page(agent), ComputeManager._is_destroyed, []
+
+    def after_the_other_one(self, *at):
+        if self is page and not first:
+            first.append(True)
+            with pytest.raises(ComputeError, match="stream reset"):
+                agent.cancel({"job_id": target})
+        return look(self, *at)
+
+    monkeypatch.setattr(ComputeManager, "_is_destroyed", after_the_other_one)
+    with pytest.raises(ComputeError, match="stream reset"):
+        page.cancel({"job_id": target})
+
+    assert first and cloud.running == ["sbx-1"]
+    assert page.cancel({"job_id": target})["status"] == states.CANCELLED
+    assert cloud.running == []
+
+
 @pytest.mark.parametrize("fails", ["wait:look", "wait"])
 def test_one_job_that_cannot_be_collected_costs_the_others_nothing(agent, cloud, fails):
     first, second, third = _rent(agent), _rent(agent), _rent(agent)
@@ -516,6 +563,29 @@ def test_one_question_without_an_answer_does_not_use_up_the_time(agent, cloud, h
     assert _collected_for(agent, ended) == {"answer.txt": "42\n"}
     assert _was_not_asked_about(agent, silent)
     assert _row(agent, target)["reason"] == ""
+
+
+def test_a_job_that_gave_no_answer_comes_after_all_the_others(agent, cloud, hangs):
+    """It used up the time again, before one was asked about that had ended meanwhile.
+    That one went on record as cancelled, and what it had done was lost."""
+    silent, late, ended, target = (_rent(agent) for _ in range(4))
+    hangs[silent] = None
+    cloud.finish(0, ended, answer_txt="1\n")
+
+    def meanwhile():
+        if cloud.requests[-1][1].get("probe_only"):
+            cloud.after["wait"] = meanwhile  # that was a question, and no files
+        else:
+            cloud.finish(3, late, answer_txt="2\n")
+
+    cloud.after["wait"] = meanwhile
+
+    agent.cancel({"job_id": target})
+
+    assert _ends(agent, late, ended) == [(states.FAILED, 3), (states.SUCCEEDED, 0)]
+    assert _collected_for(agent, late) == {"answer.txt": "2\n"}
+    assert _was_not_asked_about(agent, silent)
+    assert cloud.running == []
 
 
 @pytest.mark.parametrize("then", ["it had ended", "it is running"])
@@ -935,7 +1005,8 @@ class _Sandbox:
         steps = {"upload": "tar -x", "launch": "_openai4s_wrapper"}
         if self.fails and steps[self.fails] in argv[-1]:
             raise ByocError("transient", "the stream broke")
-        return types.SimpleNamespace(stdout=[], wait=lambda: 0)
+        says = b"openai4s-unpacked" if steps["upload"] in argv[-1] else b"."
+        return types.SimpleNamespace(stdout=[says], wait=lambda: 0)
 
 
 def _ask_helper(sandbox, op, **request):
