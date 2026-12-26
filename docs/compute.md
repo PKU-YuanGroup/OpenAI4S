@@ -241,7 +241,10 @@ and the next submit uses it.
 A sub-agent rents a sandbox of its own. When it closes a handle, it releases that
 one, and the one of a job that it attached to, unless another job is in there by
 now: then nothing in there is stopped, and the answer has `sandbox_released: false`.
-The other sandboxes of its parent and of other sub-agents stay.
+The other sandboxes of its parent and of other sub-agents stay. The session's own
+agent does the same with the sandbox of a sub-agent, until that one has ended. So
+each agent has to close its own handle: what a sub-agent has not released when it
+ends may go on billing.
 
 `cancel` destroys the sandbox, and the other jobs on record there end with it. Those
 that had finished are collected first, by the rules above, and so are those that

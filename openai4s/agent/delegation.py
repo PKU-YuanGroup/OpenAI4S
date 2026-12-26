@@ -1858,6 +1858,7 @@ class DelegationRunner:
         finally:
             if agent is not None:
                 background_stopped += _stop_child_background(agent)
+                _leave_sandboxes_to_session(agent)
                 child.detach_agent(agent)
             if step_forwarder is not None:
                 step_forwarder.flush()
@@ -3338,6 +3339,16 @@ def _stop_child_background(agent: Any) -> list[str]:
         except Exception:  # noqa: BLE001 - the stop is already under way
             pass
     return stopped
+
+
+def _leave_sandboxes_to_session(agent: Any) -> None:
+    """Say that nobody uses what the sub-agent has rented and not released.
+
+    Until then the session's own agent leaves it alone when it closes a handle.
+    """
+    compute = getattr(getattr(agent, "dispatcher", None), "_compute", None)
+    if compute is not None:
+        compute.retire()
 
 
 def _background_stopped_field(stopped: list[str]) -> dict[str, Any]:

@@ -70,6 +70,7 @@ import tempfile
 import threading
 import time
 import uuid
+import weakref
 from contextlib import contextmanager
 from pathlib import Path
 from typing import IO, Any, Callable, Collection, Iterator, NamedTuple
@@ -1033,6 +1034,12 @@ _AT_WORK_LOCK = threading.Lock()
 # The sandbox that this process last sent each job to, "" before it did. A job's
 # record names it only once the submit is through.
 _SENT_TO: dict[str, str] = {}
+
+# The managers of the sub-agents that have not ended. Each of these closes what it
+# has rented. The session's own agent finds that on record as well, and closes there
+# only what sub-agents have left behind.
+_SUB_AGENTS: weakref.WeakSet[ComputeManager] = weakref.WeakSet()
+_SUB_AGENTS_LOCK = threading.Lock()
 
 
 def _may_be_in(job: dict, sandbox_id: str) -> bool:
@@ -2145,6 +2152,9 @@ class ComputeManager:
         # only then is the verified tree published into the workspace.
         self._hpc_stage_root = Path(cfg.data_dir) / "hpc-stage"
         self._hpc_stage_root.mkdir(parents=True, exist_ok=True)
+        if self._delegated():
+            with _SUB_AGENTS_LOCK:
+                _SUB_AGENTS.add(self)
         self._rehydrate()
         self._reconcile_resource_admission()
         self._confinement_mode = _confinement_mode()
@@ -6547,7 +6557,9 @@ class ComputeManager:
         For the session's own agent, that is. In a sub-agent, a job that came
         from the record is its parent's or a sibling's, and may be at work. The
         sub-agent releases the sandbox of one that it ``named``, because whoever
-        rented it may be gone, but not while another job is in there.
+        rented it may be gone, but not while another job is in there. The session's
+        own agent treats what a sub-agent has rented in the same way until that one
+        has ended.
         """
         found: list[str] = []
         attached: list[str] = []
@@ -6557,6 +6569,7 @@ class ComputeManager:
         with self._lock:
             jobs = list(self._jobs.values())
         delegated = self._delegated()
+        rented = set() if delegated else self._rented_by_sub_agents(provider_id)
         for job in jobs:
             if job.get("provider") != f"byoc:{provider_id}":
                 continue
@@ -6564,13 +6577,30 @@ class ComputeManager:
             if not sandbox_id:
                 continue
             listed = found
-            if delegated and job.get("recovered"):
+            if job.get("recovered") and (delegated or sandbox_id in rented):
                 if job["job_id"] not in named:
                     continue
                 listed = attached
             if sandbox_id not in listed:
                 listed.append(sandbox_id)
         return found, [each for each in attached if each not in found]
+
+    def _rented_by_sub_agents(self, provider_id: str) -> set[str]:
+        """What this session's sub-agents that have not ended will release themselves."""
+        with _SUB_AGENTS_LOCK:
+            others = list(_SUB_AGENTS)
+        return {
+            sandbox_id
+            for other in others
+            if self._same_owner(other._owner_key)
+            for sandbox_id in other._sandbox_ids_for(provider_id, ())[0]
+        }
+
+    def retire(self) -> None:
+        """The sub-agent has ended. What it has not released is its session's to
+        close from now on."""
+        with _SUB_AGENTS_LOCK:
+            _SUB_AGENTS.discard(self)
 
     def _another_job_in(
         self, pid: str, sandbox_id: str, named: Collection[str]
