@@ -388,6 +388,13 @@ def _killed_by_hand(client, lab, job_id, processes) -> None:
     assert not (lab.job_dir(job_id) / ".rc").exists()
 
 
+def _exit_code_arrives(lab, job_id, code) -> None:
+    """The last that a wrapper does. The name comes first and vouches for the code."""
+    with (lab.job_dir(job_id) / ".wrapper").open("a") as wrapper:
+        wrapper.write(f"{job_id}\n")
+    (lab.job_dir(job_id) / ".rc").write_text(str(code))
+
+
 def _in_a_hurry(script: str) -> str:
     """The seconds of a stop, shortened."""
     return script.replace("sleep 1", "sleep 0.05") if _is_stop(script) else script
@@ -528,8 +535,9 @@ def _started_by_1_0_4(client, lab, frame, command, *names, **spec):
         if "cat > run.sh" not in script:
             return script
         parts = WITH_A_DEADLINE if spec else WITHOUT_ONE
-        directory = re.match(r"mkdir -p (\S+) &&", script)[1]
-        return SUBMITTED_BY_1_0_4.format(dir=directory, **parts)
+        # That release did not wait for a word of the host before it sent the job.
+        ready, directory = re.match(r"(echo; .*?)mkdir -p (\S+) &&", script).groups()
+        return ready + SUBMITTED_BY_1_0_4.format(dir=directory, **parts)
 
     lab.changes.insert(0, as_1_0_4)
     job_id, processes = _started(client, lab, frame, command, *names, **spec)
@@ -1095,7 +1103,7 @@ def _started_as(file):
 
     def change(script):
         script, places = re.subn(r"boot=\$\([^)]*\)", f"boot=$(cat {file})", script)
-        assert places in (0, 2)
+        assert places in ((1,) if "cat > run.sh" in script else (0, 2))
         return script
 
     return change
@@ -1496,7 +1504,7 @@ def test_every_login_shell_tells_how_a_job_is_doing(client, lab, worker, shell):
     assert _says(client, frame, job_id) == (states.RUNNING, True)
 
     # A shared home directory can show it a while after it was written.
-    (lab.job_dir(job_id) / ".rc").write_text("0")
+    _exit_code_arrives(lab, job_id, 0)
     assert _says(client, frame, job_id) == (states.SUCCEEDED, False)
 
 
@@ -1582,6 +1590,60 @@ def test_a_finished_job_is_not_taken_for_another_that_has_its_number(
     _given_the_number(client, lab, over, number)
     assert _says(client, frame, over) == (states.SUCCEEDED, False)
     assert _says(client, frame, other) == (states.RUNNING, False)
+
+
+@pytest.mark.parametrize("how", ["cancel", "close"])
+@pytest.mark.parametrize("lab", ["linux"], indirect=True)
+def test_a_stop_leaves_the_job_alone_that_has_the_number_now(client, lab, worker, how):
+    """It was stopped in the place of one that was gone already."""
+    frame = client.session()
+    gone, processes = _started(client, lab, frame, worker("one"), "one")
+    _killed_by_hand(client, lab, gone, processes)
+    other, others = _started(client, lab, frame, worker("two"), "two")
+    _given_the_number(client, lab, gone, client.store.get_compute_job(other)["pid"])
+
+    assert _says(client, frame, gone) == (states.RUNNING, True)
+    if how == "cancel":
+        assert _cancel(client, frame, gone)[0] == 409
+    else:
+        spec = {"provider": "ssh:lab", "job_ids": [gone]}
+        [ended] = _manager(client, frame).close(spec)["already_terminal"]
+        assert ended["job_id"] == gone
+    assert client.store.get_compute_job(gone)["termination_reason"] == "no_exit_code"
+
+    assert _still_there(others) == others
+    assert not (lab.job_dir(other) / "two.asked").exists()
+    assert _says(client, frame, other) == (states.RUNNING, False)
+
+
+@pytest.mark.parametrize("lab", ["linux"], indirect=True)
+def test_a_wrapper_that_nobody_may_read_is_still_the_jobs(client, lab, worker):
+    """Not to know whose it is does not make it somebody else's."""
+    frame = client.session()
+    job_id, processes = _started(client, lab, frame, worker("one"), "one")
+    wrapper = client.store.get_compute_job(job_id)["pid"]
+    # Its work is out of sight, so that nothing else vouches for the job.
+    one = (lab.job_dir(job_id) / "one.pid").read_text()
+    lab.changes += [_not_readable(wrapper), _not_listed(one)]
+    assert _says(client, frame, job_id) == (states.RUNNING, False)
+    assert _stop(client, frame, job_id) is True
+    assert _still_there(processes) == set()
+
+
+@pytest.mark.parametrize("lab", ["linux"], indirect=True)
+def test_a_number_that_a_wrapper_of_another_account_has_now(client, lab, worker):
+    """Its command begins like that of this job, and where it works cannot be read.
+    But no signal would reach it, and the wrapper of the job was of this account."""
+    frame = client.session()
+    job_id, processes = _started(client, lab, frame, worker("one"), "one")
+    _killed_by_hand(client, lab, job_id, processes)
+    other, theirs = _started(client, lab, frame, worker("one"), "one")
+    number = client.store.get_compute_job(other)["pid"]
+    _given_the_number(client, lab, job_id, number)
+    lab.changes += [_in_a_hurry, _another_accounts(*theirs)]
+    assert _says(client, frame, job_id) == (states.RUNNING, True)
+    assert _cancel(client, frame, job_id)[0] == 409
+    assert _still_there(theirs) == theirs
 
 
 @pytest.mark.parametrize("lab", [MAC], indirect=True)
@@ -1852,7 +1914,7 @@ def test_a_number_that_a_hidden_group_has_now(
                 os.kill(pid, signal.SIGKILL)
             os.waitpid(number, 0)
         else:
-            (lab.job_dir(job_id) / ".rc").write_text(str(exit_code))
+            _exit_code_arrives(lab, job_id, exit_code)
 
         status, body = _cancel(client, frame, job_id)
 

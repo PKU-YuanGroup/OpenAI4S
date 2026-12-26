@@ -441,11 +441,10 @@ def test_every_other_note_tells_more_and_stays(client, lab, make, note):
 
 @STAGE_11_OFF
 def test_a_submit_that_nobody_confirmed_keeps_its_own_reason(client, lab):
-    """Nobody knows whether that job ever started, which matters more. Only the
-    manager that sent it knows which host to ask."""
+    """Nobody knows whether that job ever started, which matters more."""
     frame = client.session()
     manager = _manager(client, frame)
-    lab.answer = _nothing_at_all
+    lab.answer = lambda script, run: _says(b"\nOPENAI4S_READY\n")
     with pytest.raises(ComputeError, match="without acknowledging a job"):
         manager.submit({"provider": "ssh:lab", "command": "sleep 600"})
     [job] = client.store.compute_jobs_for_owner(client.owner_key(frame))
@@ -549,21 +548,32 @@ def test_a_stop_that_is_confirmed_takes_the_note_away(client, lab, stop):
 
 
 @STAGE_11_OFF
-def test_a_cancel_that_could_not_ask_again_says_that_it_was_not_confirmed(client, lab):
-    """The host said that the job is over, and was gone when asked how it ended."""
+@pytest.mark.parametrize("comes_back", [True, False])
+def test_a_host_that_is_gone_after_the_stop_has_said_that_the_job_is_over(
+    client, lab, comes_back
+):
+    """Only the files are missing then. The record says so, without what ssh printed."""
     frame = client.session()
     job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
     lab.answer = lambda script, run: None if _is_stop(script) else _refused(script, run)
 
-    for _attempt in range(3):
-        status, body = _cancel(client, frame, job_id)
-        assert (status, body["outcome"]) == (202, "cancel_indeterminate")
-        assert body["task"]["reason"].startswith("cancel could not be confirmed")
-
-    lab.answer = _answers
     status, body = _cancel(client, frame, job_id)
-    assert (status, body["task"]["status"]) == (409, states.SUCCEEDED)
-    assert _registered(client, frame) == _results_of(job_id)
+
+    assert (status, body["outcome"]) == (202, "cancel_indeterminate")
+    waiting = body["task"]["reason"]
+    assert waiting.startswith("harvest pending: ") and _has_words(waiting)
+
+    if comes_back:
+        lab.answer = _answers
+    status, body = _cancel(client, frame, job_id)
+    ended = states.SUCCEEDED if comes_back else states.FAILED
+    assert (status, body["task"]["status"]) == (409, ended)
+    assert body["task"]["exit_code"] == 0
+    given_up = body["task"].get("reason", "")
+    assert _registered(client, frame) == (_results_of(job_id) if comes_back else {})
+    if not comes_back:
+        assert given_up.endswith(": ssh lab echo ok") and _has_words(given_up)
+    assert not [word for word in PRIVATE if word in waiting + given_up]
 
 
 # --------------------------------------------------------------------------

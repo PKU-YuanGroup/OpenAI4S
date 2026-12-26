@@ -137,6 +137,11 @@ the right amount to write is nothing.
 
 ## When the job fails
 
+If `submit_job` raises, read which job the error names. Where it says that nothing
+was started, submit again once the host answers. Where it says that the job may be
+running, poll that one first, `c.attach_job(job_id).result()`: a second submit could
+run the work twice.
+
 Read `r['exit_code']` and the harvested log. An infrastructure failure (wrong
 partition, env not activated, missing module, OOM, walltime) is yours to fix —
 adjust `command`, record the fix, fresh `c.submit_job`. A tool failure (the science tool ran but errored on inputs)
@@ -178,7 +183,9 @@ shows what's there before harvest. The `|| true` matters: under
 line the user reads to decide whether to let this run on their allocation:
 name the tool, the target, and the scale; on a retry, say what's different.
 A file that already lives on the host needs no upload: read it by its absolute
-path. `c.upload` takes one file of at most 512 MB. `outputs` — bare string is a featured
+path. To go on from an earlier job, copy its results and not its whole directory:
+the files in there whose names begin with a dot are how the host keeps track of
+that job. `c.upload` takes one file of at most 512 MB. `outputs` — bare string is a featured
 deliverable; `{glob, visibility:'hidden'}` is diagnostic;
 `{glob, residency:'remote'}` stays on the cluster, is not owed to the harvest,
 and comes back in `left_on_remote_files`. The harvest caps at ~100 MB per file:
