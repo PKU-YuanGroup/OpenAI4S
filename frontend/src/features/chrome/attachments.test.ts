@@ -193,7 +193,7 @@ describe("M-10 composer attachment chips", () => {
     expect(composerAttachments()).toEqual([entry]);
     expect(chips()).toHaveLength(1);
     // A run holds the workspace: waiting is all it takes, so the line says that.
-    expect(text(notice)).toMatch(/x\.csv: the session is busy; try again when the current run finishes$/);
+    expect(text(notice)).toMatch(/x\.csv: the session is busy; try again when the current run or background job finishes$/);
   });
 
   it("× while uploading hides the chip now and removes the file once it lands", async () => {

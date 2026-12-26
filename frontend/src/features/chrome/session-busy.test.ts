@@ -30,8 +30,8 @@ describe("a change refused because the session is running", () => {
   });
 
   it.each([
-    ["zh", "会话正在运行，请等当前任务结束后再试"],
-    ["en", "the session is busy; try again when the current run finishes"],
+    ["zh", "会话正忙，请等当前任务或后台任务结束后再试"],
+    ["en", "the session is busy; try again when the current run or background job finishes"],
   ] as const)("is explained in the page's language (%s)", async (lang, says) => {
     const before = LANG;
     try {

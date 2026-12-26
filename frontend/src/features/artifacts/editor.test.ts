@@ -176,6 +176,19 @@ describe("a save refused because the session is running", () => {
     expect(store.drafts.size).toBe(0);
   });
 
+  it("the refusal is said also after an input that did not fit", async () => {
+    // The view puts "this input was not accepted" above every other message, so
+    // the refused save went without a word, and the draft looked saved.
+    const { io, store } = fixture();
+    const editor = await ready(store);
+    expect(editor.change("mine")).toBe(true);
+    expect(editor.change("x".repeat(EDITOR_MAX_BYTES + 1))).toBe(false);
+    expect(editor.inputAtCapacity).toBe(true);
+    vi.mocked(io.save).mockRejectedValueOnce(busy());
+    expect(await editor.save()).toBeNull();
+    expect([editor.problem, editor.inputAtCapacity, editor.text]).toEqual(["busy", false, "mine"]);
+  });
+
   it("a file the run changed meanwhile is still a conflict, not overwritten", async () => {
     const { io, store, artifact } = fixture();
     const editor = await ready(store, artifact);
@@ -201,8 +214,8 @@ describe("a save refused because the session is running", () => {
   });
 
   it.each([
-    ["zh", /会话正在运行[^]*继续修改[^]*当前任务结束后/],
-    ["en", /session was busy[^]*still be edited[^]*when the current run finishes/],
+    ["zh", /会话正忙[^]*继续修改[^]*当前任务或后台任务结束后/],
+    ["en", /session was busy[^]*still be edited[^]*when the current run or background job finishes/],
   ] as const)("says why, and what to do next, in %s", async (lang, says) => {
     const before = LANG;
     try {

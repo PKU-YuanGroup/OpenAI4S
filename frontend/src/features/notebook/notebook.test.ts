@@ -732,7 +732,7 @@ describe("F-14 Notebook", () => {
       try {
         await setLang("zh");
         await promoteNotebookCell({ producing_cell_id: "c7" });
-        expect(hints).toEqual([["Notebook 操作失败：会话正在运行，请等当前任务结束后再试", true]]);
+        expect(hints).toEqual([["Notebook 操作失败：会话正忙，请等当前任务或后台任务结束后再试", true]]);
       } finally {
         await setLang(before);
       }

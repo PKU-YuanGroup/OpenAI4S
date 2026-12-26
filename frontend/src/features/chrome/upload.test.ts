@@ -647,9 +647,9 @@ describe("UP-1/UP-2: several files and a busy session", () => {
   });
 
   it.each([
-    [["late.csv"], "上传失败：会话正在运行，请等当前任务结束后再试"],
+    [["late.csv"], "上传失败：会话正忙，请等当前任务或后台任务结束后再试"],
     [["late.csv", "later.csv"], "已上传 0/2 个文件。未上传：" +
-      "late.csv (会话正在运行，请等当前任务结束后再试); later.csv (会话正在运行，请等当前任务结束后再试)"],
+      "late.csv (会话正忙，请等当前任务或后台任务结束后再试); later.csv (会话正忙，请等当前任务或后台任务结束后再试)"],
   ])("an upload that waited its limit out says why in the page's language (%j)", async (names, says) => {
     const before = LANG;
     vi.unstubAllGlobals();

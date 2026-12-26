@@ -1,17 +1,18 @@
 /**
- * A change to a session's files that the session gate refused, because a run,
- * a Cell or another change held the workspace (409 `trusted_capture_busy`).
+ * A change to a session's files that the session gate refused, because a run, a
+ * Cell, a background job or another change held the workspace (409
+ * `trusted_capture_busy`).
  *
  * The gate answers before anything is written, so the same change can be made
- * again once the run is over. The page printed the server's English sentence
+ * again once that is over. The page printed the server's English sentence
  * and a request id instead, in either language, and said neither.
  */
 
 import { copyLookup } from "../../i18n/copy";
 
 const busyT = copyLookup({
-  zh: { "session.busy.retry": "会话正在运行，请等当前任务结束后再试" },
-  en: { "session.busy.retry": "the session is busy; try again when the current run finishes" },
+  zh: { "session.busy.retry": "会话正忙，请等当前任务或后台任务结束后再试" },
+  en: { "session.busy.retry": "the session is busy; try again when the current run or background job finishes" },
 });
 
 /** By status and code, not by class: every lane's `api()` throws an error class of its own. */

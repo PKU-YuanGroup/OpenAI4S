@@ -177,8 +177,8 @@ describe("DataPro card on Connectors", () => {
     const status = find(renderCard(ConnectorsTab, DataProCard), (node) => node.props?.["data-datapro-status"] !== undefined)!;
     expect(text(status)).toBe(
       "cust.datapro.requestFailed " + (LANG === "zh"
-        ? "会话正在运行，请等当前任务结束后再试"
-        : "the session is busy; try again when the current run finishes"),
+        ? "会话正忙，请等当前任务或后台任务结束后再试"
+        : "the session is busy; try again when the current run or background job finishes"),
     );
   });
 

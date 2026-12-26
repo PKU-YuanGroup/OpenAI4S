@@ -217,7 +217,7 @@ export class ArtifactEditor {
     // The file's BOM goes back where it was: first, before anything typed.
     const content = (this.hasBom ? BOM : "") + this.text;
     const size = this.draftBytes + (this.hasBom ? BOM_BYTES : 0);
-    this.phase = "saving"; this.problem = null; this.emit();
+    this.phase = "saving"; this.problem = null; this.inputAtCapacity = false; this.emit();
     try {
       const result = await this.store.io.save(artifactId, versionId, content) as Partial<Saved> | null;
       if (!result || result.ok !== true || result.artifact_id !== artifactId ||

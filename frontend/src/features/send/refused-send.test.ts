@@ -160,7 +160,7 @@ describe("send(): a message the server refuses before admission", () => {
         results: [{ ok: false, frameId: "frame_1", filename: "late.csv", error }],
       });
       await send("hello");
-      expect(lastHint()).toBe("错误：上传失败：会话正在运行，请等当前任务结束后再试");
+      expect(lastHint()).toBe("错误：上传失败：会话正忙，请等当前任务或后台任务结束后再试");
       expect(nodes.composer!.value).toBe("hello");
     } finally {
       await setLang("system");

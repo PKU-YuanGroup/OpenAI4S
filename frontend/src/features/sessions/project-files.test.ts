@@ -754,7 +754,7 @@ describe("import and view keeps its destination (P0-1)", () => {
       vi.mocked(uploadFiles).mockResolvedValueOnce([{ ok: false, frameId: "S1", filename: "plate.xlsx", error }]);
       nodes["#modal-body"]!.click(copy("importView"));
       await vi.waitFor(() => expect(importNode().disabled).toBe(false));
-      expect(shown()).toContain("无法导入这个文件：会话正在运行，请等当前任务结束后再试");
+      expect(shown()).toContain("无法导入这个文件：会话正忙，请等当前任务或后台任务结束后再试");
     } finally {
       vi.unstubAllGlobals();
       await setLang(previous);

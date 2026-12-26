@@ -661,8 +661,8 @@ describe("a change refused because the session is running", () => {
   it.each([
     ["restore", "恢复失败", "Restore failed"], ["rename", "重命名失败", "Rename failed"], ["delete", "删除失败", "Delete failed"],
   ] as const)("a %s says so in the page's language, and that it can be tried again", async (change, zh, en) => {
-    expect(await refused(change, "zh", busy)).toBe(zh + "：会话正在运行，请等当前任务结束后再试");
-    expect(await refused(change, "en", busy)).toBe(en + ": the session is busy; try again when the current run finishes");
+    expect(await refused(change, "zh", busy)).toBe(zh + "：会话正忙，请等当前任务或后台任务结束后再试");
+    expect(await refused(change, "en", busy)).toBe(en + ": the session is busy; try again when the current run or background job finishes");
     // Any other refusal keeps the server's words and the request id.
     expect(await refused(change, "en", { error: "project deletion is in progress", request_id: "r2" }))
       .toBe(en + ": project deletion is in progress [r2]");
