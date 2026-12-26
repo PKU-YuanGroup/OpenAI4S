@@ -516,6 +516,7 @@ _HARVEST_EXCLUDES = (
     ".pgid.tmp",
     ".timeout",
     ".cancel",
+    ".cancel.tmp",
 )
 
 _HARVEST_TAG = "OPENAI4S_HARVEST"
@@ -822,19 +823,43 @@ _SSH_WRAPPER_MARK = "_o4s_pg="
 #:
 #:   * One look that finds nothing proves nothing: `table` takes the names first
 #:     and reads the files afterwards. A process that starts in between, and whose
-#:     parent ends in between, is in neither. So every caller looks twice, and a
-#:     look that finds nothing leaves `known` alone for the next one.
-#:   * With hidepid, Linux keeps a process off the list whose group id is not the
-#:     login's, or that cannot be dumped, although a signal reaches it. So the
-#:     kernel is asked about each group the list does not show. A zombie answers
-#:     for its group as well, which is why a group that has one is left out.
-#:   * Only a session that the job made is the job's. Once nothing but the number
-#:     from the record speaks for one, it can be the login of a person who has left
-#:     since, so one process in it has to work in the job's directory.
+#:     parent ends in between, is in neither. So every caller looks twice, and
+#:     `known` has the groups of the last two looks that found something.
+#:   * A number from the record may be a stranger's today: a login that has ended
+#:     leaves its number to the `nohup` jobs that go on in it. So Linux is asked
+#:     whether one process there `belongs` to the job. It does if it works or
+#:     writes in the job's directory, or has the name of that in its environment,
+#:     where the wrapper and the shells leave it. (That is read last: a process
+#:     that hangs may not give it, and the reader waits.) One is enough, because
+#:     the others may have gone anywhere. The one that has the number as its own
+#:     speaks for all: Linux gives nobody a number that a group still has. macOS
+#:     does not tell. There, a number counts that no process has as its pid, and
+#:     that of a `timeout` without a parent.
+#:   * With hidepid, Linux keeps a process off the list that another account runs,
+#:     whose group id is not the login's, or that cannot be dumped, although a
+#:     signal may reach it. So the kernel is asked about each group the list does
+#:     not show. A zombie answers for its group as well, which is why a group that
+#:     has one is left out. Without hidepid such a process is listed, and `/proc`
+#:     does not say more. Of either nobody can tell whose it is: a job may run a
+#:     part of itself with `sudo`. No signal goes to its group unless this run has
+#:     seen that as the job's. All it means is that a job without an exit code may
+#:     still be there.
+#:   * What led the groups on record was of this account. So where another one has
+#:     the number as its own now, the group is a stranger's. That is not certain of
+#:     the job's other groups, which a stop notes in `.cancel`: `sudo` may lead one.
+#:     macOS cannot tell whether a process that leads one of these is still the
+#:     same. Each look reads the note afresh, because a stop may be at work beside
+#:     this one. It heeds only what stops have noted since the machine was started,
+#:     if the machine tells: a restart ends the job and gives its numbers to others.
+#:     The job itself can write a file of that name too, and not every awk takes a
+#:     line break in what `-v` gives it.
+#:   * `known` gets all numbers that turn out to be the job's before it looks again,
+#:     because a job can have a session for each of many workers.
 #:   * A process of any user can have a line break in its name, and so write
 #:     lines of its own into the list. Under `/proc` the number is therefore
 #:     taken from the name of the file, and its last line counts. `ps` escapes.
-#:   * dash's `kill` rejects `--` before a negative number.
+#:   * dash's `kill` rejects `--` before a negative number. In ksh, a `case` with
+#:     nothing to do has the status of a command in its word.
 #:   * zsh splits an unquoted command substitution into words, not a variable.
 #:   * The awk program is in single quotes and cannot contain one.
 _SSH_LOOK = r"""
@@ -842,21 +867,55 @@ LC_ALL=C; export LC_ALL
 if [ -r /proc/self/stat ]; then
   table() { grep -a "" /dev/null /proc/[0-9]*/stat 2>/dev/null; }
   words=$(cat "/proc/$pid/cmdline" 2>/dev/null | tr "\000" " ")
+  boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
+  ask=yes
 else
   table() { ps -A -o pid= -o ppid= -o pgid= -o stat= -o comm= 2>/dev/null; }
   words=$(ps -o args= -p "$pid" 2>/dev/null)
+  boot=$(sysctl -n kern.bootsessionuuid 2>/dev/null)
+  ask=
 fi
 [ -n "$pgid" ] || pgid=$pid
-case "$words" in ""|*"$mark"*) ;; *) pid= ;; esac
-[ -z "$dir" ] || set -- $(cat "$dir/.pgid" 2>/dev/null)
-noted=${2:-} limit=${3:-} known=-
-here=$([ -n "$dir" ] && cd "$dir" >/dev/null 2>&1 && pwd -P) || here=-
-at_home() {
-  case "$(readlink "/proc/$1/cwd" 2>/dev/null)/" in "$here"/*) ;; *) return 1 ;; esac
+case "$words" in *" -c $mark"*) ;; *) pid= ;; esac
+set -- $(cat "$dir/.pgid" 2>/dev/null)
+record=$pgid,${2:-},${3:-} known=- last=-
+names_it() {
+  case "$1" in *"/${dir##*/}"*) ;; *) return 1 ;; esac
+}
+belongs() {
+  at=$(readlink "/proc/$1/cwd" 2>/dev/null)
+  names_it "$at" && return
+  for link in fd/1 fd/2; do
+    names_it "$(readlink "/proc/$1/$link" 2>/dev/null)" && return
+  done
+  names_it "$(cat "/proc/$1/environ" 2>/dev/null | tr "\000" "\n")"
+}
+refuses() {
+  case "$(kill -0 "$1" 2>&1)" in *ermitted*|*enied*) return 0 ;; esac
+  return 1
+}
+theirs() {
+  case ",$noted," in *",$1,"*) return 1 ;; esac
+  refuses "$1"
+}
+unclear() {
+  case ",$hidden," in *",$1,"*) ;; *) hidden=$hidden,$1 ;; esac
+}
+send() {
+  how=stopped
+  touch "$dir/.cancel" 2>/dev/null
+  (echo "groups $boot $there") 2>/dev/null >> "$dir/.cancel"
+  kill "$@" 2>/dev/null
 }
 look() {
-  set -- "${1:-}" $(table | awk -v me=$$ -v job="$pid" -v recorded="$pgid" \
-    -v noted="$noted" -v limit="$limit" -v known="$known" -v signal="${1:-}" '
+  noted=
+  for one in $(sed -n "s/^groups ${boot:-[^ ]*} //p;s/^groups  //p" \
+    "$dir/.cancel" 2>/dev/null | tr -cs "0-9" " ")
+  do
+    case ",$record$noted," in *",$one,"*) ;; *) noted=$noted,$one ;; esac
+  done
+  set -- "${1:-}" $(table | awk -v me=$$ -v job="$pid" -v record="$record$noted" \
+    -v ask="$ask" -v known="$known" -v signal="${1:-}" '
     function join(g) {
       if (g + 0 < 2 || (g in ours)) return
       ours[g] = 1; order[++joined] = g
@@ -864,7 +923,9 @@ look() {
     function take(p) {
       if (p in mine) return
       mine[p] = 1; list[++found] = p; join(group[p]); sure[group[p]] = 1
-      if (session[p] in ours) sure[session[p]] = 1
+    }
+    function question(p, g) {
+      if ((g in asked) && (p == g || !(g in group))) doubt = doubt "," p "/" g
     }
     {
       if ($0 ~ /^\//) {
@@ -876,18 +937,24 @@ look() {
         p = $1; name = $NF; sub(/^.*\//, "", name)
         state = $4; up[p] = $2; group[p] = $3; session[p] = $3; threads = 1
       }
+      shown[group[p]] = 1
       relay[p] = (name ~ /^g?timeout$/)
       over[p] = (state ~ /^[ZXx]/ && threads + 0 < 2)
     }
     END {
-      for (p in over) if (over[p]) { dead[group[p]] = 1; delete group[p] }
+      for (p in over) if (over[p]) delete group[p]
       if (!(me in group)) exit
       above[1] = 1
       for (p = me; (p in up) && !(p in above); p = up[p]) above[p] = 1
       if ((job in group) && group[job] + 0 > 1) take(job)
-      if (!(recorded in group)) join(recorded)
-      if (!(noted in group)) join(noted)
-      if (!(limit in group) || (relay[limit] && (up[limit] in above))) join(limit)
+      count = split(record, number, ",")
+      for (i = 1; i <= count; i++) {
+        g = number[i]
+        if (g + 0 < 2) continue
+        if (ask) asked[g] = 1
+        else if (!(g in group)) join(g)
+        else if (i == 3 && relay[g] && (up[g] in above)) join(g)
+      }
       count = split(known, before, ",")
       for (i = 1; i <= count; i++) { join(before[i]); sure[before[i]] = 1 }
       do {
@@ -896,18 +963,23 @@ look() {
           if ((group[p] in ours) || (session[p] in sure) || (up[p] in mine)) take(p)
       } while (found > had)
       for (i = 1; i <= found; i++) {
-        p = list[i]; live[group[p]] = 1; live[session[p]] = 1; seen[group[p]] = 1
+        p = list[i]; live[group[p]] = 1; live[session[p]] = 1
         if (relay[p] && signal != "KILL") apart[group[p]] = 1
       }
       left = unseen = doubt = "-"
       for (i = 1; i <= joined; i++) {
-        g = order[i]
+        g = order[i]; asked[g] = 1
         if (g in live) left = left "," g
-        if (!(g in seen) && !(g in dead)) unseen = unseen "," g
       }
-      for (p in group)
-        if (!(p in mine) && (session[p] in ours) && session[p] != limit)
-          doubt = doubt "," p "/" session[p]
+      for (g in asked) if (!(g in shown)) unseen = unseen "," g
+      for (p in group) if (!(p in mine)) {
+        question(p, session[p])
+        if (group[p] != session[p]) question(p, group[p])
+      }
+      for (i = 4; !ask && (i in number); i++) {
+        g = number[i]
+        if ((g in group) && !(g in mine)) doubt = doubt "," g "/" g
+      }
       to = ""
       for (i = 1; signal && i <= found; i++) {
         p = list[i]; g = group[p]
@@ -915,36 +987,48 @@ look() {
           if (!relay[p] || signal == "KILL") to = to " " p
         } else if (!(g in told)) { told[g] = 1; to = to " -" g }
       }
-      print found + 0, left, unseen, doubt to
+      print left, unseen, doubt to
     }')
-  if [ $# -lt 5 ]; then
+  if [ $# -lt 4 ]; then
     echo "this host does not list its processes, so what is left is not known" >&2
     exit 1
   fi
-  sig=$1 left=$2 now=$3 unseen=$4 doubt=$5
-  shift 5
+  sig=$1 there=$2 unseen=$3 doubt=$4 hidden=- more=
+  shift 4
   for one in $(echo "$doubt" | tr "," " "); do
-    [ "$one" != - ] && at_home "${one%/*}" || continue
-    known=$known,${one#*/}
-    look "$sig"
-    return
+    [ "$one" != - ] || continue
+    case "$more," in *",${one#*/},"*) continue ;; esac
+    if belongs "${one%/*}"; then
+      more=$more,${one#*/}
+      continue
+    fi
+    [ -z "$at" ] || continue
+    [ -z "$ask" ] || cat "/proc/${one%/*}/stat" >/dev/null 2>&1 || continue
+    [ "${one%/*}" = "${one#*/}" ] && theirs "${one#*/}" || unclear "${one#*/}"
   done
-  [ "$left" -eq 0 ] || known=$now
-  [ $# -eq 0 ] || kill "-$sig" "$@" 2>/dev/null
+  [ -z "$more" ] || { known=$known$more; look "$sig"; return; }
+  [ $# -eq 0 ] || send "-$sig" "$@"
   for one in $(echo "$unseen" | tr "," " "); do
-    [ "$one" != - ] && kill "-${sig:-0}" "-$one" 2>/dev/null || continue
-    left=$((left + 1))
-    case ",$known," in *",$one,"*) ;; *) known=$known,$one ;; esac
+    [ "$one" != - ] || continue
+    kill -0 "-$one" 2>/dev/null || refuses "-$one" || continue
+    case ",$known," in
+      *",$one,"*) there=$there,$one; [ -z "$sig" ] || send "-$sig" "-$one" ;;
+      *) theirs "$one" || unclear "$one" ;;
+    esac
   done
-  [ "$left" -gt 0 ]
+  [ ! -f "$dir/.rc" ] || hidden=-
+  [ "$there" = - ] || { known=$there,$last; last=$there; }
+  [ "$there$hidden" != -- ]
 }
 """
 
 #: How the job is doing. What the wrapper left counts more than its number, which
 #: a zombie can still have, or by now a stranger. `.rc` is the last thing that it
 #: writes, but a command may write a file of that name too. So while a wrapper is
-#: there that works in the job's directory, the job is running. (macOS does not
-#: say where a process works. There, a wrapper is taken for this job's.)
+#: there that belongs to the job, the job is running. (Without the file, and on
+#: macOS, any wrapper with the number is taken for this job's.) The file is looked
+#: for once more at the end: from bash 5.1 on, the wrapper ends as the `mv` that
+#: puts it in place.
 #: The `.timeout` marker rides back with the exit code: the wrapper writes it only
 #: when the deadline it was given is what ended the run, so the host never has to
 #: infer a walltime kill from the number 124, which a command is free to exit with
@@ -953,50 +1037,75 @@ look() {
 #: while the rest still saves its files.
 _SSH_PROBE = r"""
 running() {
-  case "$words" in *"$mark"*) ;; *) return 1 ;; esac
-  kill -0 "$pid" 2>/dev/null || return 1
-  [ ! -f "$dir/.rc" ] || [ ! -r /proc/self/stat ] || at_home "$pid"
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
+  [ ! -f "$dir/.rc" ] || [ -z "$ask" ] || belongs "$pid"
+}
+ended() {
+  [ -f "$dir/.rc" ] && printf "RC %s %s\n" "$(cat "$dir/.rc")" \
+    "$([ -f "$dir/.timeout" ] && echo TIMEOUT || echo -)"
 }
 if running; then echo RUNNING
-elif [ -f "$dir/.rc" ]; then
-  printf "RC %s %s\n" "$(cat "$dir/.rc")" \
-    "$([ -f "$dir/.timeout" ] && echo TIMEOUT || echo -)"
+elif ended; then :
 elif look || look; then echo "NORC LEFT"
-else echo NORC
+else ended || echo NORC
 fi
 """
 
 #: The stop itself. What is easy to break, on top of the above:
 #:
-#:   * SIGTERM goes out once, to what is there at that moment. What a job starts
-#:     in answer to it, a copy of its results for instance, is left to finish.
+#:   * A stop sends SIGTERM once, to what is there at that moment. What a job
+#:     starts in answer to it, a copy of its results for instance, is left to
+#:     finish.
 #:   * `timeout` is not sent SIGTERM. It would pass the signal on, and the work
 #:     would be interrupted a second time while it saves. It ends with its child.
 #:   * The wrapper is signalled first. If it saw its command die, it would write
 #:     that exit code to `.rc`, and the job would seem to have ended by itself.
 #:     After that its number is free for others and `pid` is dropped; while it
 #:     lives it is in one of the groups that are `known` by then.
-#:   * A redirection that fails on a special builtin ends dash, so `.cancel` is
-#:     left by `touch`: a full disk must not prevent the stop.
+#:   * The wrapper dies of the first signal, and nothing else on record leads to a
+#:     process with a session of its own. So `send` notes the job's groups in
+#:     `.cancel` before it signals them: another stop or a refresh may come at any
+#:     moment, and this stop may be cut short. It only adds to the note, because
+#:     two stops may be at work. In the end `left` replaces the note by what is
+#:     still there, so that a number is not asked about once its group has gone.
+#:   * A full disk must not prevent the stop, nor cost the note of an earlier one.
+#:     So a note is replaced only by one that has been written. bash 3.2, which
+#:     macOS has, puts what `echo` could not write into its next output instead, so
+#:     a subshell does the writing. A redirection that fails on a special builtin,
+#:     `:` for instance, ends dash. And zsh with `noclobber` appends to no file that
+#:     is not there, so `touch` makes it first.
 _SSH_STOP = r"""
+left() {
+  [ -f "$dir/.cancel" ] || return 1
+  (echo "groups $boot $1") 2>/dev/null >| "$dir/.cancel.tmp" &&
+    mv -f "$dir/.cancel.tmp" "$dir/.cancel" 2>/dev/null
+  return 0
+}
 over() {
-  [ -n "$dir" ] || exit 0
-  [ -f "$dir/.cancel" ] && set -- stopped
+  left && how=stopped
   rc=$(cat "$dir/.rc" 2>/dev/null)
-  case "$rc" in [0-9]|[0-9][0-9]|[0-9][0-9][0-9]) set -- ended "$rc" ;; esac
-  echo "$tag $*"
+  case "$rc" in [0-9]|[0-9][0-9]|[0-9][0-9][0-9]) how="ended $rc" ;; esac
+  echo "$tag $how"
   exit 0
 }
-look || look || over vanished
-[ -z "$dir" ] || touch "$dir/.cancel" 2>/dev/null
-look TERM || look TERM || over stopped
+how=vanished
+look || look || over
+look TERM || look TERM || over
 pid=
-for _ in 1 2 3 4 5 6 7 8 9 10; do look || look || over stopped; sleep 1; done
-for _ in 1 2 3; do look KILL || look KILL || over stopped; sleep 1; done
-look || look || over stopped
-echo "process group survived SIGKILL: ${known#-,}" >&2
+for _ in 1 2 3 4 5 6 7 8 9 10; do look || look || over; sleep 1; done
+for _ in 1 2 3; do look KILL || look KILL || over; sleep 1; done
+look || look || over
+left "$there,$hidden"
+[ "$there" = - ] || echo "process group survived SIGKILL: ${there#-,}" >&2
+[ "$hidden" = - ] || echo "this host does not show whose process group" \
+  "${hidden#-,} is; it has a number of the job, so it was not signalled" >&2
 exit 1
 """
+
+
+def _ssh_job_dir(job_id: str) -> str:
+    """Where a job works on its host. No release has ever used another place."""
+    return f"~/.openai4s-jobs/{job_id}"
 
 
 def _ssh_job_vars(pgid: str, pid: str, workdir: str) -> str:
@@ -1007,7 +1116,7 @@ def _ssh_job_vars(pgid: str, pid: str, workdir: str) -> str:
     )
 
 
-def _ssh_cancel_script(pgid: str, pid: str = "", workdir: str = "") -> str:
+def _ssh_cancel_script(pgid: str, pid: str, workdir: str) -> str:
     """Stop every process of the job, then confirm that none is left.
 
     Exit 0 is that confirmation, and it rests on the host's own process list.
@@ -1032,16 +1141,25 @@ def _ssh_cancel_script(pgid: str, pid: str = "", workdir: str = "") -> str:
     parent, its group and its session, as a daemon does, is not found. Nor is
     one that another service runs for the job, such as a container.
 
-    Numbers are used again, and the record may be days old. One that a process
-    has as its pid today counts only if that process is the job's: the wrapper,
-    known by how its command line begins, or the deadline, known by its name and
-    by having lost its parent. One that is only a session today counts if
-    something in it works in the job's directory. 0 is "my own group" and 1 is
-    init's, so neither ever counts.
+    Numbers are used again, and the record may be days old. So once the wrapper
+    is gone, Linux is asked about the processes whose group or session has one of
+    them. A process that works or writes in the job's directory, or has the name
+    of that in its environment, vouches for the others. If none does, they are
+    somebody else's and are left alone, and so are they if one that has the number
+    as its own is plainly not the job's. If one of them cannot be read, or is not
+    shown at all, nobody can tell. It gets no signal, and the stop is not
+    confirmed, unless the job has left an exit code. macOS does not tell at all.
+    There, a number counts if no process has it as its pid, and that of the
+    deadline also if a ``timeout`` without a parent has it. A process that has the
+    number of another group of the job, which an earlier stop has noted, is not
+    signalled there either, and the stop is not confirmed. 0 is "my own group" and
+    1 is init's, so neither ever counts. All wrappers begin alike, though: one of
+    another job that has the number by now is taken for this job's, and that job is
+    stopped.
 
     Exit 0 says nothing about who ended the job: one that had finished an hour
-    earlier was reported as cancelled, with its results still on the host. Given
-    the ``workdir``, the script therefore prints what it found as well:
+    earlier was reported as cancelled, with its results still on the host. The
+    script therefore prints what it found as well:
 
       * ``ended <code>``: the job left an exit code of its own, before the
         stop or during it. One killed by the signal leaves none, because the
@@ -3374,7 +3492,7 @@ class ComputeManager:
         admitted = self._resource_enabled(kw)
         if admitted:
             self._admit_resource(job_id, kw)
-        workdir = f"~/.openai4s-jobs/{job_id}"
+        workdir = _ssh_job_dir(job_id)
         script = kw["command"]
         # The job body runs under a wrapper whose only added responsibility is
         # to record the terminal exit code. Without a .rc on disk a finished
@@ -3432,6 +3550,9 @@ class ComputeManager:
             # 0 for a group nobody could read: the deadline's comes third.
             'printf "%s %s" "$$" "${_o4s_pg:-0}" > .pgid.tmp; '
             "mv -f .pgid.tmp .pgid; "
+            # Wherever a process of the job goes, this goes with it. A stop tells
+            # them by it from those of others that have the job's numbers today.
+            'export _o4s_job="$PWD"; '
             "_o4s_t0=$(date +%s); "
             f"{body} > stdout.log 2> stderr.log; rc=$?; "
             "_o4s_wall=$(( $(date +%s) - _o4s_t0 )); "
@@ -3476,7 +3597,7 @@ class ComputeManager:
             f"mkdir -p {workdir} && cd {workdir} && "
             f"{guard}"
             f"cat > run.sh && "
-            f"rm -f .rc .rc.tmp .pgid .pgid.tmp .timeout .cancel && "
+            f"rm -f .rc .rc.tmp .pgid .pgid.tmp .timeout .cancel .cancel.tmp && "
             f"{{ {launch}; }}"
         )
         try:
@@ -4533,7 +4654,9 @@ class ComputeManager:
             proc = _run_capped(
                 self._ssh_argv(
                     job["alias"],
-                    _ssh_cancel_script(pgid, pid, str(job.get("workdir") or "")),
+                    _ssh_cancel_script(
+                        pgid, pid, job.get("workdir") or _ssh_job_dir(job["job_id"])
+                    ),
                 ),
                 timeout=self._CANCEL_TIMEOUT_S,
             )
