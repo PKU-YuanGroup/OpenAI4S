@@ -37,8 +37,12 @@ whole data directory while nothing is running, including any
 `openai4s.db-wal` or `openai4s.db-journal` file:
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.4
+cp -aH ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.4
 ```
+
+If `~/.openai4s` is itself a symbolic link, `-H` makes `cp` copy the directory
+it points to. `cp -a`, which this page gave before, copies only the link, and
+that is not a backup.
 
 Where the data directory is, and what to back up for a container, is the same
 as in "Upgrading to 1.0.1" below.
@@ -55,6 +59,10 @@ restore the copy:
 mv ~/.openai4s ~/.openai4s-after-upgrade
 cp -a ~/.openai4s-before-upgrade-from-1.0.4 ~/.openai4s
 ```
+
+If `~/.openai4s` is a symbolic link, leave it in place: rename the directory it
+points to instead, and restore the copy at that directory's old path. Saved
+credentials and remote jobs are tied to the real path of the data directory.
 
 Install 1.0.4 again before anything opens the restored copy: for PyPI,
 `python -m pip install "openai4s[science]==1.0.4"`.
@@ -307,7 +315,7 @@ whole data directory while nothing is running, including any
 `openai4s.db-wal` or `openai4s.db-journal` file:
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-1.0.4
+cp -aH ~/.openai4s ~/.openai4s-before-1.0.4
 ```
 
 Where the data directory is, and what to back up for a container, is the same
@@ -446,7 +454,7 @@ whole data directory while nothing is running, including any
 `openai4s.db-wal` or `openai4s.db-journal` file:
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-1.0.3
+cp -aH ~/.openai4s ~/.openai4s-before-1.0.3
 ```
 
 Where the data directory is, and what to back up for a container, is the same
@@ -1648,7 +1656,7 @@ whole data directory while nothing is running, including any
 `openai4s.db-wal` or `openai4s.db-journal` file:
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-1.0.2
+cp -aH ~/.openai4s ~/.openai4s-before-1.0.2
 ```
 
 Where the data directory is, and what to back up for a container, is the same
@@ -1719,7 +1727,7 @@ whole data directory while nothing is running, including any
 `openai4s.db-wal` or `openai4s.db-journal` file:
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-1.0.1
+cp -aH ~/.openai4s ~/.openai4s-before-1.0.1
 ```
 
 The data directory is `~/.openai4s` unless `OPENAI4S_DATA_DIR` names another
@@ -1791,7 +1799,7 @@ whole data directory while nothing is running, including any
 `openai4s.db-wal` or `openai4s.db-journal` file:
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-1.0.0
+cp -aH ~/.openai4s ~/.openai4s-before-1.0.0
 ```
 
 For an existing PyPI installation, activate its environment and run
@@ -1834,7 +1842,7 @@ artifacts, logs, and the access token, as well as the database. Include any
 `openai4s.db-wal` or `openai4s.db-journal` file beside `openai4s.db`:
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-0.3.1
+cp -aH ~/.openai4s ~/.openai4s-before-0.3.1
 ```
 
 The data directory is `~/.openai4s` unless `OPENAI4S_DATA_DIR` names another
@@ -2223,7 +2231,7 @@ If you might want to go back to 0.2.x, make your own copy first:
    access token, not only the database:
 
    ```bash
-   cp -a ~/.openai4s ~/.openai4s-0.2-backup
+   cp -aH ~/.openai4s ~/.openai4s-0.2-backup
    ```
 
    If the directory is too large to copy, copy at least `openai4s.db` together
