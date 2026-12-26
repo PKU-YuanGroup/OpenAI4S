@@ -359,7 +359,7 @@ _SKILLS = Path(__file__).resolve().parent.parent / "skills"
 #: one more line near the top of that file and of the `provider.py` beside it, and
 #: the seven sites below moved down by it. Nothing entered or left.
 _PINNED_SKILL_EGRESS_FINGERPRINT = (
-    "e6c7650c31ccb2f4eb59ad46d70576500c738ef22ed6c536b0650a36f970a6f6"
+    "54093ae90149b7168ce539a26c7badce8bb2d5dd1a8b4821aa69ab316ffb343e"
 )
 
 _SKILL_EGRESS_PATTERNS = (

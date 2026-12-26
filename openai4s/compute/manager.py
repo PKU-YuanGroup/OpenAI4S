@@ -29,10 +29,12 @@ while a pattern it declared in ``outputs`` matched nothing is ``failed`` with
 for failure, it must never be resolved to success by default, and it counts as
 live — something may be running out there, and forgetting it is how a sandbox
 bills unnoticed. Every path that cannot produce an exit code lands there
-deliberately, but for two, which record ``failed`` with
+deliberately, but for three, which record ``failed`` with
 ``termination_reason: no_exit_code``. A cancel or a ``close`` finds the job gone
 without one: the caller asked to be rid of the job, and there is nothing left to
-wait for. Or a poll finds that a later job had cleared the exit code and the files
+wait for. Or a poll finds that nothing is left of a job in its sandbox. Left live,
+that one would hold its slot until a cancel destroys the sandbox, with the jobs
+beside it. Or a poll finds that a later job had cleared the exit code and the files
 of this one, so that nobody can ever read them. That happens only to a job from
 1.0.4 or earlier, when the jobs in a sandbox shared one directory.
 
