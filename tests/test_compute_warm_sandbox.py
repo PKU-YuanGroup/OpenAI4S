@@ -1516,7 +1516,9 @@ def test_a_finished_job_is_collected_before_the_cancel_of_another(agent, cloud):
     assert [(job["job_id"], job["status"]) for job in reply["already_terminal"]] == [
         (newer, states.SUCCEEDED)
     ]
-    assert cloud.ops == ["wait:look", "wait:look", "wait", "terminate"]
+    # The older one is asked about again: the files of the newer one took their time.
+    looks = ["wait:look", "wait:look", "wait", "wait:look"]
+    assert cloud.ops == [*looks, "terminate"]
     row = _row(agent, newer)
     assert (row["status"], row["exit_code"]) == (states.SUCCEEDED, 0)
     assert (agent._hpc_root / newer / "answer.txt").read_text() == "42\n"

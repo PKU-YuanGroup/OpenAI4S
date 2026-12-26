@@ -66,6 +66,8 @@ const COPY: CopyTable = {
       "This job's directory in the sandbox was deleted, and its exit code and files with it. How the job ended is not known.",
     "compute.reason.sandboxEnded":
       "The sandbox ended, on its own or from outside, before this job's results were collected. How the job ended is not known, and its files are lost.",
+    "compute.reason.notAnswered":
+      "Whether this job had already ended is not known: the provider did not answer before the sandbox was destroyed. If it had ended, its exit code and files are lost.",
     "compute.reason.filesPending":
       "The job has ended on the remote, but its files are not here yet. Refreshing tries again. Cancelling tries once more and then gives them up. ({0})",
     "compute.reason.filesOnHost":
@@ -154,6 +156,8 @@ const COPY: CopyTable = {
       "这个任务在沙箱里的目录被删除了，退出码和文件也随之丢失，结局未知。",
     "compute.reason.sandboxEnded":
       "沙箱在这个任务的结果收回之前就结束了（自己到期，或在外部被关闭）：结局未知，文件已经丢失。",
+    "compute.reason.notAnswered":
+      "不知道这个任务当时是否已经结束：销毁沙箱之前，提供方没有回答。如果已经结束，它的退出码和文件已经丢失。",
     "compute.reason.filesPending":
       "任务在远端已经结束，但文件还没有收回。刷新会重试；取消会再试一次，仍收不回就放弃这些文件。（{0}）",
     "compute.reason.filesOnHost": "文件没能收回，仍在那台主机的任务目录里。（{0}）",
@@ -221,6 +225,10 @@ const SERVICE_REASONS: ReadonlyMap<string, string> = new Map([
   [
     "the sandbox reports this job as over, but no exit code can be read, so its outcome is not known and its files were not collected; the sandbox may still be billing; its record says running until a cancel is confirmed, and a cancel destroys the sandbox with everything in it, other jobs included",
     "compute.reason.noCodeInSandbox",
+  ],
+  [
+    "the provider did not answer whether this job had already ended when its sandbox was destroyed; if it had, its exit code and its files are lost",
+    "compute.reason.notAnswered",
   ],
   [
     "its directory in the sandbox was deleted, with its exit code and its files, so its outcome is not known",

@@ -530,6 +530,13 @@ _NOTHING_LEFT = {
     ),
 }
 
+# On record for a job that ended with its sandbox, when the stop had asked whether it
+# was over already, and was not told. The page looks this up as well.
+_NOT_ANSWERED = (
+    "the provider did not answer whether this job had already ended when its sandbox "
+    "was destroyed; if it had, its exit code and its files are lost"
+)
+
 # What a live row says once a poll has found the job over and nothing shows how
 # it went. The row stays live, because the job may have done all its work; this
 # is why it still says `running`, and what a person can do. The first one ends
@@ -4195,7 +4202,7 @@ class ComputeManager:
         if gone == "launch" and started:
             # Then the job itself has deleted what the launch left, and may be at work.
             return None
-        reason = self._lasting_reason(job)
+        reason = self._submit_error(job)
         if gone in ("launch", "directory") and not started:
             there = []
             if self._store is not None:
@@ -4996,28 +5003,25 @@ class ComputeManager:
             )
         return _parse_ssh_cancel_ack(proc.stdout.decode("utf-8", "replace"))
 
-    def _look_in_sandbox(self, pid: str, job: dict) -> _AlreadyOver | None:
+    def _look_in_sandbox(
+        self, pid: str, job: dict, timeout_s: float
+    ) -> _AlreadyOver | None:
         """Whether a sandbox job is over, asked before its sandbox is destroyed.
 
-        None means there is nothing to collect here, or no way to tell. Either
-        way the stop goes ahead: a question that fails must not keep a sandbox
-        running and billing.
+        None means there is nothing to collect here. Raises without an answer.
         """
         if not self._last_in_sandbox(job):
             return None
-        try:
-            prov = self._byoc(pid)
-            with _exchange_dir() as stage:
-                seen = self._run_helper(
-                    prov,
-                    "wait",
-                    {**self._place(job), "poll_seconds": 1, "probe_only": True},
-                    self._provider_creds(prov),
-                    stage,
-                    timeout=self._CANCEL_TIMEOUT_S,
-                )
-        except Exception:  # noqa: BLE001
-            return None
+        prov = self._byoc(pid)
+        with _exchange_dir() as stage:
+            seen = self._run_helper(
+                prov,
+                "wait",
+                {**self._place(job), "poll_seconds": 1, "probe_only": True},
+                self._provider_creds(prov),
+                stage,
+                timeout=timeout_s,
+            )
         if not seen.get("ready"):
             # As in `_without_a_job`. One of which nobody knows whether it started is for
             # the stop to end.
@@ -5183,9 +5187,6 @@ class ComputeManager:
         Raises unless the provider confirmed. ``collected`` receives the jobs
         that were found over, also when the sandbox then could not be destroyed.
         Those still live are over as well now; :meth:`_end_jobs_in` says so.
-
-        If the files of one do not come back, those of the others are collected all
-        the same before this raises. Then a second stop has nothing left to wait for.
         """
         if self._is_destroyed(pid, sandbox_id):
             self._forget_sandbox(pid, sandbox_id)
@@ -5194,29 +5195,7 @@ class ComputeManager:
             with _AT_WORK_LOCK:
                 _AT_WORK[me] = (self._install_id, pid, sandbox_id)
             try:
-                kept_back: list[ComputeError] = []
-                for job in self._live_jobs_in(pid, sandbox_id):
-                    asked_at = time.monotonic()
-                    over = self._look_in_sandbox(pid, job)
-                    if over is not None:
-                        try:
-                            self._settle(job, over)
-                        except ComputeError as error:
-                            kept_back.append(error)
-                        else:
-                            collected.append(job)
-                    elif time.monotonic() - asked_at >= self._CANCEL_TIMEOUT_S:
-                        # The provider hangs. To ask about each job would take as long
-                        # again, and the sandbox bills.
-                        break
-                if len(kept_back) == 1:
-                    raise kept_back[0]
-                if kept_back:
-                    raise ComputeError(
-                        "\n".join(map(str, kept_back)),
-                        kept_back[0].error_kind,
-                        indeterminate=True,
-                    )
+                self._collect_all_ended(pid, sandbox_id, collected)
                 self._terminate_sandbox(pid, sandbox_id)
             finally:
                 with _AT_WORK_LOCK:
@@ -5232,6 +5211,60 @@ class ComputeManager:
                 self._give_up_files(job, over, "they go with its sandbox", error)
                 collected.append(job)
 
+    def _collect_all_ended(
+        self, pid: str, sandbox_id: str, collected: list[dict]
+    ) -> None:
+        """Collect every job that is over in a sandbox which a stop is to destroy.
+
+        To bring back the files of one may take minutes, and another may end meanwhile.
+        So after each of these the rest are asked about once more. If the files of one
+        do not come, those of the others are collected all the same before this raises.
+        Then a second stop has nothing left to wait for.
+
+        A question without an answer does not keep a sandbox running and billing, and a
+        provider that hangs may do so for every job. So all of these get no more than
+        ``_CANCEL_TIMEOUT_S`` together, and one alone half of it. Another try comes after
+        all the others. A job that ends without an answer has that on record.
+        """
+        kept_back: dict[str, ComputeError] = {}
+        asked: set[str] = set()
+        patience = float(self._CANCEL_TIMEOUT_S)
+        while True:
+            waiting = self._live_jobs_in(pid, sandbox_id)
+            waiting.sort(key=lambda job: bool(job.get("unanswered")))
+            job = next((job for job in waiting if job["job_id"] not in asked), None)
+            if job is None:
+                break
+            asked.add(job["job_id"])
+            job["unanswered"] = True
+            if patience <= 0:
+                continue
+            asked_at = time.monotonic()
+            try:
+                over = self._look_in_sandbox(
+                    pid, job, min(patience, self._CANCEL_TIMEOUT_S / 2)
+                )
+            except Exception:  # noqa: BLE001 - whatever it was, no answer
+                patience -= time.monotonic() - asked_at
+                continue
+            job["unanswered"] = False
+            if over is None:
+                continue
+            try:
+                self._settle(job, over)
+            except ComputeError as error:
+                kept_back[job["job_id"]] = error
+            else:
+                collected.append(job)
+                asked = set(kept_back)
+        errors = list(kept_back.values())
+        if len(errors) == 1:
+            raise errors[0]
+        if errors:
+            raise ComputeError(
+                "\n".join(map(str, errors)), errors[0].error_kind, indeterminate=True
+            )
+
     def _told(self, job: dict, kind: str) -> dict:
         """What the event of this kind says about a job, {} without one."""
         try:
@@ -5242,15 +5275,23 @@ class ComputeManager:
             pass
         return {}
 
-    def _lasting_reason(self, job: dict) -> str:
-        """What stays true of the reason on a live job once it has been stopped.
+    def _submit_error(self, job: dict) -> str:
+        """Why the outcome of a job's submit was never known, "" if it was.
 
-        That is why the outcome of its submit was never known. Every other note on
-        a live job says why it may still be running, and may have taken the place
-        of this one, which is therefore read from the event.
+        Read from the event, because every other note on a live job may have taken the
+        place of this one.
         """
         told = self._told(job, "submit_indeterminate")
         return str(told.get("error") or told.get("reason") or "")
+
+    def _lasting_reason(self, job: dict) -> str:
+        """What is still worth saying about a live job once it has been stopped.
+
+        Not the notes on it, which say why it may still be running.
+        """
+        return self._submit_error(job) or (
+            _NOT_ANSWERED if job.get("unanswered") else ""
+        )
 
     def _end_jobs_in(
         self,
@@ -5419,7 +5460,7 @@ class ComputeManager:
                 # An earlier unconfirmed attempt may have left "may still be
                 # running and billing" on the row; a confirmed stop clears it,
                 # or the Task Centre keeps warning about a job that is over.
-                reason="",
+                reason=_NOT_ANSWERED if job.get("unanswered") else "",
                 termination_reason=states.REASON_USER_CANCELLED,
             )
             if conflict is not None:

@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import os
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import time
@@ -327,6 +326,34 @@ def test_a_stop_collects_all_that_had_finished(agent, cloud, who, stop):
 
 
 @pytest.mark.parametrize("stop", ["cancel", "close"])
+def test_a_job_that_ends_while_a_stop_collects_another_is_not_lost(agent, cloud, stop):
+    """The files of one may take minutes to arrive. The stop had asked about the other
+    one before that, and would not ask again."""
+    late, ended, target = _rent(agent), _rent(agent), _rent(agent)
+    cloud.finish(0, ended, answer_txt="1\n")
+
+    def meanwhile():
+        if cloud.requests[-1][1].get("probe_only"):
+            cloud.after["wait"] = meanwhile  # that was a question, and no files
+        else:
+            cloud.finish(3, late, answer_txt="2\n")
+
+    cloud.after["wait"] = meanwhile
+    if stop == "cancel":
+        agent.cancel({"job_id": target})
+    else:
+        _close(agent, target)
+
+    assert _ends(agent, late, ended, target) == [
+        (states.FAILED, 3),
+        (states.SUCCEEDED, 0),
+        (states.CANCELLED, None),
+    ]
+    assert _collected_for(agent, late) == {"answer.txt": "2\n"}
+    assert cloud.running == []
+
+
+@pytest.mark.parametrize("stop", ["cancel", "close"])
 def test_a_stop_collects_a_job_whose_submit_had_no_answer(agent, cloud, stop):
     """The files go with the sandbox, and a poll would have brought them."""
     beside = _rent(agent)
@@ -383,28 +410,74 @@ def test_one_job_that_cannot_be_collected_costs_the_others_nothing(agent, cloud,
     else:
         # It could not even be asked, and that must not keep a sandbox running.
         assert agent.cancel({"job_id": third})["released"] == [first]
+        assert _was_not_asked_about(agent, first)
 
     assert _ends(agent, second, third) == [(states.SUCCEEDED, 0)] * 2
     assert _collected_for(agent, second) == {"answer.txt": "42\n"}
 
 
-def test_a_provider_that_does_not_answer_is_not_asked_about_each_job(
-    agent, cloud, monkeypatch
-):
-    """Every question may take three quarters of a minute, and the sandbox bills."""
-    monkeypatch.setattr(ComputeManager, "_CANCEL_TIMEOUT_S", 0.05)
-    jobs = [_rent(agent) for _ in range(3)]
+@pytest.fixture
+def hangs(monkeypatch):
+    """The jobs about which the provider gives no answer. Each question then takes all
+    the time that it is given. Holds those times under `None`."""
+    about: dict = {None: []}
+    run = ComputeManager._run_helper
 
-    def hangs():
-        time.sleep(0.05)
-        raise subprocess.TimeoutExpired("helper", 0.05)
+    def answer(self, prov, op, request, *rest, **limits):
+        if op != "wait" or request["workdir"].rpartition("/")[2] not in about:
+            return run(self, prov, op, request, *rest, **limits)
+        about[None].append(limits["timeout"])
+        time.sleep(limits["timeout"])
+        raise ComputeError("killed at its deadline", indeterminate=True)
 
-    cloud.before["wait"] = hangs
-    cloud.ops.clear()
+    monkeypatch.setattr(ComputeManager, "_run_helper", answer)
+    monkeypatch.setattr(ComputeManager, "_CANCEL_TIMEOUT_S", 0.2)
+    return about
 
-    assert agent.cancel({"job_id": jobs[2]})["released"] == jobs[:2]
 
-    assert cloud.ops == ["wait:look", "terminate"]
+def _was_not_asked_about(agent, job_id) -> bool:
+    row = _row(agent, job_id)
+    assert row["status"] == states.CANCELLED
+    return "did not answer" in row["reason"] and _has_words(row["reason"])
+
+
+def test_a_provider_that_hangs_is_not_asked_about_each_job(agent, cloud, hangs):
+    """The sandbox bills. But what is on record then must not read as if it were known
+    that these jobs had not ended."""
+    jobs = [_rent(agent) for _ in range(4)]
+    hangs |= dict.fromkeys(jobs)
+
+    assert agent.cancel({"job_id": jobs[3]})["released"] == jobs[:3]
+
+    assert len(hangs[None]) == 2 and sum(hangs[None]) <= 0.2
+    assert all(_was_not_asked_about(agent, job_id) for job_id in jobs)
+    assert cloud.running == []
+
+
+def test_one_question_without_an_answer_does_not_use_up_the_time(agent, cloud, hangs):
+    silent, ended, target = _rent(agent), _rent(agent), _rent(agent)
+    cloud.finish(0, ended, answer_txt="42\n")
+    hangs[silent] = None
+
+    assert agent.cancel({"job_id": target})["released"] == [silent]
+
+    assert _ends(agent, ended) == [(states.SUCCEEDED, 0)]
+    assert _collected_for(agent, ended) == {"answer.txt": "42\n"}
+    assert _was_not_asked_about(agent, silent)
+    assert _row(agent, target)["reason"] == ""
+
+
+def test_a_job_that_gave_no_answer_is_asked_about_again(agent, cloud):
+    """There is time for that while the files of another one arrive."""
+    first, second, target = _rent(agent), _rent(agent), _rent(agent)
+    for job_id in (first, second):
+        cloud.finish(0, job_id, answer_txt="42\n")
+    cloud.before["wait"] = _lose_the_answer  # once
+
+    agent.cancel({"job_id": target})
+
+    assert _ends(agent, first, second) == [(states.SUCCEEDED, 0)] * 2
+    assert _row(agent, target)["reason"] == ""
 
 
 # --------------------------------------------------------------------------
