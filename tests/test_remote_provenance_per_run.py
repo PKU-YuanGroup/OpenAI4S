@@ -99,6 +99,9 @@ def _nothing(_event) -> None:
 class _Machine:
     """Answers at once, except that a job called `slow` waits to be let go."""
 
+    #: What it says of itself, with every answer.
+    ENVIRONMENT = {"cuda": "12.4", "packages": ["torch==2.5.1"], "temperature": 0.1}
+
     def __init__(self):
         self.asked, self.answer = threading.Event(), threading.Event()
         self.commands: list[str] = []
@@ -108,8 +111,8 @@ class _Machine:
         if "/slow_" in argv[-1]:
             self.asked.set()
             assert self.answer.wait(60), "the machine was never told to answer"
-        scores = "/os-esm/" in argv[-1]
-        return process(mutation_output() if scores else fold_output())
+        output = mutation_output if "/os-esm/" in argv[-1] else fold_output
+        return process(output(provenance=json.dumps(self.ENVIRONMENT)))
 
 
 class _Session:
@@ -285,6 +288,7 @@ def test_a_background_cells_file_names_every_service_and_its_own_kernel(session)
     [version] = session.versions("table.csv")
     env = version["env"]
     assert version["origins"] == ["one", "two", "three"]
+    assert [one["env"] for one in env["remote"]] == [session.machine.ENVIRONMENT] * 3
     assert [(origin["service"], origin["host"]) for origin in env["remote"]] == [
         ("fold", "gpu-box"),
         ("fold", "gpu-box"),
@@ -589,6 +593,26 @@ def test_a_file_that_changes_while_its_kernel_is_looked_at_is_not_the_runs(
     mine.end()
 
     newest = session.versions("both.pdb")[0]
+    assert (newest["origins"], newest["run"]) == (["other"], other.run_id)
+
+
+def test_who_wrote_a_file_puts_the_list_right_when_it_ends(session, monkeypatch):
+    """The other one had just made sure that the file was its own, and lists it."""
+    mine = _Held(
+        session, "foreground", "mine", _fold("mine") + WRITE.format("both.pdb")
+    )
+    other = _Held(
+        session, "background", "other", _fold("other") + WRITE.format("both.pdb")
+    )
+    for run in (mine, other):
+        run.start()
+    mine.work()
+    _after_the_next_look(monkeypatch, other.work, at="_computed_where")
+    mine.end()
+    other.end()
+
+    newest, earlier = session.versions("both.pdb")
+    assert (earlier["origins"], earlier["run"]) == (["mine"], mine.run_id)
     assert (newest["origins"], newest["run"]) == (["other"], other.run_id)
 
 
