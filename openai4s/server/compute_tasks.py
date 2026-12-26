@@ -20,8 +20,10 @@ therefore *cannot* advance a job's state however it is called — the guarantee
 is structural rather than a promise about call order. Advancing state is a
 separate, explicit action.
 
-Scoping is by `owner_key`, which is the session's workspace path. A job that
-belongs to another session is not listed, not counted, and not reported as
+Scoping is by `owner_key`, which is the session's workspace path. The path on
+record and the one asked for may be written differently; whether they are one
+workspace is for the repository to say (`ComputeJobRepository._owned_by`). A job
+that belongs to another session is not listed, not counted, and not reported as
 hidden: the count itself would tell one session how much remote work another
 is doing.
 """
