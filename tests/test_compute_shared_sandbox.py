@@ -19,6 +19,7 @@ those. What lies there may be another job's, and then nobody is given it.
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import sys
 import tempfile
@@ -775,6 +776,35 @@ def test_what_a_job_had_saved_when_its_time_ran_out_is_kept(folders):
 
 
 @pytest.mark.parametrize(
+    "mark, limit",
+    [
+        (".deadline_fired", states.REASON_SANDBOX_DEADLINE),
+        (".job_timeout_fired", None),
+    ],
+)
+def test_each_job_has_a_mark_of_its_own_when_its_time_ran_out(folders, mark, limit):
+    """Its wrapper left that before the exit code. One in `/work` itself says nothing of
+    the jobs that have a directory."""
+    session = folders("ws")
+    stopped, failed = _send(session, "exit 143"), _send(session, "exit 143")
+    work = _work(folders, session, stopped)
+    _wait_for(work, stopped, failed)
+    (work / ".phase").write_text("done:143")
+    for directory in (work / stopped, work):
+        (directory / mark).touch()
+        os.utime(directory / mark, (0, 0))
+
+    session.result({"job_id": stopped})
+    session.result({"job_id": failed})
+
+    assert _ends(session, stopped, failed) == [
+        (states.TIMED_OUT, 143),
+        (states.FAILED, 143),
+    ]
+    assert _row(session, stopped)["termination_reason"] == limit
+
+
+@pytest.mark.parametrize(
     "who, left, way_out",
     [
         ("the agent", None, "another job there can copy what you need"),
@@ -883,7 +913,7 @@ def test_a_manager_from_before_goes_on_as_it_did(folders, monkeypatch):
 class _Sandbox:
     """One that does whatever it is told, except for the step that fails."""
 
-    token_scrub_regex = None
+    token_scrub_regex = re.compile("(?!)")
 
     def __init__(self, fails: str = ""):
         self.fails, self.done = fails, []
@@ -954,6 +984,16 @@ def test_the_helper_follows_the_logs_of_the_job_it_is_asked_for(tmp_path, monkey
     _ask_helper(sandbox, "tail", workdir="/work/job-1")
 
     assert sorted(sandbox.done) == ["/work/job-1/stderr.log", "/work/job-1/stdout.log"]
+
+
+def test_the_helper_looks_in_work_itself_when_nobody_names_a_job():
+    """Nor for the state of many sandboxes at once. All jobs worked there before."""
+    sandbox = _Sandbox()
+
+    reply = _ask_helper(sandbox, "probe_many", sandbox_ids=["s"])
+
+    assert [slot["ready"] for slot in reply["results"]] == [True]
+    assert "[ -f /work/.phase ]" in sandbox.done[0]
 
 
 @pytest.mark.parametrize(
