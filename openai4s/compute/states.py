@@ -70,6 +70,11 @@ CANCEL_INDETERMINATE_REASONS: frozenset[str] = frozenset(
     {"remote_unreachable", REASON_CANCEL_UNCONFIRMED, "provider_cancel_unsupported"}
 )
 
+#: Why a cancel is ``cancel_indeterminate`` although the job is over: it had ended
+#: before, and nobody confirmed the end of its sandbox. HTTP alone says this, because
+#: a 409 "already ended" would read as if there was nothing left that may bill.
+REASON_SANDBOX_UNCONFIRMED = "sandbox_unconfirmed"
+
 #: Error kinds that, by themselves, mean "the remote may or may not have
 #: acted" -- the cancel reasons plus ``unknown_state``, which a cancel
 #: re-labels onto one of them. ``indeterminate`` on the error is the explicit
@@ -222,6 +227,7 @@ __all__ = [
     "REASON_OUTPUTS_UNVERIFIED",
     "REASON_SANDBOX_DEADLINE",
     "REASON_SANDBOX_DESTROYED",
+    "REASON_SANDBOX_UNCONFIRMED",
     "REASON_SUBMIT_INDETERMINATE",
     "REASON_SUBMIT_REJECTED",
     "REASON_USER_CANCELLED",

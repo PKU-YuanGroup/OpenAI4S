@@ -192,6 +192,24 @@ def already_terminal(task: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def sandbox_unconfirmed(task: dict[str, Any]) -> dict[str, Any]:
+    """What a cancel answers when the job had already ended, and it could not be
+    confirmed that its sandbox is gone: a 202 body.
+
+    ``task`` says how the job ended. The sandbox may go on billing, and no other
+    record tells of it.
+    """
+    return {
+        "outcome": "cancel_indeterminate",
+        "reason": compute_states.REASON_SANDBOX_UNCONFIRMED,
+        "hint": (
+            "the job had already ended, but the end of its sandbox could not be "
+            "confirmed; the sandbox may still be billing"
+        ),
+        "task": task,
+    }
+
+
 def collected_files(
     before: Mapping[str, Any],
     after: Mapping[str, Any],
@@ -409,4 +427,5 @@ __all__ = [
     "owner_tasks",
     "parse_options",
     "public_task",
+    "sandbox_unconfirmed",
 ]

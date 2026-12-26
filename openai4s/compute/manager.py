@@ -138,8 +138,9 @@ class ComputeError(RuntimeError):
             if indeterminate is None
             else bool(indeterminate)
         )
-        # Set by _run_helper when the stage dir still names a sandbox: a live
-        # billable resource the reply never got to mention.
+        # A live billable resource that this leaves behind. Set by _run_helper when
+        # the stage dir still names a sandbox that the reply never got to mention,
+        # and by a cancel that could not end the one of its job.
         self.sandbox_id: str | None = None
         # Whether the helper said that it never came to the launch. That is still
         # `indeterminate` when a sandbox had been created for the job.
@@ -497,6 +498,15 @@ HARVEST_RETRY_WINDOW_S = 900
 # How the reason of a live row begins when its job is over and only the files
 # are missing. A stop reads it back, to tell a first failure from a second.
 _HARVEST_PENDING = "harvest pending: "
+
+# Where the files of such a job are once a later look finds nothing of it: somebody
+# deleted its directory, a later job cleared it, or its sandbox has ended. The page has
+# words for this text.
+_FILES_GONE = "and what it had left was not found any more"
+
+# How the reason of a job begins that a poll ends without its files. The error follows.
+# The page has words for this too, and for the notes about declared outputs.
+_NOT_COLLECTED = "its files could not be collected: "
 
 # What the record of a sandbox job says when its results are not to be had. It is one
 # from before each job had a directory of its own: all those of a provider worked in
@@ -888,6 +898,7 @@ _COLLECT_LOCKS_GUARD = threading.Lock()
 _COLLECT_LOCKS: dict[str, threading.RLock] = {}
 _HOLDING = threading.local()
 _REGISTERING = threading.local()
+_ANNOUNCING = threading.local()
 
 
 def _collect_lock(job_id: str) -> threading.RLock:
@@ -930,6 +941,24 @@ def register_collected_jobs(register: Callable[[dict], None]) -> Iterator[None]:
         yield
     finally:
         _REGISTERING.register = outer
+
+
+@contextmanager
+def announce_collected_jobs(announce: Callable[[Path, str], None]) -> Iterator[None]:
+    """Have the files of each job that this thread collects announced beforehand.
+
+    ``announce`` is given the folder they are in, and the name that it is about to
+    have in ``hpc/``. It must not raise. Nothing can be registered before it is there,
+    and with many files that takes a second or two to begin. Moving them is one
+    rename, so each is still the same file, and a run that ends in that time can tell
+    that it is not its own.
+    """
+    outer = getattr(_ANNOUNCING, "announce", None)
+    _ANNOUNCING.announce = announce
+    try:
+        yield
+    finally:
+        _ANNOUNCING.announce = outer
 
 
 # Sandboxes a provider confirmed it destroyed: (installation, provider, sandbox).
@@ -996,6 +1025,11 @@ def _time_limit(reply: dict) -> str:
     if reply.get("job_timeout_fired"):
         return "job"
     return "sandbox" if reply.get("deadline_fired") else ""
+
+
+def _why_unverified(error: str | None, notes: list[str]) -> str:
+    """The reason of a job that ended without files that can be trusted, or ""."""
+    return f"{_NOT_COLLECTED}{error}" if error else "; ".join(notes)
 
 
 def _with_time_limit(
@@ -2207,6 +2241,9 @@ class ComputeManager:
                     # fd-relatively so a swapped `hpc` pathname cannot redirect
                     # the recursive removal outside the opened root.
                     _rmtree_at(root_fd, name)
+            announce = getattr(_ANNOUNCING, "announce", None)
+            if announce is not None:
+                announce(Path(staging), name)
             try:
                 os.rename(str(staging), name, dst_dir_fd=root_fd)
             except OSError as move_err:
@@ -4364,7 +4401,7 @@ class ComputeManager:
         status, reason, termination = _with_time_limit(
             _time_limit(rep),
             states.SUCCEEDED if exit_code == 0 and not unverified else states.FAILED,
-            phase_err or harvest_error or "; ".join(notes),
+            _why_unverified(phase_err or harvest_error, notes),
             states.REASON_OUTPUTS_UNVERIFIED if unverified else None,
         )
         conflict = self._commit_terminal(
@@ -4564,21 +4601,30 @@ class ComputeManager:
         termination: str = states.REASON_NO_EXIT_CODE,
         **because: Any,
     ) -> dict:
-        """End a job of which nobody will ever read an exit code. Returns the answer."""
+        """End a job of which nobody will ever read an exit code. Returns the answer.
+
+        If somebody had read it, and only the files did not come, it ends with that.
+        """
+        status, exit_code = states.FAILED, None
+        seen = self._seen_over(job)
+        if seen is not None:
+            exit_code = seen.exit_code
+            status, reason, termination = self._without_files(job, seen, _FILES_GONE)
         conflict = self._commit_terminal(
             job,
-            states.FAILED,
-            event=states.FAILED,
-            event_payload={"exit_code": None, **because},
+            status,
+            event=status,
+            event_payload={"exit_code": exit_code, **because},
+            exit_code=exit_code,
             terminal_at=_now_ms(),
             reason=reason,
             termination_reason=termination,
         )
         if conflict is not None:
-            return self._terminal_conflict_result(job, states.FAILED, conflict, [])
+            return self._terminal_conflict_result(job, status, conflict, [])
         return {
-            "status": states.FAILED,
-            "exit_code": None,
+            "status": status,
+            "exit_code": exit_code,
             "output_files": [],
             "featured_files": [],
             "reason": reason,
@@ -4861,8 +4907,8 @@ class ComputeManager:
         notes = []
         if missing:
             notes.append(
-                f"declared outputs were not harvested (still on "
-                f"{alias}:{workdir}): {', '.join(missing)}"
+                f"declared outputs are not among the files that were collected, look "
+                f"for them on the host in: {alias}:{workdir} ({', '.join(missing)})"
             )
         if unverified_files:
             notes.append(
@@ -4876,7 +4922,7 @@ class ComputeManager:
             event_payload={"exit_code": exit_code},
             exit_code=exit_code,
             terminal_at=_now_ms(),
-            reason=harvest_error or "; ".join(notes) or "",
+            reason=_why_unverified(harvest_error, notes),
             termination_reason=(
                 states.REASON_OUTPUTS_UNVERIFIED
                 if (harvest_error or unaccounted)
@@ -5422,6 +5468,10 @@ class ComputeManager:
                 if error is not None:
                     self._give_up_files(job, over, whereabouts, error)
                 return
+            seen = self._seen_over(job)
+            if seen is not None:
+                self._give_up_files(job, seen, _FILES_GONE)
+                return
             self._commit_terminal(
                 job,
                 states.FAILED,
@@ -5438,16 +5488,39 @@ class ComputeManager:
         finally:
             lock.release()
 
-    def _give_up_files(
-        self, job: dict, over: _AlreadyOver, whereabouts: str, error: str
-    ) -> None:
-        """Record the end of a job whose files did not come back."""
-        status, reason, termination = _with_time_limit(
+    def _seen_over(self, job: dict) -> _AlreadyOver | None:
+        """How a job ended that waits for its files, or None for any other.
+
+        Once these are gone, nobody can read the exit code again. But whoever tried to
+        collect them had read it, and left it in the history of the job.
+        """
+        if not self._files_pending(self._recorded(job)):
+            return None
+        seen = self._told(job, "harvest_pending") or self._told(job, "harvest_retry")
+        if seen.get("exit_code") is None:
+            return None
+        return _AlreadyOver(seen["exit_code"], seen.get("time_limit") or "")
+
+    def _without_files(
+        self, job: dict, over: _AlreadyOver, whereabouts: str, error: str = ""
+    ) -> tuple[str, str, str | None]:
+        """How the end of a job whose files did not come back goes on record.
+
+        ``error`` is why they did not. By default it is the one that is on record.
+        """
+        error = error or self._recorded(job)["reason"][len(_HARVEST_PENDING) :]
+        return _with_time_limit(
             over.time_limit,
             states.FAILED,
             f"its files could not be collected, {whereabouts}: {error}",
             states.REASON_OUTPUTS_UNVERIFIED,
         )
+
+    def _give_up_files(
+        self, job: dict, over: _AlreadyOver, whereabouts: str, error: str = ""
+    ) -> None:
+        """Record the end of a job whose files did not come back."""
+        status, reason, termination = self._without_files(job, over, whereabouts, error)
         self._commit_terminal(
             job,
             status,
@@ -5566,12 +5639,9 @@ class ComputeManager:
         # A job that was seen over before, and could not be asked again, was not
         # ended by this. What is lost now is its files.
         for job in self._live_jobs_in(pid, sandbox_id):
-            row = self._recorded(job)
-            if self._files_pending(row):
-                seen = self._told(job, "harvest_pending")
-                over = _AlreadyOver(seen.get("exit_code"), seen.get("time_limit") or "")
-                error = row["reason"][len(_HARVEST_PENDING) :]
-                self._give_up_files(job, over, "they go with its sandbox", error)
+            if self._files_pending(self._recorded(job)):
+                over = self._seen_over(job) or _AlreadyOver(None)
+                self._give_up_files(job, over, "they go with its sandbox")
                 collected.append(job)
 
     def _collect_all_ended(
@@ -5735,8 +5805,13 @@ class ComputeManager:
 
         Only a job that is still live carries the note. One that the poll
         thread, or this very cancel, has meanwhile found to be over gets
-        neither the note nor the event.
+        neither the note nor the event. Its sandbox may still be there all the
+        same, and then ``error`` names it.
         """
+        family, pid = self._split(job["provider"])
+        sandbox_id = str(job.get("sandbox_id") or "")
+        if family == "byoc" and not self._is_destroyed(pid, sandbox_id):
+            error.sandbox_id = sandbox_id
         if states.is_terminal(self._recorded(job).get("status")):
             return
         self._note_live(

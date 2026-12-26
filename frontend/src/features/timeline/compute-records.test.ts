@@ -1132,6 +1132,39 @@ describe("a refresh or a cancel updates the row it was for", () => {
       en: "Job job-1 has ended: completed.",
       zh: "远程任务 job-1 已结束：已完成。",
     },
+    ...(["succeeded", "cancelled"] as const).map((status) => ({
+      // The row has no buttons any more, so this is the only place that says it.
+      name: `202, ${status} before, and its sandbox may still bill`,
+      verb: "cancel" as const,
+      reply: (service: Service) => ({
+        status: 202,
+        body: {
+          outcome: "cancel_indeterminate",
+          reason: "sandbox_unconfirmed",
+          hint: "its sandbox may still be billing",
+          task: service.write("job-1", { status }),
+        },
+      }),
+      warning: true,
+      en: `Job job-1 had already ended (${status === "succeeded" ? "completed" : "cancelled"}), but it was not confirmed that its sandbox is gone. The sandbox may still be billing. If another job of the same provider is under In flight, cancel that one. Otherwise, stop the sandbox in the provider's own console.`,
+      zh: `远程任务 job-1 此前已结束（${status === "succeeded" ? "已完成" : "已取消"}），但没有确认它的沙箱已经销毁，沙箱可能仍在计费。如果「进行中」里还有同一个计算服务的其他任务，请取消那个任务；没有的话，请到该计算服务自己的控制台停止这个沙箱。`,
+    })),
+    {
+      name: "202, the job is over and its files did not come",
+      verb: "cancel",
+      reply: (service) => ({
+        status: 202,
+        body: {
+          outcome: "cancel_indeterminate",
+          reason: "remote_unreachable",
+          hint: CANCEL_NOTE,
+          task: service.write("job-1", { reason: "harvest pending: scp: connection reset" }),
+        },
+      }),
+      warning: true,
+      en: "Job job-1 has ended on the remote, but its files could not be fetched, so nothing was cancelled. Refresh it to try again, or cancel it again to give the files up. (scp: connection reset)",
+      zh: "远程任务 job-1 在远端已经结束，但文件没能收回，所以没有取消。刷新会重试；再取消一次则放弃这些文件。（scp: connection reset）",
+    },
     {
       name: "409, completed",
       verb: "cancel",
@@ -1392,7 +1425,7 @@ describe("a refresh or a cancel updates the row it was for", () => {
       "Its sandbox was near the end of its lifetime, so the job was stopped while its files could still be collected. The command did not fail.";
     expect(notes()).toEqual([
       [inEnglish],
-      [`${inEnglish} Also: declared outputs never arrived: model.pt`],
+      [`${inEnglish} Also: Files that were declared as outputs did not arrive: model.pt`],
       [`${inEnglish} Also: Its files could not be collected and go with its sandbox. (stream reset)`],
       [],
     ]);
@@ -1400,7 +1433,7 @@ describe("a refresh or a cancel updates the row it was for", () => {
     const inChinese = "沙箱快到期了，任务被提前停止，以便收回文件。命令本身没有出错。";
     expect(notes()).toEqual([
       [inChinese],
-      [`${inChinese}另外：declared outputs never arrived: model.pt`],
+      [`${inChinese}另外：声明为输出的文件没有收到：model.pt`],
       [`${inChinese}另外：文件没能收回，会随沙箱一起销毁。（stream reset）`],
       [],
     ]);
@@ -1444,6 +1477,44 @@ describe("a refresh or a cancel updates the row it was for", () => {
       "文件没能收回，仍在那台主机的任务目录里。（scp: connection reset）",
       "文件没能收回，会随沙箱一起销毁。（stream reset）",
       "停止未获确认，任务可能仍在运行并计费。（ssh: no route to host）",
+    ]);
+  });
+
+  it("words why the files of a job cannot be trusted, or are not here", async () => {
+    const reasons = [
+      "its files could not be collected, and what it had left was not found any more: scp: connection reset",
+      "its files could not be collected: harvest archive rejected: harvest exceeds the 100-file limit",
+      "declared outputs never arrived: model.pt, log.txt",
+      "declared outputs are not among the files that were collected, look for them on the host in: " +
+        "lab:~/.openai4s-jobs/job-4 (model.pt)",
+      "harvested but unreadable, so unverifiable: hpc/job-5/model.pt",
+      "ssh submit rejected",
+      "ssh submit produced no job acknowledgement",
+    ];
+    const ids = reasons.map((_, i) => `job-${i + 1}`);
+    const service = fakeService({ f: jobs(ids) }, 20);
+    reasons.forEach((reason, i) => service.write(ids[i]!, { status: "failed", reason }));
+    await open("all");
+    const notes = () =>
+      ids.map((id) => every(rowOf(id)!, (node) => node.classList.contains("compute-task-message"))[0]!.text);
+    expect(notes()).toEqual([
+      "Its files could not be collected, and what the job had left was not found any more. (scp: connection reset)",
+      "Its files could not be collected. (harvest archive rejected: harvest exceeds the 100-file limit)",
+      "Files that were declared as outputs did not arrive: model.pt, log.txt",
+      "Files that were declared as outputs are not among those that were collected. Look for them on the host in lab:~/.openai4s-jobs/job-4 (model.pt)",
+      "Files that were collected cannot be read, so they could not be verified: hpc/job-5/model.pt",
+      "The host refused this job, so it was not started.",
+      "The host did not confirm that this job was started. It may be running and billing.",
+    ]);
+    await speak("zh");
+    expect(notes()).toEqual([
+      "文件没能收回，任务留下的东西后来也找不到了。（scp: connection reset）",
+      "文件没能收回。（harvest archive rejected: harvest exceeds the 100-file limit）",
+      "声明为输出的文件没有收到：model.pt, log.txt",
+      "声明为输出的文件不在收回的文件里，请到那台主机上找：lab:~/.openai4s-jobs/job-4 (model.pt)",
+      "收回的文件无法读取，因此没能核实：hpc/job-5/model.pt",
+      "主机拒绝了这个任务，所以它没有启动。",
+      "主机没有确认这个任务已经启动，它可能正在运行并计费。",
     ]);
   });
 
@@ -2205,6 +2276,31 @@ describe("a refresh or a cancel updates the row it was for", () => {
       ]);
     });
   }
+
+  it("a sandbox that may still bill is reported in another session too", async () => {
+    // "The result is not confirmed here" would hide it, and the row there has no buttons.
+    const service = fakeService({ f: jobs(ORIGINAL), g: [] });
+    await open("all");
+    service.act = (_verb, jobId) => ({
+      status: 202,
+      body: {
+        outcome: "cancel_indeterminate",
+        reason: "sandbox_unconfirmed",
+        task: service.write(jobId, { status: "succeeded" }),
+      },
+    });
+    const late = service.hold(isPost);
+    click(buttonOf("cancel", "job-1"));
+    await settle();
+    resetComputeTasks();
+    S.currentId = "g";
+    await open("all");
+    late();
+    await settle();
+    expect(hints).toHaveLength(1);
+    expect(hints[0]!.warning).toBe(true);
+    expect(hints[0]!.text).toMatch(/^In the session you left: Job job-1 had already ended \(completed\), but/);
+  });
 
   it("the same session opened again is a new view for an answer that was on its way", async () => {
     const service = fakeService({ f: jobs(ORIGINAL) });

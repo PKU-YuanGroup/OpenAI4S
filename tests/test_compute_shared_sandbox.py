@@ -945,6 +945,23 @@ def test_a_job_from_before_is_not_given_the_results_of_a_later_one(
     assert _collected_for(agent, older) == {}
 
 
+def test_a_job_from_before_keeps_an_exit_code_that_was_read(agent, cloud, before):
+    """A cancel had read it, and could not collect the files. Then another job came."""
+    older = before()
+    cloud.fail["wait"] = "stream reset"
+    with pytest.raises(ComputeError):
+        _page(agent).cancel({"job_id": older})
+    before()
+
+    reply = _page(agent).result({"job_id": older})
+
+    row = _row(agent, older)
+    assert (row["status"], row["exit_code"]) == (states.FAILED, 0)
+    assert row["termination_reason"] == states.REASON_OUTPUTS_UNVERIFIED
+    assert reply["exit_code"] == 0 and reply["reason"] == row["reason"]
+    assert "stream reset" in row["reason"] and _has_words(row["reason"])
+
+
 @pytest.mark.parametrize(
     "later", [_UNANSWERED, _CUT_SHORT], ids=["no answer", "a restart"]
 )

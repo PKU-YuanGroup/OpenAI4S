@@ -79,6 +79,7 @@ import {
   computeRecordsT,
   computeStatusText,
   restartDecisionTitle,
+  sandboxMayBill,
   timelineStatusText,
   timelineT,
   workbenchT,
@@ -3870,7 +3871,8 @@ const computeTaskOrigin = (id: string) => ({
  * that this answer does not name. What a list has shown about the job goes
  * before the answer. Once the user has left the list the request was sent
  * from, the answer changes no row and claims no result, but a request that was
- * refused, lost or not confirmed is reported all the same.
+ * refused, lost or not confirmed is reported all the same. So is one that leaves
+ * a `looseEnd` behind although the job has ended.
  */
 async function settleComputeTask(
   jobId: string,
@@ -3878,6 +3880,7 @@ async function settleComputeTask(
   task: ComputeTask | null,
   error: unknown,
   say: (ended: string, news: boolean) => string,
+  looseEnd = false,
 ): Promise<void> {
   const answered = task && computeTaskEnded(task) ? task.status : "";
   // A job that the service has no record of is on no list, whatever became of it.
@@ -3893,6 +3896,7 @@ async function settleComputeTask(
     const ended = computeTasksEnds.get(jobId) || "";
     const text = say(ended || answered, news);
     if (!text) return { text, warning: false };
+    if (looseEnd) return told(text, true);
     if (ended) return told(text, false);
     if (answered) return { text: computeRecordsT("compute.viewChanged", job), warning: false };
     if (here && recorded) unlisted = computeTaskUnlisted(jobId) ?? unlisted;
@@ -4001,10 +4005,17 @@ async function cancelComputeTask(asked: ComputeTask, button: HTMLButtonElement):
       else error = caught;
     }
     const { outcome, reason, task } = answer || {};
-    await settleComputeTask(jobId, from, computeTaskAnswer(task, jobId), error, (ended) =>
-      error && !ended
-        ? computeFailureText(error, jobId, "compute.cancelUnconfirmed")
-        : computeCancelText(shortRuntime(jobId), ended, outcome, reason),
+    const told = computeTaskAnswer(task, jobId);
+    await settleComputeTask(
+      jobId,
+      from,
+      told,
+      error,
+      (ended) =>
+        error && !ended
+          ? computeFailureText(error, jobId, "compute.cancelUnconfirmed")
+          : computeCancelText(shortRuntime(jobId), ended, outcome, reason, told?.reason),
+      sandboxMayBill(outcome, reason),
     );
   } finally {
     computeCancelInFlight.delete(jobId);

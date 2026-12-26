@@ -39,9 +39,10 @@ import traceback
 import uuid
 import zipfile
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
@@ -67,7 +68,11 @@ from openai4s.agent.recovery import (
 )
 from openai4s.agent.runtime import ChatModel, CompactionPolicy, CompletionSignal
 from openai4s.agent.task_modes import TaskMode, resolve_task_mode, task_mode_prompt
-from openai4s.compute.manager import hold_collected_jobs, register_collected_jobs
+from openai4s.compute.manager import (
+    announce_collected_jobs,
+    hold_collected_jobs,
+    register_collected_jobs,
+)
 from openai4s.config import (
     DATA_ROOT_USERS_DIR,
     Config,
@@ -3846,6 +3851,12 @@ class SessionRunner:
         recorded_row: dict[str, Any] | None = None
         harvest_evidence_error: Exception | None = None
 
+        def _poll() -> dict[str, Any]:
+            with announce_collected_jobs(
+                partial(self.artifacts.expect_collected, workspace)
+            ):
+                return manager.result({"job_id": job_id})
+
         def _missing(error: BaseException) -> bool:
             # ComputeError stores the code on `error_kind`. `kind` / `code`
             # are what other failures use. Checking only those two turned
@@ -3858,7 +3869,7 @@ class SessionRunner:
             return str(kind) == "not_found"
 
         try:
-            outcome = manager.result({"job_id": job_id})
+            outcome = _poll()
         except Exception as error:  # noqa: BLE001
             # `not_found` is a client error, not a server fault; anything else
             # is the remote or the transport failing, which the user can retry.
@@ -3875,7 +3886,7 @@ class SessionRunner:
                     and manager.adopt_record(owned)
                 ):
                     try:
-                        outcome = manager.result({"job_id": job_id})
+                        outcome = _poll()
                     except Exception as retry_error:  # noqa: BLE001
                         if _missing(retry_error):
                             raise GatewayError(
@@ -3914,7 +3925,7 @@ class SessionRunner:
             # In `finally`, not after: a harvest that extracted some outputs and
             # then failed has still written real bytes into the workspace, and
             # leaving those unregistered is the same gap on a narrower path.
-            artifact_receipts: list[dict[str, Any]] = []
+            receipts: dict[str, dict[str, Any]] = {}
             if (
                 outcome is not None
                 and self.cfg.roadmap_features.stage11_durable_remote_compute
@@ -3922,8 +3933,8 @@ class SessionRunner:
                 try:
                     from openai4s.compute.stage11 import harvest_artifact_receipts
 
-                    artifact_receipts = harvest_artifact_receipts(
-                        outcome, workspace=workspace
+                    receipts = artifact_receipt_map(
+                        harvest_artifact_receipts(outcome, workspace=workspace)
                     )
                 except Exception as error:  # noqa: BLE001 - reject false lineage
                     harvest_evidence_error = error
@@ -3948,7 +3959,7 @@ class SessionRunner:
                         emit,
                         # Exact harvest identity comes only from the scoped receipts,
                         # never from a later post-event row update.
-                        artifact_receipts=artifact_receipt_map(artifact_receipts),
+                        artifact_receipts=receipts,
                     )
                 except Exception as error:  # noqa: BLE001
                     # Capture must not convert a successful harvest into an error;
@@ -3958,7 +3969,7 @@ class SessionRunner:
                         surface="compute:refresh_capture",
                         request_id=correlation_id(),
                     )
-                    if artifact_receipts:
+                    if receipts:
                         # A verified Stage 11 receipt is a promise that this
                         # refresh durably bound those exact bytes. Returning success
                         # after that binding failed would be the old fail-open gap.
@@ -4040,12 +4051,13 @@ class SessionRunner:
         from openai4s.compute.manager import CANCEL_INDETERMINATE_REASONS, ComputeError
         from openai4s.compute.states import REASON_CANCEL_UNCONFIRMED, is_terminal
 
+        # Before the files arrive: the person may change the branch meanwhile, and
+        # they are in the workspace of this one.
+        session = self._state(root_frame_id, "default")
         try:
             # Whatever becomes of this job: another one may have finished in the
             # sandbox that is destroyed for it, and is collected first.
-            with register_collected_jobs(
-                lambda harvest: self._register_stop_harvest(root_frame_id, harvest)
-            ):
+            with self._registers_what_a_stop_collects(session):
                 outcome = manager.cancel({"job_id": job_id})
         except Exception as error:  # noqa: BLE001
             kind = str(getattr(error, "error_kind", "") or "")
@@ -4073,8 +4085,11 @@ class SessionRunner:
             )
             record = self.store.get_compute_job(job_id) or {"job_id": job_id}
             if is_terminal(record.get("status")):
-                # It ended while this cancel was on its way.
-                return compute_tasks.already_terminal(compute_tasks.public_task(record))
+                # It ended while this cancel was on its way, or before it.
+                task = compute_tasks.public_task(record)
+                if getattr(error, "sandbox_id", None):
+                    return compute_tasks.sandbox_unconfirmed(task)
+                return compute_tasks.already_terminal(task)
             # `ComputeManager.cancel` already maps every failure onto the
             # closed cancel-reason set (`_cancel_failure`); anything that
             # arrives without one of those kinds is an unconfirmed receipt.
@@ -4109,31 +4124,41 @@ class SessionRunner:
             return compute_tasks.already_terminal(task)
         return {"outcome": "cancel_confirmed", "task": task}
 
+    @contextmanager
+    def _registers_what_a_stop_collects(
+        self, session: Any, emit: Any = None
+    ) -> Iterator[None]:
+        """For a cancel or a close, which may find that a job is over."""
+        with (
+            announce_collected_jobs(
+                partial(self.artifacts.expect_collected, session.workspace)
+            ),
+            register_collected_jobs(
+                partial(self._register_stop_harvest, session, emit=emit)
+            ),
+        ):
+            yield
+
     def _register_stop_harvest(
-        self,
-        root_frame_id: str,
-        harvest: dict[str, Any],
-        st: Any = None,
-        emit: Any = None,
+        self, session: Any, harvest: dict[str, Any], emit: Any = None
     ) -> None:
         """Register the files a stop collected, as a refresh registers its own.
 
         By name: a Cell may have been writing other files all the while. The
         outcome is on record by now, so nothing here can fail the stop: what goes
-        wrong reaches the operator diagnostic only. ``st`` and ``emit`` come with
-        the agent's own stop, whose conversation then shows the files.
+        wrong reaches the operator diagnostic only. ``emit`` comes with the agent's
+        own stop, whose conversation then shows the files.
         """
         try:
-            session = st or self._state(root_frame_id, "default")
-            receipts: list[dict[str, Any]] = []
+            receipts: dict[str, dict[str, Any]] = {}
             if self.cfg.roadmap_features.stage11_durable_remote_compute:
                 from openai4s.compute.stage11 import harvest_artifact_receipts
 
                 try:
-                    receipts = harvest_artifact_receipts(
-                        harvest, workspace=session.workspace
+                    receipts = artifact_receipt_map(
+                        harvest_artifact_receipts(harvest, workspace=session.workspace)
                     )
-                except ValueError as error:
+                except (ValueError, ArtifactOperationError) as error:
                     # Registered without an origin rather than with a false one.
                     record_diagnostic(
                         error,
@@ -4143,8 +4168,8 @@ class SessionRunner:
             captured = self.artifacts.capture_collected(
                 session,
                 harvest["output_files"],
-                emit or self.hub.emitter(root_frame_id),
-                artifact_receipts=artifact_receipt_map(receipts),
+                emit or self.hub.emitter(session.root_frame_id),
+                artifact_receipts=receipts,
             )
             if emit is not None and captured.artifacts:
                 self._emit_artifact_step(session, "", captured.artifacts, emit)
@@ -10272,11 +10297,7 @@ class SessionRunner:
         if name in ("compute_cancel", "compute_close"):
             # Not under the capture lease below, which is refused while a
             # background Cell runs: what this stops may be billing.
-            with register_collected_jobs(
-                lambda harvest: self._register_stop_harvest(
-                    st.root_frame_id, harvest, st, emit
-                )
-            ):
+            with self._registers_what_a_stop_collects(st, emit):
                 try:
                     return invoke()
                 finally:

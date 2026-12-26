@@ -1716,6 +1716,48 @@ def test_the_page_lists_the_files_of_the_other_job(tmp_path, monkeypatch, confir
     assert len(client.store.list_versions(saved["artifact_id"])) == 1
 
 
+@pytest.mark.parametrize("why", ["no answer", "the files of another job"])
+def test_a_sandbox_that_may_still_bill_is_told_though_its_job_had_ended(
+    web, cloud, why
+):
+    """The page said that the job "had already ended", and nothing else. Its row has no
+    buttons any more, so nobody would have heard of the sandbox again."""
+    job_id, other = web.submit()["job_id"], web.submit()["job_id"]
+    cloud.finish(0, job_id, answer_txt="42\n")
+    if why == "no answer":
+        cloud.fail["terminate"] = "the provider did not answer"
+    else:
+        cloud.finish(0, other, answer_txt="43\n")
+        cloud.fail[f"wait {other}"] = "stream reset"
+
+    status, body = web.press_cancel(job_id)
+
+    assert (status, body["outcome"]) == (202, "cancel_indeterminate")
+    assert body["reason"] == states.REASON_SANDBOX_UNCONFIRMED
+    assert "sandbox may still be billing" in body["hint"]
+    assert body["task"]["status"] == states.SUCCEEDED
+    assert cloud.running == ["sbx-1"]
+    # The other job names the sandbox too, and a cancel of that one ends it.
+    cloud.fail.clear()
+    assert web.press_cancel(other)[1]["task"]["terminal"] is True
+    assert cloud.running == []
+
+
+def test_a_sandbox_that_somebody_else_destroyed_is_no_loose_end(web, cloud):
+    """The agent closes its handle while the page cancels the job. The page's request
+    comes second, and the provider refuses it."""
+    job_id = web.submit()["job_id"]
+    cloud.finish(0, answer_txt="42\n")
+    close = {"provider": "byoc:nvidia", "job_ids": [job_id]}
+    cloud.before["terminate"] = lambda: web.dispatcher._m_compute_close(close)
+
+    status, body = web.press_cancel(job_id)
+
+    assert cloud.running == []
+    assert (status, body["code"]) == (409, "already_terminal")
+    assert body["task"]["status"] == states.SUCCEEDED
+
+
 def _in_the_background(web, before):
     web.client.runner.artifacts.capture_background(
         web.state, "exec-1", before, _nothing
@@ -1889,6 +1931,140 @@ def test_an_end_on_record_is_told_though_the_job_is_still_locked(
     assert asked[0]["error_kind"] == "harvest_pending"
     assert asked[1]["left_on_remote"] is False
     assert asked[1]["job_id"] == job_id
+
+
+@pytest.fixture
+def arrival(monkeypatch):
+    """What somebody does right before or after a job's files arrive in the workspace."""
+    publish = ComputeManager._publish_harvest
+    does: dict[str, object] = {}
+
+    def arrive(self, staging, dest):
+        does.pop("before", lambda: None)()
+        publish(self, staging, dest)
+        does.pop("after", lambda: None)()
+
+    monkeypatch.setattr(ComputeManager, "_publish_harvest", arrive)
+    return does
+
+
+def _refresh_it(web, job_id):
+    _refresh(web.client, web.frame, job_id)
+
+
+@pytest.mark.parametrize(
+    "ask, end_the_run",
+    [
+        *WHILE_IT_IS_DESTROYED.args[1],
+        (_refresh_it, _in_a_cell),
+        (_refresh_it, _in_the_background),
+    ],
+)
+@pytest.mark.parametrize(
+    "wrote", [False, True], ids=["it read them", "it wrote to one"]
+)
+def test_a_run_that_ends_as_the_files_arrive_leaves_them_alone(
+    either_web, cloud, arrival, ask, end_the_run, wrote
+):
+    """They can only be registered once they are there. A run that ended just then listed
+    all of them as its own, though it had written to none. With Stage 11 on, they are
+    refused as soon as one was written to, and then nobody would list the others."""
+    web = either_web
+    job_id = web.submit()["job_id"]
+    cloud.finish(0, answer_txt="42\n", log_txt="done\n")
+    answer, log = (f"hpc/{job_id}/{name}" for name in ("answer.txt", "log.txt"))
+    before = web.client.runner.artifacts.snapshot(web.state.workspace)
+
+    def end():
+        if wrote:
+            (web.state.workspace / answer).write_text("normalised by the run\n")
+        end_the_run(web, before)
+
+    arrival["after"] = end
+    ask(web, job_id)
+
+    assert web.client.store.get_compute_job(job_id)["status"] == states.SUCCEEDED
+    ran = "cell-1" if end_the_run is _in_a_cell else "exec-1"
+    of = {
+        name: [
+            version["producing_cell_id"]
+            for version in _history(web.client, web.frame, name)
+        ]
+        for name in (answer, log)
+    }
+    assert of[log] == [None]
+    assert ran in of[answer] if wrote else of[answer] == [None]
+
+
+EITHER_REQUEST = pytest.mark.parametrize(
+    "ask", [_refresh, _cancel], ids=["refresh", "cancel"]
+)
+
+
+@EITHER_REQUEST
+def test_files_that_arrive_after_a_change_of_the_branch_are_listed(
+    either_web, cloud, arrival, ask
+):
+    """They are in the workspace of the branch that the person has left. A cancel looked
+    for them in the other one, and nothing ever listed them."""
+    web = either_web
+    post, base = web.client.post, f"/frames/{web.frame}/branches"
+    (web.state.workspace / "first.txt").write_text("1")
+    checkpoint = post(f"{base}/checkpoints", {"reason": "before"})[1]["checkpoint_id"]
+    fork = {"from_checkpoint_id": checkpoint, "name": "other"}
+    other = post(f"{base}/fork", fork)[1]["branch_id"]
+    job_id = web.submit()["job_id"]
+    cloud.finish(0, answer_txt="42\n")
+    switched = []
+    arrival["before"] = lambda: switched.append(post(f"{base}/{other}/activate")[0])
+
+    ask(web.client, web.frame, job_id)
+
+    assert switched == [200]
+    assert _registered(web.client, web.frame) == {f"hpc/{job_id}/answer.txt": 1}
+
+
+@EITHER_REQUEST
+def test_files_that_arrive_for_a_deleted_session_are_not_listed(
+    web, cloud, arrival, ask
+):
+    """The page of its project showed them, with no session behind them."""
+    job_id = web.submit()["job_id"]
+    cloud.finish(0, answer_txt="42\n")
+    project = web.client.store.get_frame(web.frame)["project_id"]
+    arrival["before"] = lambda: web.client._call("DELETE", f"/frames/{web.frame}", None)
+
+    ask(web.client, web.frame, job_id)
+
+    assert web.client.store.get_frame(web.frame) is None
+    assert _registered(web.client, web.frame) == {}
+    assert "answer.txt" not in json.dumps(
+        web.client.get(f"/projects/{project}/artifacts")[1]
+    )
+    assert web.frame not in web.client.runner._sessions
+
+
+@EITHER_REQUEST
+def test_more_files_than_their_origins_can_be_kept_of_are_listed_too(
+    tmp_path, cloud, monkeypatch, ask
+):
+    """With Stage 11 on, up to 512 files get their origin on record. One more, and none
+    of them was listed."""
+    monkeypatch.setenv(STAGE_11, "1")
+    monkeypatch.setattr("openai4s.server.artifacts._MAX_ARTIFACT_RECEIPTS", 1)
+    web = _Web(tmp_path)
+    job_id = web.submit()["job_id"]
+    cloud.finish(0, answer_txt="42\n", log_txt="done\n")
+
+    status, body = ask(web.client, web.frame, job_id)
+
+    names = [f"hpc/{job_id}/{name}" for name in ("answer.txt", "log.txt")]
+    assert _registered(web.client, web.frame) == dict.fromkeys(names, 1)
+    # The refresh still says that it could not tell where they came from.
+    without = (502, "harvest_provenance_invalid")
+    assert (status, body["code"]) == (
+        without if ask is _refresh else (409, "already_terminal")
+    )
 
 
 def test_a_refresh_that_brought_nothing_takes_nothing(either_web, cloud):

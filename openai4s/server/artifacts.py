@@ -20,7 +20,7 @@ import weakref
 from collections.abc import Container, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator, Protocol
 
@@ -4061,6 +4061,27 @@ class ArtifactManager:
             if identity not in (before.get(path), collected.get(path))
         ]
 
+    def expect_collected(self, workspace: Path, staging: Path, name: str) -> None:
+        """Tell the runs under way of a job's files that are about to arrive.
+
+        ``staging`` is the folder that ``hpc/<name>`` is about to be. Without this, a
+        run that ended after they had arrived, and before anybody could register
+        them, listed all of them as its own.
+        """
+        key = self._claim_workspace_key(workspace)
+        arriving: WorkspaceSnapshot = {}
+        for parent, _folders, names in os.walk(staging):
+            inside = os.path.relpath(parent, staging)
+            for file in names:
+                identity = self._live_fingerprint(Path(parent, file))
+                if identity is not None:
+                    there = os.path.normpath(os.path.join("hpc", name, inside, file))
+                    arriving[str(workspace / there)] = identity
+        with self._baseline_lock:
+            for run in self._open_baselines.values():
+                if run.workspace == key:
+                    run.collected.update(arriving)
+
     @contextmanager
     def _kept_from_runs(self, workspace: Path, paths: Iterable[str]) -> Iterator[None]:
         """Keep the runs under way from registering these files as their own.
@@ -4968,23 +4989,40 @@ class ArtifactManager:
         Nor can it drain the remote provenance that the session holds, which is
         never about a job. Where a job's files came from is in
         ``artifact_receipts``.
+
+        If that cannot be proven, because somebody has written to one of them since
+        they arrived, they are registered without it before this raises. The runs
+        that have ended meanwhile did not list them, so nobody else would.
+
+        Nothing is registered for a session that was deleted while they were on their
+        way. They would be on its project's list without a session to belong to.
         """
+        if self.store.get_frame(session.root_frame_id) is None:
+            return CaptureResult([], [], [])
         home = os.path.realpath(session.workspace)
         collected = {
             str(session.workspace / os.path.relpath(os.path.realpath(path), home))
             for path in paths
         }
+        register = partial(
+            self.capture,
+            session,
+            session.cell_index,
+            None,
+            {},
+            emit,
+            language="native",
+            only=collected,
+        )
         with self._kept_from_runs(session.workspace, collected):
-            return self.capture(
-                session,
-                session.cell_index,
-                None,
-                {},
-                emit,
-                language="native",
-                artifact_receipts=artifact_receipts,
-                only=collected,
-            )
+            try:
+                return register(artifact_receipts=artifact_receipts)
+            except ArtifactOperationError as error:
+                if not artifact_receipts:
+                    raise
+                unproven = error
+                register()
+        raise unproven
 
     #: How many deleted paths one Cell's reconciliation looks up at most.
     _REMOVED_LOOKUP_MAX = 64
