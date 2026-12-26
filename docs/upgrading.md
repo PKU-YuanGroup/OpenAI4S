@@ -269,6 +269,8 @@ What else changes:
   sandbox provider also destroyed the sandboxes in which its parent and other
   sub-agents had jobs there, and so ended these. Now it releases the one that it
   rented, and the one of a job that it attached to if no other job is in there.
+  Its parent, for its part, no longer destroys the sandbox of a sub-agent that is
+  still at work.
 - **Jobs that share a sandbox.** In 1.0.4 every submit to a sandbox provider
   cleared what the job before it had left there. A refresh or a `.result()` of
   the earlier job then took the exit code and the files of the later one for its
