@@ -6,8 +6,8 @@ Vitest property tests for the workbench, written with fast-check. Each one state
 
 | File | What it holds |
 | --- | --- |
-| [`fc.ts`](fc.ts) | fast-check configured once for this directory: a fixed seed and 100 runs, so the gate gives the same verdict on every run. `OPENAI4S_FC_RUNS` and `OPENAI4S_FC_SEED` (a number, or `random`) widen the search. |
-| [`fc.test.ts`](fc.test.ts) | Checks that profile: two runs draw the same examples, and the seed and run count are the gate's. |
+| [`fc.ts`](fc.ts) | fast-check configured once for this directory: a fixed seed and 100 runs, so the gate gives the same verdict on every run. `OPENAI4S_FC_RUNS` and `OPENAI4S_FC_SEED` (a number, or `random`) widen the search; more runs get more time in proportion. |
+| [`fc.test.ts`](fc.test.ts) | Checks that profile: two runs draw the same examples, and the seed and run count are the gate's. Also checks that every `fc.assert` in the workbench's tests is awaited: the failure of a dropped one shows beside no test. |
 | [`ws.prop.test.ts`](ws.prop.test.ts) | The socket sequence gate applies each position once, in order. |
 | [`plan.prop.test.ts`](plan.prop.test.ts) | Plan completion, point clipping, and the level badge's wording. |
 | [`cellOutput.prop.test.ts`](cellOutput.prop.test.ts) | Cell output line count and terminal digest for any chunking. |
@@ -21,9 +21,9 @@ Vitest property tests for the workbench, written with fast-check. Each one state
 | [`turnStatus.prop.test.ts`](turnStatus.prop.test.ts) | The running turn's status row follows its latest event. |
 | [`messages.prop.test.ts`](messages.prop.test.ts) | Step groups fold and add up; a failure's one way out. |
 | [`permission.prop.test.ts`](permission.prop.test.ts) | Approval card default scope and suggested rule. |
-| [`md.prop.test.ts`](md.prop.test.ts) | Markdown renderer: inline TeX vs prose dollars, intraword underscores, nesting bound, task lists, footnotes, link targets and the base path. |
+| [`md.prop.test.ts`](md.prop.test.ts) | Markdown renderer: inline TeX vs prose dollars, intraword underscores, nesting bound, task lists, footnotes, link targets and the base path, and the renderer's placeholder characters typed by hand. |
 | [`artifacts.prop.test.ts`](artifacts.prop.test.ts) | Artifact viewers and the dock: text decoding, table cells and sorting, Files order and counts, version deep links, tab labels and order, igv popups, structures, relative pictures. |
-| [`csv.prop.test.ts`](csv.prop.test.ts) | Delimited and JSON tables read back cell for cell; the Files tile shape agrees. |
+| [`csv.prop.test.ts`](csv.prop.test.ts) | Delimited and JSON tables read back cell for cell; the Files tile shape agrees; a repeated name takes the first suffix that is free; the first record is the header and nothing of the rows below; behind a first name with a line break stands the delimiter; a quote inside a cell is text and a stray opening quote hides no row; a prefix of a delimited or a JSON table gives its whole rows and no more; the share page's own reader draws the same rows. |
 | [`scrub.prop.test.ts`](scrub.prop.test.ts) | Provider key shapes are hidden; model ids are shown as written. |
 | [`genome.prop.test.ts`](genome.prop.test.ts) | BED stays BED; tracks show each file's own coordinates. |
 | [`shell.prop.test.ts`](shell.prop.test.ts) | Base path, API request paths, search-link schemes, page language. |

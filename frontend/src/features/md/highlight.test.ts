@@ -111,9 +111,10 @@ describe("mdHighlight (unified scanner)", () => {
     const elapsed = performance.now() - started;
     // Re-tokenizing from the top on each of ~1,600 chunks costs ~800 fresh
     // passes; resuming at the last line costs ~25. The budget is relative to
-    // this machine: a fixed 1500 ms failed on a CI runner at 1560 ms.
+    // this machine: a fixed 1500 ms failed on a CI runner at 1560 ms, and the
+    // default limit of a test, 5 s, on a busy laptop.
     expect(elapsed).toBeLessThan(200 * fresh);
-  });
+  }, 30_000);
 
   it("derives EDKW from the unified table", () => {
     expect(editorKeywords("py")).toContain("def");

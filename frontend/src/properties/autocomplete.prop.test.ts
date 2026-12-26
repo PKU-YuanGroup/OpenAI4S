@@ -80,8 +80,8 @@ describe("the / skill picker", () => {
   // with nothing typed; a query that starts a collection's id reaches all its
   // members there, and only there (Settings matches the skill's own words).
   // Generalises: e38aa8a99, f70f67c19, d44b23741
-  it("lists every match once, runnable and recent first, and reaches a collection by its name", () => {
-    fc.assert(
+  it("lists every match once, runnable and recent first, and reaches a collection by its name", async () => {
+    await fc.assert(
       fc.property(catalogArb, queryArb, fc.boolean(), recentArb, (rows, query, showAll, recentAt) => {
         const items = rows.map((row) =>
           skillToAcItem({
@@ -147,7 +147,7 @@ describe("the @ file picker", () => {
   // section (open in the panel, this conversation, the project), each
   // section keeping its own order.
   // Generalises: 0212e5169, 9ddb39496
-  it("inserts the bare name, pins the version, and lists the rows by section", () => {
+  it("inserts the bare name, pins the version, and lists the rows by section", async () => {
     const artifactArb = fc.record({
       filename: fc.constantFrom(...FILES),
       artifact_id: fc.constantFrom("a-1", "a-2", "a-3", "a-4", "a-5"),
@@ -155,7 +155,7 @@ describe("the @ file picker", () => {
       root_frame_id: fc.constantFrom("f-1", "f-2", null),
       size_bytes: fc.oneof(fc.nat({ max: 5_000_000 }), fc.constant(null)),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(artifactArb, { maxLength: 8 }), fc.constantFrom("a-1", "a-3", null), (artifacts, open) => {
         const rows = artifacts.map((a) =>
           artifactToAcItem(a, "f-1", "from another conversation", { openArtifactId: open }),
@@ -189,7 +189,7 @@ describe("the @ file picker", () => {
   // or only written inside another word or name; an old text-form
   // `@name#v-…` reads as `@name`.
   // Generalises: 0212e5169
-  it("sends a pin for each @ token left in the text, and reads an old pinned token as its name", () => {
+  it("sends a pin for each @ token left in the text, and reads an old pinned token as its name", async () => {
     type Step = { pick: string; version: string } | { word: string } | { drop: number };
     const stepArb: fc.Arbitrary<Step> = fc.oneof(
       { weight: 4, arbitrary: fc.record({ pick: fc.constantFrom(...FILES), version: fc.constantFrom("v-1", "v-2", "v-3", "v-4", "v-5", "v-6") }) },
@@ -201,7 +201,7 @@ describe("the @ file picker", () => {
       },
       { weight: 2, arbitrary: fc.record({ drop: fc.nat({ max: 9 }) }) },
     );
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(stepArb, { maxLength: 14 }), (steps) => {
         clearMentions();
         const parts: string[] = [];
@@ -229,7 +229,7 @@ describe("the @ file picker", () => {
       fc.constantFrom("see", "数据", "#v-abcdef12", "@x#v-abc", "@fig.png#tag"),
       fc.tuple(fc.constantFrom(...FILES), fc.stringMatching(/^[0-9A-Za-z]{6,12}$/)).map(([name, id]) => ({ name, id })),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(partArb, { maxLength: 8 }), (parts) => {
         const sent = parts.map((p) => (typeof p === "string" ? p : `@${p.name}#v-${p.id}`)).join(" ");
         const read = parts.map((p) => (typeof p === "string" ? p : `@${p.name}`)).join(" ");
@@ -245,7 +245,7 @@ describe("the composer's trigger at the caret", () => {
   // query is everything typed after it, and nothing opens after a Latin
   // letter, digit or punctuation.
   // Generalises: 9a79c43c9
-  it("opens at a word's start, and / also straight after CJK text", () => {
+  it("opens at a word's start, and / also straight after CJK text", async () => {
     const BEFORE: Record<string, "space" | "cjk" | "other"> = {
       "": "space",
       " ": "space",
@@ -260,7 +260,7 @@ describe("the composer's trigger at the caret", () => {
       ".": "other",
       ")": "other",
     };
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.constantFrom("", "use the ", "请用", "x"),
         fc.constantFrom(...Object.keys(BEFORE)),

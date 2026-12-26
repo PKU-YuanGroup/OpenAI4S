@@ -74,7 +74,7 @@ describe("sub-agents of one kind", () => {
   it("are named by their tasks on their cards and their steps", async () => {
     for (const lang of ["en", "zh"] as const) {
       await setLang(lang);
-      fc.assert(
+      await fc.assert(
         fc.property(
           fc.integer({ min: 2, max: 4 }).chain((n) => fc.tuple(...Array.from({ length: n }, (_, k) => delegationArb(k)))),
           (steps) => {
@@ -89,7 +89,7 @@ describe("sub-agents of one kind", () => {
           },
         ),
       );
-      fc.assert(
+      await fc.assert(
         fc.property(
           fc.uniqueArray(fc.stringMatching(/^ch-[0-9a-f]{5}$/), { minLength: 2, maxLength: 4 }),
           fc.boolean(),

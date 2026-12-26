@@ -6,8 +6,8 @@
 
 | 文件 | 内容 |
 | --- | --- |
-| [`fc.ts`](fc.ts) | 为本目录统一配置的 fast-check：固定种子、100 次运行，因此门禁每次运行结论相同。`OPENAI4S_FC_RUNS` 与 `OPENAI4S_FC_SEED`（数字或 `random`）可扩大搜索范围。 |
-| [`fc.test.ts`](fc.test.ts) | 校验该配置：两次运行抽到相同的样例，种子与运行次数即门禁所用的值。 |
+| [`fc.ts`](fc.ts) | 为本目录统一配置的 fast-check：固定种子、100 次运行，因此门禁每次运行结论相同。`OPENAI4S_FC_RUNS` 与 `OPENAI4S_FC_SEED`（数字或 `random`）可扩大搜索范围，时限随运行次数同比放宽。 |
+| [`fc.test.ts`](fc.test.ts) | 校验该配置：两次运行抽到相同的样例，种子与运行次数即门禁所用的值。同时校验工作台测试里的每个 `fc.assert` 都有 `await`：漏掉时，失败不会记在任何测试名下。 |
 | [`ws.prop.test.ts`](ws.prop.test.ts) | 套接字序号门：每个位置按序只应用一次。 |
 | [`plan.prop.test.ts`](plan.prop.test.ts) | 计划完成判定、要点截断与级别徽标措辞。 |
 | [`cellOutput.prop.test.ts`](cellOutput.prop.test.ts) | 任意分块下的 Cell 输出行数与终端摘要。 |
@@ -21,9 +21,9 @@
 | [`turnStatus.prop.test.ts`](turnStatus.prop.test.ts) | 运行中轮次的状态行跟随最新事件。 |
 | [`messages.prop.test.ts`](messages.prop.test.ts) | 步骤分组折叠并可累加；失败的唯一出路。 |
 | [`permission.prop.test.ts`](permission.prop.test.ts) | 审批卡默认范围与建议规则。 |
-| [`md.prop.test.ts`](md.prop.test.ts) | Markdown 渲染：行内 TeX 与正文美元符、词内下划线、嵌套上限、任务列表、脚注、链接目标与基础路径。 |
+| [`md.prop.test.ts`](md.prop.test.ts) | Markdown 渲染：行内 TeX 与正文美元符、词内下划线、嵌套上限、任务列表、脚注、链接目标与基础路径，以及手打的渲染器占位字符。 |
 | [`artifacts.prop.test.ts`](artifacts.prop.test.ts) | 文件查看器与停靠栏：文本解码、表格单元与排序、文件列表排序与计数、版本深链、标签页名称与顺序、igv 弹窗、结构式、相对图片。 |
-| [`csv.prop.test.ts`](csv.prop.test.ts) | 分隔符表格与 JSON 表格逐格读回；文件卡片的形状与之一致。 |
+| [`csv.prop.test.ts`](csv.prop.test.ts) | 分隔符表格与 JSON 表格逐格读回；文件卡片的形状与之一致；重名的列取第一个空着的后缀；首条记录就是表头，不带入下面的行；第一个列名含换行时，紧跟在它后面的就是分隔符；单元格里的引号是普通字符，游离的开头引号不会藏起任何一行；分隔符表格或 JSON 表格只有前缀时，给出其中完整的行，不多也不少；分享页自带的读取函数画出同样的行。 |
 | [`scrub.prop.test.ts`](scrub.prop.test.ts) | 各家密钥形态均被隐藏；模型 id 原样显示。 |
 | [`genome.prop.test.ts`](genome.prop.test.ts) | BED 始终按 BED 读；轨道显示文件自身的坐标。 |
 | [`shell.prop.test.ts`](shell.prop.test.ts) | 基础路径、API 请求路径、搜索链接协议、页面语言。 |

@@ -2,10 +2,10 @@
  * Tabular parsers for the new workbench.
  *
  * scientific_renderers.js is the scientific-parser home and is not modified
- * (F-08: 本体不动). It does not export a CSV parser; the RFC-4180-ish loop at
- * app.js:9690-9704 (parseDelimited) is the only path that keeps a newline
- * inside a quoted field. csvFields (12907-12916) and parseTable (12878) now
- * share that engine so a quoted-newline sample cannot diverge.
+ * (F-08: 本体不动). It does not export a CSV parser; app.js:9690-9704
+ * (parseDelimited) was the only path that kept a newline inside a quoted
+ * field. Everything here that needs to know where a cell ends asks `readCell`,
+ * so a table's rows, its first record and its guessed delimiter cannot diverge.
  */
 
 export type ArtifactRef = {
@@ -13,57 +13,106 @@ export type ArtifactRef = {
   content_type?: string | null;
 };
 
+/** What may separate the cells of a table that does not say; the first of equals is taken. */
+const DELIMITERS = "\t,;|";
+
+/** Where the text from `from` on meets a delimiter, a line break or its end. */
+function cellEnd(text: string, from: number, delimiters: string): number {
+  let at = from;
+  for (; at < text.length; at++) {
+    const c = text.charAt(at);
+    if (c === "\n" || delimiters.includes(c)) break;
+  }
+  return at;
+}
+
+const withoutCr = (text: string): string => (text.includes("\r") ? text.replace(/\r/g, "") : text);
+
 /**
- * Minimal RFC-4180-ish parser: quoted fields, `""` escapes, CRLF.
- * Port of app.js:9690-9704.
+ * Lines that end with CR alone, as Excel's "CSV (Macintosh)" writes them, end
+ * with LF. The first line tells: a quoted cell further down may hold an LF.
  */
-export function parseDelimited(text: string, sep: string): string[][] {
+const withLf = (text: string): string =>
+  text.includes("\n") && !/^[^\r\n]*\r(?![\r\n])/.test(text) ? text : text.replace(/\r\n?/g, "\n");
+
+type Cell = {
+  text: string;
+  /** Where its delimiter or line break stands, or the text's length. */
+  end: number;
+  /** A quote opens the cell and none closes it before the text ends. */
+  unclosed?: boolean;
+};
+
+/**
+ * The cell that begins at `from`, as Python's `csv` reads it: a small table has
+ * to read as its .csv.gz does, which the server previews. A quote opens a
+ * quoted cell only at its start; there the first quote that is not doubled
+ * closes it, and what follows up to the delimiter still belongs to the cell.
+ * Any other quote is text: the inch mark of `12" pipe` once took the rows
+ * below into its cell, up to the next one.
+ *
+ * Two readings differ from Python's. White space may stand before the opening
+ * quote (`a, "b, c"`). And a quoted cell that runs over a line break has to end
+ * with its closing quote; where other text follows it, or nothing closes the
+ * cell, the opening quote is text and the row ends at its line. Python reads on
+ * and hides those rows.
+ */
+function readCell(text: string, from: number, delimiters: string): Cell {
+  const end = cellEnd(text, from, delimiters);
+  const cell = text.slice(from, end);
+  const lead = cell.trimStart();
+  if (!lead.startsWith('"')) return { text: withoutCr(cell), end };
+  const open = end - lead.length;
+  let close = text.indexOf('"', open + 1);
+  while (close >= 0 && text.charAt(close + 1) === '"') close = text.indexOf('"', close + 2);
+  if (close < 0) return { text: withoutCr(cell), end, unclosed: true };
+  const last = cellEnd(text, close + 1, delimiters);
+  const tail = text.slice(close + 1, last);
+  if (tail.trim() && text.slice(open, close).includes("\n")) return { text: withoutCr(cell), end };
+  const quoted = text.slice(open + 1, close).replace(/""/g, '"');
+  return { text: withoutCr(text.slice(from, open)) + quoted + withoutCr(tail), end: last };
+}
+
+/** What an Excel cell takes in a file at most: 32,767 characters, each quote doubled. */
+const LONGEST_CELL = 65536;
+
+/**
+ * Whether the quote at `at`, which nothing closes in this beginning of a file, is
+ * text, as it is in a whole file. If not, its cell ends behind the cut. `before`
+ * are the cells to its left. It is text if the cell would be longer by now than
+ * any is, and rows go on behind it: its line and the next 20 have as many cells
+ * as the header, or all one more, as R writes them. The lines of a long answer or
+ * of a JSON document in a cell do not come out equal.
+ */
+function isStray(text: string, at: number, sep: string, before: string[], header?: string[]): boolean {
+  if (text.length - at <= LONGEST_CELL) return false;
+  const lines = text.slice(at).split("\n", 22);
+  const [own = 0, ...next] = parseDelimited(lines.slice(0, 21).join("\n"), sep).map((row) => row.length);
+  const width = before.length + own;
+  const more = header ? width - header.length : 0;
+  return lines.length === 22 && width > 1 && (more === 0 || more === 1) && next.every((cells) => cells === width);
+}
+
+/**
+ * The rows of a delimited text, a blank line as `[""]`. `cut` says that the
+ * text is the beginning of a longer file: the row it was cut in is left out.
+ */
+export function parseDelimited(text: string, sep: string, cut = false): string[][] {
+  const src = withLf(String(text == null ? "" : text));
   const rows: string[][] = [];
   let row: string[] = [];
-  let field = "";
-  let q = false;
-  const src = String(text == null ? "" : text);
-  for (let i = 0; i < src.length; i++) {
-    const ch = src.charAt(i);
-    if (q) {
-      if (ch === '"') {
-        if (src.charAt(i + 1) === '"') {
-          field += '"';
-          i++;
-        } else q = false;
-      } else field += ch;
-    } else if (ch === '"') q = true;
-    else if (ch === sep) {
-      row.push(field);
-      field = "";
-    } else if (ch === "\n") {
-      row.push(field);
-      rows.push(row);
-      row = [];
-      field = "";
-    } else if (ch !== "\r") field += ch;
-  }
-  if (field.length || row.length) {
-    row.push(field);
-    rows.push(row);
+  for (let at = 0; at <= src.length; ) {
+    const cell = readCell(src, at, sep);
+    const atEnd = cell.end === src.length;
+    if (cut && (atEnd || (cell.unclosed && !isStray(src, at, sep, row, rows.find((r) => !isBlankRow(r)))))) break;
+    row.push(cell.text);
+    at = cell.end + 1;
+    if (!atEnd && src.charAt(cell.end) !== "\n") continue;
+    // Behind the last line break stands no row, only an empty cell.
+    if (!atEnd || row.length > 1 || cell.text) rows.push(row);
+    row = [];
   }
   return rows;
-}
-
-/**
- * One-record field splitter. Same engine as parseDelimited; fields are trimmed
- * to match app.js:12907-12916. A quoted newline in `line` stays inside the field.
- */
-export function csvFields(line: string, sep?: string): string[] {
-  sep = sep || ",";
-  const rows = parseDelimited(String(line == null ? "" : line), sep);
-  const row = rows[0];
-  if (!row) return [""];
-  return row.map((s) => s.trim());
-}
-
-export function csv(line: string, sep?: string): string[] {
-  return csvFields(line, sep);
 }
 
 /**
@@ -79,14 +128,28 @@ export function delimiterFor(
   const type = String(contentType || "").toLowerCase();
   if (/\.tsv$/.test(name) || /tab-separated/.test(type)) return "\t";
   if (/\.csv$/.test(name) || /\bcsv\b/.test(type)) return ",";
+  if (/\btsv\b/.test(type)) return "\t";
+  // Counted where they end a cell: a quoted name may hold any of them. The first
+  // line decides if it holds one. If its only name is quoted and runs on to the
+  // next line, the delimiter stands behind the closing quote. What follows is not
+  // counted: the commas of `buffer (NaCl, KCl, Tris)` can outnumber the tabs.
   const header = String(headerLine || "");
+  const ends: Record<string, number> = {};
+  for (let at = 0, runsOn = false; at < header.length && !runsOn; ) {
+    const { end } = readCell(header, at, DELIMITERS);
+    runsOn = header.slice(at, end).includes("\n");
+    if (at && runsOn) break;
+    const c = header.charAt(end);
+    ends[c] = (ends[c] || 0) + 1;
+    at = end + 1;
+  }
   let best = ",";
-  let width = 1;
-  for (const candidate of ["\t", ",", ";", "|"]) {
-    const fields = csvFields(header, candidate).length;
-    if (fields > width) {
+  let most = 0;
+  for (const candidate of DELIMITERS) {
+    const count = ends[candidate] || 0;
+    if (count > most) {
       best = candidate;
-      width = fields;
+      most = count;
     }
   }
   return best;
@@ -107,56 +170,135 @@ export function filledWidth(row: string[]): number {
  * One key per column. Row objects are keyed by header, so a repeated name
  * (`mean,mean,sd`) used to overwrite its twin and cells past the header were
  * dropped. A repeat takes pandas' `.1`, `.2` suffix; a cell past the header is
- * keyed by its position, as array rows are.
+ * keyed by its position, as array rows are. A sheet can have thousands of equal
+ * or blank names: each goes on from the last suffix, and does not try them all.
  */
 export function columnNames(header: string[], width: number): string[] {
   const seen = new Set<string>();
+  const last = new Map<string, number>();
   const names: string[] = [];
   for (let i = 0; i < width; i++) {
     const base = i < header.length ? header[i] || "" : String(i);
     let name = base;
-    for (let n = 1; seen.has(name); n++) name = `${base}.${n}`;
+    let n = last.get(base) || 0;
+    while (seen.has(name)) name = `${base}.${++n}`;
+    last.set(base, n);
     seen.add(name);
     names.push(name);
   }
   return names;
 }
 
+/**
+ * The beginning of a JSON table up to its last whole record, closed into a
+ * document: `[{"a":1},{"a":2},{"a` gives `[{"a":1},{"a":2}]`, and "" where no
+ * record is whole. A record stands where parseTable looks for one: in the
+ * outermost list, or in a list one key down (`{"rows":[…]}`).
+ */
+function wholeRecords(text: string): string {
+  const open: string[] = []; // the brackets not closed yet
+  let quoted = false;
+  let end = 0; // behind the last whole record
+  let closing = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charAt(i);
+    if (quoted) {
+      if (c === "\\") i++;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === "[" || c === "{") open.push(c);
+    else if (c === "]" || c === "}") {
+      open.pop();
+      const around = open.length <= 2 ? open.join("") : "";
+      if (around === "[" || around === "{[") {
+        end = i + 1;
+        closing = around === "[" ? "]" : "]}";
+      }
+    }
+  }
+  return text.slice(0, end) + closing;
+}
+
+const parseJson = (text: string, cut: boolean): unknown => JSON.parse(cut ? wholeRecords(text) : text);
+
+/**
+ * Whether undeclared text opens as JSON does: a bracket after white space, and
+ * behind it what can stand there in JSON (Python writes `NaN`, too), but not the
+ * rest of a name (`[Na+]`, `[18F]FDG`, `{x}`). Only a number or a word of JSON
+ * alone in brackets, such as `[1]`, is taken for JSON all the same. A tab before
+ * the bracket on its own line can also be the delimiter behind a blank first
+ * header cell (`\t[1]\t[2]`, a matrix with its row names), so there the text has
+ * to parse.
+ */
+function opensAsJson(text: string, cut: boolean): boolean {
+  const lead = /^\s*(?=\{\s*["}]|\[\s*(?:["{[\]]|(?:-?(?:\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|Infinity)|true|false|null|NaN)\s*(?:[,\]]|$)))/.exec(text);
+  if (!lead) return false;
+  if (!lead[0].slice(lead[0].lastIndexOf("\n") + 1).includes("\t")) return true;
+  try {
+    parseJson(text, cut);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Whether parseTable reads `text` as JSON rather than as a delimited table. */
-function readsAsJson(text: string, a: ArtifactRef): boolean {
+function readsAsJson(text: string, a: ArtifactRef, cut: boolean): boolean {
   const nm = (a.filename || "").toLowerCase();
   const type = String(a.content_type || "").toLowerCase();
   // A declared CSV/TSV is not sniffed for JSON: its first header cell can
   // open with a bracket (`[Na+],[Cl-],conc`).
   const delimited = /\.(csv|tsv)$/.test(nm) || /\bcsv\b|tab-separated/.test(type);
-  return nm.endsWith(".json") || (!delimited && /^\s*[\[{]/.test(text));
+  // Declared JSON that opens with a bracket is no table either when it does not parse.
+  const declared = /json/.test(type) && /^\s*[\[{]/.test(text);
+  return nm.endsWith(".json") || (!delimited && (declared || opensAsJson(text, cut)));
 }
 
-/** The first line with any non-space character, else the first line. */
-function firstFilledLine(raw: string): string {
-  for (let start = 0; ; ) {
-    const end = raw.indexOf("\n", start);
-    const line = raw.slice(start, end < 0 ? raw.length : end);
-    if (line.trim()) return line;
-    if (end < 0) break;
-    start = end + 1;
+/**
+ * The first record with any non-space character, else "". A record ends at the
+ * first line break outside a quoted cell: cut at the line, a header cell that
+ * holds one (`"dose\n(mg)"\tresponse`) hid every delimiter behind it.
+ */
+export function firstFilledRecord(raw: string): string {
+  let start = 0;
+  for (let at = 0; at <= raw.length; ) {
+    const { end } = readCell(raw, at, DELIMITERS);
+    at = end + 1;
+    if (end < raw.length && raw.charAt(end) !== "\n") continue;
+    const record = raw.slice(start, end);
+    if (record.trim()) return record;
+    start = at;
   }
-  const end = raw.indexOf("\n");
-  return end < 0 ? raw : raw.slice(0, end);
+  return "";
+}
+
+/** A delimited table's column names and the rows under its header, blank rows left out. */
+function readGrid(text: string, a: ArtifactRef, cut: boolean): { columns: string[]; rows: string[][] } {
+  const raw = withoutCr(withLf(String(text == null ? "" : text)));
+  const first = firstFilledRecord(raw);
+  const sep = delimiterFor(a.filename, a.content_type, first);
+  const rows = parseDelimited(raw, sep, cut).filter((r) => !isBlankRow(r));
+  // A header longer than the text still names the columns before the cell it was cut in.
+  const names = rows[0] || (cut && parseDelimited(first, sep)[0]?.slice(0, -1)) || [];
+  const header = names.map((c) => c.trim());
+  let width = header.length;
+  for (let i = 1; i < rows.length; i++) width = Math.max(width, filledWidth(rows[i] || []));
+  return { columns: columnNames(header, width), rows: rows.slice(1) };
 }
 
 /**
  * Artifact table parse. JSON branch is app.js:12878; the CSV branch uses
- * parseDelimited so a newline inside quotes is one cell, not a new row.
+ * parseDelimited so a newline inside quotes is one cell, not a new row. `cut`
+ * says that `text` is the beginning of a longer file: its whole rows are read.
  */
 export function parseTable(
   text: string,
   a: ArtifactRef = {},
+  cut = false,
 ): Record<string, unknown>[] | null {
-  const nm = (a.filename || "").toLowerCase();
-  if (readsAsJson(text, a)) {
+  if (readsAsJson(text, a, cut)) {
     try {
-      let j: unknown = JSON.parse(text);
+      let j = parseJson(text, cut);
       if (!Array.isArray(j)) {
         const obj = j as Record<string, unknown> | null;
         j = (obj && (obj.rows || obj.data || obj.candidates || obj.items)) || [];
@@ -179,102 +321,40 @@ export function parseTable(
     }
     return null;
   }
-  const raw = String(text == null ? "" : text).replace(/\r/g, "");
-  const sep = delimiterFor(nm, a.content_type, firstFilledLine(raw));
-  const rows = parseDelimited(raw, sep).filter((r) => !isBlankRow(r));
-  if (rows.length < 2) return null;
-  const header = (rows[0] || []).map((c) => c.trim());
-  let width = header.length;
-  for (let i = 1; i < rows.length; i++) width = Math.max(width, filledWidth(rows[i] || []));
-  const cols = columnNames(header, width);
-  return rows.slice(1).map((l) => {
+  const grid = readGrid(text, a, cut);
+  if (!grid.rows.length) return null;
+  return grid.rows.map((l) => {
     const o: Record<string, unknown> = {};
-    cols.forEach((c, i) => {
+    grid.columns.forEach((c, i) => {
       o[c] = (l[i] ?? "").trim();
     });
     return o;
   });
 }
 
-/** What String.prototype.trim removes: ECMAScript white space and line terminators. */
-function isTrimmed(c: number): boolean {
-  return c === 32 || (c >= 9 && c <= 13) || c === 0xa0 || c === 0x1680 ||
-    (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 ||
-    c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
-}
+/** The rows `tableShape` keeps the cells of. */
+const HEAD_ROWS = 200;
 
 /**
- * A table's row count and column names (in file order), which is all a Files
- * thumbnail shows. For a delimited file this is one pass over the text that
- * keeps only the header's cells: parseTable would build every cell string and
- * every row object of what can be a file of tens of MB. JSON has no cheaper
- * reading than parsing it. The answer is parseTable's, row for row.
+ * What a Files thumbnail reads off a table: its row count, its column names in
+ * file order, and as text the cells of its first rows, in the order of the
+ * columns. The answer is parseTable's, row for row, without its row objects; a
+ * `cut` text can also name its columns and hold no whole row.
  */
 export function tableShape(
   text: string,
   a: ArtifactRef = {},
-): { rows: number; columns: string[] } | null {
-  if (readsAsJson(text, a)) {
-    const rows = parseTable(text, a);
-    return rows && rows.length ? { rows: rows.length, columns: Object.keys(rows[0] || {}) } : null;
+  cut = false,
+): { rows: number; columns: string[]; head: string[][] } | null {
+  if (readsAsJson(text, a, cut)) {
+    const rows = parseTable(text, a, cut);
+    if (!rows) return null;
+    const columns = Object.keys(rows[0] || {});
+    const cell = (value: unknown): string =>
+      value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
+    return { rows: rows.length, columns, head: rows.slice(0, HEAD_ROWS).map((row) => columns.map((key) => cell(row[key]))) };
   }
-  const src = String(text == null ? "" : text);
-  const nm = (a.filename || "").toLowerCase();
-  // parseTable drops every \r before parsing, so this pass skips them too.
-  const sep = delimiterFor(nm, a.content_type, firstFilledLine(src).replace(/\r/g, "")).charCodeAt(0);
-  let quoted = false;
-  let fieldLen = 0; // parseDelimited's field.length
-  let cells = 0; // cells completed in this row
-  let filled = false; // this field has a character trim() keeps
-  let rowWidth = 0; // filledWidth of this row so far
-  // Assigned inside endRow(); the cast keeps TypeScript from pinning it to null.
-  let header = null as string[] | null;
-  let headerCells: string[] = [];
-  let field = ""; // kept only until the header is known
-  let rows = 0; // non-blank rows, header included
-  let width = 0;
-  const append = (c: number): void => {
-    fieldLen++;
-    if (!isTrimmed(c)) filled = true;
-    if (!header) field += String.fromCharCode(c);
-  };
-  const endField = (): void => {
-    if (filled) rowWidth = cells + 1;
-    if (!header) headerCells.push(field);
-    cells++;
-    fieldLen = 0;
-    filled = false;
-    field = "";
-  };
-  const endRow = (): void => {
-    endField();
-    if (rowWidth > 0) {
-      rows++;
-      if (!header) header = headerCells.map((cell) => cell.trim());
-      else width = Math.max(width, rowWidth);
-    }
-    headerCells = [];
-    cells = 0;
-    rowWidth = 0;
-  };
-  for (let i = 0; i < src.length; i++) {
-    const c = src.charCodeAt(i);
-    if (c === 13) continue;
-    if (quoted) {
-      if (c === 34) {
-        let next = i + 1;
-        while (src.charCodeAt(next) === 13) next++;
-        if (src.charCodeAt(next) === 34) {
-          append(34);
-          i = next;
-        } else quoted = false;
-      } else append(c);
-    } else if (c === 34) quoted = true;
-    else if (c === sep) endField();
-    else if (c === 10) endRow();
-    else append(c);
-  }
-  if (fieldLen || cells) endRow();
-  if (!header || rows < 2) return null;
-  return { rows: rows - 1, columns: columnNames(header, Math.max(header.length, width)) };
+  const { columns, rows } = readGrid(text, a, cut);
+  if (!rows.length && !cut) return null;
+  return { rows: rows.length, columns, head: rows.slice(0, HEAD_ROWS) };
 }

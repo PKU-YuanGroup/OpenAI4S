@@ -1659,6 +1659,21 @@ describe("Notebook immutable output selection", () => {
     } finally { vi.unstubAllGlobals(); }
   });
 
+  it("draws every row of a table that writes inch marks in its cells", async () => {
+    const holder = new ArtifactNode("div");
+    vi.stubGlobal("document", { createElement: (tag: string) => new ArtifactNode(tag) });
+    vi.stubGlobal("fetch", async () => new Response('id,name\n1,12" pipe\n2,elbow\n3,5" tee\n'));
+    try {
+      const dispose = renderTableInto(holder as unknown as HTMLElement, "table.csv", "/api/v1/artifacts/versions/fittings-v1");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const body = holder.children[0]!.children[0]!.children[1]!;
+      expect(body.children.map((tr) => tr.children.map((td) => td.textContent))).toEqual([
+        ["1", '12" pipe'], ["2", "elbow"], ["3", '5" tee'],
+      ]);
+      dispose();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   // P1-2: a confirmed output whose snapshot is gone says so; no retry can help.
   it("says an exact table's snapshot is unavailable, with its download and no retry", async () => {
     const holder = new ArtifactNode("div");

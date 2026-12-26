@@ -144,11 +144,45 @@ def test_delimiter_follows_the_name_then_a_sniff(tmp_path):
     tabs = _write(tmp_path / "counts.txt", b"gene\tS1\tS2\nTP53\t5\t7\n")
     assert preview_table(tabs, filename="counts.txt")["format"] == "tsv"
 
+    # The type says it where the name does not; the commas are more than the tabs.
+    groups = _write(tmp_path / "groups.txt", b"Dose (low, mid, high)\tn\nA\t3\n")
+    typed = preview_table(groups, filename="groups.txt", content_type="text/tsv")
+    assert typed["columns"] == ["Dose (low, mid, high)", "n"]
+    named = preview_table(semicolons, filename="eu.csv", content_type="text/tsv")
+    assert named["delimiter"] == ","
+
     prose = _write(tmp_path / "readme.txt", b"just some words\nnothing tabular\n")
     assert _refusal(prose).code == "not_tabular"
 
     single = _write(tmp_path / "ids.csv", b"id\nA\nB\n")
     assert preview_table(single, filename="ids.csv")["total_rows"] == 2
+
+
+def test_a_line_break_in_a_header_cell_hides_no_delimiter(tmp_path):
+    """The delimiter is looked for in the first record, not in its first line."""
+
+    table = b'"dose\n(mg)"\tresponse\n5\t0.1\n10\t0.4\n'
+    for name, data, dose in [
+        ("dose.txt", table, "dose\n(mg)"),
+        ("blank_first.txt", b"\r\n" + table, "dose\n(mg)"),
+        ("dose.txt.gz", gzip.compress(table), "dose\n(mg)"),
+        ("vt.txt", table.replace(b'"dose\n(mg)"', b"dose\x0b(mg)"), "dose\x0b(mg)"),
+    ]:
+        result = preview_table(_write(tmp_path / name, data), filename=name)
+        assert result["delimiter"] == "\t", name
+        assert result["columns"] == [dose, "response"], name
+        assert result["rows"] == [["5", "0.1"], ["10", "0.4"]], name
+
+    # It stands behind the closing quote, however many others a later name holds.
+    for delimiter, buffer in [("\t", "NaCl, KCl, Tris"), (",", "NaCl; KCl; Tris")]:
+        text = f'"dose\n(mg)"{delimiter}buffer ({buffer})\n5{delimiter}yes\n'
+        path = _write(tmp_path / "buffers.txt", text.encode())
+        result = preview_table(path, filename="buffers.txt")
+        assert result["columns"] == ["dose\n(mg)", f"buffer ({buffer})"]
+        assert result["rows"] == [["5", "yes"]]
+
+    unclosed = _write(tmp_path / "said.txt", b'"one\ntwo\tthree\n')
+    assert _refusal(unclosed).code == "not_tabular"
 
 
 def test_empty_and_header_only_tables(tmp_path):

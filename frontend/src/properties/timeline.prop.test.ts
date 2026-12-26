@@ -45,8 +45,8 @@ describe("the remote-task list's pages", () => {
   // is loaded; and a page cursor goes back to the server verbatim (an opaque
   // token is never clipped or scrubbed) or not at all.
   // Generalises: 096190adf
-  it("keeps every appended row through a refresh of page one, and the cursor verbatim", () => {
-    fc.assert(
+  it("keeps every appended row through a refresh of page one, and the cursor verbatim", async () => {
+    await fc.assert(
       fc.property(fc.array(pageArb, { minLength: 1, maxLength: 4 }), pageArb, (pages, firstRaw) => {
         for (const raw of [...pages, firstRaw]) {
           const cursor = sanitizeComputeTasks(raw).next_cursor;
@@ -86,7 +86,7 @@ describe("a revert preview across workbench refreshes", () => {
   // whose head has not moved since -- and a refresh that brings its own
   // preview shows that one.
   // Generalises: 4b04f75c8
-  it("stays while its branch and head are unchanged, and only then", () => {
+  it("stays while its branch and head are unchanged, and only then", async () => {
     const branchPayload = (current: string, head: string, preview: Record<string, unknown> | null) => ({
       branch: {
         root_frame_id: "f-1",
@@ -126,7 +126,7 @@ describe("a revert preview across workbench refreshes", () => {
       current_checkpoint_id: head,
       ...diff,
     });
-    fc.assert(
+    await fc.assert(
       fc.property(caseArb, (c) => {
         let at = { branch: c.branch, head: c.head };
         const asked = preview(at.branch, at.head, c.preview);

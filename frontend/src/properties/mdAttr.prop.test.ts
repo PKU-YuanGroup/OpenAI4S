@@ -115,8 +115,8 @@ describe("attributes written by the Markdown renderer", () => {
    * alt text is written with: a code span, a formula, a footnote reference,
    * or the renderer's own placeholder characters.
    */
-  it("keeps every tag well formed around a target or alt text holding an inline construct", () => {
-    fc.assert(
+  it("keeps every tag well formed around a target or alt text holding an inline construct", async () => {
+    await fc.assert(
       fc.property(
         anyBase,
         fc.array(fc.tuple(anyPiece, filler), { minLength: 1, maxLength: 3 }),
@@ -141,8 +141,8 @@ describe("attributes written by the Markdown renderer", () => {
    * footnote reference points at that target as written, and the construct
    * is not drawn inside the attribute.
    */
-  it("points a link at its target as written when the target holds an inline construct", () => {
-    fc.assert(
+  it("points a link at its target as written when the target holds an inline construct", async () => {
+    await fc.assert(
       fc.property(
         linkBase,
         fc.array(fc.tuple(drawn, filler), { minLength: 1, maxLength: 3 }),
@@ -156,6 +156,22 @@ describe("attributes written by the Markdown renderer", () => {
         },
       ),
     );
+  });
+
+  it("points a link at its target as written when a formula in the target holds a code span", () => {
+    expect(renderMd("[a](https://x.org/$x_`i`$)")).toBe(
+      '<p><a href="https://x.org/$x_`i`$" target="_blank" rel="noopener">a</a></p>',
+    );
+  });
+
+  it("points a link at its target as written when a footnote reference in it holds a formula or a code span", () => {
+    // The note's label is the placeholder that stands for the formula or the
+    // code span, typed by hand: the one way such a reference finds a note.
+    for (const [inner, label] of [["$z$", mark(0xe002, 0)], ["`z`", mark(0xe000, 0)]]) {
+      expect(renderMd("[a](https://x.org/[^" + inner + "])\n\n[^" + label + "]: note")).toContain(
+        '<p><a href="https://x.org/[^' + inner + ']" target="_blank" rel="noopener">a</a></p>',
+      );
+    }
   });
 
   it("writes an image's alt text as written when it holds a formula or a code span", () => {

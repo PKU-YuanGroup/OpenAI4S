@@ -492,11 +492,16 @@ class ProgressCircuit:
     input_tokens: int = field(default=0, compare=False)
     convergence_notes: int = field(default=0, compare=False)
     #: G-70: whether this circuit owes one corrective note before the error
-    #: and malformed rules trip (a delegated child's), and whether the current
-    #: streak already carried it. The first is configuration, set by the
-    #: runtime; the second is read back off the noted results on a rebuild.
+    #: and malformed rules trip (a delegated child's), and whether the
+    #: malformed and the error streak now running have carried theirs. The
+    #: first is configuration, set by the runtime; the other two are read back
+    #: off the noted results on a rebuild. Each streak has its own flag because
+    #: a malformed call does not end an error streak: under one shared flag,
+    #: the end of the malformed streak let the error streak earn a second note
+    #: where it should have tripped.
     corrective_grace: bool = field(default=False, compare=False)
-    corrective_noted: bool = False
+    malformed_noted: bool = False
+    error_noted: bool = False
     #: What the corrective note quotes: the repeated tool and its error.
     error_tool: str = field(default="", compare=False)
     error_text: str = field(default="", compare=False)
@@ -647,7 +652,7 @@ class ProgressCircuit:
             self.malformed_streak += 1
             if noted:
                 # Rebuilt: the note this reply earned, as the live run set it.
-                self.corrective_noted = True
+                self.malformed_noted = True
                 self.reminder = (
                     PROGRESS_REASON_MALFORMED,
                     self.error_tool,
@@ -656,9 +661,7 @@ class ProgressCircuit:
                 )
             self._maybe_trip()
             return
-        if self.malformed_streak:
-            self.corrective_noted = False
-        self.malformed_streak = 0
+        self._reset_malformed()
         fingerprint = fingerprint_native_calls(calls)
         # A group without result rows (an interrupted batch) keeps counting on
         # the call alone; with results, the same call counts only when the
@@ -686,7 +689,7 @@ class ProgressCircuit:
         self._observe_file_targets(calls)
         self._observe_tool_results(results or ())
         if noted and self.error_streak:
-            self.corrective_noted = True
+            self.error_noted = True
             self.reminder = (
                 PROGRESS_REASON_TOOL_ERROR,
                 self.error_tool,
@@ -716,13 +719,13 @@ class ProgressCircuit:
             self.long_text_streak = 1
             if previous is not None:
                 self._reset_same_action()
-                self.malformed_streak = 0
+                self._reset_malformed()
                 self._reset_error()
         self._maybe_trip()
 
     def observe_code_progress(self) -> None:
         self._reset_same_action()
-        self.malformed_streak = 0
+        self._reset_malformed()
         self._reset_error()
         self.long_text_normalized = None
         self.long_text_streak = 0
@@ -809,7 +812,7 @@ class ProgressCircuit:
         else:
             self.error_fingerprint = fingerprint
             self.error_streak = 1
-            self.corrective_noted = False
+            self.error_noted = False
         self.error_text = _error_display(error_messages[0].get("content"))
 
     def _observe_cycle(self, fingerprint: str, digest: str | None, tools: str) -> None:
@@ -913,18 +916,14 @@ class ProgressCircuit:
         self.cycle_streak = 0
         self.empty_reply_streak = 0
 
+    def _reset_malformed(self) -> None:
+        self.malformed_streak = 0
+        self.malformed_noted = False
+
     def _reset_error(self) -> None:
         self.error_fingerprint = None
         self.error_streak = 0
-        if not self.malformed_streak:
-            self.corrective_noted = False
-
-    def _corrective_due(self) -> bool:
-        """Whether this streak earns its one corrective note now (G-70)."""
-        if not self.corrective_grace or self.corrective_noted:
-            return False
-        self.corrective_noted = True
-        return True
+        self.error_noted = False
 
     def _maybe_trip(self) -> None:
         if self.trip_reason is not None:
@@ -938,9 +937,9 @@ class ProgressCircuit:
         if self.same_target_streak >= SAME_TARGET_THRESHOLD + SAME_TARGET_GRACE:
             self.trip_reason = PROGRESS_REASON_SAME_TARGET
             return
-        grace = CORRECTIVE_GRACE if self.corrective_noted else 0
         if self.malformed_streak >= MALFORMED_THRESHOLD:
-            if self._corrective_due():
+            if self.corrective_grace and not self.malformed_noted:
+                self.malformed_noted = True
                 self.reminder = (
                     PROGRESS_REASON_MALFORMED,
                     self.error_tool,
@@ -948,11 +947,13 @@ class ProgressCircuit:
                     "",
                 )
                 return
+            grace = CORRECTIVE_GRACE if self.malformed_noted else 0
             if self.malformed_streak >= MALFORMED_THRESHOLD + grace:
                 self.trip_reason = PROGRESS_REASON_MALFORMED
                 return
         if self.error_streak >= SIMILAR_ERROR_THRESHOLD:
-            if self._corrective_due():
+            if self.corrective_grace and not self.error_noted:
+                self.error_noted = True
                 self.reminder = (
                     PROGRESS_REASON_TOOL_ERROR,
                     self.error_tool,
@@ -960,6 +961,7 @@ class ProgressCircuit:
                     self.error_text,
                 )
                 return
+            grace = CORRECTIVE_GRACE if self.error_noted else 0
             if self.error_streak >= SIMILAR_ERROR_THRESHOLD + grace:
                 self.trip_reason = PROGRESS_REASON_TOOL_ERROR
                 return

@@ -8,7 +8,7 @@ import {
   THUMB_READ_MAX_BYTES,
 } from "./api";
 import { filesT } from "./copy";
-import { pruneThumbReads, THUMB_CACHE_LIMIT, THUMB_IMAGE_EDGE, tileThumb } from "./thumbs";
+import { pruneThumbReads, THUMB_CACHE_LIMIT, THUMB_IMAGE_EDGE, thumbShapeLabel, tileThumb } from "./thumbs";
 import type { ArtifactRow } from "./types";
 
 class Node {
@@ -84,6 +84,13 @@ describe("Files tile previews (AUDIT P06)", () => {
     tileThumb({ ...table, version_id: "v2" });
     await settle();
     expect(reads).toHaveLength(2);
+  });
+
+  it("counts every row of a table that writes inch marks in its cells", async () => {
+    reply = () => new Response('id,name,OD\n1,12" pipe,8.6\n2,elbow,6.6\n3,5" tee,5.5\n4,cap,4.5\n');
+    const tile = tileThumb({ ...table, filename: "fittings_small.csv" });
+    await settle();
+    expect(texts(tile)).toEqual([thumbShapeLabel(4, 3), "id", "name", "OD"]);
   });
 
   it("neither shows nor keeps an error page or a failed read", async () => {
@@ -264,6 +271,39 @@ describe("thumbnail read budget, concurrency and consumers (A1)", () => {
     expect(texts(tile)).toContain("gene");
     expect(texts(tile)).toContain("logFC");
     expect(texts(tile).some((text) => / row|rows/.test(text))).toBe(false);
+  });
+
+  it("names every column of a truncated table whose header cell holds a line break", async () => {
+    const body = '"dose\n(mg)","response"\n' + "5,0.1\n".repeat(60000);
+    setArtifactsFetch(async () => new Response(body));
+    const tile = tileThumb({
+      id: "dose",
+      filename: "dose.csv",
+      content_type: "text/csv",
+      version_id: "v1",
+    });
+    await vi.waitFor(() => expect(texts(tile)).toContain(filesT("files.thumb.partial")), {
+      timeout: 2000,
+    });
+    expect(texts(tile)).toContain("dose\n(mg)");
+    expect(texts(tile)).toContain("response");
+  });
+
+  it("keeps the rows of a truncated table out of a column name that holds an inch mark", async () => {
+    const rows = "1,elbow,6.625\n".repeat(12000);
+    setArtifactsFetch(async () => new Response('id,name,OD (")\n' + rows + '2,12" pipe,8.625\n' + rows));
+    const tile = tileThumb({
+      id: "fittings",
+      filename: "fittings.csv",
+      content_type: "text/csv",
+      version_id: "v1",
+    });
+    await vi.waitFor(() => expect(texts(tile)).toContain(filesT("files.thumb.partial")), {
+      timeout: 2000,
+    });
+    expect(texts(tile).filter((text) => text.includes("\n") || text.length > 40)).toEqual([]);
+    expect(texts(tile)).toContain("name");
+    expect(texts(tile).some((text) => text.startsWith("OD ("))).toBe(true);
   });
 
   it("marks a truncated molecule tile as a partial preview", async () => {

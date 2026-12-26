@@ -38,6 +38,16 @@ describe("math in the conversation (H-36)", () => {
     }
   });
 
+  it("keeps a code span written inside a formula", () => {
+    expect(renderMd("add $PATH:`bin`$ to it")).toBe(
+      '<p>add <span class="md-math" data-display="0">PATH:`bin`</span> to it</p>',
+    );
+    expect(renderMd("so $$x_`i<j`$$ and \\(`a` + `b`\\), `c`")).toBe(
+      '<p>so <span class="md-math" data-display="1">x_`i&lt;j`</span> and ' +
+        '<span class="md-math" data-display="0">`a` + `b`</span>, <code>c</code></p>',
+    );
+  });
+
   it("leaves code, escaped dollars and opted-out surfaces alone", () => {
     expect(renderMd("Run `echo $HOME$` first")).not.toContain("md-math");
     expect(renderMd("```bash\necho $A $B\n```")).not.toContain("md-math");

@@ -40,7 +40,7 @@ describe("a plan's card, chip and step rows", () => {
   it("calls a plan complete only when every step is settled", async () => {
     for (const lang of LANGS) {
       await setLang(lang);
-      fc.assert(
+      await fc.assert(
         fc.property(stepsArb, planStatusArb, (steps, st) => {
           const allSettled = steps.every((s) => planStepSettled(s.status));
           const labels = planCardLabels(steps, st);
@@ -105,8 +105,8 @@ describe("a plan's scope and risk points", () => {
   // after each sentence and nowhere else -- not after "et al.", "e.g.",
   // "Fig." or an initial.
   // Generalises: eedabdfa5, 5b2a0aa75
-  it("keeps every point's words and numbers and cuts only between sentences", () => {
-    fc.assert(
+  it("keeps every point's words and numbers and cuts only between sentences", async () => {
+    await fc.assert(
       fc.property(fc.array(listItem, { minLength: 1, maxLength: 6 }), fc.array(sentence, { minLength: 1, maxLength: 6 }), (items, sentences) => {
         expect(planPoints(items)).toEqual(items.map((item) => item.trim()));
         expect(planPoints(sentences.join(" "))).toEqual(sentences);
@@ -131,7 +131,7 @@ describe("a plan's confidence badge", () => {
   it("words a level or a number in the page's language, as the badge's level", async () => {
     for (const lang of LANGS) {
       await setLang(lang);
-      fc.assert(
+      await fc.assert(
         fc.property(confidenceArb, (c) => {
           const text = planConfText(c);
           expect(text).toBe(planT("plan.conf." + planConfLevel(c)));

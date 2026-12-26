@@ -9,7 +9,7 @@ Per-lane domain modules. F-08 adds the pure-function kernels; later items add `c
 
 | Directory | Responsibility |
 | --- | --- |
-| [`csv/`](csv/) | RFC-4180-ish CSV/TSV parser. Converges parseDelimited / csvFields / parseTable. |
+| [`csv/`](csv/) | CSV/TSV parser: one cell reader behind `parseDelimited`, `delimiterFor` and `parseTable`. |
 | [`credentials/`](credentials/) | G-94 Settings -> Credentials: one list of every stored credential and where it is managed; the page's own entries are saved write-only. |
 | [`customize/`](customize/) | F-19 Customize tab state machine, timer lease, API client, vendor helpers. |
 | [`licensing/`](licensing/) | G-97 Settings -> Licensing: intended use, commercial-use-restricted skills with a licence confirmation, third-party licences. |

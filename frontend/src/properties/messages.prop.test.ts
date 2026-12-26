@@ -99,7 +99,7 @@ describe("a turn's steps folded under one row", () => {
   it("groups each run of three or more cards, and its row adds up", async () => {
     for (const lang of ["en", "zh"] as const) {
       await setLang(lang);
-      fc.assert(
+      await fc.assert(
         fc.property(turnArb, (items) => {
           const spans = groupSpans(items);
           // The runs, by the model's words that split them.
@@ -193,7 +193,7 @@ describe("a failed turn's way out", () => {
           expect(isContinuePrompt(` ${sent}\n`)).toBe(true);
         }
         await setLang(lang);
-        fc.assert(
+        await fc.assert(
           fc.property(
             fc.constantFrom(...RECOVERABLE, ...SETUP, ...PASSING, "boom", "", undefined),
             fc.boolean(),

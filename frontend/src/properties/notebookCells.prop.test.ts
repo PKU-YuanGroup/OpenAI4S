@@ -13,7 +13,7 @@ describe("a cell's file chips", () => {
    * -- and the written files keep the order the cell reported them in.
    * Generalises: 24a68fe6e
    */
-  it("shows each file the cell touched exactly once", () => {
+  it("shows each file the cell touched exactly once", async () => {
     const name = fc.constantFrom(
       "volcano.png",
       "data.csv",
@@ -22,7 +22,7 @@ describe("a cell's file chips", () => {
       "",
       "图.png",
     );
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(name, { maxLength: 8 }),
         fc.array(name, { maxLength: 8 }),

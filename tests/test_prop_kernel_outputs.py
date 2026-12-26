@@ -442,8 +442,10 @@ _children = st.lists(
 
 
 def _shape(output):
+    """The keys an output holds, with those one level below: an empty dict
+    adds none there, and neither does a scalar."""
     return tuple(
-        (key, tuple(value) if isinstance(value, dict) else None)
+        (key, tuple(value) if isinstance(value, dict) else ())
         for key, value in output.items()
     )
 
@@ -460,6 +462,14 @@ _TWELVE = {f"k{i}": 1 for i in range(12)}
             "task_status": "completed",
             "output": {**_TWELVE, "metrics": 1},
         },
+    ]
+)
+# The same keys at both levels, so one line; a key below one is another.
+@example(
+    children=[
+        {"child_id": "a", "task_status": "completed", "output": {"x": 1}},
+        {"child_id": "b", "task_status": "completed", "output": {"x": {}}},
+        {"child_id": "c", "task_status": "completed", "output": {"x": {"k0": 1}}},
     ]
 )
 def test_a_delegation_answer_prints_one_row_per_child_and_one_line_per_output_shape(

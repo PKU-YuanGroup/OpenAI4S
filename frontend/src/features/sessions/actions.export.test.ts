@@ -9,7 +9,8 @@ const messages = vi.hoisted(() => ({ fetchAllMessages: vi.fn() }));
 vi.mock("./messages", () => ({ ...messages, fetchRecentMessages: vi.fn() }));
 vi.mock("./chrome", () => ({ hint: vi.fn(), openMenu: vi.fn() }));
 
-describe("Markdown export requires confirmed reads", () => {
+// Some of these fill an export to its 16 MB of pictures: 1 s each on a CI runner, 10 s on a busy laptop.
+describe("Markdown export requires confirmed reads", { timeout: 30_000 }, () => {
   const blobs: Blob[] = [];
   const clicks = vi.fn();
   beforeEach(async () => {

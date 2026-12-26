@@ -121,7 +121,8 @@ export type TableSummary = {
   /** Data rows (header excluded): exact, or a lower bound when only a prefix was read. */
   rows: number;
   atLeast: boolean;
-  columns: Array<{ name: string; type: ColumnType }>;
+  /** Without a type where a prefix holds no whole row to read it from. */
+  columns: Array<{ name: string; type?: ColumnType }>;
 };
 
 /** Data rows a column's type is read from. */
@@ -129,19 +130,19 @@ const TYPE_ROWS = 200;
 
 /** The shape and column types of a delimited table from (a prefix of) its text. */
 export function tableSummary(text: string, name: string, truncated: boolean): TableSummary | null {
-  let src = String(text || "").replace(/^﻿/, "");
-  // A prefix ends inside a row: only whole rows are counted.
-  if (truncated) src = src.slice(0, Math.max(0, src.lastIndexOf("\n")));
+  const src = String(text || "").replace(/^﻿/, "");
   const firstLine = src.split("\n", 1)[0] || "";
-  const rows = parseDelimited(src, delimiterFor(name, null, firstLine)).filter((row) => row.some((c) => c.trim()));
+  // A prefix ends inside a row: only whole rows are counted.
+  const rows = parseDelimited(src, delimiterFor(name, null, firstLine), truncated).filter((row) => row.some((c) => c.trim()));
   const header = rows[0];
   if (!header || !header.length) return null;
   const data = rows.slice(1);
   const width = Math.max(header.length, ...data.slice(0, TYPE_ROWS).map((row) => row.length));
-  const columns = Array.from({ length: width }, (_v, i) => ({
-    name: String(header[i] ?? "").trim() || String(i + 1),
-    type: columnType(data.slice(0, TYPE_ROWS).map((row) => row[i] ?? "")),
-  }));
+  const columns = Array.from({ length: width }, (_v, i) => {
+    const name = String(header[i] ?? "").trim() || String(i + 1);
+    if (truncated && !data.length) return { name };
+    return { name, type: columnType(data.slice(0, TYPE_ROWS).map((row) => row[i] ?? "")) };
+  });
   return { rows: data.length, atLeast: truncated, columns };
 }
 
@@ -607,11 +608,13 @@ function paintTable(thumb: HTMLElement, summary: TableSummary | null, name: stri
     const colName = document.createElement("span");
     colName.className = "af-col-name";
     colName.textContent = column.name;
-    const colType = document.createElement("span");
-    colType.className = "af-col-type af-type-" + column.type;
-    colType.textContent = historyT("answerFiles.type." + column.type);
     row.appendChild(colName);
-    row.appendChild(colType);
+    if (column.type) {
+      const colType = document.createElement("span");
+      colType.className = "af-col-type af-type-" + column.type;
+      colType.textContent = historyT("answerFiles.type." + column.type);
+      row.appendChild(colType);
+    }
     box.appendChild(row);
   }
   const more = summary.columns.length - SHOWN_COLUMNS;

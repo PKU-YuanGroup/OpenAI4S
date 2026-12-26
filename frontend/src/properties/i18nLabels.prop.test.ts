@@ -79,7 +79,7 @@ describe("translated labels", () => {
    * never the key -- however many times it runs.
    * Generalises: 46a2b375a
    */
-  it("translate what they can and keep their fallback otherwise", () => {
+  it("translate what they can and keep their fallback otherwise", async () => {
     const node = fc
       .tuple(
         fc.constantFrom<Attr>(...(Object.keys(SLOT) as Attr[])),
@@ -87,7 +87,7 @@ describe("translated labels", () => {
         fc.constantFrom("Projects", "Search", "New", "新建"),
       )
       .map(([attr, key, fallback]) => new Node(attr, key, fallback));
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(node, { maxLength: 10 }),
         fc.integer({ min: 1, max: 3 }),
@@ -114,8 +114,8 @@ describe("translated labels", () => {
    * "theme.toggle".
    * Generalises: 549651dbe
    */
-  it("keep the theme toggle readable before its translation arrives", () => {
-    fc.assert(
+  it("keep the theme toggle readable before its translation arrives", async () => {
+    await fc.assert(
       fc.property(
         fc.boolean(),
         fc.constantFrom("Theme", "主题", ""),
@@ -164,7 +164,7 @@ describe("translated labels", () => {
    * never with their keys.
    * Generalises: 20879c05d
    */
-  it("label every code block's Copy button in words", () => {
+  it("label every code block's Copy button in words", async () => {
     const block = fc
       .tuple(
         fc.constantFrom("", "python", "r", "bash", "json", "text"),
@@ -182,7 +182,7 @@ describe("translated labels", () => {
     );
     const copyWord = tOptional("msgAction.copy");
     expect(copyWord).not.toBeNull();
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(fc.oneof(block, prose), { minLength: 1, maxLength: 5 }),
         (parts) => {

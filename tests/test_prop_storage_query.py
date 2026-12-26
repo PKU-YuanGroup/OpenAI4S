@@ -18,7 +18,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from openai4s import store as store_mod
@@ -32,13 +32,13 @@ _VIEW_ONLY = tuple(sorted(store_mod._VIEW_ONLY_TABLES))
 _TEAM_ONLY = ("frames", "messages", "execution_log", "projects", "annotations")
 #: Named here, not read from the module's own lists: a table that holds a
 #: credential, or every session's artifacts, is refused even when the list
-#: that should name it does not.
+#: that should name it does not. `frames` is not one of them: a single-user
+#: install may read it directly, and only team mode closes it (`_TEAM_ONLY`).
 _SECRET_BEARING = ("settings", "connectors", "managed_endpoints", "users")
 _ARTIFACT_FAMILY = (
     "artifacts",
     "artifact_versions",
     "lineage_edges",
-    "frames",
     "env_snapshots",
 )
 
@@ -138,6 +138,16 @@ _POOLS = {
     scoped=st.booleans(),
     open_txn=st.booleans(),
 )
+# A single user may read `frames` directly; team mode must refuse it.
+@example(
+    kind="team_only",
+    data="frames",
+    shape=_SHAPES[0],
+    how=0,
+    team=True,
+    scoped=False,
+    open_txn=False,
+)
 def test_agent_sql_reads_only_what_it_may_and_changes_nothing(
     kind, data, shape, how, team, scoped, open_txn
 ):
@@ -162,7 +172,10 @@ def test_agent_sql_reads_only_what_it_may_and_changes_nothing(
             for root in (mine, theirs, mine):
                 store.add_message(root_frame_id=root, role="user", content=root)
 
-            target = data.draw(st.sampled_from(_POOLS[kind]), label="target")
+            if isinstance(data, str):  # an explicit example names its target
+                target = data
+            else:
+                target = data.draw(st.sampled_from(_POOLS[kind]), label="target")
             if kind == "write":
                 sql = target
             else:

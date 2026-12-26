@@ -93,8 +93,8 @@ describe("the Cells a reopened conversation shows", () => {
   // restarted" exactly when its language's kernel restarted since the
   // previous card of that language.
   // Generalises: 50a1b575d, 02f1f407d, 1ece7957b
-  it("shows the agent's and the example's Cells once each, marking each restart", () => {
-    fc.assert(
+  it("shows the agent's and the example's Cells once each, marking each restart", async () => {
+    await fc.assert(
       fc.property(shownArb, fc.array(fc.tuple(noiseArb, fc.nat()), { maxLength: 6 }), (shown, noise) => {
         const cells = chatCells(withNoise(shown, noise));
         expect(cells.map((c) => c.producing_cell_id)).toEqual(shown.map((s) => s.cell.producing_cell_id));
@@ -110,10 +110,10 @@ describe("a reopened transcript's order", () => {
   // then the step, then the approval it asked for, then the prose, and rows
   // of one kind keep their stored order.
   // Generalises: 22216b49b
-  it("keeps every message, step, approval and Cell once, in time order", () => {
+  it("keeps every message, step, approval and Cell once, in time order", async () => {
     const at = fc.integer({ min: 1, max: 4 }).map((s) => s * 1000);
     const iso = (ms: number) => new Date(ms).toISOString();
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(at, { maxLength: 6 }),
         fc.array(at, { maxLength: 6 }),
@@ -159,6 +159,9 @@ describe("a stored user row, reopened", () => {
         for (const readIn of ["en", "zh"] as const) {
           await fc.assert(
             fc.asyncProperty(taskArb, fc.boolean(), fc.option(annotationArb, { nil: undefined }), async (task, plan, annotation) => {
+              // Rows of earlier examples would stay in the page, and switching
+              // the language repaints every one of them.
+              messages().replaceChildren();
               await setLang(writtenIn);
               const sent = task + (annotation ?? "");
               const stored = plan ? planModePayload(sent) : sent;

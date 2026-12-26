@@ -17,9 +17,9 @@ describe("adding a permission rule", () => {
    * as typed for the server to refuse, never widened to `*`.
    * Generalises: f9ffcb569
    */
-  it("never widens a typed network rule to every request", () => {
+  it("never widens a typed network rule to every request", async () => {
     const typed = fc.oneof(fc.constantFrom("", " ", "   ", "\t", " 　 ", "example.org", " *.example.org ", "10.0.0.0/8"), fc.string({ maxLength: 8 }));
-    fc.assert(
+    await fc.assert(
       fc.property(tool, typed, (name, text) => {
         const sent = addedPattern(name, text);
         if (text.trim()) return void expect(sent).toBe(text.trim());
@@ -38,8 +38,8 @@ describe("the rules listed by category", () => {
    * decision, and an allow for a package install counts as asking.
    * Generalises: ac519fcae, bf64cdef0
    */
-  it("lists each rule once and heads each group honestly", () => {
-    fc.assert(
+  it("lists each rule once and heads each group honestly", async () => {
+    await fc.assert(
       fc.property(fc.array(rule, { maxLength: 12 }).map((rules) => rules.map((r, i): PermRule => ({ ...r, rule_id: "r" + i }))), (rules) => {
         const groups = groupRules(rules);
         expect(groups.flatMap((g) => g.rules.map((r) => r.rule_id)).sort()).toEqual(rules.map((r) => r.rule_id).sort());

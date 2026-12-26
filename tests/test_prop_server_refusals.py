@@ -346,6 +346,10 @@ def test_reading_memory_without_a_project_never_returns_another_projects(
     Generalises: ae53e8e2e
     """
     node = _daemon()
+    # The examples share one daemon. Without this their memories add up: a
+    # scope fills to its limit, and the context text, which is cut to a
+    # budget, could leave out the one mark that leaked.
+    node.store.clear_memories("all")
     node.store.set_setting("memory_enabled", "1")
     marks: dict[str, str] = {}
     for index, scope in enumerate(scopes):

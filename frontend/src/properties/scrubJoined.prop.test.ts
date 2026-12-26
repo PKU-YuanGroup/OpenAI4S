@@ -45,8 +45,8 @@ describe("scrubbing a key that is joined to other text", () => {
    * Rule: a provider key joined to a name by `_` (`KEY_sk-…`, a file named
    * `creds_ark-….txt`) is replaced by "[redacted]" and the name kept.
    */
-  it("hides a key that follows a name and an underscore", () => {
-    fc.assert(
+  it("hides a key that follows a name and an underscore", async () => {
+    await fc.assert(
       fc.property(before, name, key, after, (lead, label, secret, rest) => {
         const text = lead + label + secret + rest;
         const expected = lead + label + "[redacted]" + rest;
@@ -60,8 +60,8 @@ describe("scrubbing a key that is joined to other text", () => {
    * Rule: a key behind a name that itself reads as a key prefix
    * (`OPENAI_API_KEY_sk-…`) is hidden from that prefix on.
    */
-  it("hides a key behind a name that ends in a key prefix", () => {
-    fc.assert(
+  it("hides a key behind a name that ends in a key prefix", async () => {
+    await fc.assert(
       fc.property(fc.constantFrom("OPENAI_API_KEY_", "ARK_API_KEY_", "MY_ACCESS_TOKEN_"), key, (label, secret) => {
         const shown = publicText(label + secret, 10_000);
         expect(shown).not.toContain(secret.slice(4));
@@ -75,8 +75,8 @@ describe("scrubbing a key that is joined to other text", () => {
    * Rule: a word that ends in a key prefix (`task-…`, `dark-…`,
    * `benchmark-…`) is not a key: it is shown as written.
    */
-  it("shows a word that only ends in a key prefix", () => {
-    fc.assert(
+  it("shows a word that only ends in a key prefix", async () => {
+    await fc.assert(
       fc.property(prefixWord, fc.constantFrom("-", "_"), tail, (word, joint, rest) => {
         const text = word + joint + rest;
         expect(publicText(text, 10_000)).toBe(text);

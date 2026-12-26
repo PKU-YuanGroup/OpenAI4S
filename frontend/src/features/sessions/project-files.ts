@@ -34,8 +34,7 @@ type FilePreview = { path: string; name: string; content: string; size: number; 
  */
 function previewRows(name: string, text: string, truncated: boolean): Record<string, unknown>[] | null {
   if (!/\.(csv|tsv)$/i.test(name)) return null;
-  const complete = truncated ? text.slice(0, text.lastIndexOf("\n") + 1) : text;
-  const rows = parseTable(complete, { filename: name });
+  const rows = parseTable(text, { filename: name }, truncated);
   return rows && rows.length ? rows : null;
 }
 

@@ -9,8 +9,8 @@ describe("a long list of files a Cell wrote", () => {
   // rest behind "+N more" -- never "+1 more", never a pinned entry, never an
   // entry lost: shown plus folded is the whole list.
   // Generalises: 99f93d4ee
-  it("shows the first entries and the pinned ones, and folds at least two others", () => {
-    fc.assert(
+  it("shows the first entries and the pinned ones, and folds at least two others", async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.boolean(), { maxLength: 80 }),
         fc.oneof(fc.constant(FOLD_FIRST), fc.integer({ min: 1, max: 20 })),

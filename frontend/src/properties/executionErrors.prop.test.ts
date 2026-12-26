@@ -104,7 +104,7 @@ describe("a refused branch, fork, recovery or folder action", () => {
       .map(([reason, token]) => ({ text: `${reason} srv${token}`, token: `srv${token}` }));
     for (const lang of LANGS) {
       await setLang(lang);
-      fc.assert(
+      await fc.assert(
         fc.property(fc.constantFrom("restore", "retry", "restart_fresh"), fc.boolean(), reasonArb, (id, enabled, reason) => {
           const words = recoveryActionWords({ id, enabled, reason: reason.text });
           expect(words).not.toBe("");
@@ -138,7 +138,7 @@ describe("a refused branch, fork, recovery or folder action", () => {
     const said: Record<string, Record<string, string>> = { en: {}, zh: {} };
     for (const lang of LANGS) {
       await setLang(lang);
-      fc.assert(
+      await fc.assert(
         fc.property(reviewCodeArb, folderArb, serverSentenceArb, (reviewCode, folder, server) => {
           const review = reviewRefusalText(new SessionApiError({ code: reviewCode, error: server.text }, 409));
           const reviewKnown = reviewCode === "review_nothing_to_review";

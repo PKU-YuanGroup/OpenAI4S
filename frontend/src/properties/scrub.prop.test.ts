@@ -50,8 +50,8 @@ describe("scrubbing credentials from displayed text", () => {
    * shown as written.
    * Generalises: 52275fcad, 74074a98b
    */
-  it("hides every key and shows every model id", () => {
-    fc.assert(
+  it("hides every key and shows every model id", async () => {
+    await fc.assert(
       fc.property(word, gap, key, gap, word, (before, left, secret, right, after) => {
         const text = before + left + secret + right + after;
         const expected = before + left + "[redacted]" + right + after;
@@ -59,7 +59,7 @@ describe("scrubbing credentials from displayed text", () => {
         expect(publicModelId(text, 10_000)).toBe(expected.trim());
       }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(modelId, fc.option(fc.tuple(word, gap), { nil: null }), (id, context) => {
         expect(publicModelId(id)).toBe(id);
         if (context) expect(publicModelId(context[0] + context[1] + id)).toBe((context[0] + context[1] + id).trim());
