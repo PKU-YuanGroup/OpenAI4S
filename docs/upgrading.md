@@ -114,6 +114,8 @@ What else changes:
   with its own type; in 1.0.4 it had its neighbour's when the first column had
   no name, as in a table that pandas writes with its index. The card of a large
   JSON table names its columns, where 1.0.4 listed pieces of the file's text.
+  On the page of a shared session, a comma or a line break inside a quoted cell
+  no longer splits it, and a note says when only the first 200 rows are shown.
   In Markdown, a code span inside a formula keeps its text; 1.0.4 drew a
   placeholder in its place, and a link with such a formula in its address led
   elsewhere.

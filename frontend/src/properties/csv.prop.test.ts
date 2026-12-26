@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 
 import { firstFilledRecord, parseDelimited, parseTable, tableShape } from "../features/csv/csv";
@@ -42,6 +44,43 @@ const filledWidth = (row: string[]) => {
   while (width > 0 && !(row[width - 1] as string).trim()) width--;
   return width;
 };
+
+/** The rows `share.js` draws for a CSV when a visitor clicks its card. */
+async function sharePage(): Promise<(csv: string) => Promise<string[][]>> {
+  class Element {
+    children: Element[] = [];
+    onclick = () => {};
+    private text = "";
+    constructor(readonly tag: string) {}
+    appendChild = (child: Element) => this.children.push(child);
+    get textContent(): string {
+      return this.text;
+    }
+    set textContent(value: string) {
+      this.children = [];
+      this.text = value;
+    }
+  }
+  const ids: Record<string, Element> = {};
+  const byId = (id: string) => (ids[id] ??= new Element("div"));
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const view = { artifacts: [{ filename: "t.csv", content_type: "text/csv", sha256: "0" }] };
+  let csv = "";
+  runInNewContext(readFileSync(new URL("../../../openai4s/server/webui/share/share.js", import.meta.url), "utf8"), {
+    document: { createElement: (tag: string) => new Element(tag), getElementById: byId, querySelectorAll: () => [] },
+    fetch: async (path: string) => ({ ok: true, json: async () => (path === "/api/view" ? view : {}), text: async () => csv }),
+    navigator: {},
+    window: { location: {} },
+  });
+  await settle();
+  return async (text) => {
+    csv = text;
+    byId("artifact-grid").children[0]!.onclick();
+    await settle();
+    const table = byId("preview-body").children[0]!;
+    return table.children.map((tr) => tr.children.map((cell) => cell.textContent));
+  };
+}
 
 describe("reading a delimited table", () => {
   /**
@@ -163,6 +202,21 @@ describe("reading a delimited table", () => {
     await fc.assert(
       fc.property(fc.array(line, { minLength: 1, maxLength: 6 }), (lines) => {
         expect(parseDelimited(lines.join("\n"), ",")).toEqual(lines.map((one) => parseDelimited(one, ",")[0]));
+      }),
+    );
+  });
+
+  /**
+   * Rule: the page of a shared session, which cannot load the workbench's
+   * reader and has its own, draws the rows that parseDelimited reads.
+   */
+  it("reads a CSV on the share page as the workbench does", async () => {
+    const draw = await sharePage();
+    const piece = fc.constantFrom("a", "b", ",", '"', '""', " ", "\t", "\u00a0", "\n", "\r\n", "\r", '"a, b"', '"a\nb"', '12" pipe');
+    await fc.assert(
+      fc.asyncProperty(fc.array(piece, { maxLength: 30 }), async (pieces) => {
+        const text = pieces.join("");
+        expect(await draw(text), JSON.stringify(text)).toEqual(parseDelimited(text, ",").filter((row) => !blank(row)));
       }),
     );
   });
