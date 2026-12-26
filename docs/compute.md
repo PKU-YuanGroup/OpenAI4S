@@ -233,9 +233,10 @@ code. Such a directory stays as long as the sandbox does. `hint` in the answer o
 to the same sandbox, that one can copy what is needed, with
 `cp -rL ../<job_id>/out/. out/` for instance, but not the whole directory: its logs
 would take the place of the new ones. After a restart of OpenAI4S it does not go
-there, and if the sandbox has no time left for a job, the next submit destroys it.
-Then only the provider's own tools can still fetch them, such as `docker cp`. If the
-download itself breaks off, the job stays open and the next poll tries again.
+there, nor to a sandbox that was stopped, and if the sandbox has no time left for a
+job, the next submit destroys it. Then only the provider's own tools can still fetch
+them, such as `docker cp`. If the download itself breaks off, the job stays open and
+the next poll tries again.
 
 A job can be submitted before the one ahead of it has been collected, or while
 that one still runs. Then both run at the same time and share the GPU, the memory
@@ -267,6 +268,9 @@ record says which case it is:
   the sandbox, or when `docker` leads to another Docker by now. The job may still be
   running there, and the sandbox billing. Go back to the former credentials, or to
   that Docker, and poll again.
+
+All jobs of the sandbox have this on their records, whichever of them was polled, and
+the next poll of any of them that gets an answer takes it back from all.
 
 These jobs hold their slots until somebody gives them up, and only a `cancel` does
 that. It ends every job in that sandbox on record, by the same rules, if their

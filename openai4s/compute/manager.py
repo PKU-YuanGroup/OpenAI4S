@@ -4172,10 +4172,26 @@ class ComputeManager:
         pid, sandbox_id = row["provider"].split(":", 1)[1], row["sandbox_id"]
         if self._is_destroyed(pid, sandbox_id):
             return
+        try:
+            notes = [
+                str(each["reason"] or "").removeprefix(_HARVEST_PENDING)
+                for each in self._on_record_in(pid, sandbox_id)
+            ]
+        except Exception:  # noqa: BLE001 - the outcome matters more than the hint
+            notes = []
+        if any(
+            note.startswith((_SANDBOX_UNKNOWN, _NOTHING_LEFT["sandbox"]))
+            for note in notes
+        ):
+            return
         # Only a job that gets in there can fetch it. The next one does not once this
         # manager has no sandbox to reuse, or one without time, which it destroys first.
         time_left = self._time_for_jobs(pid) - MIN_RUN_S
-        if self._sandboxes.get(pid) != sandbox_id or _FILES_ELSEWHERE in reason:
+        if (
+            self._sandboxes.get(pid) != sandbox_id
+            or _FILES_ELSEWHERE in reason
+            or any(note.startswith(_SANDBOX_STOPPED) for note in notes)
+        ):
             way_out = (
                 "no other job of yours is sent there, so copy it with the provider's own "
                 "tools (`docker cp`)"
@@ -4862,6 +4878,7 @@ class ComputeManager:
             beside = [row for row in on_record if row["sandbox_id"]]
         except Exception:  # noqa: BLE001 - only what is noted on them depends on it
             beside = []
+        before = [dict(self._recorded(job)), *beside]
         with _exchange_dir() as stage:
             try:
                 rep = self._run_helper(
@@ -4871,12 +4888,13 @@ class ComputeManager:
                 if error.error_kind != "not_found":
                     raise
                 rep = {"gone": "unknown"}
+            gone = rep.get("gone") or ("stopped" if place["was_stopped"] else "")
+            if rep.get("ready") or gone not in _OUT_OF_REACH:
+                self._heard_from(before)
             if not rep.get("ready"):
-                gone = rep.get("gone") or ("stopped" if place["was_stopped"] else "")
                 over = self._without_a_job(job, gone, beside) if gone else None
-                noted = self._recorded(job)
-                held_back = str(noted.get("reason") or "").startswith(_HELD_BACK)
-                if not gone and (held_back or self._out_of_reach(noted)):
+                note = str(self._recorded(job).get("reason") or "")
+                if not gone and note.startswith(_HELD_BACK):
                     self._note_live(job, self._submit_error(job))
                 return over or {
                     "status": "running",
@@ -5095,9 +5113,11 @@ class ComputeManager:
         why, other = doubt
         if why == "cleared":
             return self._end_without_code(job, _CLEARED_BY + other, cleared_by=other)
-        if self._recorded(job)["status"] != states.UNKNOWN:
+        noted = self._recorded(job)
+        if noted["status"] != states.UNKNOWN and not self._out_of_reach(noted):
             # The page shows the record. After a submit without an answer that says
-            # `unknown` already, and why.
+            # `unknown` already, and why. And that nobody can ask its sandbox is what the
+            # next cancel has to find there.
             self._note_live(job, _WHOSE_RESULTS)
         return {
             "status": states.UNKNOWN,
@@ -5190,6 +5210,17 @@ class ComputeManager:
             ),
             gone=gone,
         )
+
+    def _heard_from(self, rows: list[dict]) -> None:
+        """Take back that nobody can ask about the jobs in a sandbox: it has answered.
+
+        ``rows`` is what was on record before it was asked, of all of them. What another
+        request has found out since then is newer than the answer.
+        """
+        for row in rows:
+            reason = row.get("reason")
+            if self._out_of_reach(row) and self._recorded(row).get("reason") == reason:
+                self._note_live(row, self._submit_error(row))
 
     def _on_record_in(self, pid: str, sandbox_id: str) -> list[dict]:
         """The records of all jobs that were sent to a sandbox, over or not."""
@@ -6070,18 +6101,19 @@ class ComputeManager:
         its files. A host that does not answer any more is a second failure to fetch
         them (see :meth:`_settle`).
         """
+        failed_before = self._files_pending(self._recorded(job))
         try:
             over = self._terminate_ssh_job(job)
         except _NoAnswer:
             seen = self._seen_over(job)
-            if seen is None:
+            if seen is None or not failed_before:
                 raise
-            self._settle(job, seen, ask_again=False)
+            self._settle(job, seen, failed_before, ask_again=False)
             return
         # The host has answered, and a stopped job keeps no note that it did not.
         self._note_no_process(job, found=True)
         if over is not None:
-            self._settle(job, over)
+            self._settle(job, over, failed_before)
 
     def _look_in_sandbox(
         self, pid: str, job: dict, timeout_s: float
@@ -6122,9 +6154,9 @@ class ComputeManager:
         self,
         job: dict,
         over: _AlreadyOver,
+        failed_before: bool,
         *,
         ask_again: bool = True,
-        failed_before: bool | None = None,
     ) -> None:
         """Record how a job ended that a stop found already over.
 
@@ -6137,7 +6169,9 @@ class ComputeManager:
         Files that cannot be brought back leave the row live and raise, once:
         the next poll may well succeed, and destroying a sandbox destroys them.
         The second failure in a row gives them up, so that a job can still be
-        stopped when its files can never be collected.
+        stopped when its files can never be collected. ``failed_before`` is what was
+        on record when this stop began: of what another one puts there meanwhile,
+        nobody has been told.
         """
         job_id, exit_code = job["job_id"], over.exit_code
         if self._split(job["provider"])[0] == "ssh":
@@ -6250,7 +6284,7 @@ class ComputeManager:
         return self._give_up_files(job, over, whereabouts, error)
 
     def _collect_ended(
-        self, job: dict, over: _AlreadyOver, failed_before: bool | None = None
+        self, job: dict, over: _AlreadyOver, failed_before: bool
     ) -> str | None:
         """Collect a finished job for `_settle`.
 
@@ -6258,8 +6292,6 @@ class ComputeManager:
         are to be given up. Raises while they may still arrive.
         """
         job_id = job["job_id"]
-        if failed_before is None:
-            failed_before = self._files_pending(self._recorded(job))
         kind = states.REASON_CANCEL_UNCONFIRMED
         missing = ""
         try:
@@ -6532,7 +6564,7 @@ class ComputeManager:
                 continue
             try:
                 failed_before = told.get(job_id, "").startswith(_HARVEST_PENDING)
-                self._settle(job, over, failed_before=failed_before)
+                self._settle(job, over, failed_before)
             except ComputeError as error:
                 kept_back[job_id] = error
             else:

@@ -928,6 +928,33 @@ def test_the_way_to_what_did_not_arrive_does_not_destroy_it(
     assert ("sbx-1" in cloud.running) is ("likely to destroy that" not in hint)
 
 
+@pytest.mark.parametrize("gone", ["stopped", "sandbox", None])
+def test_the_way_leads_nowhere_once_the_sandbox_is_known_to_be_out_of_reach(
+    agent, cloud, monkeypatch, gone
+):
+    """A poll of another job had just found that out. The advice was still to send a job
+    there. That one got a new sandbox, and failed there."""
+    first = agent.submit(
+        {"provider": "byoc:fake", "command": "train.py", "outputs": ["*.txt"]}
+    )["job_id"]
+    cloud.finish(0, first)
+    assert "another job there can copy" in agent.result({"job_id": first})["hint"]
+    other = _rent(agent)
+    if gone:
+        monkeypatch.setattr(
+            cloud, "_run", lambda *_: {"ok": True, "ready": False, "gone": gone}
+        )
+    else:
+        cloud.refuse["wait"] = "not_found"
+
+    agent.result({"job_id": other})
+
+    hint = agent.result({"job_id": first}).get("hint", "")
+    assert "another job there" not in hint
+    # `docker cp` reads a container that was stopped too.
+    assert ("docker cp" in hint and first in hint) is (gone == "stopped")
+
+
 def test_a_job_that_fails_again_and_again_does_not_fill_the_sandbox(folders):
     """None of what it promised ever arrives. But its command says itself that it did
     not get there."""
@@ -1227,6 +1254,21 @@ def test_nobody_is_given_what_may_be_of_either_of_two_jobs(agent, cloud, before,
     assert not _row(agent, first)["reason"]
     if later is _UNANSWERED:
         assert _row(agent, second)["status"] == states.CANCELLED
+
+
+def test_a_poll_leaves_on_record_what_a_stop_has_said(agent, cloud, before):
+    """The provider does not know the sandbox. A cancel says so, and that the next one
+    gives the jobs up. Then the page asked about this one, wrote that nobody can tell
+    whose results are in there, and the next cancel was the first again, each time."""
+    first, _second = before(), before(**_UNANSWERED)
+    cloud.expire()
+    with pytest.raises(ComputeError, match="Nothing was cancelled"):
+        _page(agent).cancel({"job_id": first})
+
+    assert _page(agent).result({"job_id": first})["status"] == states.UNKNOWN
+
+    assert "does not know the sandbox" in _row(agent, first)["reason"]
+    assert _page(agent).cancel({"job_id": first})["status"] == states.FAILED
 
 
 def test_a_job_that_was_never_in_there_does_not_matter(agent, cloud, before):

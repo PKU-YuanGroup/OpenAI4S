@@ -762,6 +762,39 @@ def test_a_second_failure_records_the_outcome_without_the_files(client, lab, fir
     assert _ends_recorded(client, job_id) == [states.FAILED]
 
 
+@pytest.mark.parametrize("other", ["cannot fetch them", "gets no answer"])
+def test_two_cancels_at_once_do_not_give_the_files_up(client, lab, other):
+    """Two clicks, and the connection had just dropped. The second request took what the
+    first had put on record a moment before for a failure that the person knew of."""
+    frame = client.session()
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt; exit 5")
+    together = threading.Barrier(2, timeout=30)
+
+    def waits():
+        reason = client.store.get_compute_job(job_id)["reason"]
+        return (reason or "").startswith("harvest pending: ")
+
+    def meet(script, run):
+        if _is_stop(script) and together.wait() and other == "gets no answer":
+            _until(waits, "the first of the two to fail")
+            return _Failed(255)
+        return _broken_transfer(script, run)
+
+    lab.answer = meet
+    answers = _at_once(
+        lambda: _cancel(client, frame, job_id), lambda: _cancel(client, frame, job_id)
+    )
+
+    assert [status for status, _body in answers] == [202, 202], answers
+    assert _ends_recorded(client, job_id) == []
+    assert waits()
+
+    lab.answer = _broken_transfer
+    status, body = _cancel(client, frame, job_id)
+    assert status == 409, body
+    assert (body["task"]["status"], body["task"]["exit_code"]) == (states.FAILED, 5)
+
+
 @pytest.mark.parametrize("first", ["cancel", "refresh"])
 def test_an_exit_code_that_was_read_outlives_the_files(client, lab, first):
     """The files did not come, and the person copied them by hand and tidied up on the
@@ -1046,6 +1079,31 @@ def test_the_reply_keeps_its_shape(manager, lab):
         }
     assert manager._jobs[job_id]["status"] == states.SUCCEEDED
     assert manager._live_count() == 0
+
+
+def test_a_stop_goes_by_what_was_on_record_when_it_began(manager, lab):
+    """Another one came in between and could not fetch the files either."""
+    job_id = manager.submit({"provider": "ssh:lab", "command": "echo 42 > a.txt"})[
+        "job_id"
+    ]
+    _until((lab.own(job_id) / "rc").exists, "the job to end")
+    met = []
+
+    def another_comes_first(script, run):
+        if _is_stop(script) and not met:
+            met.append(job_id)
+            with pytest.raises(ComputeError):
+                manager.cancel({"job_id": job_id})
+            assert manager._recorded(manager._jobs[job_id])["reason"]
+        return _broken_transfer(script, run)
+
+    lab.answer = another_comes_first
+    with pytest.raises(ComputeError):
+        manager.cancel({"job_id": job_id})
+
+    assert met == [job_id]
+    lab.answer = lambda script, run: None
+    assert manager.result({"job_id": job_id})["status"] == states.SUCCEEDED
 
 
 def test_close_records_the_end_it_finds_and_releases_the_rest(manager, lab):

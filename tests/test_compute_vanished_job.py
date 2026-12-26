@@ -1454,6 +1454,77 @@ def test_another_note_does_not_hide_that_a_sandbox_was_stopped(agent, cloud, van
     assert cloud.requests[-1][1]["was_stopped"] is True
 
 
+@pytest.mark.parametrize("why", ["stopped", "unknown"])
+def test_an_answer_of_a_sandbox_is_good_for_all_jobs_in_there(
+    agent, cloud, vanishes, why
+):
+    """It came back, and one job was asked about. The page went on to say of the other
+    one that nobody could reach it, and what to do. The next time that was true, the
+    first cancel gave up both."""
+    asked, other = _rent(agent), _rent(agent)
+
+    def outage():
+        if why == "stopped":
+            vanishes[""] = why
+        else:
+            cloud.refuse["wait"] = "not_found"
+
+    outage()
+    agent.result({"job_id": asked})
+    assert agent._out_of_reach(_row(agent, other))
+    cloud.refuse.clear()
+    if why == "stopped":
+        vanishes[""] = "processes"  # what was at work there is not any more
+
+    agent.result({"job_id": asked})
+
+    assert _ends(agent, other) == [(states.RUNNING, None)]
+    assert not _row(agent, other)["reason"]
+    outage()
+    with pytest.raises(ComputeError, match="Nothing was cancelled"):
+        agent.cancel({"job_id": other})
+    assert cloud.running == ["sbx-1"]
+
+
+def test_an_answer_from_before_an_outage_takes_nothing_back(
+    agent, cloud, vanishes, monkeypatch
+):
+    """The sandbox was stopped while that was on its way, and another poll found it out."""
+    asked, other = _rent(agent), _rent(agent)
+    heard = agent._heard_from
+
+    def late(rows):
+        vanishes[""] = "stopped"
+        _page(agent).result({"job_id": other})
+        return heard(rows)
+
+    monkeypatch.setattr(agent, "_heard_from", late)
+
+    assert agent.result({"job_id": asked})["status"] == states.RUNNING
+
+    for job_id in (asked, other):
+        assert _is_out_of_reach(agent, job_id, "was stopped")
+
+
+def test_a_job_that_was_never_started_says_so_again(agent, cloud, vanishes):
+    """Its record went on saying that its sandbox was stopped, and to start that again,
+    long after somebody had."""
+    cloud.fail["submit"] = "the connection was cut"
+    with pytest.raises(ComputeError):
+        _rent(agent)
+    cloud.fail.clear()
+    [lost] = _rows(agent)
+    vanishes[""] = "stopped"
+    agent.result({"job_id": lost["job_id"]})
+    assert _is_out_of_reach(agent, lost["job_id"], "was stopped")
+    vanishes[""] = "launch"
+
+    told = agent.result({"job_id": lost["job_id"]})
+
+    assert "the connection was cut" in told["reason"]
+    assert _row(agent, lost["job_id"])["reason"] == lost["reason"]
+
+
 def test_a_cancel_does_not_act_on_what_another_one_writes_meanwhile(
     agent, cloud, vanishes, monkeypatch
 ):
