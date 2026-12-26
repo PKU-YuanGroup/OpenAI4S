@@ -270,7 +270,7 @@ def test_close_signals_the_ssh_job_it_claims_to_have_cancelled(
 
     def fake_run(argv, **kw):
         seen["script"] = argv[2]
-        return _Proc(0)
+        return _Proc(0, b"OPENAI4S_CANCEL stopped\n")
 
     monkeypatch.setattr("openai4s.compute.manager.subprocess.Popen", fake_run)
     out = manager.close({"provider": "ssh:lab", "job_ids": [job_id]})

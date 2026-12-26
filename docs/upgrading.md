@@ -124,7 +124,10 @@ What else changes:
   off, the page now says so, and the job carries a note until its host answers
   again. Its state stays as it was: it may still be running, or it may have
   ended. The note names the `ssh` command to try in a terminal. In 1.0.4 the job
-  simply went on saying running.
+  simply went on saying running. A cancel is now confirmed only by an answer
+  from the host. When the sign-in there ended without running anything, for
+  example because of an `exit` in `~/.bashrc`, 1.0.4 recorded the job as
+  cancelled although it could still be running.
 - **Hosts that print text at sign-in.** Some accounts print a line whenever they
   sign in, for example because of an `echo` in `~/.bashrc`. 1.0.4 took that line
   for a part of the answer, so a job on such a host said running for good and

@@ -12,6 +12,9 @@ host answered. Two kinds of host left the page saying "running", and no more:
     refused or the machine was off. Nothing told that apart from an answer that
     the job is still running.
 
+And a stop counted as confirmed as soon as ssh ended well, which it also does
+when the login script ends before the stop has run.
+
 The remote is the one from `test_compute_cancel_ended_job`: a real shell with a
 home directory of its own, here with a login script that prints. Both problems
 are looked at with Stage 11 off and on.
@@ -31,7 +34,11 @@ from pathlib import Path
 import pytest
 
 from openai4s.compute import states
-from openai4s.compute.manager import ComputeError, ComputeManager
+from openai4s.compute.manager import (
+    ComputeError,
+    ComputeManager,
+    _parse_ssh_cancel_ack,
+)
 from openai4s.server import compute_tasks
 from tests import test_compute_cancel_ended_job as cancel_tests
 from tests import test_compute_refresh_ended_job as refresh_tests
@@ -189,7 +196,8 @@ def _says(text: bytes, returncode: int = 0, stderr: bytes = b"") -> _Failed:
 
 
 @pytest.mark.parametrize("part", ["none of it", "most of it"])
-def test_an_archive_that_did_not_arrive_whole_is_asked_for_again(client, lab, part):
+@pytest.mark.parametrize("step", [_is_staging, _is_transfer], ids=["answer", "archive"])
+def test_what_did_not_arrive_whole_is_asked_for_again(client, lab, step, part):
     """ssh can end well all the same. What is missing says nothing about the job,
     whose files are still there, so its record must not become `failed`."""
     lab.login = LOGIN_SCRIPTS["prints a line"]
@@ -197,14 +205,16 @@ def test_an_archive_that_did_not_arrive_whole_is_asked_for_again(client, lab, pa
     job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
 
     def cut_short(script, run):
-        if not _is_transfer(script):
+        if not step(script):
             return None
         proc = run()
         sent = proc.stdout.read()
         proc.communicate()
-        gzip = sent.index(b"\x1f\x8b")
-        assert gzip < len(sent) - 20
-        return _says(b"Welcome to lab\n" if part == "none of it" else sent[:-20])
+        own = b"Welcome to lab\n"
+        assert sent.startswith(own) and len(sent) > len(own) + 20
+        # The answer breaks off in the word that says whether there is an archive.
+        most = sent.index(b"ive") if step is _is_staging else -20
+        return _says(own if part == "none of it" else sent[:most])
 
     lab.answer = cut_short
     status, task = _refresh(client, frame, job_id)
@@ -465,6 +475,57 @@ def test_a_stop_that_nobody_confirmed_takes_the_place_of_the_note(client, lab, s
     status, body = _cancel(client, frame, job_id)
     assert (status, body["task"]["status"]) == (200, states.CANCELLED)
     assert "reason" not in body["task"]
+
+
+@pytest.mark.parametrize("stop", ["cancel", "close"])
+def test_a_stop_that_something_else_answered_is_not_confirmed(client, lab, stop):
+    """What a forced command prints, or a login script that exits, says nothing
+    about the job, although ssh ends well. The job was taken for stopped then, and
+    ran on with nobody to look at it any more."""
+    frame = client.session()
+    job_id = _submit(client, frame, "sleep 600")
+    pgid = client.store.get_compute_job(job_id)["pgid"]
+
+    def cut_off(script, run):
+        return _says(b"OPENAI4S_CANCEL stopp")
+
+    for no_answer, login in (
+        (_answers, "echo The cluster is closed for maintenance; exit 0; "),
+        (_something_else, ""),
+        (_nothing_at_all, ""),
+        (cut_off, ""),
+    ):
+        lab.answer, lab.login = no_answer, login
+        if stop == "cancel":
+            status, body = _cancel(client, frame, job_id)
+            assert (status, body["outcome"]) == (202, "cancel_indeterminate"), no_answer
+        else:
+            named = {"provider": "ssh:lab", "job_ids": [job_id]}
+            closed = _manager(client, frame).close(named)
+            assert closed["released"] == [], no_answer
+            assert [job["job_id"] for job in closed["unreleased"]] == [job_id]
+        row = client.store.get_compute_job(job_id)
+        assert row["status"] == states.RUNNING
+        assert row["reason"].startswith(f"{stop} could not ")
+        assert not _group_is_gone(pgid)
+
+    lab.answer, lab.login = _answers, ""
+    assert _cancel(client, frame, job_id)[0] == 200
+    assert _group_is_gone(pgid)
+
+
+def test_only_a_whole_answer_of_the_stop_script_counts():
+    """`ended 13` can be what is left of `ended 137`."""
+    tag = "OPENAI4S_CANCEL"
+    for said, found in (
+        (f"{tag} stopped\n", None),
+        (f"Welcome to lab{tag} vanished\nGoodbye", (None,)),
+        (f"{tag} ended 137\r\n", (137,)),
+    ):
+        assert _parse_ssh_cancel_ack(said) == found
+    for said in ("", "stopped\n", f"{tag} ended 13", f"{tag} ended\n", f"{tag} st\n"):
+        with pytest.raises(ValueError):
+            _parse_ssh_cancel_ack(said)
 
 
 @STAGE_11_OFF

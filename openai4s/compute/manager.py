@@ -808,22 +808,24 @@ class _AlreadyOver(NamedTuple):
 def _parse_ssh_cancel_ack(stdout: str) -> _AlreadyOver | None:
     """What the stop script found, or None when the stop ended the job.
 
-    None is also the answer to a reply without the line. The script exits 0
-    only when nothing of the job is left, and that on its own has always
-    meant a confirmed stop.
+    Raises ``ValueError`` when its answer is not there. That ssh exits 0 is no
+    answer: something else may have run in the place of the script, such as a
+    forced command, and the job may still be running.
     """
-    for line in reversed(stdout.splitlines()):
+    for line in reversed(stdout.split("\n")[:-1]):
         # What the host printed before the script may stand on the same line.
         _own, tag, found = line.rpartition(f"{_SSH_CANCEL_TAG} ")
         if not tag:
             continue
         parts = found.split()
+        if parts == ["stopped"]:
+            return None
         if parts == ["vanished"]:
             return _AlreadyOver(None)
         if parts[:1] == ["ended"] and re.fullmatch("[0-9]{1,3}", " ".join(parts[1:])):
             return _AlreadyOver(int(parts[1]))
         break
-    return None
+    raise ValueError("no answer from the stop script")
 
 
 def _ssh_cancel_script(pgid: str, pid: str = "", workdir: str = "") -> str:
@@ -3948,13 +3950,13 @@ class ComputeManager:
             # transport failure; `reconcile` decides whether it is acceptable.
             return None, oversized, stayed, False
         if marker != "archive":
-            # The script exited 0, so it *did* run — it simply did not
-            # acknowledge an archive. Repeating it produces the same answer.
+            # The script exits 0 only after its answer, so this is not all of what
+            # it said, or something else ran in its place. That tells nothing
+            # about the job or its files, and the next poll may well get them.
             #
-            # ...unless the ack was there and we stopped reading before it: a
-            # remote noisy enough to blow the stdout cap is a different fact
-            # from a work directory that vanished, and reporting the second for
-            # the first sends someone to look for a directory that is fine.
+            # ...unless the ack was there and we stopped reading before it. A
+            # remote noisy enough to blow the stdout cap does so every time, and
+            # someone has to quieten it.
             if proc.stdout_truncated:
                 return (
                     (
@@ -3969,13 +3971,10 @@ class ComputeManager:
                     False,
                 )
             return (
-                (
-                    f"harvest produced no acknowledgement on {alias}; "
-                    f"the work directory may be gone"
-                ),
+                f"harvest got no usable answer from {alias}",
                 oversized,
                 stayed,
-                False,
+                True,
             )
         if archive_bytes is not None and archive_bytes > HARVEST_MAX_ARCHIVE_BYTES:
             # Refuse before scp writes anything: the compressed archive alone
@@ -4217,7 +4216,15 @@ class ComputeManager:
                 "receipt_unconfirmed",
                 indeterminate=True,
             )
-        return _parse_ssh_cancel_ack(proc.stdout.decode("utf-8", "replace"))
+        try:
+            return _parse_ssh_cancel_ack(proc.stdout.decode("utf-8", "replace"))
+        except ValueError:
+            raise ComputeError(
+                f"cancel got no usable answer from {job['alias']}; the remote job "
+                f"may still be running",
+                "receipt_unconfirmed",
+                indeterminate=True,
+            ) from None
 
     def _look_in_sandbox(self, pid: str, job: dict) -> _AlreadyOver | None:
         """Whether a sandbox job is over, asked before its sandbox is destroyed.
