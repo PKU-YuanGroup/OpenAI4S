@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { setBasePathForTests } from "../base-path";
 import { esc } from "../features/md/esc";
-import { renderMd } from "../features/md/render";
+import { renderMd, type MdRenderOptions } from "../features/md/render";
 import { fc } from "./fc";
 
 /**
@@ -118,6 +118,66 @@ describe("inline TeX in conversation prose", () => {
     const html = renderMd(text);
     expect(html).not.toContain("md-math");
     expect(count(html, "$")).toBe(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The renderer's own placeholder characters, typed by hand.
+
+/** The private-use characters `mdInline` marks what it takes out of the text with. */
+const MARKERS = Array.from({ length: 10 }, (_, i) => String.fromCharCode(0xe000 + i));
+
+/** The same text with private-use characters the renderer has no use for in their place. */
+const unmarked = (text: string): string =>
+  text.replace(/[\ue000-\ue009]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xf0));
+
+/** A placeholder as the renderer writes one, or a marker character alone. */
+const typedMarker = fc.oneof(
+  fc.tuple(fc.constantFrom(0, 2, 4, 6, 8), fc.nat({ max: 3 })).map(([at, k]) => MARKERS[at] + String(k) + MARKERS[at + 1]),
+  fc.constantFrom(...MARKERS),
+);
+
+const markedText = fc
+  .array(fc.oneof(typedMarker, typedMarker, word, fc.constantFrom("a_b_c", "*i*", " ", "$", "`")), { minLength: 1, maxLength: 6 })
+  .map((parts) => parts.join(""));
+
+const markedInline = fc.oneof(
+  markedText,
+  markedText.map((text) => "`" + text + "`"),
+  markedText.map((text) => "$x" + text + "y$"),
+  markedText.map((text) => "\\(" + text + "\\)"),
+  markedText.map((text) => "**" + text + "**"),
+  markedText.map((text) => "[" + text + "](https://x.org/" + text.replace(/\s/g, "") + ")"),
+  markedText.map((text) => "![" + text + "](fig" + text.replace(/\s/g, "") + ".png)"),
+  fc.constantFrom("[^n]", "[^n\ue002]", "`c`", "$x^2$"),
+);
+
+describe("the renderer's placeholder characters", () => {
+  /**
+   * Rule: they mean nothing in the text. A document that holds them, alone or
+   * as a placeholder typed by hand, in prose, code, a formula, a link, an image
+   * or a footnote, renders as it does with other private-use characters in
+   * their place: nothing is given back that the text did not hold there.
+   */
+  it("are drawn as the text holds them", async () => {
+    await fc.assert(
+      fc.property(
+        fc.array(markedInline, { minLength: 1, maxLength: 5 }),
+        fc.constantFrom("", "# ", "- ", "> ", "| a |\n| - |\n| "),
+        fc.constantFrom<MdRenderOptions>({}, { relativeImages: true }, { resources: "none" }, { math: false }),
+        (parts, block, options) => {
+          const text = block + "`z` and $y$, " + parts.join(" ") + "\n\n[^n]: `k` " + parts[0] + "\n[^n\ue002]: other";
+          const draw = (source: string): string => renderMd(source, options).replace(/(md-fn(?:ref)?)-\d+-/g, "$1-");
+          expect(unmarked(draw(text))).toBe(draw(unmarked(text)));
+        },
+      ),
+    );
+  });
+
+  it("do not multiply: a few hundred characters stay a few hundred", () => {
+    const code = "\ue0000\ue001".repeat(60);
+    const html = renderMd("`" + "\ue0020\ue003".repeat(60) + "` $x" + code + "$ " + code);
+    expect(html.length).toBeLessThan(1000);
   });
 });
 

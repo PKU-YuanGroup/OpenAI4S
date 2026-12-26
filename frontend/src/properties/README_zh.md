@@ -21,7 +21,7 @@
 | [`turnStatus.prop.test.ts`](turnStatus.prop.test.ts) | 运行中轮次的状态行跟随最新事件。 |
 | [`messages.prop.test.ts`](messages.prop.test.ts) | 步骤分组折叠并可累加；失败的唯一出路。 |
 | [`permission.prop.test.ts`](permission.prop.test.ts) | 审批卡默认范围与建议规则。 |
-| [`md.prop.test.ts`](md.prop.test.ts) | Markdown 渲染：行内 TeX 与正文美元符、词内下划线、嵌套上限、任务列表、脚注、链接目标与基础路径。 |
+| [`md.prop.test.ts`](md.prop.test.ts) | Markdown 渲染：行内 TeX 与正文美元符、词内下划线、嵌套上限、任务列表、脚注、链接目标与基础路径，以及手打的渲染器占位字符。 |
 | [`artifacts.prop.test.ts`](artifacts.prop.test.ts) | 文件查看器与停靠栏：文本解码、表格单元与排序、文件列表排序与计数、版本深链、标签页名称与顺序、igv 弹窗、结构式、相对图片。 |
 | [`csv.prop.test.ts`](csv.prop.test.ts) | 分隔符表格与 JSON 表格逐格读回；文件卡片的形状与之一致；首条记录就是表头，不带入下面的行。 |
 | [`scrub.prop.test.ts`](scrub.prop.test.ts) | 各家密钥形态均被隐藏；模型 id 原样显示。 |

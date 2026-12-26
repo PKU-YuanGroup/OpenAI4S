@@ -84,8 +84,20 @@ const mdNoteRestore = new RegExp(MDF0 + "(\\d+)" + MDF1, "g");
 const MDA0 = String.fromCharCode(0xe006);
 const MDA1 = String.fromCharCode(0xe007);
 const mdAttrRestore = new RegExp(MDA0 + "(\\d+)" + MDA1, "g");
-/** The marker characters of the code, math and footnote placeholders, which are restored after the attributes. */
-const MD_LATE_MARKERS = /[\ue000-\ue005]/g;
+const MDT0 = String.fromCharCode(0xe008);
+const MDT1 = String.fromCharCode(0xe009);
+const mdTypedRestore = new RegExp(MDT0 + "(\\d)" + MDT1, "g");
+/** Every marker character above, as the text itself may hold it. */
+const MD_MARKERS = /[\ue000-\ue009]/g;
+
+/** A marker character in the text (a private font's glyph, or a placeholder typed by hand) is set aside as well. */
+function setTypedAside(t: string): string {
+  return t.replace(MD_MARKERS, (c) => MDT0 + (c.charCodeAt(0) - 0xe000) + MDT1);
+}
+
+function putTypedBack(t: string): string {
+  return t.replace(mdTypedRestore, (_m, k: string) => String.fromCharCode(0xe000 + +k));
+}
 /** H-105: a footnote reference, `[^label]`. */
 const FOOTNOTE_REF = /\[\^([^\]\s]+)\]/g;
 
@@ -274,7 +286,10 @@ function isRelativeTarget(src: string): boolean {
 }
 
 export function mdInline(t: string | null | undefined, options: MdRenderOptions = {}): string {
-  t = String(t == null ? "" : t);
+  // From here on a placeholder names only what this call took out. One typed by
+  // hand used to be given back too, and a few hundred of them, each inside what
+  // another names, grew into a page of many megabytes.
+  t = setTypedAside(String(t == null ? "" : t));
   const codes: string[] = [];
   t = t.replace(/`([^`]+)`/g, (_m, c: string) => {
     codes.push(c);
@@ -298,7 +313,7 @@ export function mdInline(t: string | null | undefined, options: MdRenderOptions 
   const footnotes = (options as MdInternalOptions).footnotes;
   if (footnotes) {
     t = t.replace(FOOTNOTE_REF, (m: string, label: string) => {
-      const ref = footnoteRef(footnotes, label, options.resources !== "none");
+      const ref = footnoteRef(footnotes, putTypedBack(label), options.resources !== "none");
       if (ref == null) return m;
       notes.push(ref);
       noteSources.push(m);
@@ -309,15 +324,12 @@ export function mdInline(t: string | null | undefined, options: MdRenderOptions 
   // What is set aside is text as written. A code span, a formula or a
   // footnote reference inside a link target or an alt text goes back to its
   // source here, not to the element drawn for it later: that element's own
-  // quotes ended the attribute it was restored into. A marker of those three
-  // kinds that names nothing is dropped, so no later pass rewrites a value
-  // set aside.
+  // quotes ended the attribute it was restored into.
   const asWritten = (value: string): string =>
     value
       .replace(mdCodeRestore, (_m, k: string) => (codes[+k] == null ? "" : "`" + esc(codes[+k]) + "`"))
       .replace(mdMathRestore, (_m, k: string) => esc(maths[+k]?.raw))
-      .replace(mdNoteRestore, (_m, k: string) => esc(noteSources[+k]))
-      .replace(MD_LATE_MARKERS, "");
+      .replace(mdNoteRestore, (_m, k: string) => esc(noteSources[+k]));
   // A link's or an image's attributes, and a link target shown as text, are
   // set aside until emphasis has run: `_draft_` in a URL became <em> inside
   // the href, and `_see [a](…) now_` opened emphasis inside `target="_blank"`.
@@ -393,7 +405,7 @@ export function mdInline(t: string | null | undefined, options: MdRenderOptions 
     });
   }
   if (notes.length) t = t.replace(mdNoteRestore, (m: string, k: string) => notes[+k] ?? m);
-  return t;
+  return putTypedBack(t);
 }
 
 /**
