@@ -444,6 +444,30 @@ def test_a_sandbox_that_ended_by_itself_holds_no_job(lab, end, asks):
     assert _work(lab, session, after).parent != sandbox
 
 
+@pytest.mark.parametrize("stop", ["cancel", "close"])
+def test_two_stops_at_once_do_not_take_a_job_for_lost(lab, monkeypatch, stop):
+    """Two jobs are cancelled on the page, one right after the other. The second request
+    finds no sandbox: the first has just destroyed it, and has not said so yet."""
+    session = lab("ws")
+    one, other = _start(lab, session), _start(lab, session)
+    ask = session._run_helper
+
+    def ask_then_stop_again(provider, op, *args, **kwargs):
+        reply = ask(provider, op, *args, **kwargs)
+        if op == "terminate" and stop == "cancel":
+            assert _page(session).cancel({"job_id": other.id})["status"] == "cancelled"
+        elif op == "terminate":
+            handle = {"provider": "byoc:folders", "job_ids": [other.id]}
+            assert _page(session).close(handle)["sandbox_released"] is True
+        return reply
+
+    monkeypatch.setattr(session, "_run_helper", ask_then_stop_again)
+
+    assert session.cancel({"job_id": one.id})["status"] == states.CANCELLED
+
+    assert _ends(session, one.id, other.id) == [(states.CANCELLED, None)] * 2
+
+
 def test_a_provider_that_cannot_be_asked_decides_nothing(lab):
     session = lab("ws")
     job = _start(lab, session)
@@ -541,6 +565,23 @@ def test_a_poll_leaves_a_sandbox_that_is_being_destroyed_to_the_stop(
     assert _ends(agent, cancelled, beside) == [(states.CANCELLED, None)] * 2
     reasons = [_row(agent, job)["termination_reason"] for job in (cancelled, beside)]
     assert reasons == [states.REASON_USER_CANCELLED, states.REASON_SANDBOX_DESTROYED]
+
+
+@pytest.mark.parametrize("asks", ["result", "cancel"])
+def test_a_submit_at_the_same_time_has_not_ended_a_job(agent, cloud, vanishes, asks):
+    """So it is no reason to wait, or to say that the job was cancelled."""
+    gone = _rent(agent)
+    vanishes[gone] = "processes"
+    seen = []
+    cloud.before["submit"] = lambda: seen.append(
+        getattr(_page(agent), asks)({"job_id": gone})["status"]
+    )
+
+    beside = _rent(agent)
+
+    assert seen == [states.FAILED]
+    assert _over_without_a_code(agent, gone)
+    assert _row(agent, beside)["status"] == states.RUNNING
 
 
 @pytest.mark.parametrize("stop", ["cancel", "close"])

@@ -4461,11 +4461,7 @@ class ComputeManager:
         None if this is not for a poll to say.
         """
         pid, sandbox_id = job["provider"].split(":", 1)[1], job["sandbox_id"]
-        with _AT_WORK_LOCK:
-            at_work = (self._install_id, pid, sandbox_id) in _AT_WORK.values()
-        # In this order: a stop has noted the end of the sandbox before it leaves.
-        if at_work or self._is_destroyed(pid, sandbox_id):
-            # That may be why it is gone, and a stop records what it has ended.
+        if self._may_be_stopped(pid, sandbox_id):
             return None
         started = self._got_in(self._recorded(job))
         if gone == "launch" and started:
@@ -4503,6 +4499,21 @@ class ComputeManager:
             ),
             gone=gone,
         )
+
+    def _may_be_stopped(self, pid: str, sandbox_id: str, stops: int = 1) -> bool:
+        """Whether something may be gone from this sandbox because of a stop.
+
+        Then it is for that stop to record what it has ended, and why. A stop that asks
+        is at work there itself, so there have to be two. A submit does not count, since
+        it destroys no sandbox that holds an open job.
+        """
+        there = (self._install_id, pid, sandbox_id)
+        with _AT_WORK_LOCK:
+            at_work = [who for who, at in _AT_WORK.items() if at == there]
+        if sum(not isinstance(who, Path) for who in at_work) >= stops:
+            return True
+        # In this order: a stop has noted the end of the sandbox before it leaves.
+        return self._is_destroyed(pid, sandbox_id)
 
     def _end_without_code(
         self,
@@ -5324,7 +5335,11 @@ class ComputeManager:
             # As in `_without_a_job`. One of which nobody knows whether it started is for
             # the stop to end.
             ended = seen.get("gone") not in (None, "launch")
-            if ended and self._got_in(self._recorded(job)):
+            if (
+                ended
+                and self._got_in(self._recorded(job))
+                and not self._may_be_stopped(pid, job["sandbox_id"], stops=2)
+            ):
                 return _AlreadyOver(None)
             return None
         return _AlreadyOver(seen.get("job_exit_code"), _time_limit(seen))
