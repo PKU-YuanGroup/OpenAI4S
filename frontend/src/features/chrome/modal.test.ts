@@ -575,3 +575,17 @@ describe("F-20 modal focus trap", () => {
     expect(src).not.toContain("window-exports");
   });
 });
+
+describe("a dialog in a narrow window", () => {
+  it("lies over the side panels, which fill the window there, so what they open can be used", () => {
+    const css = readFileSync(join(here, "../../../../openai4s/server/webui/style.css"), "utf8");
+    const from = css.indexOf("narrow / mobile: single column; sidebar & dock become overlays");
+    const narrow = css.slice(from, css.indexOf("denser chrome", from));
+    const level = (selector: string): number => {
+      const rule = narrow.slice(narrow.indexOf("\n  " + selector + "{"));
+      return Number(/z-index:(\d+)/.exec(rule.slice(0, rule.indexOf("}")))?.[1]);
+    };
+    expect(level(".rightdock,.rightdock.wide")).toBeGreaterThan(level("#sidebar"));
+    expect(level(".modal")).toBeGreaterThan(level(".rightdock,.rightdock.wide"));
+  });
+});

@@ -112,7 +112,7 @@ export async function editorChecks(page, api, frameId, { artifact: provided } = 
       await save.click();
       assert.equal((await refusal).status(), 409);
       await ready();
-      assert.match(await viewer.locator(".edit-status").textContent(), /session was busy|会话正在运行/);
+      assert.match(await viewer.locator(".edit-status").textContent(), /session was busy|会话正忙/);
       assert.equal(await viewer.locator(".edit-recovery button").nth(2).isVisible(), false, "there is nothing to read again");
       assert.deepEqual(await versions(), beforeRefusal);
       await area.fill(edited + "Typed while a Cell runs, and after the refusal\n");

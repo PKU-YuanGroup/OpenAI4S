@@ -249,13 +249,13 @@ export function uploadFailureMatches(
 /** Feature-local copy: `i18n/en.ts` / `zh.ts` are generated extracts of app.js. */
 const UPLOAD_COPY: Record<"en" | "zh", Record<string, string>> = {
   en: {
-    queued: "The session is busy; {0} will upload as soon as the current run finishes…",
+    queued: "The session is busy; {0} will upload as soon as the current run or background job finishes…",
     progress: "Uploading {0} of {1}: {2}",
     allDone: "Uploaded {0} files",
     partial: "Uploaded {0} of {1} files. Not uploaded: {2}",
   },
   zh: {
-    queued: "会话正在运行，{0} 会在当前任务结束后自动上传…",
+    queued: "会话正忙，{0} 会在当前任务或后台任务结束后自动上传…",
     progress: "正在上传 {0}/{1}：{2}",
     allDone: "已上传 {0} 个文件",
     partial: "已上传 {0}/{1} 个文件。未上传：{2}",

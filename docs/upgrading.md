@@ -119,7 +119,8 @@ What else changes:
 - **Narrow windows.** Where the window is 900 px wide or less, the panel on the
   right covers the whole page. The status line under the composer, which says
   what a stop, a cancel or a refresh achieved, is now repeated at the foot of
-  that panel.
+  that panel. A file's version history opens over the panel; it used to open
+  behind it.
 - **The page of a shared session now takes clicks.** Since 0.2.0, the first
   release with this page, the closed preview covered it, so a mouse reached
   neither the files nor "Run locally" nor the language button. Escape closes the

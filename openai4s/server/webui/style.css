@@ -1290,6 +1290,8 @@ textarea:focus-visible,input:focus-visible,select:focus-visible{outline:2px soli
 
   /* right dock → full-screen overlay when open */
   .rightdock,.rightdock.wide{position:fixed;inset:0;width:100%;z-index:72;border-left:0}
+  /* a dialog opened from one of these lies over it, not behind it */
+  .modal{z-index:74}
 
   /* denser chrome + comfortable tap targets (≥40px) */
   .conv-head{padding:8px 12px}
