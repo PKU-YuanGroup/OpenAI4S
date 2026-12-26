@@ -123,10 +123,16 @@ unarmed, because a guessed deadline would kill jobs early.
 `timeout_seconds` is enforced on the remote, by wrapping the job body in
 `timeout(1)` (or `gtimeout`). A host with neither refuses the submit rather
 than running an unbounded job while you believe a limit applies. On expiry the
-job reports `timed_out` with exit code 124. On the `ssh:*` path the job also
-runs under job control, so it owns a process group and `cancel` signals the
-whole tree — `run.sh` and everything it started — then escalates to SIGKILL
-and confirms the group is gone before reporting the cancellation.
+job reports `timed_out` with exit code 124.
+
+On the `ssh:*` path, `cancel` and `close` stop every process of the job:
+`run.sh` and everything it started, whatever process groups these are in. The
+group recorded at submit is not the whole job, because `timeout(1)` makes one of
+its own. The work is sent SIGTERM once, and SIGKILL ten seconds later if any of
+it is left. The job is reported as cancelled only when the host's own process
+list shows none of it; otherwise the stop is unconfirmed and the job stays live.
+A process that detached itself from the job, as a daemon does, is not found, and
+neither is one that another service runs for it, such as a container.
 
 A job's row says `running` until something contacts the remote, so `cancel`
 and `close` first find out whether the job had already ended. If it had,
@@ -201,7 +207,7 @@ a transfer that stopped halfway while its exit code stayed 0.
 `incomplete` and `done` were earlier spellings. Migration 2 renamed `done` to
 `succeeded` and folded `incomplete` into `failed` with the reason above.
 
-`unknown` is not a synonym for failure — the job may well have succeeded. It means there is no evidence either way (the host was unreachable, the remote process was killed without writing an exit code, a helper blew its deadline, a `.phase` marker was unparseable, or what lies in a shared sandbox may be another job's). Reconcile it against the remote before re-submitting; a blind retry may duplicate work that already completed. Nothing resolves `unknown` to success by default. However often a job that vanished without an exit code is polled, the answer is `unknown` and its record stays open. Cancelling it settles the record as `failed` with `no_exit_code` and frees its slot.
+`unknown` is not a synonym for failure — the job may well have succeeded. It means there is no evidence either way (the host was unreachable, the remote process was killed without writing an exit code, a helper blew its deadline, a `.phase` marker was unparseable, or what lies in a shared sandbox may be another job's). Reconcile it against the remote before re-submitting; a blind retry may duplicate work that already completed. Nothing resolves `unknown` to success by default. However often a job that vanished without an exit code is polled, the answer is `unknown` and its record stays open. Once no process of the job is found on the host, the poll notes that on the record, together with where the job's files are. It does not judge: the job may have finished its work, and a host name can lead to several login nodes, each with its own processes. Cancelling it settles the record as `failed` with `no_exit_code`, or as `cancelled` if an earlier cancel had stopped it without being confirmed, and frees its slot.
 
 ### Durability
 

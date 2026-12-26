@@ -168,8 +168,9 @@ is still the reliable path (deterministic, and what gets recorded in the details
 The script runs under `bash -eo pipefail`. If you background subprocesses,
 `wait` alone returns 0 regardless of their exit codes — capture each pid and
 `wait $pid` (or `wait -n` in a loop) so a failing branch surfaces as a non-zero
-`exit_code`. `job.cancel` sends SIGTERM to the process group; a child that
-ignores TERM or re-`setsid`s won't be reached, so don't daemonize inside the
+`exit_code`. `job.cancel` sends SIGTERM once to every process of the job, and
+SIGKILL ten seconds later to what is left. A process that detaches itself (a
+daemon, a container) won't be reached, so don't daemonize inside the
 script. cwd is a fresh per-job workdir under scratch — inputs stage flat
 there as `./<dst_filename>`. `dst_filename` is a bare filename (no `/` —
 rejected at submit). Only files under that workdir are harvested; if

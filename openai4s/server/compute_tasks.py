@@ -31,6 +31,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 from typing import Any, Mapping, Sequence
 
 import openai4s.compute.states as compute_states
@@ -187,6 +188,30 @@ def already_terminal(task: dict[str, Any]) -> dict[str, Any]:
         "code": "already_terminal",
         "task": task,
     }
+
+
+def collected_files(
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    outcome: Mapping[str, Any] | None,
+) -> list[str]:
+    """What one poll of a job brought into the job's own folder.
+
+    ``before`` and ``after`` are the files in that folder around the poll, each
+    with its identity. A Cell can write in there too, so when the poll says what
+    it collected, nothing else counts, and a poll that collected nothing has no
+    files. One that failed (``outcome`` is None) says nothing. Whatever arrived
+    before it failed is taken then, or no list a person sees would have it.
+    """
+    arrived = [path for path, identity in after.items() if before.get(path) != identity]
+    if outcome is None:
+        return arrived
+    if outcome.get("cached") or not compute_states.is_terminal(outcome.get("status")):
+        return []
+    if outcome.get("output_files") is None:
+        return arrived
+    named = {os.path.realpath(path) for path in outcome["output_files"]}
+    return [path for path in arrived if os.path.realpath(path) in named]
 
 
 def _first(q: Mapping[str, Any], name: str) -> str | None:
@@ -374,6 +399,7 @@ __all__ = [
     "STATE_LIVE",
     "TASK_STATES",
     "already_terminal",
+    "collected_files",
     "ended_task",
     "owner_tasks",
     "parse_options",

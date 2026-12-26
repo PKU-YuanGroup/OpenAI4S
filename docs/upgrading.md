@@ -108,6 +108,32 @@ What else changes:
   1.0.4 recorded as cancelled are not looked at again. If one of them had in
   fact finished, its results are still on the host, in
   `~/.openai4s-jobs/<job_id>/`.
+- **Cancelling a remote job that has a time limit.** 1.0.4 recorded a job
+  submitted over SSH with `timeout_seconds` as cancelled while its work went on
+  on the other machine, until it finished or reached the limit. The same
+  happened without a limit when the command used `timeout` itself or gave its
+  workers sessions of their own, and to every job on a host without `ps`, such
+  as a slim container. A cancel, or `close()` in a Cell, now ends every process
+  of the job and is confirmed only when none is left. That includes a job that
+  1.0.4 submitted and that is still running. A process that detached itself from
+  the job, such as a daemon or a container, is still not found. Jobs that 1.0.4
+  recorded as cancelled are not looked at again. To see whether the work of one
+  with a limit is still running, run this on that host:
+  `ps -A -o pid,ppid,etime,args | grep '[t]imeout -k 10 -s TERM'`. Each line is
+  such a job, and one whose second number is 1 has lost the process that kept
+  its record, as after such a cancel. `kill -TERM -<pid>`, with the first number
+  of that line after the minus sign, ends its work.
+- **Refreshing a remote job.** When no process of a job is left and the job
+  wrote no exit code, a refresh now says so on the job: its outcome is not
+  known, and its files are on the host, in `~/.openai4s-jobs/<job_id>/`. The
+  job goes on saying running until a cancel is confirmed, because it may have
+  finished its work. A job that its sandbox reports as over without an exit
+  code gets a note as well, because the sandbox may still be billing. A refresh
+  also lists only the files that it brought back. 1.0.4 listed whatever had
+  changed in the workspace meanwhile, such as a file that a Cell was still
+  writing. And when a Cell that was running at the time ended, 1.0.4 listed the
+  job's files again, as that Cell's own. Now a Cell lists them only if it wrote
+  to them itself. Files that a cancel brings back are treated in the same way.
 - **New jobs after a sandbox is gone.** The jobs of a sandbox provider
   (`byoc:*`) share one sandbox, and cancelling a job destroys it. In 1.0.4 the
   agent could not submit to that provider afterwards. Each attempt was refused
