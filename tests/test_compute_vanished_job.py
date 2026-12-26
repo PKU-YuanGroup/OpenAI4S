@@ -581,12 +581,16 @@ def test_a_sandbox_that_ended_by_itself_holds_no_job(lab, asks):
     assert _work(lab, session, after).parent != sandbox
 
 
+@pytest.mark.parametrize("answer", ["no such container", "it has ended"])
 @pytest.mark.parametrize("stop", ["cancel", "close"])
-def test_two_stops_at_once_do_not_take_a_job_for_lost(lab, monkeypatch, stop):
+def test_two_stops_at_once_do_not_take_a_job_for_lost(lab, monkeypatch, stop, answer):
     """Two jobs are cancelled on the page, one right after the other. The second request
-    finds no sandbox: the first has just destroyed it, and has not said so yet."""
+    finds no sandbox, or one that has ended, which is what Modal says. The first has just
+    destroyed it, and has not said so yet."""
     session = lab("ws")
     one, other = _start(lab, session), _start(lab, session)
+    sandbox = one.directory.parents[1]
+    owner = (sandbox / "owner").read_text()
     page, looked, replies = _page(session), threading.Event(), []
     destroy, look = session._run_helper, page._run_helper
     second = threading.Thread(
@@ -596,6 +600,10 @@ def test_two_stops_at_once_do_not_take_a_job_for_lost(lab, monkeypatch, stop):
     def destroy_and_wait(provider, op, *args, **kwargs):
         reply = destroy(provider, op, *args, **kwargs)
         if op == "terminate":
+            if answer == "it has ended":
+                sandbox.mkdir()
+                (sandbox / "owner").write_text(owner)
+                (sandbox / "state").write_text("ended")
             second.start()
             assert looked.wait(30)
         return reply

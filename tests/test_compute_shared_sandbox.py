@@ -508,17 +508,21 @@ def test_one_question_without_an_answer_does_not_use_up_the_time(agent, cloud, h
     assert _row(agent, target)["reason"] == ""
 
 
-def test_a_job_that_gave_no_answer_is_asked_about_again(agent, cloud):
+@pytest.mark.parametrize("then", ["it had ended", "it is running"])
+def test_a_job_that_gave_no_answer_is_asked_about_again(agent, cloud, then):
     """There is time for that while the files of another one arrive."""
     first, second, target = _rent(agent), _rent(agent), _rent(agent)
-    for job_id in (first, second):
+    ended = then == "it had ended"
+    for job_id in (first, second) if ended else ():
         cloud.finish(0, job_id, answer_txt="42\n")
     cloud.before["wait"] = _lose_the_answer  # once
 
     agent.cancel({"job_id": target})
 
-    assert _ends(agent, first, second) == [(states.SUCCEEDED, 0)] * 2
-    assert _row(agent, target)["reason"] == ""
+    end = (states.SUCCEEDED, 0) if ended else (states.CANCELLED, None)
+    assert _ends(agent, first, second) == [end] * 2
+    # In the end each of them has answered.
+    assert [_row(agent, job)["reason"] for job in (first, second, target)] == [""] * 3
 
 
 def test_a_stop_does_not_ask_about_every_job_after_each_that_it_collects(agent, cloud):
