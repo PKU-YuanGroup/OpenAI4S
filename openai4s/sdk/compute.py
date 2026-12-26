@@ -199,10 +199,17 @@ class _ComputeInstance:
         return self
 
     def __exit__(self, *_) -> None:
+        # Nobody has the answer of this `close`. So what it could not release is printed:
+        # that goes on running there, and maybe on the bill.
         try:
-            self.close()
-        except Exception:
-            pass
+            left = self.close()
+            if not isinstance(left, dict) or left.get("sandbox_released") is not False:
+                return
+            errors = [job["error"] for job in left.get("unreleased") or []]
+            why = "; ".join(dict.fromkeys(errors)) or left.get("hint")
+        except Exception as error:  # noqa: BLE001 - a block ends whatever happens
+            why = str(error)
+        print(f"[note] {self._provider} was not released: {why}")
 
     def __repr__(self) -> str:
         provider_params = self._provider_params or {}

@@ -251,6 +251,42 @@ def test_instance_command_transfer_attach_close_and_context_cleanup(
         assert entered is failing
 
 
+_NOT_STOPPED = {"job_id": "job-1", "error": "the host did not answer"}
+
+
+@pytest.mark.parametrize(
+    "answer, said",
+    [
+        ({"sandbox_released": True, "hint": "nothing to say"}, None),
+        ({"sandbox_released": False, "hint": "another job is in it"}, "another job"),
+        (
+            {
+                "sandbox_released": False,
+                "unreleased": [_NOT_STOPPED, _NOT_STOPPED],
+                "hint": "these jobs may still be running",
+            },
+            "the host did not answer\n",
+        ),
+        (RuntimeError("the daemon is gone"), "the daemon is gone"),
+    ],
+)
+def test_the_end_of_a_block_says_what_it_could_not_release(capsys, answer, said):
+    """Nobody has the answer of that `close`, or its error. What goes on running there
+    goes on billing."""
+    recorder = _Recorder([answer])
+    with _ComputeInstance(recorder, "byoc:nvidia") as instance:
+        instance.attach_job("job-1")
+
+    [(method, [request])] = recorder.calls
+    assert method == "compute_close" and request["job_ids"] == ["job-1"]
+    out = capsys.readouterr().out
+    if said is None:
+        assert not out
+    else:
+        assert out.startswith("[note] byoc:nvidia was not released: ")
+        assert out.count(said) == 1 and out.count("\n") == 1
+
+
 def test_submit_normalizes_aliases_inputs_reuse_and_prints_handle(
     tmp_path, monkeypatch, capsys
 ):
