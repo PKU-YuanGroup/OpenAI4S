@@ -44,34 +44,41 @@ function testFiles(dir: string): string[] {
 }
 
 /**
- * The lines of `text` where an `fc.assert` stands as a statement, so its
- * promise is dropped. Only a comment that opens its line is left out: a `/*`
- * or `//` further in may be part of a string.
+ * The lines of `text` where an `fc.assert` does not stand behind `await`, so
+ * its promise can be dropped. Only a comment that opens its line is left out:
+ * a `/*` or `//` further in may be part of a string.
  */
-function droppedAsserts(text: string): number[] {
+function unawaitedAsserts(text: string): number[] {
   const code = text.replace(/^[ \t]*(?:\/\*[\s\S]*?\*\/|\/\/[^\n]*)/gm, (comment) => comment.replace(/[^\n]/g, " "));
-  return [...code.matchAll(/(?:^|[;{})])\s*(?=fc\.assert\()/g)].map(
-    (match) => code.slice(0, match.index + match[0].length).split("\n").length,
-  );
+  return [...code.matchAll(/(\bawait\s+)?\bfc\s*\.\s*assert\b/g)]
+    .filter((match) => !match[1])
+    .map((match) => code.slice(0, match.index).split("\n").length);
 }
 
 describe("a property that fails", () => {
   it("rejects the promise its test awaits", async () => {
-    const run = fc.assert(fc.property(fc.nat(), (n) => n < 0));
-    await expect(run).rejects.toThrow("Property failed");
+    const run = async () => {
+      await fc.assert(fc.property(fc.nat(), (n) => n < 0));
+    };
+    await expect(run()).rejects.toThrow("Property failed");
   });
 
   /**
-   * Rule: no test drops the promise of an `fc.assert`. Vitest would call that
-   * test passed and report the failure at the end of the run, as an unhandled
-   * rejection beside no test; only the exit code told.
+   * Rule: every `fc.assert` is written behind `await`. Vitest calls a test that
+   * drops the promise passed and reports the failure at the end of the run, as
+   * an unhandled rejection beside no test; only the exit code told.
    */
   it("is awaited by every test that states one", () => {
-    expect(droppedAsserts('it("x", () => {\n  fc.assert(\n    p,\n  );\n});')).toEqual([2]);
-    expect(droppedAsserts('it("x", async () => {\n  // fc.assert(p) alone is dropped\n  await fc.assert(p);\n});')).toEqual([]);
-    const dropped = testFiles(SRC).flatMap((path) =>
-      droppedAsserts(readFileSync(path, "utf8")).map((line) => `${relative(SRC, path)}:${line}`),
+    // Spelled in two parts, so that this file is held to the rule as well.
+    const call = "fc" + ".assert(p)";
+    expect(unawaitedAsserts(`it("x", () => {\n  ${call};\n});`)).toEqual([2]);
+    expect(unawaitedAsserts(`const limit = 0; // never true\n${call};`)).toEqual([2]);
+    expect(unawaitedAsserts(`[0].forEach((n) => ${call});`)).toEqual([1]);
+    expect(unawaitedAsserts(`const run = ${call};`)).toEqual([1]);
+    expect(unawaitedAsserts(`it("x", async () => {\n  // ${call} alone is dropped\n  await ${call};\n});`)).toEqual([]);
+    const unawaited = testFiles(SRC).flatMap((path) =>
+      unawaitedAsserts(readFileSync(path, "utf8")).map((line) => `${relative(SRC, path)}:${line}`),
     );
-    expect(dropped).toEqual([]);
+    expect(unawaited).toEqual([]);
   });
 });
