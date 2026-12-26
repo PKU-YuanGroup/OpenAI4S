@@ -93,6 +93,20 @@ What else changes:
   goes. A job's state and what a cancel achieved are said in the interface's
   language, and a cancel that is not confirmed still warns that the job may be
   running and billing.
+- **Sandbox jobs on macOS.** 1.0.4 could not submit a job to a sandbox provider
+  (`byoc:*`) on macOS, nor on Linux when `TMPDIR` was set to any folder but
+  `/tmp` itself. Each attempt failed with `bad stage path`, but only after a
+  sandbox had been created for it, and left a record that said `unknown` and held
+  a slot until `close()`. These jobs now run. What goes to a sandbox and what
+  comes back from it passes through the daemon's temporary folder, so `TMPDIR`
+  decides which disk needs the room. If that folder cannot be used, the submit
+  fails before a sandbox is created. On macOS the helper of the NVIDIA provider
+  cannot look into your home folder, where Docker Desktop may keep its `docker`
+  command and its socket. If a submit says that the `docker` CLI is not
+  available, start the daemon with
+  `/Applications/Docker.app/Contents/Resources/bin` in its `PATH`. If Docker is
+  running and a submit says that it cannot connect to `/var/run/docker.sock`,
+  start the daemon with `DOCKER_HOST=unix://$HOME/.docker/run/docker.sock`.
 - **Cancelling a remote job that had already ended.** A job's record says
   running until you refresh it, even when the job finished an hour ago. 1.0.4
   recorded a cancel of such a job as cancelled, with no exit code, and left its

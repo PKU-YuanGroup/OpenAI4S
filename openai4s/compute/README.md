@@ -8,7 +8,7 @@ The host side of the evolving `host.compute` job surface lives here, together wi
 
 The Python [`host.compute` SDK](../sdk/compute.py) turns every call into a `compute_<operation>` Host RPC. [`HostDispatcher`](../host_dispatch.py) creates one [`ComputeManager`](manager.py) per session on first use and maps `ComputeError` into a structured soft failure. The native `compute_submit`, `compute_result`, `compute_cancel` and `compute_close` tools expose a bounded slice of that control plane; the richer SDK compatibility calls reach the same manager.
 
-For `byoc:*`, the manager looks for provider shims under `skills/remote-compute-<id>/`, stages a job archive, and runs the confined [`openai4s_compute_provider`](../../openai4s_compute_provider) helper with credentials on stdin. For `ssh:*`, it shells out to local `ssh`/`scp` against a user-configured alias. Harvested files land below the configured data directory, in `hpc/<job_id>/`.
+For `byoc:*`, the manager looks for provider shims under `skills/remote-compute-<id>/`, stages a job archive, and runs the confined [`openai4s_compute_provider`](../../openai4s_compute_provider) helper with credentials on stdin. Each operation exchanges files with the helper through a directory of its own, which `_exchange_dir` makes where the daemon keeps its temporary files. For `ssh:*`, it shells out to local `ssh`/`scp` against a user-configured alias. Harvested files land below the configured data directory, in `hpc/<job_id>/`.
 
 An optional durable resource-admission controller can be passed to the
 dispatcher. `submit_job` then accepts a `resource_request` with `cpu_cores`,

@@ -312,6 +312,39 @@ def _helper_exec_env(
     }
 
 
+@contextmanager
+def _exchange_dir() -> Iterator[Path]:
+    """A directory for what one operation exchanges with a provider's helper.
+
+    It is made where the daemon keeps its temporary files. A team's Cells are
+    kept from seeing those, and with ``TMPDIR`` the files of a large job can go
+    to a large disk. The helper takes the directory that it is started on, and
+    no other.
+
+    The path has no links in it: the OS boundary lets the helper into the
+    directory itself, and not into a link in the home folder that leads there.
+    """
+    # Not at the top of this module: the package imports `resource`, which
+    # Windows does not have.
+    from openai4s_compute_provider._constants import STAGE_PREFIX
+
+    try:
+        made = tempfile.TemporaryDirectory(
+            prefix=STAGE_PREFIX,
+            dir=os.path.realpath(tempfile.gettempdir()),
+            # An error in clearing up must not look like a job that was not
+            # submitted, or a sandbox that was not destroyed.
+            ignore_cleanup_errors=True,
+        )
+    except OSError as exc:
+        raise ComputeError(
+            f"no directory to exchange files with the provider helper: {exc}",
+            indeterminate=False,
+        ) from exc
+    with made as path:
+        yield Path(path)
+
+
 def _safe_remote_path(value: str, *, label: str) -> str:
     """A remote path that cannot walk out of where the caller said it was going.
 
@@ -2995,11 +3028,7 @@ class ComputeManager:
             # was authorised, which is what lets the harvest and cancel paths
             # trust it later.
             return self._submit_ssh(self._named_destination(rest), kw)
-        # An error in clearing up must not look like a job that was not submitted.
-        with tempfile.TemporaryDirectory(
-            prefix="openai4s-byoc-stage-", ignore_cleanup_errors=True
-        ) as td:
-            stage = Path(td)
+        with _exchange_dir() as stage:
             try:
                 return self._submit_byoc(
                     rest,
@@ -3708,8 +3737,7 @@ class ComputeManager:
             return cached
         prov = self._byoc(job["provider"].split(":", 1)[1])
         creds = self._provider_creds(prov)
-        with tempfile.TemporaryDirectory(prefix="openai4s-byoc-stage-") as td:
-            stage = Path(td)
+        with _exchange_dir() as stage:
             rep = self._run_helper(
                 prov,
                 "wait",
@@ -4569,7 +4597,7 @@ class ComputeManager:
             return None
         try:
             prov = self._byoc(pid)
-            with tempfile.TemporaryDirectory(prefix="openai4s-byoc-stage-") as td:
+            with _exchange_dir() as stage:
                 seen = self._run_helper(
                     prov,
                     "wait",
@@ -4579,7 +4607,7 @@ class ComputeManager:
                         "probe_only": True,
                     },
                     self._provider_creds(prov),
-                    Path(td),
+                    stage,
                     timeout=self._CANCEL_TIMEOUT_S,
                 )
         except Exception:  # noqa: BLE001
@@ -4722,13 +4750,13 @@ class ComputeManager:
     def _terminate_sandbox(self, pid: str, sandbox_id: str) -> None:
         """Ask the provider to destroy one sandbox. Raises unless it agrees."""
         prov = self._byoc(pid)
-        with tempfile.TemporaryDirectory(prefix="openai4s-byoc-stage-") as td:
+        with _exchange_dir() as stage:
             self._run_helper(
                 prov,
                 "terminate",
                 {"sandbox_id": sandbox_id},
                 self._provider_creds(prov),
-                Path(td),
+                stage,
             )
         # Only on that confirmation: a sandbox that may still be there may still
         # bill, and the next job had better use it than pay for a second one.

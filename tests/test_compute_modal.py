@@ -938,12 +938,7 @@ class _Helper:
         self.home.mkdir()
 
     def run(self, op: str, req: dict, *, token_secret: str = TOKEN_SECRET) -> dict:
-        stage = Path(
-            tempfile.mkdtemp(
-                prefix=os.path.basename(STAGE_PREFIX),
-                dir=os.path.dirname(STAGE_PREFIX),
-            )
-        )
+        stage = Path(tempfile.mkdtemp(prefix=STAGE_PREFIX))
         try:
             req = dict(req)
             for name, data in req.pop("_files", {}).items():
@@ -991,7 +986,8 @@ class _Helper:
             out_tgz = stage / "out.tar.gz"
             if out_tgz.exists():
                 reply["_out"] = out_tgz.read_bytes()
-            reply["_sandbox_id_file"] = (stage / "sandbox_id").exists()
+            noted = stage / "sandbox_id"
+            reply["_sandbox_id_file"] = noted.exists() and noted.read_text("utf-8")
             for secret in (TOKEN_SECRET, token_secret):
                 assert secret not in stderr
                 assert secret not in proc.stdout.decode("utf-8", "replace")
@@ -1027,7 +1023,7 @@ def test_a_job_runs_through_the_real_helper_entrypoint(tmp_path):
     assert created["ok"] is True, created
     sid = created["sandbox_id"]
     assert fake.state()["sandboxes"][sid]["tags"]["openai4s-install-id"] == "inst-e2e"
-    assert created["_sandbox_id_file"] is True  # orphan protection still works
+    assert created["_sandbox_id_file"] == sid  # orphan protection still works
 
     # The SDK was imported, and the client opened, with no credential-shaped
     # or MODAL_ variable in the environment, and with the stdin token.
@@ -1112,7 +1108,6 @@ def modal_jobs(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     monkeypatch.setattr("openai4s.compute.manager._HELPER_MAIN", str(helper))
-    monkeypatch.setattr(tempfile, "tempdir", os.path.dirname(STAGE_PREFIX))
     monkeypatch.setenv("OPENAI4S_COMPUTE_CONFINEMENT", "off")
     monkeypatch.setenv("MODAL_TOKEN_ID", TOKEN_ID)
     monkeypatch.setenv("MODAL_TOKEN_SECRET", TOKEN_SECRET)

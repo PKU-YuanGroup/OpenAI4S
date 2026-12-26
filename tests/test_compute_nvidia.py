@@ -22,7 +22,6 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,7 +32,7 @@ from openai4s.compute.manager import (
     ComputeManager,
     _discover_providers,
 )
-from openai4s_compute_provider import STAGE_PREFIX, ByocError
+from openai4s_compute_provider import ByocError
 
 _REPO = Path(__file__).resolve().parent.parent
 _PROVIDER_DIR = _REPO / "skills" / "remote-compute-nvidia"
@@ -335,7 +334,6 @@ def docker_jobs(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     monkeypatch.setattr("openai4s.compute.manager._HELPER_MAIN", str(helper))
-    monkeypatch.setattr(tempfile, "tempdir", os.path.dirname(STAGE_PREFIX))
     monkeypatch.setenv("OPENAI4S_COMPUTE_CONFINEMENT", "off")
     monkeypatch.setenv("PATH", f"{docker.parent}{os.pathsep}{os.environ['PATH']}")
     (tmp_path / "ws").mkdir()

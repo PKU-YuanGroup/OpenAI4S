@@ -17,7 +17,7 @@ runtime 还实现了一个长驻的 REPL 模式，用 fd-3 作为控制/认证�
 | [`__init__.py`](__init__.py) | 对外的门面。说明本包的契约，并导出 provider 协议、resident、channel 辅助函数、各类上限、错误类别、路径以及清理 secret 的函数。 |
 | [`__main__.py`](__main__.py) | 所有 provider 共用的唯一入口。它先做一遍基线的环境清理，再导入 `provider.py`，按精确的文件路径加载 `PROVIDER`，然后启动 oneshot 或 REPL 模式。它加载*本包*时也是按文件位置来的，而不是把上级目录塞进 `sys.path`：包导入会去*列出*它要搜索的那个目录，所以旧写法要求隔离内部能读到上级目录——在源码安装或 editable 安装下那就是仓库根目录，等于把未纳入版本管理的 `.env`、`.git` 递给一个按设计还带着网络的进程。 |
 | [`_channel.py`](_channel.py) | 底层传输管道，不认识 provider，也不认识具体操作：带上限的、按换行分帧的 fd-3 ready/event/auth 消息，从 stdin 或 fd-3 读取的认证握手，字节数格式化，以及一个防止 token 被顺手打印出去的 stdout/stderr scrubber。 |
-| [`_constants.py`](_constants.py) | 把 resident、控制通道和各个 shim 必须取得一致的数值集中在一处：流与回收的字节上限、空闲超时、stage 与 work 路径、协议退出码、fd 与行长上限、已识别的凭据命名模式、provider secret 前缀，以及规范化后的错误类别。 |
+| [`_constants.py`](_constants.py) | 把 resident、控制通道和各个 shim 必须取得一致的数值集中在一处：流与回收的字节上限、空闲超时、暂存目录的名字、work 路径、协议退出码、fd 与行长上限、已识别的凭据命名模式、provider secret 前缀，以及规范化后的错误类别。 |
 | [`_protocol.py`](_protocol.py) | `ByocProvider` 与运行中 `ExecResult` 的结构化契约，外加带类型的 `ByocError`。没有可浏览持久存储的 provider，直接不实现那几个可选的浏览方法即可。`has_ended` 也是可选的：有了它，因沙箱已经结束而失败的提交就能与其他失败区分开，由 Host 把 job 改送到新沙箱。provider 如果知道失败的 `create_sandbox` 什么都没有启动，或者已经清掉了它启动的东西，就在抛出的错误上设 `may_have_started = False`。 |
 | [`_resident.py`](_resident.py) | 承载 provider 的受限进程：先跑强化 prologue，再进入 oneshot 或 REPL 生命周期。创建、提交、等待/回收、批量探测、对账、tail、浏览/读取、终止都由它处理，一路带着所有者标签检查、有界传输、脱敏、超时期限和结构化回复。 |
 
@@ -29,7 +29,7 @@ runtime 还实现了一个长驻的 REPL 模式，用 fd-3 作为控制/认证�
 - 探测检查的不变量在两个平台上都是**文件系统**那一条。macOS 上期望 `listdir($HOME)` 抛出 `PermissionError`。Linux 上比较的是 home 目录的设备号与 Host 递进来的锚值（`OPENAI4S_HOST_HOME_DEV`）：在 bubblewrap 的 `--tmpfs` 下，home 是可读且*空*的，而空 home 本身是合法的，所以"空"不能拿来当判据。原始设计里的网络命名空间比较，如今只作为落后一个版本的 Host 的回退分支保留。探测通过只说明这一条不变量成立，别的什么都不代表——尤其不代表网络被隔离，那是另一项能力，而且没有启用。
 - 探测里每一条实际上没能完成检查的路径，现在都返回 **False**。它们过去用 `True`（边界在）来回答"我没能验证"；而这道检查只有在调用方传了 `expect_confined` 时才会被问到，于是那个 `True` 就放任一个不受限的 helper 继续去读凭据、调 provider，同时什么都没证明——正是锚值要防的那种隔离表演，而且是从唯一一条没有测试踩到的路上到达的。`/proc` 不存在不是被隔离的证据；而对一个 PID 1 属于 root 的非特权进程来说，`/proc/1/ns/net` 读不到本来就是常态。
 - 沙箱的所有者标签把每个操作绑定到某一个 OpenAI4S 安装实例。所有权对不上时 runtime 直接拒绝；新建的沙箱如果回读不到正确的所有权，runtime 会尽力而为地把它终止掉。
-- 请求/回复的暂存路径必须解析到预期的临时目录前缀之下。传输和日志 tail 都有上限，但从 provider 回收来的字节仍然是不可信内容，需要 Host 侧安全地解包并按 Artifact 处理。
+- 请求、回复和压缩包都只经过一个暂存目录，就是启动 runtime 时给出的那一个。请求里写的是别的路径，一律拒绝；目录名不是 Host 起的那种（`STAGE_PREFIX`），也拒绝。目录放在哪里由 Host 决定。`create` 会先检查这些，并确认目录可写，然后才申请沙箱。传输和日志 tail 都有上限，但从 provider 回收来的字节仍然是不可信内容，需要 Host 侧安全地解包并按 Artifact 处理。
 - 提交失败时，只要错误类别不是 `transient`，就说明 job 没有启动。启动那一步只要失败，不论是抛出错误还是退出码非 0，一律报为 `transient`，provider 自己的说法写在消息里，因为 job 仍可能正在运行。`create` 或 `submit` 在发出启动调用之前就失败的（例如联系不上 provider），不论错误类别是什么，回复里都带 `"indeterminate": false`。`create` 在这之后才失败的，如果 provider 设了 `may_have_started = False`，或者 runtime 已经自己终止了这个新沙箱，也是这样。Host 释放被拒 job 的名额、把 job 改送到新沙箱，依据的都是这一点。
 - 提交得到 `not_found` 或 `ownership_mismatch`，表示沙箱已经不在。只有两种情况下 runtime 会这样回答：读不到本安装实例的所有者标签，或者上传失败而且 `has_ended` 说沙箱已经结束。provider 可能把同样的类别用在别的事情上，例如缺少某个程序；沙箱还在时，这样失败的上传会报为 `transient`，并带 `"indeterminate": false`。
 - REPL 空闲超时或认证过期都会让 resident 退出。oneshot 收到信号或遇到协议违规时使用专门的退出码；在可能的情况下，失败会被规范化成有界的 `ByocError` 类别与消息。
