@@ -196,11 +196,11 @@ def _submit(agent, command: str) -> str:
     return reply["job_id"]
 
 
-def _wait_for_the_end(docker) -> None:
-    """Of the job in the only container. The wrapper writes this file last."""
+def _wait_for_the_end(docker, job_id) -> None:
+    """Of this job, in the only container. The wrapper writes this file last."""
     [container] = docker.containers.iterdir()
     patience = time.monotonic() + 30
-    while not (container / "work" / ".phase").exists():
+    while not (container / "work" / job_id / ".phase").exists():
         assert time.monotonic() < patience, "the job does not end"
         time.sleep(0.05)
 
@@ -247,7 +247,7 @@ def test_sandbox_jobs_work_wherever_temporary_files_are_kept(
 
     # The files of a job are collected by asking for its result,
     collected = _submit(agent, "echo 42 > out/answer.txt")
-    _wait_for_the_end(docker)
+    _wait_for_the_end(docker, collected)
     result = agent.result({"job_id": collected})
     assert result["status"] == states.SUCCEEDED
     [answer] = [p for p in result["output_files"] if p.endswith("answer.txt")]
@@ -255,7 +255,7 @@ def test_sandbox_jobs_work_wherever_temporary_files_are_kept(
 
     # or by a cancel that finds it over.
     ended = _submit(agent, "echo 43 > out/answer.txt")
-    _wait_for_the_end(docker)
+    _wait_for_the_end(docker, ended)
     assert agent.cancel({"job_id": ended})["status"] == states.SUCCEEDED
     [answer] = agent._hpc_root.glob(f"{ended}/**/answer.txt")
     assert answer.read_text() == "43\n"

@@ -9,10 +9,11 @@ never written to ``os.environ``, and nothing here reads ``MODAL_*`` variables.
 
 A handle's "sandbox" is a Modal Sandbox on the user's own Modal account: a
 container whose main process sleeps until its lifetime runs out or the handle
-is closed. The base ``ByocResident`` untars inputs into ``/work`` through
-``exec``, launches the job wrapper detached, polls ``.phase`` and harvests
-``/work/out.tar.gz``, exactly as for every other byoc provider. Ownership rides
-Modal sandbox tags, applied at create time with the install-id tag merged last.
+is closed. The base ``ByocResident`` untars inputs through ``exec`` into a
+directory under ``/work``, one for each job, launches the job wrapper there
+detached, polls its ``.phase`` and harvests its ``out.tar.gz``, exactly as for
+every other byoc provider. Ownership rides Modal sandbox tags, applied at create
+time with the install-id tag merged last.
 
 No sandbox has been created on a live Modal account. The offline suite drives
 this file through a fake ``modal`` module that implements only the calls below.

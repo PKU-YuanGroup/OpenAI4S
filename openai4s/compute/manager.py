@@ -32,8 +32,9 @@ bills unnoticed. Every path that cannot produce an exit code lands there
 deliberately, but for two, which record ``failed`` with
 ``termination_reason: no_exit_code``. A cancel or a ``close`` finds the job gone
 without one: the caller asked to be rid of the job, and there is nothing left to
-wait for. Or a poll finds that a later job was sent to the same sandbox, which
-cleared the exit code and the files of this one: nobody can ever read them.
+wait for. Or a poll finds that a later job had cleared the exit code and the files
+of this one, so that nobody can ever read them. That happens only to a job from
+1.0.4 or earlier, when the jobs in a sandbox shared one directory.
 
 Jobs are durable. A remote job outlives this process — an ssh job keeps running
 under ``nohup``, a byoc sandbox keeps billing — so every job is recorded in
@@ -350,6 +351,17 @@ def _exchange_dir() -> Iterator[Path]:
         yield Path(path)
 
 
+def _sandbox_workdir(job_id: str) -> str:
+    """The directory that a sandbox job has for itself.
+
+    The jobs of a provider share its sandbox. In one directory for all, each took
+    away the files of the one before it.
+    """
+    from openai4s_compute_provider._constants import WORK
+
+    return f"{WORK}/{job_id}"
+
+
 def _safe_remote_path(value: str, *, label: str) -> str:
     """A remote path that cannot walk out of where the caller said it was going.
 
@@ -482,10 +494,11 @@ HARVEST_RETRY_WINDOW_S = 900
 # are missing. A stop reads it back, to tell a first failure from a second.
 _HARVEST_PENDING = "harvest pending: "
 
-# What the record of a sandbox job says when its results are not to be had, because
-# the jobs of a provider share a sandbox. The first one ends with the later job, and
-# ends this one. The page looks both up by their text, to say them in the reader's
-# language (`SERVICE_REASONS` in the timeline's `copy.ts`).
+# What the record of a sandbox job says when its results are not to be had. It is one
+# from before each job had a directory of its own: all those of a provider worked in
+# the same one. The first text ends with the later job, and ends this one. The page
+# looks both up by their text, to say them in the reader's language
+# (`SERVICE_REASONS` in the timeline's `copy.ts`).
 _CLEARED_BY = (
     "a later job in the same sandbox cleared this one's exit code and files, so its "
     "outcome is not known: "
@@ -816,17 +829,16 @@ def register_collected_jobs(register: Callable[[dict], None]) -> Iterator[None]:
 # built for the request, and the agent's own still remembers the sandbox.
 _DESTROYED_SANDBOXES: set[tuple[str, str, str]] = set()
 
-# Those that somebody is at work on now, by who that is. A stop asks what had
-# finished in there before it destroys it, and a job sent there meanwhile would give
-# the answer. Of two jobs sent there at once, nobody could say whose files are in
-# there afterwards. So a submit, known by its stage directory, goes in only when
-# nobody else is at work there. A stop never waits.
+# Those that somebody is at work on now, by who that is. A stop collects what had
+# finished in there before it destroys it, and a job sent there meanwhile would go
+# with it. Two jobs that find it gone at once would each rent another one. So a
+# submit, known by its stage directory, goes in only when nobody else is at work
+# there. A stop never waits.
 _AT_WORK: dict[object, tuple[str, str, str]] = {}
 _AT_WORK_LOCK = threading.Lock()
 
 # The sandbox that this process last sent each job to, "" before it did. A job's
-# record names it only once the submit is through, and a stop or a poll from another
-# request has to know earlier whose files are in there.
+# record names it only once the submit is through.
 _SENT_TO: dict[str, str] = {}
 
 
@@ -1621,6 +1633,8 @@ class ComputeManager:
         # Providers whose sandbox is gone though nobody here asked for that. The
         # next job that gets a new one says so.
         self._lost_sandbox: set[str] = set()
+        # Jobs whose directory was cleared out of the sandbox they had run in.
+        self._cleared: set[str] = set()
         self._lock = threading.RLock()
         self._limit: int | None = None
         # What a cancel or a close collected, until the caller that registers
@@ -2366,6 +2380,7 @@ class ComputeManager:
         *,
         provider: str,
         sandbox_id: str | None = None,
+        workdir: str | None = None,
         nothing_left: bool = False,
     ) -> None:
         """Give a submit that raised an honest terminal state, never `staging`.
@@ -2425,7 +2440,13 @@ class ComputeManager:
             if sandbox_id:
                 # A container that stopped is still there. `close` removes the
                 # ones that this manager's jobs name.
-                self._track_live(job_id, provider, states.FAILED, sandbox_id=sandbox_id)
+                self._track_live(
+                    job_id,
+                    provider,
+                    states.FAILED,
+                    sandbox_id=sandbox_id,
+                    workdir=workdir,
+                )
         else:
             self._persist(
                 job_id,
@@ -2438,6 +2459,7 @@ class ComputeManager:
                 provider,
                 states.UNKNOWN,
                 sandbox_id=sandbox_id,
+                workdir=workdir,
                 termination_reason=states.REASON_SUBMIT_INDETERMINATE,
                 reason=str(exc),
             )
@@ -2504,6 +2526,10 @@ class ComputeManager:
                 outputs=outputs,
                 input_versions=input_versions or None,
                 owner_key=self._owner_key,
+                # Never written later: a sandbox job without one is from before.
+                workdir=(
+                    _sandbox_workdir(job_id) if provider.startswith("byoc:") else None
+                ),
             )
         except sqlite3.IntegrityError as exc:
             # The serial pre-check above cannot see a same-key row a concurrent
@@ -3107,8 +3133,8 @@ class ComputeManager:
         *,
         trusted_version_paths: dict[str, str] | None = None,
     ) -> Path:
-        """Build the in.tar.gz the helper untars into /work: the wrapper, the
-        run.sh (command), and every staged input flat in the root."""
+        """Build the in.tar.gz the helper untars into the job's directory: the
+        wrapper, the run.sh (command), and every staged input flat in the root."""
         work = stage / "work"
         work.mkdir()
         wrapper = (_TMPL_DIR / "wrapper.sh.tmpl").read_text("utf-8")
@@ -3205,6 +3231,7 @@ class ComputeManager:
         )
         # 2. put the job on record, once it may go in.
         job_id, warm = self._claim_and_enter(pid, kw, input_versions, stage)
+        workdir = _sandbox_workdir(job_id)
         if admitted:
             self._admit_resource(job_id, kw)
         # 3. create the sandbox, unless there is one, then submit.
@@ -3219,8 +3246,11 @@ class ComputeManager:
                 # watchdog was never armed and a container could be
                 # reclaimed mid-job, taking the results with it.
                 deadline = self._sandbox_deadlines.get(pid)
+                done_with = self._done_with(pid, sid)
                 submit_req: dict[str, Any] = {
                     "sandbox_id": sid,
+                    "workdir": workdir,
+                    "clear": list(done_with.values()),
                     "timeout": timeout_s,
                     "harvest_margin_s": HARVEST_MARGIN_S,
                     "term_grace_s": TERM_GRACE_S,
@@ -3232,6 +3262,7 @@ class ComputeManager:
                     submit_req["sandbox_deadline_epoch"] = int(deadline)
                 try:
                     self._run_helper(prov, "submit", submit_req, creds, stage)
+                    self._cleared.update(done_with)
                     break
                 except ComputeError as exc:
                     # The sandbox ended by itself, and this is how that
@@ -3277,6 +3308,7 @@ class ComputeManager:
                 exc,
                 provider=f"byoc:{pid}",
                 sandbox_id=None if warm and refused else sid,
+                workdir=workdir,
                 nothing_left=gone,
             )
             if sid is not None:
@@ -3312,6 +3344,7 @@ class ComputeManager:
                 job_id,
                 provider=f"byoc:{pid}",
                 sandbox_id=sid,
+                workdir=workdir,
                 reason=f"submit succeeded but {unrecorded}",
                 extra_return=extra,
             )
@@ -3321,6 +3354,7 @@ class ComputeManager:
                     "job_id": job_id,
                     "provider": f"byoc:{pid}",
                     "sandbox_id": sid,
+                    "workdir": workdir,
                     "status": "running",
                     "outputs": kw.get("outputs"),
                     "input_versions": input_versions,
@@ -3343,6 +3377,29 @@ class ComputeManager:
                 "job is over. Submit it again if it is still wanted."
             )
         return answer
+
+    def _done_with(self, pid: str, sandbox_id: str) -> dict[str, str]:
+        """The directories in a sandbox that nobody needs any more, by their job.
+
+        One is kept until its job is over on record: until then, whoever asks about
+        the job next collects its files from there. After that the next submit clears
+        it away, or a sandbox that is used all day would fill up.
+        """
+        if self._store is None:
+            return {}
+        try:
+            rows = self._store.compute_jobs_in_sandbox(
+                self._owner_key, f"byoc:{pid}", sandbox_id
+            )
+        except Exception:  # noqa: BLE001 - it takes up room, and no more than that
+            return {}
+        return {
+            row["job_id"]: row["workdir"]
+            for row in rows
+            if row["workdir"]
+            and states.is_terminal(row["status"])
+            and row["job_id"] not in self._cleared
+        }
 
     def _create_sandbox(
         self, prov: dict, job_id: str, spec: Any, creds: dict, stage: Path
@@ -3436,8 +3493,7 @@ class ComputeManager:
                         input_versions,
                     )
                     if sandbox_id:
-                        # Said before the lock is given up. The next stop has to
-                        # know whose files it will find in there.
+                        # Said before the lock is given up.
                         _SENT_TO[job_id] = sandbox_id
                         _AT_WORK[stage] = there
                     return job_id, sandbox_id
@@ -3797,16 +3853,14 @@ class ComputeManager:
 
     def _result_byoc(self, job: dict) -> dict:
         # Before the provider is dispatched at all, exactly as the ssh path
-        # does. A byoc sandbox is *warm and reused*: submitting job B wipes
-        # /work, so re-polling job A after B ran would harvest B's phase and
-        # archive, publish those bytes under A's job id, and replace A's durable
-        # manifest, digest and terminal timestamp with them. `wait` is also not
-        # free — it blocks on the provider for a job that already ended.
+        # does. A byoc sandbox is *warm and reused*: once job A is over on
+        # record, submitting job B clears A's directory away, so there is
+        # nothing left to ask about, and what is on record is all there is.
+        # `wait` is also not free — it blocks on the provider for a job that
+        # already ended.
         cached = self._stored_terminal_result(job, left_on_remote=False)
         if cached is not None:
             return cached
-        # The same holds for a job that nobody had polled before the next one was
-        # sent there. What lies in `/work` now is the next one's.
         withheld = self._without_results(job)
         if withheld is not None:
             return withheld
@@ -3816,14 +3870,10 @@ class ComputeManager:
             rep = self._run_helper(
                 prov,
                 "wait",
-                {"sandbox_id": job["sandbox_id"], "poll_seconds": 5},
+                {**self._place(job), "poll_seconds": 5},
                 creds,
                 stage,
             )
-            # Asked again: a job may have been sent there while this was read.
-            withheld = self._without_results(job)
-            if withheld is not None:
-                return withheld
             if not rep.get("ready"):
                 return {
                     "status": "running",
@@ -3972,10 +4022,23 @@ class ComputeManager:
             }
         return result
 
-    def _without_results(self, job: dict) -> dict | None:
-        """What a poll answers when the sandbox does not hold this job's results, or
-        may hold another one's. None if what lies there is certain to be its own.
+    @staticmethod
+    def _place(job: dict) -> dict:
+        """Where a sandbox job is, for a request to the helper.
 
+        A record from before names no directory, and nor does the request then. The
+        helper takes that for ``/work`` itself, where all jobs worked.
+        """
+        place = {"sandbox_id": job["sandbox_id"]}
+        if job.get("workdir"):
+            place["workdir"] = job["workdir"]
+        return place
+
+    def _without_results(self, job: dict) -> dict | None:
+        """What a poll answers when there is no use in asking the provider, or None.
+
+        Either no sandbox is on record for the job, or it is one from before that
+        shared a directory, and what lies there may be another one's (:meth:`_doubt`).
         A job whose results a later one has cleared ends here. Nobody can ever read
         them, and left live it would hold its slot for good.
         """
@@ -4023,86 +4086,59 @@ class ComputeManager:
                 "left_on_remote": False,
                 "hint": "submit it again if its results are still wanted",
             }
-        if why == "coming":
-            reason = f"another job, {other}, is being sent to its sandbox right now"
-            hint = "call .result() again in a moment"
-        else:
-            reason = _WHOSE_RESULTS
-            hint = (
-                "it holds its slot until you cancel it, which ends the other jobs in "
-                "that sandbox too"
-            )
-            if self._recorded(job)["status"] != states.UNKNOWN:
-                # The page shows the record. After a submit without an answer that
-                # says `unknown` already, and why.
-                self._note_live(job, reason)
+        if self._recorded(job)["status"] != states.UNKNOWN:
+            # The page shows the record. After a submit without an answer that says
+            # `unknown` already, and why.
+            self._note_live(job, _WHOSE_RESULTS)
         return {
             "status": states.UNKNOWN,
             "job_id": job["job_id"],
             "exit_code": None,
             "error_kind": "unknown_state",
-            "reason": reason,
+            "reason": _WHOSE_RESULTS,
             "left_on_remote": False,
-            "hint": hint,
+            "hint": (
+                "it holds its slot until you cancel it, which ends the other jobs in "
+                "that sandbox too"
+            ),
         }
 
     def _doubt(self, job: dict) -> tuple[str, str] | None:
-        """Why the exit code and the files in a job's sandbox may not be its own.
+        """Why the exit code and the files that a poll would find may not be the job's.
 
-        None if they certainly are. A warm sandbox is reused, and every submit wipes
-        ``/work``, so they belong to the last job that got in. With the job that
-        raises it, the doubt is one of these:
+        None if they certainly are, as they are for every job that has a directory of
+        its own. A job from before is on record without one. All of those worked in
+        ``/work`` itself, and every submit wiped it, so what lies there belongs to the
+        last one that got in. With the job that raises it, the doubt is one of these:
 
         * ``cleared``: a later job certainly got in;
-        * ``coming``: a later job is on its way in, so this is about to show;
         * ``unsure``: nobody knows whether a later job got in. Or whether this one
           did, and there was a job before it.
 
         Raises if the record cannot be read.
         """
-        job_id, sandbox_id = job["job_id"], job["sandbox_id"]
-        # Read before the record: whoever is in here was put on record first.
-        sent = dict(_SENT_TO)
-        if self._store is None:
-            with self._lock:
-                there = [
-                    other
-                    for other in self._jobs.values()
-                    if (other["provider"], other.get("sandbox_id"))
-                    == (job["provider"], sandbox_id)
-                ]
-        else:
-            there = self._store.compute_jobs_in_sandbox(
-                self._owner_key, job["provider"], sandbox_id
-            )
-        on_record = {other["job_id"]: other for other in there}
-        later: set[str] = set()
-        for in_order in (list(on_record), list(sent)):
-            if job_id in in_order:
-                later.update(in_order[in_order.index(job_id) + 1 :])
-        # If it got in, its own submit wiped what an earlier job had left there.
-        got_in = self._got_in(job) or self._got_in(on_record.get(job_id, job))
+        if job.get("workdir") or self._store is None:
+            return None
+        job_id, row = job["job_id"], self._recorded(job)
+        there = self._store.compute_jobs_in_sandbox(
+            # As it was spelled then. See `adopt_record`.
+            row.get("owner_key", self._owner_key),
+            job["provider"],
+            job["sandbox_id"],
+        )
+        before = {other["job_id"]: other for other in there if not other["workdir"]}
+        order = list(before)
+        later = order[order.index(job_id) + 1 :] if job_id in before else []
         doubt: tuple[str, str] | None = None
-        for other_id, other in on_record.items():
-            if other_id == job_id or (got_in and other_id not in later):
+        for other_id, other in before.items():
+            # If this one got in, its own submit wiped what was there before it.
+            if other_id == job_id or (self._got_in(row) and other_id not in later):
                 continue
-            if other.get("termination_reason") == states.REASON_SUBMIT_REJECTED:
-                continue
-            where = other.get("sandbox_id") or sent.get(other_id)
-            if where not in (None, sandbox_id):
+            if other["termination_reason"] == states.REASON_SUBMIT_REJECTED:
                 continue
             if other_id in later and self._got_in(other):
                 return "cleared", other_id
-            if where and other["status"] == states.STAGING:
-                doubt = ("coming", other_id)
-            # Without a destination: a restart cut its submit short.
             doubt = doubt or ("unsure", other_id)
-        for other_id in later - on_record.keys():
-            # One that could not be put on record went there all the same.
-            if sent.get(other_id) == sandbox_id and (
-                self._store is None or self._store.get_compute_job(other_id) is None
-            ):
-                doubt = doubt or ("unsure", other_id)
         return doubt
 
     @staticmethod
@@ -4160,8 +4196,8 @@ class ComputeManager:
         The gate is the *ledger*, never ``job["status"]``. In-memory status is a
         cache of the row, and reading the cache first is what let the byoc path
         re-poll a job the ledger had already closed. ``left_on_remote`` is the
-        one transport difference: the ssh workdir survives a harvest, the byoc
-        sandbox's ``/work`` does not.
+        one transport difference: the ssh workdir survives a harvest, and what a
+        sandbox had of the job goes with the next submit.
         """
         if self._store is None:
             return None
@@ -4824,11 +4860,7 @@ class ComputeManager:
                 seen = self._run_helper(
                     prov,
                     "wait",
-                    {
-                        "sandbox_id": job["sandbox_id"],
-                        "poll_seconds": 1,
-                        "probe_only": True,
-                    },
+                    {**self._place(job), "poll_seconds": 1, "probe_only": True},
                     self._provider_creds(prov),
                     stage,
                     timeout=self._CANCEL_TIMEOUT_S,
@@ -4840,7 +4872,7 @@ class ComputeManager:
         return _AlreadyOver(seen.get("job_exit_code"), _time_limit(seen))
 
     def _last_in_sandbox(self, job: dict) -> bool:
-        """Whether what lies in the job's sandbox is certain to be this job's."""
+        """Whether what a look would find is certain to be this job's."""
         try:
             return self._doubt(job) is None
         except Exception:  # noqa: BLE001 - nobody can tell
@@ -4995,6 +5027,9 @@ class ComputeManager:
         Raises unless the provider confirmed. ``collected`` receives the jobs
         that were found over, also when the sandbox then could not be destroyed.
         Those still live are over as well now; :meth:`_end_jobs_in` says so.
+
+        If the files of one do not come back, those of the others are collected all
+        the same before this raises. Then a second stop has nothing left to wait for.
         """
         if self._is_destroyed(pid, sandbox_id):
             self._forget_sandbox(pid, sandbox_id)
@@ -5003,11 +5038,29 @@ class ComputeManager:
             with _AT_WORK_LOCK:
                 _AT_WORK[me] = (self._install_id, pid, sandbox_id)
             try:
+                kept_back: list[ComputeError] = []
                 for job in self._live_jobs_in(pid, sandbox_id):
+                    asked_at = time.monotonic()
                     over = self._look_in_sandbox(pid, job)
                     if over is not None:
-                        self._settle(job, over)
-                        collected.append(job)
+                        try:
+                            self._settle(job, over)
+                        except ComputeError as error:
+                            kept_back.append(error)
+                        else:
+                            collected.append(job)
+                    elif time.monotonic() - asked_at >= self._CANCEL_TIMEOUT_S:
+                        # The provider hangs. To ask about each job would take as long
+                        # again, and the sandbox bills.
+                        break
+                if len(kept_back) == 1:
+                    raise kept_back[0]
+                if kept_back:
+                    raise ComputeError(
+                        "\n".join(map(str, kept_back)),
+                        kept_back[0].error_kind,
+                        indeterminate=True,
+                    )
                 self._terminate_sandbox(pid, sandbox_id)
             finally:
                 with _AT_WORK_LOCK:

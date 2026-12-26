@@ -108,20 +108,22 @@ class ComputeJobRepository:
         outputs: Any = None,
         input_versions: Any = None,
         owner_key: str | None = None,
+        workdir: str | None = None,
     ) -> dict:
         """Record a job before it is submitted.
 
         Deliberately before: a row written only on success would be absent for
         exactly the failure that matters — the provider accepted the work and
-        the response never arrived.
+        the response never arrived. ``workdir`` is given when it is known by
+        then, so that whoever follows the job up knows where to look.
         """
         now = self._clock_ms()
         with self._lock:
             try:
                 self._connection.execute(
                     "INSERT INTO compute_jobs(job_id,idempotency_key,provider,"
-                    "status,outputs,input_versions,owner_key,created_at,updated_at) "
-                    "VALUES(?,?,?,?,?,?,?,?,?)",
+                    "status,outputs,input_versions,owner_key,workdir,"
+                    "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (
                         job_id,
                         idempotency_key,
@@ -134,6 +136,7 @@ class ComputeJobRepository:
                             else None
                         ),
                         owner_key,
+                        workdir,
                         now,
                         now,
                     ),
@@ -311,12 +314,12 @@ class ComputeJobRepository:
     ) -> list[dict]:
         """One owner's jobs that went, or may have gone, into one sandbox.
 
-        In the order in which they were put on record, because it decides whose
-        files are in there. So it goes by the row and not by ``created_at``, which
-        is wrong once the clock has been set back. A row that a restart left at
-        ``staging`` may name no sandbox. Its job can have gone into this one, so it
-        is listed too. There is no limit: a job that is not listed looks as if it
-        had never been there.
+        In the order in which they were put on record. Of jobs without a ``workdir``,
+        which all worked in one directory, it decides whose files are in there. So it
+        goes by the row and not by ``created_at``, which is wrong once the clock has
+        been set back. A row that a restart left at ``staging`` may name no sandbox.
+        Its job can have gone into this one, so it is listed too. There is no limit:
+        a job that is not listed looks as if it had never been there.
         """
         owner_sql = "owner_key IS NULL" if owner_key is None else "owner_key=?"
         owner = [] if owner_key is None else [owner_key]

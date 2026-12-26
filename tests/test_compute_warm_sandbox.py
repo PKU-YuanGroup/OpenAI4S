@@ -1355,8 +1355,8 @@ def test_a_job_of_a_background_cell_heeds_the_stop_of_that_cell(web, cloud, stop
 
 @pytest.mark.parametrize("sandbox", ["running", "new"])
 def test_two_jobs_at_once_go_in_one_after_the_other(agent, cloud, late, sandbox):
-    """Two kernels of a session submit. Each submit clears `/work`, and if they
-    overlap, nobody can say whose exit code and files are in there afterwards."""
+    """Two kernels of a session submit. If both came to find that the sandbox is
+    gone, each would rent another one."""
     if sandbox == "running":
         _rent(agent)
     got_through = []
@@ -1435,8 +1435,8 @@ def test_a_job_that_could_not_be_recorded_ends_with_its_sandbox(
 
 
 def test_a_job_on_its_way_in_does_not_lend_its_files_to_the_last_one(agent, cloud):
-    """Its submit has wiped `/work`, and its record does not say yet where it
-    runs. What it leaves there must not be taken for the first job's."""
+    """Its record does not say yet where it runs. What it leaves in there must not
+    be taken for the first job's."""
     first = _rent(agent)
     page = _page(agent)
 
@@ -1450,24 +1450,6 @@ def test_a_job_on_its_way_in_does_not_lend_its_files_to_the_last_one(agent, clou
     row = _row(agent, first)
     assert (row["status"], row["exit_code"]) == (states.CANCELLED, None)
     assert not (agent._hpc_root / first).exists()
-
-
-def test_a_submit_that_a_restart_cut_short_may_have_got_in(agent, cloud):
-    """The same, but whoever knew where that job was going is gone."""
-    first = _rent(agent)
-    get_store(agent.cfg.db_path).create_compute_job(
-        job_id="job-zzz",
-        provider="byoc:fake",
-        status=states.STAGING,
-        owner_key=agent._owner_key,
-    )
-    cloud.finish(0, answer_txt="whose?\n")
-    cloud.ops.clear()
-
-    assert _page(agent).cancel({"job_id": first})["status"] == states.CANCELLED
-
-    assert cloud.ops == ["terminate"]
-    assert _row(agent, first)["exit_code"] is None
 
 
 # --------------------------------------------------------------------------
@@ -1534,11 +1516,11 @@ def test_a_finished_job_is_collected_before_the_cancel_of_another(agent, cloud):
     assert [(job["job_id"], job["status"]) for job in reply["already_terminal"]] == [
         (newer, states.SUCCEEDED)
     ]
-    assert cloud.ops == ["wait:look", "wait", "terminate"]
+    assert cloud.ops == ["wait:look", "wait:look", "wait", "terminate"]
     row = _row(agent, newer)
     assert (row["status"], row["exit_code"]) == (states.SUCCEEDED, 0)
     assert (agent._hpc_root / newer / "answer.txt").read_text() == "42\n"
-    # What lay in the sandbox was the newer job's, and nobody else's.
+    # What was collected is the newer job's, and nobody else's.
     assert _row(agent, older)["exit_code"] is None
     assert not (agent._hpc_root / older).exists()
 

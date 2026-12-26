@@ -31,6 +31,7 @@ runtime 还实现了一个长驻的 REPL 模式，用 fd-3 作为控制/认证�
 - 沙箱的所有者标签把每个操作绑定到某一个 OpenAI4S 安装实例。所有权对不上时 runtime 直接拒绝；新建的沙箱如果回读不到正确的所有权，runtime 会尽力而为地把它终止掉。
 - 请求、回复和压缩包都只经过一个暂存目录，就是启动 runtime 时给出的那一个。请求里写的是别的路径，一律拒绝；目录名不是 Host 起的那种（`STAGE_PREFIX`），也拒绝。目录放在哪里由 Host 决定。`create` 会先检查这些，并确认目录可写，然后才申请沙箱。传输和日志 tail 都有上限，但从 provider 回收来的字节仍然是不可信内容，需要 Host 侧安全地解包并按 Artifact 处理。
 - 提交失败时，只要错误类别不是 `transient`，就说明 job 没有启动。启动那一步只要失败，不论是抛出错误还是退出码非 0，一律报为 `transient`，provider 自己的说法写在消息里，因为 job 仍可能正在运行。`create` 或 `submit` 在发出启动调用之前就失败的（例如联系不上 provider），不论错误类别是什么，回复里都带 `"indeterminate": false`。`create` 在这之后才失败的，如果 provider 设了 `may_have_started = False`，或者 runtime 已经自己终止了这个新沙箱，也是这样。Host 释放被拒 job 的名额、把 job 改送到新沙箱，依据的都是这一点。
+- 同一个 provider 的 job 共用一个沙箱，每个 job 在里面有自己的目录。`submit`、`wait` 和 `tail` 用 `workdir` 指明它，它必须直接位于 `/work` 之下。`submit` 还可以用 `clear` 列出要先删掉的目录；删不掉时，job 照样启动。没有 `workdir` 的请求，针对的是直接在 `/work` 里运行的 job，1.0.4 及更早的版本都是这样：要么请求来自原地升级之后还留在内存里的 Host，要么这个 job 就是那时提交的。
 - 提交得到 `not_found` 或 `ownership_mismatch`，表示沙箱已经不在。只有两种情况下 runtime 会这样回答：读不到本安装实例的所有者标签，或者上传失败而且 `has_ended` 说沙箱已经结束。provider 可能把同样的类别用在别的事情上，例如缺少某个程序；沙箱还在时，这样失败的上传会报为 `transient`，并带 `"indeterminate": false`。
 - REPL 空闲超时或认证过期都会让 resident 退出。oneshot 收到信号或遇到协议违规时使用专门的退出码；在可能的情况下，失败会被规范化成有界的 `ByocError` 类别与消息。
 - 本 runtime 支持的是一份 provider 契约。它不会让 `host.compute` 变成调度器级别的东西：Host 侧的任务记录如今是持久的，并带着重启后仍能找回沙箱所需的 receipt，但预热沙箱句柄仍然只在内存里，也没有任何后台轮询，provider 与云端本身还会各自出问题。
