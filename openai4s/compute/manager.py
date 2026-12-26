@@ -3612,6 +3612,9 @@ class ComputeManager:
         the job next collects its files from there. After that the next submit clears
         it away, or a sandbox that is used all day would fill up. Except for one with
         :meth:`_unfetched` work in it, which only another job can fetch.
+
+        The helper refuses a submit that names any other place, so one that a record
+        has from somewhere else is not passed on.
         """
         if self._store is None:
             return {}
@@ -3624,7 +3627,7 @@ class ComputeManager:
         return {
             row["job_id"]: row["workdir"]
             for row in rows
-            if row["workdir"]
+            if row["workdir"] == _sandbox_workdir(row["job_id"])
             and states.is_terminal(row["status"])
             and row["job_id"] not in self._cleared
             and not self._unfetched(row)
@@ -3634,13 +3637,30 @@ class ComputeManager:
     def _unfetched(row: dict) -> bool:
         """Whether a job that is over may have done work that nobody has got.
 
-        Its command exited with 0 and its files are not all here: they could not be
-        brought back, or are not where they were looked for. Or it left no exit code.
-        One that failed by its own account does not count, whatever it had promised.
+        It left no exit code. Or nothing of it arrived, not even its logs, because its
+        archive could not be made or was refused. Or its command exited with 0 and what
+        it had promised was not in there: that may lie beside ``out/``. If the command
+        failed, a missing file is no surprise, and a script may fail many times until
+        it works. Its directories are not kept.
         """
-        if row["exit_code"] == 0:
-            return row["termination_reason"] == states.REASON_OUTPUTS_UNVERIFIED
-        return row["termination_reason"] == states.REASON_NO_EXIT_CODE
+        if row["exit_code"] is None:
+            return row["termination_reason"] == states.REASON_NO_EXIT_CODE
+        if not row["artifact_manifest"]:
+            return True
+        unverified = row["termination_reason"] == states.REASON_OUTPUTS_UNVERIFIED
+        return row["exit_code"] == 0 and unverified
+
+    def _say_where_it_is(self, result: dict, row: dict) -> None:
+        """Tell whoever asks for a sandbox job how to get what did not arrive."""
+        if not row.get("workdir") or result["exit_code"] is None:
+            return  # one that left no exit code has it in its reason
+        pid, sandbox_id = row["provider"].split(":", 1)[1], row["sandbox_id"]
+        if self._unfetched(row | result) and not self._is_destroyed(pid, sandbox_id):
+            result["hint"] = (
+                f"what the job wrote is still in its sandbox, in {row['workdir']}, for "
+                f"as long as that runs: another job there can copy it into its own "
+                f"out/, with `cp -rL`, since an archive with a link in it is refused"
+            )
 
     def _create_sandbox(
         self, prov: dict, job_id: str, spec: Any, creds: dict, stage: Path
@@ -4336,12 +4356,7 @@ class ComputeManager:
             result["reason"] = reason
         if status == states.TIMED_OUT and termination:
             result["termination_reason"] = termination
-        left = {"exit_code": exit_code, "termination_reason": termination}
-        if job.get("workdir") and self._unfetched(left):
-            result["hint"] = (
-                f"what the job wrote stays in the sandbox, in {job['workdir']}, as long "
-                f"as that runs; another job there can copy it into its own out/"
-            )
+        self._say_where_it_is(result, job | {"termination_reason": termination})
         if phase_err:
             result["phase_read_error"] = phase_err
         if harvest_error:
@@ -4647,6 +4662,8 @@ class ComputeManager:
             # of two clocks did is not in the status.
             if row.get("termination_reason"):
                 result["termination_reason"] = row["termination_reason"]
+        if not left_on_remote:
+            self._say_where_it_is(result, row)
         return result
 
     def _result_ssh(self, job: dict) -> dict:
