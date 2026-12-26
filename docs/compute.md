@@ -166,10 +166,14 @@ because what is in it belongs to the later job.
 The jobs that an agent submits to a `byoc:*` provider share one sandbox, whichever
 handle they came from, and are meant to run one after another: each submit clears
 `/work`. Poll a job until it has ended before you submit the next one. Polled
-later, it is answered with what the next one left there. A sub-agent rents a
-sandbox of its own. When it closes a handle, it releases that one, and the one of
-a job that it attached to. The sandboxes of its parent and of other sub-agents
-stay.
+later, it has no results any more: it is recorded as `failed` with
+`termination_reason: no_exit_code`, and `reason` names the job that cleared them.
+When a submit got no answer, nobody can tell whether the results in there are the
+newer job's or still the older one's. Then a poll of either collects nothing and
+answers `unknown`, and the job stays open until another one certainly gets in
+there, or a cancel destroys the sandbox. A sub-agent rents a sandbox of its own.
+When it closes a handle, it releases that one, and the one of a job that it
+attached to. The sandboxes of its parent and of other sub-agents stay.
 
 `cancel` destroys the sandbox, and the other jobs on record there end with it. One
 found to have finished is collected first, by the rules above. The rest become
@@ -211,7 +215,7 @@ Terminal states are mutually exclusive and never optimistic:
 | state | meaning |
 |---|---|
 | `succeeded` | the exit code was read and was 0, **and** every declared output was harvested and hashed |
-| `failed` | the exit code was read and was non-zero, or it was 0 but the outputs could not be accounted for (`termination_reason: outputs_unverified`), or a cancel or `close` found the job gone with no exit code to read (`termination_reason: no_exit_code`): its outcome is then not known |
+| `failed` | the exit code was read and was non-zero, or it was 0 but the outputs could not be accounted for (`termination_reason: outputs_unverified`), or no exit code can be read any more (`termination_reason: no_exit_code`), because a cancel or `close` found the job gone without one, or a later job in the same sandbox had cleared it: its outcome is then not known |
 | `timed_out` | the job reached its own `timeout_seconds`, or its sandbox was near the end of its lifetime (`termination_reason: sandbox_deadline`) |
 | `cancelled` | a cancel was delivered and confirmed, or the handle was closed over live work (`termination_reason: handle_closed`), or the job's sandbox was destroyed to stop another job in it (`termination_reason: sandbox_destroyed`) |
 | `unknown` | **the outcome could not be established** |
@@ -226,7 +230,7 @@ a transfer that stopped halfway while its exit code stayed 0.
 `incomplete` and `done` were earlier spellings. Migration 2 renamed `done` to
 `succeeded` and folded `incomplete` into `failed` with the reason above.
 
-`unknown` is not a synonym for failure — the job may well have succeeded. It means there is no evidence either way (the host was unreachable, the remote process was killed without writing an exit code, a helper blew its deadline, or a `.phase` marker was unparseable). Reconcile it against the remote before re-submitting; a blind retry may duplicate work that already completed. Nothing resolves `unknown` to success by default. However often a job that vanished without an exit code is polled, the answer is `unknown` and its record stays open. Once none of the job's processes is found on the host, by the same search that a stop makes, the poll notes that on the record, together with where the job's files are. A record that says that a stop was not confirmed, or why a submit was lost, keeps saying so instead. The poll does not judge: the job may have finished its work, and a host name can lead to several login nodes, each with its own processes. Cancelling it settles the record as `failed` with `no_exit_code`, or as `cancelled` if an earlier cancel had stopped it without being confirmed, and frees its slot.
+`unknown` is not a synonym for failure — the job may well have succeeded. It means there is no evidence either way (the host was unreachable, the remote process was killed without writing an exit code, a helper blew its deadline, a `.phase` marker was unparseable, or what lies in a shared sandbox may be another job's). Reconcile it against the remote before re-submitting; a blind retry may duplicate work that already completed. Nothing resolves `unknown` to success by default. However often a job that vanished without an exit code is polled, the answer is `unknown` and its record stays open. Once none of the job's processes is found on the host, by the same search that a stop makes, the poll notes that on the record, together with where the job's files are. A record that says that a stop was not confirmed, or why a submit was lost, keeps saying so instead. The poll does not judge: the job may have finished its work, and a host name can lead to several login nodes, each with its own processes. Cancelling it settles the record as `failed` with `no_exit_code`, or as `cancelled` if an earlier cancel had stopped it without being confirmed, and frees its slot.
 
 ### Durability
 

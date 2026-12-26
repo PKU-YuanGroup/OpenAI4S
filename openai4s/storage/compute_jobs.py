@@ -306,6 +306,30 @@ class ComputeJobRepository:
             rows = self._connection.execute(sql, params).fetchall()
         return [self._decode(row) for row in rows if row is not None]
 
+    def in_sandbox(
+        self, owner_key: str | None, provider: str, sandbox_id: str
+    ) -> list[dict]:
+        """One owner's jobs that went, or may have gone, into one sandbox.
+
+        In the order in which they were put on record, because it decides whose
+        files are in there. So it goes by the row and not by ``created_at``, which
+        is wrong once the clock has been set back. A row that a restart left at
+        ``staging`` may name no sandbox. Its job can have gone into this one, so it
+        is listed too. There is no limit: a job that is not listed looks as if it
+        had never been there.
+        """
+        owner_sql = "owner_key IS NULL" if owner_key is None else "owner_key=?"
+        owner = [] if owner_key is None else [owner_key]
+        with self._lock:
+            rows = self._connection.execute(
+                f"SELECT {','.join(_FIELDS)} FROM compute_jobs "
+                f"WHERE {owner_sql} AND provider=? "
+                f"AND (sandbox_id=? OR (sandbox_id IS NULL AND status='staging')) "
+                f"ORDER BY rowid",
+                (*owner, provider, sandbox_id),
+            ).fetchall()
+        return [self._decode(row) for row in rows if row is not None]
+
     def page_for_owner(
         self,
         owner_key: str | None,

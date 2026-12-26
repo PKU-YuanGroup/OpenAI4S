@@ -1425,6 +1425,35 @@ describe("a refresh or a cancel updates the row it was for", () => {
     ]);
   });
 
+  it("words why a job has no results when another one was in its sandbox", async () => {
+    const service = fakeService({ f: jobs(["job-1", "job-2"]) }, 20);
+    service.write("job-1", {
+      status: "failed",
+      reason: "a later job in the same sandbox cleared this one's exit code and files, so its outcome is not known: job-2",
+      termination_reason: "no_exit_code",
+    });
+    service.write("job-2", {
+      status: "running",
+      reason:
+        "the exit code and files in its sandbox may be those of another job, because it is not known which of them " +
+        "got in there last, so nothing was collected; a cancel destroys that sandbox and ends every job in it",
+    });
+    await open("all");
+    const notes = () =>
+      ["job-1", "job-2"].map(
+        (id) => every(rowOf(id)!, (node) => node.classList.contains("compute-task-message"))[0]!.text,
+      );
+    expect(notes()).toEqual([
+      "Job job-2 came later, used the same sandbox and cleared this job's exit code and files there. How this job ended is not known.",
+      "The exit code and files in its sandbox may be another job's: it is not known which of them got in there last. Nothing was collected. Cancelling destroys the sandbox and ends every job in it.",
+    ]);
+    await speak("zh");
+    expect(notes()).toEqual([
+      "后来的任务 job-2 用了同一个沙箱，清掉了这个任务的退出码和文件，这个任务的结局未知。",
+      "沙箱里的退出码和文件可能属于另一个任务，因为无法确定最后送进去的是哪一个，所以没有收回。取消会销毁这个沙箱，并结束其中的所有任务。",
+    ]);
+  });
+
   it("a refresh that finds no process says what is known, and what to do, on a row that is still running", async () => {
     const service = fakeService({ f: jobs(["job-1", "job-2"]) });
     const found: Record<string, string> = {

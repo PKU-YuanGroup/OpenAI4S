@@ -442,9 +442,10 @@ def test_a_sandbox_that_went_to_another_job_says_nothing_about_this_one(rented, 
     cloud.finish(None)
     assert len(cloud.sandboxes) == 1
 
-    for job_id in (first, second):
-        assert rented.result({"job_id": job_id})["status"] == states.UNKNOWN
-    assert not _row(rented, first)["reason"]
+    assert rented.result({"job_id": first})["status"] == states.FAILED
+    assert rented.result({"job_id": second})["status"] == states.UNKNOWN
+    assert "no exit code" not in _row(rented, first)["reason"]
+    assert _row(rented, first)["reason"].endswith(second)
     assert "no exit code" in _row(rented, second)["reason"]
 
 
