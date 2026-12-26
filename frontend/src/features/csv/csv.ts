@@ -101,11 +101,14 @@ export function delimiterFor(
   const type = String(contentType || "").toLowerCase();
   if (/\.tsv$/.test(name) || /tab-separated/.test(type)) return "\t";
   if (/\.csv$/.test(name) || /\bcsv\b/.test(type)) return ",";
-  // Counted where they end a cell: a quoted name may hold any of them.
+  // Counted where they end a cell: a quoted name may hold any of them. The first
+  // line decides if it holds one. Behind a line break in a quoted name, the commas
+  // of the next name (`buffer (NaCl, KCl, Tris)`) can outnumber the tabs.
   const header = String(headerLine || "");
   const ends: Record<string, number> = {};
   for (let at = 0; at < header.length; ) {
     const { end } = readCell(header, at, DELIMITERS);
+    if (Object.keys(ends).length && header.slice(at, end).includes("\n")) break;
     const c = header.charAt(end);
     ends[c] = (ends[c] || 0) + 1;
     at = end + 1;
@@ -209,7 +212,9 @@ function readsAsJson(text: string, a: ArtifactRef, cut: boolean): boolean {
   // A declared CSV/TSV is not sniffed for JSON: its first header cell can
   // open with a bracket (`[Na+],[Cl-],conc`).
   const delimited = /\.(csv|tsv)$/.test(nm) || /\bcsv\b|tab-separated/.test(type);
-  return nm.endsWith(".json") || (!delimited && opensAsJson(text, cut));
+  // Declared JSON that opens with a bracket is no table either when it does not parse.
+  const declared = /\bjson\b/.test(type) && /^\s*[\[{]/.test(text);
+  return nm.endsWith(".json") || (!delimited && (declared || opensAsJson(text, cut)));
 }
 
 /**

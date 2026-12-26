@@ -230,6 +230,17 @@ describe("undeclared tables, as pandas writes them", () => {
     expect(parseTable('{"a":1,"b":2}\n{"a":3,"b":4}\n', undeclared)).toBeNull();
   });
 
+  it("shows declared JSON that does not parse as its text, also when a tab stands first", () => {
+    const declared = { filename: "result", content_type: "application/json; charset=utf-8" };
+    for (const text of ['\t{"a":1}\n\t{"a":2}\n', "\t[1,NaN],\n\t[2,3]\n"]) {
+      expect(parseTable(text, declared)).toBeNull();
+      expect(tableShape(text, declared)).toBeNull();
+      expect(tableShape(text, declared, true)?.columns ?? []).not.toContain("");
+    }
+    expect(parseTable('\t[{"a":1}]\n', declared)).toEqual([{ a: 1 }]);
+    expect(parseTable("a,b\n1,2\n", declared)).toEqual([{ a: "1", b: "2" }]);
+  });
+
   it("finds the delimiter behind a header cell that holds a line break", () => {
     const text = '"dose\n(mg)"\tresponse\r\n5\t0.1\r\n10\t0.4\r\n';
     expect(parseTable(text, undeclared)).toEqual([
@@ -237,6 +248,15 @@ describe("undeclared tables, as pandas writes them", () => {
       { "dose\n(mg)": "10", response: "0.4" },
     ]);
     expect(tableShape(text, undeclared)).toMatchObject({ rows: 2, columns: ["dose\n(mg)", "response"] });
+  });
+
+  it("goes by the delimiters of the first line, not by what a name behind it holds", () => {
+    const text = 'id\t"dose\n(mg)"\tbuffer (NaCl, KCl, Tris, EDTA)\n1\t5\tyes\n2\t10\tno\n';
+    const columns = ["id", "dose\n(mg)", "buffer (NaCl, KCl, Tris, EDTA)"];
+    expect(tableShape(text, undeclared)).toMatchObject({ rows: 2, columns, head: [["1", "5", "yes"], ["2", "10", "no"]] });
+    expect(Object.keys(parseTable(text, undeclared)?.[0] ?? {})).toEqual(columns);
+    // A quoted name that holds the line break may also hold what looks like a delimiter.
+    expect(delimiterFor("t", "", '"dose, total\n(mg)"\tresponse')).toBe("\t");
   });
 
   it("finds the delimiter behind a header cell that holds an inch mark", () => {
