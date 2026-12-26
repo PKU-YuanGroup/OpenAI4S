@@ -100,11 +100,13 @@ What else changes:
   a slot until `close()`. These jobs now run. What goes to a sandbox and what
   comes back from it passes through the daemon's temporary folder, so `TMPDIR`
   decides which disk needs the room. If that folder cannot be used, the submit
-  fails before a sandbox is created. The NVIDIA provider still needs two things
-  on macOS, because its helper cannot look into your home folder: a `docker`
-  command that is installed outside it, not only in `~/.docker/bin`, and, for
-  Docker Desktop when there is no `/var/run/docker.sock`,
-  `DOCKER_HOST=unix://$HOME/.docker/run/docker.sock` in the daemon's environment.
+  fails before a sandbox is created. On macOS the helper of the NVIDIA provider
+  cannot look into your home folder, where Docker Desktop may keep its `docker`
+  command and its socket. If a submit says that the `docker` CLI is not
+  available, start the daemon with
+  `/Applications/Docker.app/Contents/Resources/bin` in its `PATH`. If Docker is
+  running and a submit says that it cannot connect to `/var/run/docker.sock`,
+  start the daemon with `DOCKER_HOST=unix://$HOME/.docker/run/docker.sock`.
 - **Cancelling a remote job that had already ended.** A job's record says
   running until you refresh it, even when the job finished an hour ago. 1.0.4
   recorded a cancel of such a job as cancelled, with no exit code, and left its
