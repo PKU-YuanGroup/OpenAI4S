@@ -134,8 +134,7 @@ back as `kind` instead:
   The message names it.
 - `image_build_failed`: Modal could not build or pull the `image`.
 - `quota_exhausted` / `rate_limited`: the workspace is out of credit, at a
-  concurrency limit, or throttled. Close handles you no longer need and tell
-  the user; do not loop on resubmits.
+  concurrency limit, or throttled. Tell the user; do not loop on resubmits.
 
 A job that is `failed` without an `exit_code` will never report one, and
 `r['reason']` says why. If its sandbox has ended, usually because its lifetime

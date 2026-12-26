@@ -1,6 +1,6 @@
 ---
 name: remote-compute-ssh
-description: Submit→poll .result()→harvest workflow for the user's SSH/SLURM hosts. Load once you've decided to dispatch remote.
+description: Submit→poll .result()→harvest workflow for the user's SSH hosts. Load once you've decided to dispatch remote.
 license: Apache-2.0
 origin: openai4s
 capabilities:
@@ -56,14 +56,13 @@ quick install or as its own `c.submit_job` if it needs a build node.
 Whichever route produced an activation, run the entrypoint once via
 `c.call_command` before building the real job on it.
 
-Then `job = c.submit_job(...)` (see below). `inputs=[{src:'file', dst_filename:
-...}]` stages the file for you — there's no `c.upload` step, and once
-submitted there's nothing to verify with `c.call_command('cat...')`; the job
-reads `./<dst_filename>` from its own workdir. Print the job — its repr is
-the recovery handle — and end the cell: `submit_job` returns immediately, and
-nothing happens in the background afterwards. `.result()` is what probes the
-remote and harvests everything the job wrote into your workspace under
-`hpc/<jobId>/`, so a job you never poll is never harvested.
+Then `job = c.submit_job(...)` (see below). `inputs=` is refused on SSH: put each
+file on the host first, `c.upload('in.dat', '/path/on/host/in.dat')`, and read it
+by that path in `command`. Print the job — its repr is the recovery handle — and
+end the cell: `submit_job` returns immediately, and nothing happens in the
+background afterwards. `.result()` is what probes the remote and harvests
+everything the job wrote into your workspace under `hpc/<jobId>/`, so a job you
+never poll is never harvested.
 
 Poll it from a later `repl` cell — `r = c.attach_job(job_id).result()`, or
 `job.result()` while that binding is still live. Each call is one probe:
@@ -90,10 +89,9 @@ delivered — it comes back in `unverified_files`. Publish what you want with
 `host.save_artifact(path)` per file — that step is what gives them
 provenance and surfaces them in the artifact panel.
 `open(r['output_files'][i])` reads any harvested file directly. Chain a
-remote-resident output via
-`inputs:[{remote_path: r['left_on_remote_files'][i]['uri']}]`. Between the harvest
-and `close` you can still
-`c.download(f"{job.workdir}/<file>")` for anything the harvest missed.
+remote-resident output via the path in `r['left_on_remote_files'][i]['uri']`.
+After the harvest you can still `c.download(f"{job.workdir}/<file>")` for
+anything it missed.
 `c.download('/any/absolute/host/path')` works for **any readable file on
 the host**, not just job outputs — paths outside scratch/data_roots raise an
 approval card the user clicks Allow on. When the user asks you to
@@ -101,8 +99,8 @@ fetch a host file, call `c.download` with the path they gave; the approval
 card is the authorization gate, so don't refuse on their behalf and don't
 `cp` into scratch first to dodge it. Dotfiles / paths under a dot-directory
 (`~/.ssh/*`, `.gitconfig`, `.env`, …) get a hardened per-file confirmation.
-`c.close()` once you've confirmed — it cleans up the job workdirs on the
-host. Hand back the result verbatim.
+`c.close()` once you've confirmed. The job workdirs stay on the host. Hand back
+the result verbatim.
 
 ## What to record
 
@@ -153,27 +151,20 @@ the error text and wait; don't loop on your own.
 
 ## `c.submit_job` on SSH
 
-`command` is a job script. The host hoists scheduler directives from the top
-into the dispatch wrapper, so write them as if you were handing the file to
-`sbatch`/`qsub` yourself — one directive per line starting with the scheduler
-prefix and a space. The host adds `--job-name`/`--output` bookkeeping (yours
-can't override those); GPU/time/partition/account are yours. Don't write
-`--array`/`--chdir`/`--wrap` — submit one job per task instead. PBS
-(`#PBS -l...`) and LSF (`#BSUB...`) follow the same pattern with their
-prefix; for `scheduler: none`, omit directives entirely.
+`command` is a job script. It runs with `bash run.sh` on the machine that the
+alias leads to. No scheduler is asked: directives such as `#SBATCH` are only
+comments.
 
-The job runs under a login shell, so tools on the host's default
-`module`/`conda` PATH are visible — but writing the activation into `command`
-is still the reliable path (deterministic, and what gets recorded in the details doc).
-The script runs under `bash -eo pipefail`. If you background subprocesses,
+It is not run in a login shell, so write the activation into `command`
+(`module`/`conda` may not be there without it; it is also what gets recorded in
+the details doc). Begin the script with `set -eo pipefail`, or a step that fails
+in the middle does not fail the job. If you background subprocesses,
 `wait` alone returns 0 regardless of their exit codes — capture each pid and
 `wait $pid` (or `wait -n` in a loop) so a failing branch surfaces as a non-zero
 `exit_code`. `job.cancel` sends SIGTERM once to every process of the job, and
 SIGKILL ten seconds later to what is left. A process that detaches itself (a
 daemon, a container) won't be reached, so don't daemonize inside the
-script. cwd is a fresh per-job workdir under scratch — inputs stage flat
-there as `./<dst_filename>`. `dst_filename` is a bare filename (no `/` —
-rejected at submit). Only files under that workdir are harvested; if
+script. cwd is a fresh per-job workdir. Only files under it are harvested; if
 your tool takes an `--output-dir`, point it at `./out` or `.`, not an
 absolute path under your home or scratch — anything outside the workdir
 isn't auto-harvested (pull it afterward with `c.download('/abs/path')`; see
@@ -186,18 +177,14 @@ shows what's there before harvest. The `|| true` matters: under
 `intent` is the approval-modal headline, the one
 line the user reads to decide whether to let this run on their allocation:
 name the tool, the target, and the scale; on a retry, say what's different.
-`inputs` with `{src}` (workspace-relative path or the literal `{{artifact:ID}}`
-marker — not a kernel-resolved `/sessions/...` path) are staged from this
-machine; with `{remote_path}` (absolute, under a `data_roots:` entry or
-scratch) they're symlinked, no transfer. Anything over ~100 MB that already
-lives on the host should be a `{remote_path}`, not a `{src}` — staging is
-link-rate and copies into the job workdir. `outputs` — bare string is a featured
+A file that already lives on the host needs no upload: read it by its absolute
+path. `c.upload` takes one file of at most 512 MB. `outputs` — bare string is a featured
 deliverable; `{glob, visibility:'hidden'}` is diagnostic;
 `{glob, residency:'remote'}` stays on the cluster, is not owed to the harvest,
 and comes back in `left_on_remote_files`. The harvest caps at ~100 MB per file:
 larger outputs stay on the cluster too and come back the same way with
 `reason:'threshold'`. A `left_on_remote_files` URI is for chaining
-(`inputs:[{remote_path: uri}]`) or peeking
+(use its path in the next `command`) or peeking
 (`c.call_command(f'head -c 4096 {uri_path}', intent=...)`);
 `c.download` it only when you or the user actually need the bytes locally —
 it's link-rate-slow and the file is already where the next job needs it.
@@ -206,21 +193,14 @@ The caps are fixed for now; there is no per-job `harvest:{...}` override.
 ```python
 # repl tool — host.compute isn't attached in the `python` tool
 c = host.compute.create('ssh:<cluster>')
+c.upload('in.dat', '<scratch>/in.dat')  # workspace-relative (prepared in a `python` cell)
 job = c.submit_job(
     intent='<tool> on <input> — 1 GPU, ~10 min',
-    command='''#SBATCH --gres=gpu:1
-#SBATCH --time=15
-#SBATCH --partition=<partition>
-
+    command='''set -eo pipefail
 module load <tool>/<ver>
-<tool> ./in.dat --out ./out
+<tool> <scratch>/in.dat --out ./out
 cp ./out/*.result ./out/*.json ./ 2>/dev/null || true
 ls -lh ./*.result ./*.json''',
-    inputs=[
-        {'src': 'in.dat', 'dst_filename': 'in.dat'},  # workspace-relative (prepared in a `python` cell)
-        {'src': '{{artifact:<id>}}', 'dst_filename': 'ref.dat'},  # artifact marker — either form works
-        # or chain a prior job's harvest: {'src': prev_featured[0], 'dst_filename': 'prev.out'}
-    ],
     outputs=[
         '*.result',  # featured
         {'glob': '*.json', 'visibility': 'featured'},
@@ -298,11 +278,11 @@ the whole list costs a probe only for the jobs still live.
 ```python
 # repl tool — submit, print ids, end the cell
 c = host.compute.create("ssh:gpu-cluster")
+c.upload("input.fasta", "<scratch>/input.fasta")
 jobs = [
     c.submit_job(
-        command=f"python fold.py --seed {s} --in input.fasta --out ranked.pdb",
+        command=f"python fold.py --seed {s} --in <scratch>/input.fasta --out ranked.pdb",
         intent=f"AlphaFold seed {s}",
-        inputs=[{"src": "input.fasta", "dst_filename": "input.fasta"}],
         outputs=[{"glob": "*.pdb", "visibility": "featured"}],
         timeout_seconds=3600)
     for s in range(5)
@@ -330,10 +310,9 @@ Act on each job the pass reported terminal — `host.save_artifact` on each
 of its `featured_files`, or read `stdout_tail` / the full `output_files` off
 the same dict — then end the cell and re-run it for whatever is still running.
 
-When everything you care about is harvested, call `c.close()` once to
-clean up the remote workdirs. Don't put the `create` in a `with`
-block — `__exit__` calls `close`, which would cancel the still-running
-jobs the moment the submit cell ends.
+When everything you care about is harvested, call `c.close()` once. Don't put
+the `create` in a `with` block — `__exit__` calls `close`, which would cancel
+the still-running jobs the moment the submit cell ends.
 
 ## When the user asks you to set up the host
 

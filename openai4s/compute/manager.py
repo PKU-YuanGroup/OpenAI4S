@@ -47,8 +47,9 @@ and ``reconcile()`` surfaces it; nothing is resubmitted automatically, because
 a job in ``submitted`` may or may not be running and guessing wrong costs either
 a duplicate charge or a lost result.
 
-Known limit, stated so it is not mistaken for a guarantee: no OS boundary is
-applied to the byoc helper — see ``confinement_status``.
+Known limit, stated so it is not mistaken for a guarantee: the byoc helper runs
+inside an OS boundary where the host can supply one, and its network is not
+isolated — see ``confinement_status``.
 """
 
 from __future__ import annotations

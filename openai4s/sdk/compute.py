@@ -145,13 +145,12 @@ class _ComputeJob:
         return result
 
     def cancel(self) -> Any:
-        """Terminate the running job (scheduler cancel / process-group
-        SIGTERM / sandbox terminate). This is the ONLY thing that kills a job
-        — the user's Stop button, a kernel crash, or exiting the ``repl`` cell
-        never auto-cancel; the remote work keeps running and keeps billing
-        until you poll it terminal or cancel it. Call this (or ``c.close()``)
-        when you actually want to stop the remote work and free the
-        allocation.
+        """Terminate the running job (on ssh SIGTERM to its processes, then
+        SIGKILL; for byoc the end of its sandbox). This is the ONLY thing that
+        kills a job — the user's Stop button, a kernel crash, or exiting the
+        ``repl`` cell never auto-cancel; the remote work keeps running and
+        keeps billing until you poll it terminal or cancel it. Call this (or
+        ``c.close()``) when you actually want to stop the remote work.
 
         A job that had already ended is not cancelled. Its outputs are
         harvested instead, ``status`` is how it really ended, and
@@ -259,15 +258,16 @@ class _ComputeInstance:
 
           intent — REQUIRED one-line approval-modal headline; name tool,
             target, scale, e.g. ``intent='run boltz2 on 3 seqs (A100, ~8min)'``.
-          command — job script. Scheduler directives at the top; cwd is a
-            fresh per-job workdir; address inputs as './<dst_filename>'.
-          inputs — list of {src, dst_filename} (workspace-relative path or
-            {{artifact:ID}}, staged from this machine), {version_id,
-            dst_filename} (artifact by version id, staged), or {remote_path,
-            dst_filename} (absolute path already on the host, symlinked). A
-            bare string entry ``'path/to/file'`` is coerced to
-            ``{'src': 'path/to/file'}``. dst_filename is a bare filename (no
-            '/'); inputs stage flat into the workdir root.
+          command — job script, run with bash. No scheduler is asked:
+            directives such as ``#SBATCH`` are only comments. cwd is a fresh
+            per-job workdir; address inputs as './<dst_filename>'.
+          inputs — byoc only. ssh refuses them: ``upload()`` each file first,
+            and read it by its path on the host. List of {src, dst_filename}
+            (workspace-relative path) or {version_id, dst_filename} (artifact
+            by version id), staged from this machine. A bare string entry
+            ``'path/to/file'`` is coerced to ``{'src': 'path/to/file'}``.
+            dst_filename is a bare filename (no '/'); inputs stage flat into
+            the workdir root.
           outputs — glob list. Bare string = featured; {glob, visibility:
             'hidden'} = diagnostic; {glob, residency:'remote'} = leave on host
             (SSH providers only).
@@ -425,10 +425,9 @@ class _ComputeInstance:
         )
 
     def upload(self, local, remote) -> Any:
-        """Copy one workspace file to the host's scratch tree (512MB cap).
-        Path-jailed at both ends. For job inputs, DON'T upload first —
-        submit_job(inputs=[...]) stages for you. This is for one-off
-        placement."""
+        """Copy one workspace file to a path on the host (ssh only, 512MB
+        cap). This is how a job there gets its inputs; for byoc,
+        ``submit_job(inputs=[...])`` stages them."""
         return self._compute_call(
             "scp",
             {
@@ -441,12 +440,13 @@ class _ComputeInstance:
 
     def close(self) -> Any:
         """Terminate this handle's container (byoc) and cancel any
-        still-running jobs, then remove their workdirs (ssh). Every handle
-        ends with close() — after its last job. For byoc the container bills
-        until close(), ~30 min of idle, or the container timeout — whichever
-        comes first. Close once ``.result()`` has reported the job terminal,
-        the harvest is confirmed, and you've saved anything the globs
-        missed. A job that had ended without being polled is harvested
+        still-running jobs. Their workdirs stay on an ssh host. Every handle
+        ends with close() — after its last job. For byoc the container is
+        shared: a job that another handle still runs in it ends too. It bills
+        until close(), however idle it is; only Modal ends it by itself, when
+        its lifetime is over. Close once ``.result()`` has reported the job
+        terminal, the harvest is confirmed, and you've saved anything the
+        globs missed. A job that had ended without being polled is harvested
         first and listed under ``already_terminal``."""
         self._reuse_via = None
         return self._compute_call(

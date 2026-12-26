@@ -162,8 +162,10 @@ What else changes:
   the cancel is not confirmed and the job stays open; a second cancel tries once
   more, and then records the outcome without them. `cancel()` and `close()` in a
   Cell do the same. It also holds for sandbox providers: the sandbox is asked
-  before it is destroyed, and files that are given up go with it. Jobs that
-  1.0.4 recorded as cancelled are not looked at again. If one of them had in
+  before it is destroyed, and files that are given up go with it. If the
+  provider does not confirm that the sandbox is gone, the page says that it may
+  still be billing, with how the job ended. Jobs that 1.0.4 recorded as
+  cancelled are not looked at again. If one of them had in
   fact finished, its results are still on the host, in
   `~/.openai4s-jobs/<job_id>/`.
 - **Cancelling a remote job that has a time limit.** 1.0.4 recorded a job
@@ -241,7 +243,9 @@ What else changes:
   before it cancels a job. A submit with an input that cannot be read is
   refused before a sandbox is created for it. One that cannot reach the
   provider, for instance because Docker is not running, is recorded as failed
-  and holds no slot; in 1.0.4 it held one.
+  and holds no slot; in 1.0.4 it held one. While the sandbox is being stopped,
+  or another job is being sent to it, a submit now waits. After 45 seconds it is
+  refused. Nothing is on record then, so submit again.
 - **Sub-agents and sandboxes.** In 1.0.4 a sub-agent that closed its handle on a
   sandbox provider also destroyed the sandboxes in which its parent and other
   sub-agents had jobs there, and so ended these. Now it releases the one that it
@@ -277,6 +281,12 @@ What else changes:
   a job as failed, with an unknown outcome, and says why. It does the same for a
   job whose processes were killed before they left an exit code, and it ends one
   whose submit had failed and that never started.
+- **NVIDIA jobs beside a server of their own.** With `mode: self_hosted`, a job
+  runs beside a NIM server on your GPU. 1.0.4 started that server, but gave the
+  job the address of NVIDIA's hosted service and your key for it, so the job sent
+  its data there. `OPENAI4S_NIM_URL` is now `http://localhost:8000` in such a
+  job, and it gets no key. In a container that 1.0.4 started it is still the
+  hosted address, so cancel the jobs in there and submit them again.
 - **Stopping a kernel.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
@@ -336,8 +346,10 @@ What else changes:
   the remote knew that the job had ended; 1.0.4 answered 200 `cancel_confirmed`.
   The files are fetched before that answer, so it can take as long as a refresh.
   And it is 409 when the job ends while a cancel is on its way that the remote
-  then does not confirm; 1.0.4 answered 202. A job of another session, or one
-  that does not exist, is still 404.
+  then does not confirm; 1.0.4 answered 202. It is 202 with the new reason
+  `sandbox_unconfirmed` when the job had ended but the provider did not confirm
+  that its sandbox is gone; `task` says how the job ended. A job of another
+  session, or one that does not exist, is still 404.
   `POST /frames/{fid}/compute/tasks/{job_id}/refresh` answers `polled: false`
   when the job's host gave no usable answer; 1.0.4 answered `true` there as
   well. In `GET /diagnostics/status`,
