@@ -215,11 +215,12 @@ describe("F-19 window exports", () => {
     installCustomize(target);
     (target.openCust as (tab?: string) => void)("models");
     // Await the shared lazy mount instead of racing a cold import against
-    // waitFor's one-second polling budget on slower developer machines.
+    // waitFor's one-second polling budget on slower developer machines. In a new
+    // checkout on a busy machine this import took 9 s.
     await ensureCustomizeMounted();
     expect(customizeOpen.value).toBe(true);
     expect(customizeTab.value).toBe("models");
-  });
+  }, 30_000);
 
   it("loads the Settings chunk once, and again after a failed load", async () => {
     resetCustomizeMount();
