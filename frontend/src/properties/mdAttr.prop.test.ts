@@ -158,6 +158,12 @@ describe("attributes written by the Markdown renderer", () => {
     );
   });
 
+  it("points a link at its target as written when a formula in the target holds a code span", () => {
+    expect(renderMd("[a](https://x.org/$x_`i`$)")).toBe(
+      '<p><a href="https://x.org/$x_`i`$" target="_blank" rel="noopener">a</a></p>',
+    );
+  });
+
   it("writes an image's alt text as written when it holds a formula or a code span", () => {
     expect(renderMd('![growth $x^2$ and `a "b"`](https://x.org/i.png)')).toBe(
       '<p><img alt="growth $x^2$ and `a &quot;b&quot;`" src="https://x.org/i.png"></p>',

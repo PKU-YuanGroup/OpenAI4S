@@ -281,7 +281,18 @@ export function mdInline(t: string | null | undefined, options: MdRenderOptions 
     return MDC0 + (codes.length - 1) + MDC1;
   });
   const maths: MdMath[] = [];
-  if (mathOn(options)) t = tokenizeMath(t, maths);
+  if (mathOn(options)) {
+    t = tokenizeMath(t, maths);
+    // A code span inside a formula is part of the formula as written, so it
+    // goes back here. The passes below restore the markers the text holds; one
+    // that a formula took with it was never among them.
+    const withCode = (value: string): string =>
+      value.replace(mdCodeRestore, (m: string, k: string) => (codes[+k] == null ? m : "`" + codes[+k] + "`"));
+    for (const math of maths) {
+      math.tex = withCode(math.tex);
+      math.raw = withCode(math.raw);
+    }
+  }
   const notes: string[] = [];
   const noteSources: string[] = [];
   const footnotes = (options as MdInternalOptions).footnotes;
