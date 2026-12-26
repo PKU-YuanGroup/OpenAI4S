@@ -151,17 +151,25 @@ _SAVED = "echo 42 > out/answer.txt; "
 
 
 @pytest.mark.parametrize(
-    "command, limits, ended_as, exit_code, because",
+    "command, limits, ended_as, exit_codes, because",
     [
-        ("exec sleep 60", {"own": 2}, states.TIMED_OUT, 124, None),
-        ("exec sleep 60", {"sandbox": 8}, states.TIMED_OUT, 143, "sandbox_deadline"),
-        ("exit 124", {"own": 60, "sandbox": 600}, states.FAILED, 124, None),
-        ("exit 143", {"own": 60, "sandbox": 600}, states.FAILED, 143, None),
+        ("exec sleep 60", {"own": 2}, states.TIMED_OUT, {124}, None),
+        # Stopped from outside, GNU's timeout(1) passes on the 143 of its command.
+        # That of uutils, which Ubuntu 26.04 comes with, says 124.
+        (
+            "exec sleep 60",
+            {"sandbox": 8},
+            states.TIMED_OUT,
+            {124, 143},
+            "sandbox_deadline",
+        ),
+        ("exit 124", {"own": 60, "sandbox": 600}, states.FAILED, {124}, None),
+        ("exit 143", {"own": 60, "sandbox": 600}, states.FAILED, {143}, None),
     ],
     ids=["its own limit", "the sandbox's", "exits with 124", "exits with 143"],
 )
 def test_how_a_job_ran_out_of_time_is_on_record_whoever_asks(
-    folders, command, limits, ended_as, exit_code, because
+    folders, command, limits, ended_as, exit_codes, because
 ):
     """A poll, a cancel and a `close` each find a job over that nobody had asked
     about. The marker decides, never the exit code, and its files come back."""
@@ -196,7 +204,11 @@ def test_how_a_job_ran_out_of_time_is_on_record_whoever_asks(
         if because:
             assert "did not fail" in row["reason"] and _has_words(row["reason"])
         session.close({"provider": "byoc:folders", "job_ids": []})
-    assert records == dict.fromkeys(records, (ended_as, exit_code, because))
+    told = set(records.values())
+    assert len(told) == 1, records
+    status, exit_code, reason = told.pop()
+    assert (status, reason) == (ended_as, because)
+    assert exit_code in exit_codes
 
 
 # --------------------------------------------------------------------------
