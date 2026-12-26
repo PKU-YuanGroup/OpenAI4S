@@ -293,7 +293,7 @@ def test_a_stop_that_was_not_confirmed_keeps_its_warning(client, lab, how):
     frame = client.session()
     job_id = _stopped_without_a_word(client, lab, frame, how)
     warning = client.store.get_compute_job(job_id)["reason"]
-    assert warning.startswith(f"{how} could not ")
+    assert warning.startswith(f"{how} could not ") and _has_words(warning)
 
     for _attempt in range(2):
         status, task = _refresh(client, frame, job_id)
