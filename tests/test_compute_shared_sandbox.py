@@ -886,6 +886,7 @@ def test_a_directory_that_does_not_go_does_not_stop_the_next_job(folders, monkey
     _wait_for(work, second)
 
     assert session.result({"job_id": second})["status"] == states.SUCCEEDED
+    (work / first / "kept").chmod(0o755)  # or pytest cannot delete it
 
 
 def test_an_upload_that_fails_leaves_nothing_behind(folders, monkeypatch):
