@@ -334,6 +334,12 @@ def test_a_job_that_was_never_started_is_over_once_that_is_certain(lab, who):
     assert session.result({"job_id": beside.id})["status"] == states.RUNNING
     assert not (beside.directory.parent / "it-ran").exists()
 
+    # Its inputs are still there. They are of no use, and may be large.
+    sent = beside.directory.with_name(lost["job_id"])
+    assert (sent / "_openai4s_wrapper.sh").exists()
+    _send(session, "true")
+    assert not sent.exists()
+
 
 def test_a_launch_whose_answer_was_lost_goes_on(lab):
     """What was meant to clear up after it took its script away. A job that had begun
