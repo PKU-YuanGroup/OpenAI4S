@@ -90,34 +90,33 @@ def test_a_root_run_still_stops_on_the_second_identical_error():
     assert not any(CORRECTIVE_NOTE_MARKER in text for text in _tool_results(result))
 
 
+def _listing():
+    return _reply(
+        tool_calls=[
+            {
+                "id": "call_ls",
+                "wire_id": "call_ls",
+                "name": "list_dir",
+                "ordinal": 0,
+                "raw_arguments": '{"path":"."}',
+                "arguments": {"path": "."},
+                "parse_error": None,
+                "provider_meta": {"provider": "test"},
+            }
+        ]
+    )
+
+
+class OnlyReadsFail(ChildExecutor):
+    def execute(self, action, reply, state):
+        calls = getattr(action, "calls", None) or ()
+        self.error = _MISSING if calls and calls[0].name == "read_text_file" else None
+        return super().execute(action, reply, state)
+
+
 def test_a_child_that_heeds_the_note_carries_on():
-    replies = _reads(2) + [
-        _reply(
-            tool_calls=[
-                {
-                    "id": "call_ls",
-                    "wire_id": "call_ls",
-                    "name": "list_dir",
-                    "ordinal": 0,
-                    "raw_arguments": '{"path":"."}',
-                    "arguments": {"path": "."},
-                    "parse_error": None,
-                    "provider_meta": {"provider": "test"},
-                }
-            ]
-        ),
-        _reply("done"),
-    ]
-
-    class Mixed(ChildExecutor):
-        def execute(self, action, reply, state):
-            calls = getattr(action, "calls", None) or ()
-            self.error = (
-                _MISSING if calls and calls[0].name == "read_text_file" else None
-            )
-            return super().execute(action, reply, state)
-
-    result = AgentEngine(FakeModel(replies), Mixed(), max_turns=4).run(
+    replies = _reads(2) + [_listing(), _reply("done")]
+    result = AgentEngine(FakeModel(replies), OnlyReadsFail(), max_turns=4).run(
         [{"role": "user", "content": "run"}]
     )
     assert result.stop_reason != NO_PROGRESS_STOP_REASON
@@ -142,16 +141,23 @@ def test_malformed_calls_get_the_note_too():
         ("eeme", [False, True, False, False], PROGRESS_REASON_TOOL_ERROR),
         # The malformed streak is another one, and earns its own.
         ("eemmm", [False, True, False, True, False], PROGRESS_REASON_MALFORMED),
+        # A call that works ends a streak, and with it what its note was for.
+        (
+            "mmsmmm",
+            [False, True, False, False, True, False],
+            PROGRESS_REASON_MALFORMED,
+        ),
     ],
 )
 def test_each_streak_earns_one_note(script, noted, reason):
-    failing = _reads(len(script))
-    malformed = _native_replies(len(script), parse_error="Expecting value")
-    replies = [
-        (failing if kind == "e" else malformed)[at] for at, kind in enumerate(script)
-    ]
+    by_kind = {
+        "e": _reads(len(script)),
+        "m": _native_replies(len(script), parse_error="Expecting value"),
+        "s": [_listing()] * len(script),
+    }
+    replies = [by_kind[kind][at] for at, kind in enumerate(script)]
     result = AgentEngine(
-        FakeModel(replies + _reads(1)), ChildExecutor(error=_MISSING), max_turns=10
+        FakeModel(replies + _reads(1)), OnlyReadsFail(), max_turns=10
     ).run([{"role": "user", "content": "run"}])
 
     results = _tool_results(result)
