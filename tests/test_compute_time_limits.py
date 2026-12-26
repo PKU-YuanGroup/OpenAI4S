@@ -128,7 +128,6 @@ def folders(tmp_path, monkeypatch):
         f"runpy.run_path({str(main)!r}, run_name='__main__')\n"
     )
     monkeypatch.setattr(manager_module, "_HELPER_MAIN", str(helper))
-    monkeypatch.setattr(tempfile, "tempdir", os.path.dirname(STAGE_PREFIX))
     monkeypatch.setenv("OPENAI4S_COMPUTE_CONFINEMENT", "off")
     # Ten minutes, one, and one more.
     monkeypatch.setattr(manager_module, "HARVEST_MARGIN_S", 2)
@@ -248,10 +247,11 @@ def test_the_helper_tells_which_limit_was_reached_or_that_it_cannot(
 ):
     """Taken for "no limit was reached", an answer that was lost would call the
     command a failure for good. The job stays open instead, and is asked again."""
-    where, prefix = os.path.split(STAGE_PREFIX)
-    with tempfile.TemporaryDirectory(prefix=prefix, dir=where) as stage:
+    helper = ByocResident(_Asked(*answers))
+    with tempfile.TemporaryDirectory(prefix=STAGE_PREFIX) as stage:
+        helper._started_on = stage
         request = {"sandbox_id": "s", "install_id": "this install", "stage": stage}
-        reply = ByocResident(_Asked(*answers))._op_wait({**request, "probe_only": look})
+        reply = helper._op_wait({**request, "probe_only": look})
     assert says.items() <= reply.items()
 
 
@@ -360,14 +360,15 @@ class _Uploads:
 def test_a_job_that_the_sandbox_has_no_time_for_is_not_launched(left, least, starts):
     """The host has looked before, but to upload the inputs can take minutes. This
     is the last moment at which it is certain that nothing of the job has run."""
-    sandbox, where, prefix = _Uploads(), *os.path.split(STAGE_PREFIX)
-    with tempfile.TemporaryDirectory(prefix=prefix, dir=where) as stage:
+    sandbox = _Uploads()
+    with tempfile.TemporaryDirectory(prefix=STAGE_PREFIX) as stage:
         (Path(stage) / "in.tar.gz").write_bytes(b"")
         request = {"sandbox_id": "s", "install_id": "this install", "stage": stage}
         request |= {"harvest_margin_s": 600, "min_run_s": least}
         if left is not None:
             request["sandbox_deadline_epoch"] = int(time.time()) + 600 + left
         helper = ByocResident(sandbox)
+        helper._started_on = stage
         if starts:
             assert helper._op_submit(request)["ok"] is True
         else:
