@@ -551,6 +551,19 @@ class ByocResident:
         # watchdog immediately — staging-margin enforcement, not an error.
         if remaining_s > 0 and deadline_epoch > 0:
             remaining_s = max(1, deadline_epoch - int(time.time()))
+        # The host sends no job to a sandbox that has no time for it, but it
+        # looked before the upload, which may have taken minutes. Launched now,
+        # the job would be stopped at once. `min_run_s` is absent from a host a
+        # release behind, which expects the watchdog to deal with that.
+        min_run_s = int(req.get("min_run_s") or 0)
+        left_s = deadline_epoch - harvest_margin - int(time.time())
+        if min_run_s > 0 and deadline_epoch > 0 and left_s < min_run_s:
+            _disarm_keepalive()
+            raise ByocError(
+                "transient",
+                f"sandbox {sid} is near the end of its lifetime and would have "
+                f"stopped the job at once, so the job was not started",
+            )
         wrapper_env = f"OPENAI4S_JOB_TIMEOUT_S={job_timeout}"
         # RELATIVE remaining-seconds is the authority (the wrapper anchors it
         # on the SANDBOX clock — a host-clock epoch comparison would shrink
@@ -605,9 +618,7 @@ class ByocResident:
         # ran — selftests pin the vintage-detection arms on it.
         return {"ok": True, "wrapper_deadline_aware": wrapper_new}
 
-    def _probe_one(
-        self, sid: str, *, poll_s: int, flags: bool = True
-    ) -> dict[str, Any]:
+    def _probe_one(self, sid: str, *, poll_s: int) -> dict[str, Any]:
         """Probe-only core shared by `_op_wait(probe_only=True)` and
         `_op_probe_many`. Ownership check + bounded `.phase` poll + tails;
         never streams `out.tar.gz`. Raises ByocError for ownership/not_found —
@@ -708,17 +719,13 @@ class ByocResident:
         # afterwards reads as newer and is ignored.
         deadline_fired = False
         job_timeout_fired = False
-        # Classification is one-shot at the terminal probe, so a swallowed
-        # exec blip here would silently read as deadline_fired=false —
-        # committing a genuine watchdog kill as `failed` and skipping
-        # terminate-after-harvest. Retry once, then surface as a RETRIABLE
-        # probe error so the poller re-probes next tick.
+        # The host records the outcome once, from whichever wait answers first,
+        # the one that collects the files included. A swallowed exec blip here
+        # would silently read as deadline_fired=false — committing a genuine
+        # watchdog kill as `failed`. Retry once, then surface as a RETRIABLE
+        # error: the row stays live and the next poll asks again.
         flags_err: Exception | None = None
-        # Harvest path skips this exec entirely (flags=False): classification
-        # was already committed by the earlier status() probe, the sentinel
-        # fields in a harvest head are never consumed, and a transient
-        # double-failure here would hard-fail the whole harvest op.
-        for _ in range(2 if flags else 0):
+        for _ in range(2):
             try:
                 flags = self._p.exec(
                     sid,
@@ -735,14 +742,17 @@ class ByocResident:
                     ],
                 )
                 flag_bytes = b"".join(flags.stdout)
-                flags.wait()
+                # The script itself always exits 0, so anything else means that
+                # the question never got through, whatever was printed.
+                if (rc := flags.wait()) != 0:
+                    raise ByocError("transient", f"exit code {rc}")
                 deadline_fired = b"D" in flag_bytes
                 job_timeout_fired = b"J" in flag_bytes
                 flags_err = None
                 break
             except Exception as e:
                 flags_err = e
-        if flags and flags_err is not None:
+        if flags_err is not None:
             return {
                 "ok": False,
                 "kind": "transient",
@@ -769,7 +779,7 @@ class ByocResident:
         stage = self._stage(req)
         self._install_id = req["install_id"]
         poll_s = int(req.get("poll_seconds") or 30)
-        head = self._probe_one(sid, poll_s=poll_s, flags=bool(req.get("probe_only")))
+        head = self._probe_one(sid, poll_s=poll_s)
         # probe_only: caller wants status (job_exit_code/tails/wall_s) without
         # streaming out.tar.gz — used by the host's status() so the poller can
         # cheaply detect terminal state and only stream the tarball once, in
@@ -828,6 +838,8 @@ class ByocResident:
             "exit_code": rc,
             "job_exit_code": job_rc,
             "job_wall_s": job_wall_s,
+            "deadline_fired": head["deadline_fired"],
+            "job_timeout_fired": head["job_timeout_fired"],
             "bytes_written": written,
             **tails,
         }

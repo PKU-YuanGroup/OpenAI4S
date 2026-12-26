@@ -1345,6 +1345,49 @@ describe("a refresh or a cancel updates the row it was for", () => {
     expect(textOf(rowOf("job-3"))).not.toContain("did not answer");
   });
 
+  it("says when a job was stopped for want of time in its sandbox, and what else went wrong", async () => {
+    const why =
+      "its sandbox was near the end of its lifetime (provider_params timeout), so the job was stopped " +
+      "while its files could still be collected; the command did not fail";
+    const service = fakeService({ f: jobs(["job-1", "job-2", "job-3", "job-4"]) }, 20);
+    const stopped = (reason: string) => ({
+      status: "timed_out",
+      reason,
+      termination_reason: "sandbox_deadline",
+    });
+    service.write("job-1", stopped(why));
+    service.write("job-2", stopped(`${why}; declared outputs never arrived: model.pt`));
+    service.write(
+      "job-3",
+      stopped(`${why}; its files could not be collected, they go with its sandbox: stream reset`),
+    );
+    // Its own limit needs no words beside the state.
+    service.write("job-4", { status: "timed_out" });
+    await open("all");
+    const notes = () =>
+      ["job-1", "job-2", "job-3", "job-4"].map((id) =>
+        every(rowOf(id)!, (node) => node.classList.contains("compute-task-message")).map(
+          (note) => note.text,
+        ),
+      );
+    const inEnglish =
+      "Its sandbox was near the end of its lifetime, so the job was stopped while its files could still be collected. The command did not fail.";
+    expect(notes()).toEqual([
+      [inEnglish],
+      [`${inEnglish} Also: declared outputs never arrived: model.pt`],
+      [`${inEnglish} Also: Its files could not be collected and go with its sandbox. (stream reset)`],
+      [],
+    ]);
+    await speak("zh");
+    const inChinese = "沙箱快到期了，任务被提前停止，以便收回文件。命令本身没有出错。";
+    expect(notes()).toEqual([
+      [inChinese],
+      [`${inChinese}另外：declared outputs never arrived: model.pt`],
+      [`${inChinese}另外：文件没能收回，会随沙箱一起销毁。（stream reset）`],
+      [],
+    ]);
+  });
+
   it("words what the service writes on a job that was already over when it was stopped", async () => {
     const gone =
       "the job had already ended and left no exit code (it was killed, or its host restarted), " +

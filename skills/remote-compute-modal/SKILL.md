@@ -48,7 +48,7 @@ list, `modal` included. If a provider that worked yesterday now fails with
 
 | key | meaning | default |
 |---|---|---|
-| `timeout` | the sandbox's lifetime in seconds, at most 86400 | 3600 |
+| `timeout` | the sandbox's lifetime in seconds, 660 to 86400; the last 600 are kept for the harvest | 3600 |
 | `gpu` | a Modal GPU string such as `'T4'`, `'A10G'`, `'A100'`, `'H100:2'`, or a list of fallbacks | none (CPU only) |
 | `cpu` | CPU cores to reserve (a number) | Modal's default |
 | `memory` | memory to reserve, in MiB (an int) | Modal's default |
@@ -59,8 +59,10 @@ Any other key is refused, so a misspelt `gpu` fails at create instead of
 running your job on a CPU.
 
 **Always pass `timeout`.** Modal ends a sandbox when its lifetime runs out,
-whatever is running in it. When you declare the lifetime, the host also stops
-the job with a harvest margin to spare, so its outputs survive. Without one the
+whatever is running in it. When you declare the lifetime, the host stops a job
+that still runs 600 s before the end, so its outputs survive. That job is
+`timed_out` with `termination_reason: 'sandbox_deadline'`: a longer
+`timeout_seconds` does not help it, a longer `timeout` does. Without one the
 sandbox lives 3600 s and nothing stops the job before Modal reclaims the
 container and its outputs with it. Size it for every job you will run through
 the handle, not for one: later jobs reuse the warm sandbox and inherit the time
