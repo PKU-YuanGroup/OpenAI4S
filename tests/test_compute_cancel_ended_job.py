@@ -739,6 +739,7 @@ def test_files_that_cannot_be_fetched_leave_the_job_open_the_first_time(client, 
     assert body["task"]["reason"].startswith("harvest pending: ")
     assert "connection reset" in body["task"]["reason"]
     assert _has_words(body["task"]["reason"])
+    assert body["hint"] == body["task"]["reason"], "and nothing of a sandbox"
     assert _ends_recorded(client, job_id) == []
 
     lab.answer = lambda script, run: None

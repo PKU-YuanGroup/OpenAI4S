@@ -6477,6 +6477,8 @@ class ComputeManager:
             job["job_id"]: str(self._recorded(job).get("reason") or "")
             for job in self._live_jobs_in(pid, sandbox_id)
         }
+        # Once at most, for whatever comes out of it ends this. A provider that contradicts
+        # itself about the sandbox must not keep a stop here for good.
         while not self._is_destroyed(pid, sandbox_id):
             try:
                 with self._at_work_on(pid, sandbox_id):
@@ -6499,23 +6501,28 @@ class ComputeManager:
                 self._refuse_news(
                     sandbox_id, error.state, there, told if gives_up else {}
                 )
-                if error.state == "unknown":
-                    ended = self._end_out_of_reach(sandbox_id, error.state, there)
-                    collected += ended
-                    only = ". Its jobs are over on record only" if ended else ""
-                    raise _OutOfReach(error.state, f"{error}{only}") from error
-                try:
-                    with self._at_work_on(pid, sandbox_id):
-                        # First of all: if the provider does not confirm that, what they
-                        # left is still there, and their records go on saying so.
-                        self._terminate_sandbox(pid, sandbox_id)
-                        destroyed_it = True
-                        # And before another stop takes them for jobs that were at work.
-                        collected += self._end_out_of_reach(
-                            sandbox_id, error.state, there
-                        )
-                except _OutOfReach:
-                    pass  # it was removed meanwhile, and that is news
+                if error.state == "stopped":
+                    try:
+                        with self._at_work_on(pid, sandbox_id):
+                            # First of all: if the provider does not confirm that, what
+                            # they left is still there, and their records go on saying so.
+                            self._terminate_sandbox(pid, sandbox_id)
+                            destroyed_it = True
+                            # And before another stop takes them for jobs at work.
+                            collected += self._end_out_of_reach(
+                                sandbox_id, error.state, there
+                            )
+                            break
+                    except _OutOfReach as gone:
+                        # Somebody removed it meanwhile, with all that was to go anyhow.
+                        # Asked again, a provider may go on calling it stopped for ever.
+                        if self._another_stop_destroys(pid, sandbox_id):
+                            break
+                        error = gone
+                ended = self._end_out_of_reach(sandbox_id, error.state, there)
+                collected += ended
+                only = ". Its jobs are over on record only" if ended else ""
+                raise _OutOfReach(error.state, f"{error}{only}") from error
         if not destroyed_it:
             # The stop that did may not have written down yet what it has ended.
             self._another_stop_destroys(pid, sandbox_id)

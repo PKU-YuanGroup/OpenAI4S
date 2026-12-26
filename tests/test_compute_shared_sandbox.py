@@ -1026,7 +1026,8 @@ def test_two_jobs_work_side_by_side(folders, ends):
         given = session._workspace / word
         given.mkdir(parents=True)
         (given / "input.txt").write_text(f"{word}\n")
-        (given / "job.env").write_text(f"HF_TOKEN=hf_of_the_{word}_job\n")
+        # OSW_JOB is a name that the wrapper needs for itself.
+        (given / "job.env").write_text(f"HF_TOKEN=hf_of_the_{word}_job\nOSW_JOB=its\n")
         jobs[word] = _send(
             session,
             command.format("cat input.txt | tee out/answer.txt; echo $HF_TOKEN >&2"),
