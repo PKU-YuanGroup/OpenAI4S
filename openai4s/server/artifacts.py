@@ -3835,7 +3835,9 @@ class ArtifactManager:
         after = self._file_identities(session.workspace)
         changed = self._changed_since(before, after)
         self._settle_run(session, before, after, changed)
-        own = before.remote if isinstance(before, _Baseline) else []
+        own: _Remote = []
+        if isinstance(before, _Baseline) and before.wrote:
+            own = before.remote
         environments: dict[str, str | None] = {}
 
         def environment(remote: _Remote) -> str | None:
@@ -3847,6 +3849,9 @@ class ArtifactManager:
                 )
             return environments[key]
 
+        if own:
+            # Before asking whose a file is, as in ``capture``.
+            environment(own)
         records: list[dict] = []
         for raw in sorted(changed):
             path = Path(raw)
@@ -4841,6 +4846,12 @@ class ArtifactManager:
                     )
                 return environments[key]
 
+            root = producer_frame_id or getattr(session, "root_frame_id", None)
+            if changed:
+                # The first look at a kernel lists what it has installed. That can
+                # take seconds, and another run may write to a file meanwhile. So
+                # it comes before the question whose a file is.
+                environment(root, language, own or unasked)
             for path in sorted(
                 changed,
                 key=lambda item: (
@@ -4891,11 +4902,7 @@ class ArtifactManager:
                     producer = child
                     env_snapshot_id = environment(child, "python", remote or [])
                 else:
-                    env_snapshot_id = environment(
-                        producer_frame_id or getattr(session, "root_frame_id", None),
-                        language,
-                        remote or unasked,
-                    )
+                    env_snapshot_id = environment(root, language, remote or unasked)
                 metadata = self.register_file(
                     session,
                     path,

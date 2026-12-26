@@ -537,18 +537,18 @@ def test_what_the_agents_own_tool_wrote_last_is_not_put_down_to_a_cell(session):
     assert session.origins("model-write_file.pdb") == ["mine"]
 
 
-def _after_the_next_look(monkeypatch, happens):
+def _after_the_next_look(monkeypatch, happens, at="_file_identities"):
     """Something goes on right after the workspace was looked through, once."""
-    look = ArtifactManager._file_identities
+    look = getattr(ArtifactManager, at)
     first = threading.Lock()
 
-    def look_and_wait(self, workspace):
-        seen = look(self, workspace)
+    def look_and_wait(self, *args):
+        seen = look(self, *args)
         if first.acquire(blocking=False):
             happens()
         return seen
 
-    monkeypatch.setattr(ArtifactManager, "_file_identities", look_and_wait)
+    monkeypatch.setattr(ArtifactManager, at, look_and_wait)
 
 
 @pytest.mark.parametrize("kind", ["foreground", "background"])
@@ -566,6 +566,27 @@ def test_a_file_that_changes_before_it_is_registered_is_not_the_runs(
     mine.end()
     assert [version["origins"] for version in session.versions("both.pdb")] == [[]]
     other.end()
+
+    newest = session.versions("both.pdb")[0]
+    assert (newest["origins"], newest["run"]) == (["other"], other.run_id)
+
+
+@pytest.mark.parametrize("kind", ["foreground", "background"])
+def test_a_file_that_changes_while_its_kernel_is_looked_at_is_not_the_runs(
+    session, monkeypatch, kind
+):
+    """To list what a kernel has installed takes a while, and the other one wrote
+    the file, ended and registered it in that time."""
+    others = {"foreground": "background", "background": "foreground"}[kind]
+    mine = _Held(session, kind, "mine", _fold("mine") + WRITE.format("both.pdb"))
+    other = _Held(session, others, "other", _fold("other") + WRITE.format("both.pdb"))
+    for run in (mine, other):
+        run.start()
+    mine.work()
+    _after_the_next_look(
+        monkeypatch, lambda: (other.work(), other.end()), at="_snapshot_for"
+    )
+    mine.end()
 
     newest = session.versions("both.pdb")[0]
     assert (newest["origins"], newest["run"]) == (["other"], other.run_id)
