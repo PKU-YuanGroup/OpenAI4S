@@ -1037,13 +1037,16 @@ def test_close_leaves_a_job_whose_files_did_not_come_back(manager, lab):
 class _Cloud:
     """The confined provider helper, one process per operation.
 
-    It keeps what the real one keeps: a sandbox is reused, every submit wipes
-    `/work`, the phase is written last, and a destroyed sandbox is not found.
+    It keeps what the real one keeps: a sandbox is reused, every job has a
+    directory of its own in there, the phase is written last, and a destroyed
+    sandbox is not found.
     """
 
     def __init__(self):
-        self.sandboxes: dict[str, dict | None] = {}
+        #: For each sandbox, what its jobs left in their directories.
+        self.sandboxes: dict[str, dict[str, dict] | None] = {}
         self.ops: list[str] = []
+        #: Operations that fail, for every job or, with its id behind it, for one.
         self.fail: dict[str, str] = {}
         #: Those of a time limit, once `finish` was called, by the helper's names.
         self.markers: dict[str, bool] = {}
@@ -1068,17 +1071,21 @@ class _Cloud:
 
         return _Helper()
 
-    def finish(self, exit_code: int, **files: str) -> None:
-        for sandbox in self.sandboxes.values():
-            if sandbox is not None:
-                sandbox.update(phase=exit_code, files=files)
+    def finish(self, exit_code: int, job_id: str = "", /, **files: str) -> None:
+        """This job ends, or else the last one that went into each sandbox."""
+        for sandbox in filter(None, self.sandboxes.values()):
+            for name in [*sandbox][-1:] if not job_id else [f"/work/{job_id}"]:
+                if name in sandbox:
+                    sandbox[name].update(phase=exit_code, files=files)
 
     def _run(self, op, stage):
         request = json.loads((stage / "req.json").read_text())
         named = f"{op}:look" if request.get("probe_only") else op
         self.ops.append(named)
-        if named in self.fail:
-            return {"ok": False, "kind": "transient", "msg": self.fail[named]}
+        job_id = request.get("workdir", "").rpartition("/")[2]
+        for failing in (named, f"{named} {job_id}"):
+            if failing in self.fail:
+                return {"ok": False, "kind": "transient", "msg": self.fail[failing]}
         if op == "create":
             sandbox_id = f"sbx-{len(self.sandboxes) + 1}"
             self.sandboxes[sandbox_id] = {}
@@ -1093,15 +1100,20 @@ class _Cloud:
             self.sandboxes[request["sandbox_id"]] = None
             return {"ok": True}
         if op == "submit":
-            sandbox.clear()
+            for done in request["clear"]:
+                sandbox.pop(done, None)
+            assert request["workdir"] not in sandbox
+            sandbox[request["workdir"]] = {}
             return {"ok": True}
         assert op == "wait", op
-        if "phase" not in sandbox:
+        # Without a name it is the one directory that all jobs shared once.
+        work = sandbox.get(request.get("workdir", "/work"), {})
+        if "phase" not in work:
             return {"ok": True, "ready": False}
         reply = {
             "ok": True,
             "ready": True,
-            "job_exit_code": sandbox["phase"],
+            "job_exit_code": work["phase"],
             "job_wall_s": 1,
             "deadline_fired": False,
             "job_timeout_fired": False,
@@ -1112,7 +1124,7 @@ class _Cloud:
         if request.get("probe_only"):
             return reply
         with tarfile.open(stage / "out.tar.gz", "w:gz") as archive:
-            for name, text in sandbox["files"].items():
+            for name, text in work["files"].items():
                 info = tarfile.TarInfo(name.replace("_", "."))
                 info.size = len(text)
                 archive.addfile(info, io.BytesIO(text.encode()))
@@ -1190,8 +1202,8 @@ def test_a_sandbox_that_cannot_be_looked_at_is_still_stopped(rented, cloud):
 
 
 def test_a_reused_sandbox_does_not_lend_one_job_the_outcome_of_another(rented, cloud):
-    """`/work` belongs to the newest job. Reading it for an older one would
-    record the newer job's exit code and files under the wrong id."""
+    """Read for the older job, what the newer one left would go on record with its
+    exit code and its files under the wrong id."""
     older, newer = _rent(rented), _rent(rented)
     assert rented._jobs[older]["sandbox_id"] == rented._jobs[newer]["sandbox_id"]
     cloud.finish(0, answer_txt="the newer job's\n")
@@ -1203,7 +1215,7 @@ def test_a_reused_sandbox_does_not_lend_one_job_the_outcome_of_another(rented, c
 
 
 def test_a_job_that_may_never_have_started_is_not_given_what_was_there(rented, cloud):
-    """The submit was lost: `/work` still holds the job before it."""
+    """The submit was lost, and the job before it had ended in the same sandbox."""
     first = _rent(rented)
     cloud.finish(0, answer_txt="the first job's\n")
     assert rented.result({"job_id": first})["status"] == states.SUCCEEDED

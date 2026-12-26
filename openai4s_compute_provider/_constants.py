@@ -21,7 +21,14 @@ COMPRESSED_CAP_DEFAULT = 10 * 2**30
 # How the name of the directory begins through which the host and the helper
 # exchange files. It is not a path: the host decides where to make the directory
 # (`_exchange_dir` in `openai4s/compute/manager.py`) and starts the helper on it.
-STAGE_PREFIX = "openai4s-byoc-stage-"
+#
+# The files of an install can be replaced while its host goes on running. A helper of
+# 1.0.4 or before must not serve a host of now: it knows of no directory for each job,
+# would run them all in `/work` itself, and the host would take what the last one left
+# there for the results of each. It takes only a directory with the former name.
+STAGE_PREFIX = "openai4s-byoc-exchange-"
+# A host of that time is still served. Its requests are for `/work` itself.
+FORMER_STAGE_PREFIX = "openai4s-byoc-stage-"
 
 # ── sandbox paths ────────────────────────────────────────────────────────────
 # Remote workdir under the provider sandbox; the wrapper + harvest paths are

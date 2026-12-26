@@ -51,7 +51,8 @@ egress to HF Hub, GitHub, PyPI:
 
 ```bash
 pip install --no-cache-dir uv
-uv venv --python 3.12 /work/venv && source /work/venv/bin/activate
+[ -d /work/venv ] || uv venv --python 3.12 /work/venv   # an earlier job may have made it
+source /work/venv/bin/activate
 uv pip install \
   "torch>=2.5,<2.8" einops "biotite>=1.0" rdkit msgpack-numpy biopython \
   scikit-learn brotli attrs pandas cloudpathlib httpx tenacity zstd pydssp \

@@ -86,7 +86,7 @@ class PROVIDER:
             [arg.replace("/work", work) for arg in argv],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
             env={**os.environ, "COPYFILE_DISABLE": "1"},
         )
         for chunk in stdin:
@@ -186,7 +186,7 @@ def test_how_a_job_ran_out_of_time_is_on_record_whoever_asks(
     records = {}
     for who, (session, job_id) in asked.items():
         sandbox = folders.sandboxes / _row(session, job_id)["sandbox_id"]
-        _until((sandbox / "work" / ".phase").exists, "the job to end")
+        _until((sandbox / "work" / job_id / ".phase").exists, "the job to end")
         if who == "close":
             reply = session.close({"provider": "byoc:folders", "job_ids": [job_id]})
             assert [job["status"] for job in reply["already_terminal"]] == [ended_as]

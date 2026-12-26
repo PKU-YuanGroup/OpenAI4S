@@ -23,6 +23,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import re
 import resource
 import signal
 import sys
@@ -40,6 +41,7 @@ from ._constants import (
     CRED_KEY_RE,
     EXIT_PROTOCOL,
     EXIT_UNCONFINED,
+    FORMER_STAGE_PREFIX,
     IDLE_TIMEOUT_S,
     SANDBOX_GONE_KINDS,
     STAGE_PREFIX,
@@ -48,6 +50,75 @@ from ._constants import (
     WORK,
 )
 from ._protocol import ByocError, ByocProvider
+
+#: What has to be the same for a process number to mean the same process: the list it
+#: is on, and the machine since its last start. Says nothing where there is no /proc.
+_SAME_LIST = "readlink /proc/self/ns/pid; cat /proc/sys/kernel/random/boot_id"
+
+#: Looks for a job from its own directory. Exits with 0 once the job has ended, and with
+#: a key of `_NOT_THERE` if no exit code will ever come. The host then closes the record,
+#: so whatever else this finds, or cannot tell, is a 2, as while the job is at work.
+#:
+#: The launch makes `.launched` before it starts the wrapper. If there is none, this makes
+#: it. Only one of them can, so a launch that was held up finds that its turn is over, and
+#: a job that is said not to have started does not start later on.
+_LOOK = (
+    r"""
+ended() {
+  case $(cat .phase) in done:[0-9]* | harvest_failed:[0-9]*) ;; *) return 1 ;; esac
+}
+at_work() {
+  kill -0 "$1" || return 1
+  # A zombie is not. One that was killed stays on the list as such where nobody asks for
+  # its exit code, and a main process that is only `sleep` does not.
+  if read -r state < "/proc/$1/stat"; then
+    state=${state##*) }
+    [ "${state%% *}" != Z ] || return 1
+  fi
+  # Nor is a process that got the number after the sandbox was started again.
+  [ ! -d "/proc/$1/cwd" ] || [ "/proc/$1/cwd" -ef . ]
+}
+until ended; do
+  if [ -e .launched/never ]; then
+    exit 3
+  elif [ ! -d .launched ]; then
+    # With a log there, it did start, and has deleted the mark itself.
+    if [ -f _openai4s_wrapper.sh ] && [ ! -e stdout.log ] && mkdir .launched; then
+      rm -f run.sh
+      touch .launched/never
+      exit 3
+    fi
+  elif { read -r wrapper; list=$(cat); } < .launched/pid && [ -n "$wrapper" ] &&
+"""
+    f'    [ "$list" = "$({_SAME_LIST})" ] &&'
+    r"""
+    ! at_work "$wrapper" && ! at_work "$(cat .launched/command)"; then
+    # Unless it ended after the loop had looked.
+    ended && break
+    exit 5
+  fi
+  [ $((left -= 1)) -ge 0 ] || exit 2
+  sleep 2
+done 2>/dev/null
+exit 0
+"""
+)
+
+#: What is missing of a job that will never have an exit code.
+_NOT_THERE = {3: "launch", 4: "directory", 5: "processes"}
+
+
+def _look_for_job(work: str, more: int) -> str:
+    """The script that looks for the job in ``work`` now, and ``more`` times after it."""
+    return (
+        f"export LC_ALL=C\n"
+        f"why=$(cd {work} 2>&1) || case $why in\n"
+        f'  *"No such file or directory") exit 4 ;;\n'
+        f"  *) exit 2 ;;\n"
+        f"esac\n"
+        f"cd {work} || exit 2\n"
+        f"left={more}\n{_LOOK}"
+    )
 
 
 def scrub_secret_env(extra_prefixes: tuple[str, ...] = ()) -> None:
@@ -419,6 +490,14 @@ class ByocResident:
             pass
         return r.wait()
 
+    def _has_ended(self, sid: str) -> bool:
+        """Whether the provider says that this sandbox is over. No answer is a no."""
+        has_ended = getattr(self._p, "has_ended", None)
+        try:
+            return bool(callable(has_ended) and has_ended(sid))
+        except Exception:
+            return False
+
     def _refuse_if_ended(self, sid: str, stage: str) -> None:
         """Raise ``not_found`` when an upload failed because the sandbox is over.
 
@@ -428,12 +507,7 @@ class ByocResident:
         job is launched, never after. A provider without the optional hook, or
         one that cannot answer now, leaves the failure as it was.
         """
-        has_ended = getattr(self._p, "has_ended", None)
-        try:
-            ended = callable(has_ended) and has_ended(sid)
-        except Exception:
-            return
-        if ended:
+        if self._has_ended(sid):
             self._nothing_left(stage)
             raise ByocError(
                 "not_found", f"sandbox {sid} has ended; the job was not started"
@@ -442,6 +516,8 @@ class ByocResident:
     def _op_submit(self, req: dict[str, Any]) -> dict[str, Any]:
         sid = req["sandbox_id"]
         stage = self._stage(req)
+        work = self._workdir(req)
+        clear = [self._job_dir(done) for done in req.get("clear") or []]
         if self._p.read_owner(sid) != req["install_id"]:
             raise ByocError("ownership_mismatch", self._owner_msg(sid))
         in_tgz = os.path.join(stage, "in.tar.gz")
@@ -488,15 +564,20 @@ class ByocResident:
             wrapper_new = False
 
         def _disarm_keepalive() -> None:
-            # Staging or launch failed after the untar wrote run.sh: /work now
-            # has run.sh present and .phase absent — exactly the PID-1 idle
-            # watchdog's "job running" keepalive predicate, which would disarm
-            # the idle self-exit FOREVER on a sandbox no host path will
-            # terminate. Best-effort remove run.sh so the watchdog regains
-            # authority.
+            # Staging or launch failed after the untar wrote run.sh, so there is
+            # a run.sh without a .phase. That is what a job looks like that runs,
+            # and a sandbox that ends itself when idle would never do so. Before
+            # the launch the job's whole directory goes: a refused job is on record
+            # without its sandbox, so no later submit would clear it. After the
+            # launch the job may be at work in there, and needs its run.sh. The
+            # next look at it tells, and takes run.sh away if it is not. Best effort.
+            undo = f"rm -rf {work}"
+            if work == WORK:
+                undo = f"rm -f {work}/run.sh"
+            elif self._starting:
+                return
             try:
-                c = self._p.exec(sid, ["bash", "-c", f"rm -f {WORK}/run.sh"])
-                self._drain_wait(c)
+                self._drain_wait(self._p.exec(sid, ["bash", "-c", undo]))
             except Exception:
                 pass
 
@@ -505,15 +586,19 @@ class ByocResident:
         # text before an exec starts, so a combined exec would freeze the
         # remaining-seconds anchor at its pre-upload host snapshot. Uploading
         # first lets the anchor be recomputed fresh below.
+        #
+        # What the host has done with goes first, to make room. Whether it does
+        # go is not this job's business. Nobody reads what a command prints while
+        # the upload is fed to it, so `rm` has to be quiet: a full pipe would stop
+        # the upload.
+        unpack = f"rm -rf {work} && mkdir -p {work} && cd {work} && tar -xzf -"
+        if clear:
+            unpack = f"rm -rf {' '.join(clear)} 2>/dev/null; {unpack}"
         try:
             with open(in_tgz, "rb") as f:
                 r = self._p.exec(
                     sid,
-                    [
-                        "bash",
-                        "-c",
-                        f"rm -rf {WORK} && mkdir {WORK} && cd {WORK} && tar -xzf -",
-                    ],
+                    ["bash", "-c", unpack],
                     stdin=iter(lambda: f.read(CHUNK), b""),
                 )
             rc = self._drain_wait(r)
@@ -533,7 +618,7 @@ class ByocResident:
             _disarm_keepalive()
             raise ByocError(
                 "invalid_request",
-                f"untar to {WORK} failed (rc={rc}; rc=127 -> image missing "
+                f"untar to {work} failed (rc={rc}; rc=127 -> image missing "
                 f"tar/bash, rc=2 -> corrupt input archive, rc=1 -> {WORK} not "
                 f"writable)",
             )
@@ -595,14 +680,19 @@ class ByocResident:
         # `docker exec` exits 255 when it loses the daemon behind a job that goes
         # on. The host takes any kind but `transient` for a job that did not start.
         self._starting = True
+        take, note = f"cd {work}", ""
+        if work != WORK:
+            # For `_LOOK`: only once, and which process it is.
+            take += " && mkdir .launched"
+            note = f"{{ echo $!; {_SAME_LIST}; }} > .launched/pid 2>/dev/null; :; "
         try:
             r2 = self._p.exec(
                 sid,
                 [
                     "bash",
                     "-c",
-                    f"cd {WORK} && {{ {launch}"
-                    "bash _openai4s_wrapper.sh </dev/null >/dev/null 2>&1 & }",
+                    f"{take} && {{ {launch}"
+                    f"bash _openai4s_wrapper.sh </dev/null >/dev/null 2>&1 & {note}}}",
                 ],
             )
             rc2 = self._drain_wait(r2)
@@ -619,27 +709,36 @@ class ByocResident:
         # ran — selftests pin the vintage-detection arms on it.
         return {"ok": True, "wrapper_deadline_aware": wrapper_new}
 
-    def _probe_one(self, sid: str, *, poll_s: int) -> dict[str, Any]:
+    def _probe_one(self, sid: str, work: str, *, poll_s: int) -> dict[str, Any]:
         """Probe-only core shared by `_op_wait(probe_only=True)` and
-        `_op_probe_many`. Ownership check + bounded `.phase` poll + tails;
-        never streams `out.tar.gz`. Raises ByocError for ownership/not_found —
-        callers map that into the per-slot error shape."""
+        `_op_probe_many`, for the job in the directory ``work``. Ownership check
+        + bounded `.phase` poll + tails; never streams `out.tar.gz`. Raises
+        ByocError for ownership/not_found — callers map that into the per-slot
+        error shape.
+
+        If no exit code will ever come, ``gone`` in the reply names what is not
+        there any more. A host a release behind takes that reply for "not yet"."""
         if self._p.read_owner(sid) != self._install_id:
             raise ByocError("ownership_mismatch", self._owner_msg(sid))
         # Bounded poll: the wrapper writes .phase last (after out.tar.gz mv),
         # so its presence means the harvest is complete and atomic.
-        probe = self._p.exec(
-            sid,
-            [
-                "bash",
-                "-c",
-                f"for i in $(seq {max(1, poll_s // 2)}); do "
-                f"[ -f {WORK}/.phase ] && exit 0; sleep 2; done; exit 2",
-            ],
+        #
+        # A job in ``/work`` itself is from before the launch left word of it.
+        look = (
+            f"for i in $(seq {max(1, poll_s // 2)}); do "
+            f"[ -f {work}/.phase ] && exit 0; sleep 2; done; exit 2"
         )
-        if self._drain_wait(probe) != 0:
-            return {"ok": True, "ready": False}
-        # Forwarded user creds (HF_TOKEN etc.) live only in $WORK/.job_env on
+        if work != WORK:
+            look = _look_for_job(work, poll_s // 2)
+        found = self._drain_wait(self._p.exec(sid, ["bash", "-c", look]))
+        if found != 0:
+            gone = _NOT_THERE.get(found, "") if work != WORK else ""
+            if not gone and found != 2 and work != WORK and self._has_ended(sid):
+                # The look never ran: `docker exec` exits 1 when a container has
+                # stopped.
+                gone = "sandbox"
+            return {"ok": True, "ready": False, **({"gone": gone} if gone else {})}
+        # Forwarded user creds (HF_TOKEN etc.) live only in $work/.job_env on
         # the sandbox; pull them into the scrub set so _tails() redacts them.
         # Source .job_env in a fresh shell and emit env -0 — NUL-delimited
         # K=V handles multiline values that line-wise parsing cannot. Only
@@ -647,7 +746,7 @@ class ByocResident:
         try:
             envcat = self._p.exec(
                 sid,
-                ["bash", "-c", f"set -a; source {WORK}/.job_env 2>/dev/null; env -0"],
+                ["bash", "-c", f"set -a; source {work}/.job_env 2>/dev/null; env -0"],
             )
             envdump = b"".join(envcat.stdout)
             envcat.wait()
@@ -678,7 +777,7 @@ class ByocResident:
         cat_err: Exception | None = None
         for _ in range(2):
             try:
-                phasecat = self._p.exec(sid, ["cat", f"{WORK}/.phase"])
+                phasecat = self._p.exec(sid, ["cat", f"{work}/.phase"])
                 phase = b"".join(phasecat.stdout).decode("ascii", "replace").strip()
                 phasecat.wait()
                 cat_err = None
@@ -733,11 +832,11 @@ class ByocResident:
                     [
                         "bash",
                         "-c",
-                        f"[ -f {WORK}/.deadline_fired ] && "
-                        f"[ ! {WORK}/.deadline_fired -nt {WORK}/.phase ] && "
+                        f"[ -f {work}/.deadline_fired ] && "
+                        f"[ ! {work}/.deadline_fired -nt {work}/.phase ] && "
                         "printf D; "
-                        f"[ -f {WORK}/.job_timeout_fired ] && "
-                        f"[ ! {WORK}/.job_timeout_fired -nt {WORK}/.phase ] && "
+                        f"[ -f {work}/.job_timeout_fired ] && "
+                        f"[ ! {work}/.job_timeout_fired -nt {work}/.phase ] && "
                         "printf J; "
                         "true",
                     ],
@@ -761,7 +860,7 @@ class ByocResident:
                     f"deadline-sentinel read failed twice: {flags_err!r}"
                 ),
             }
-        tails = self._tails(sid)
+        tails = self._tails(sid, work)
         out: dict[str, Any] = {
             "ok": True,
             "ready": True,
@@ -778,9 +877,17 @@ class ByocResident:
     def _op_wait(self, req: dict[str, Any]) -> dict[str, Any]:
         sid = req["sandbox_id"]
         stage = self._stage(req)
+        work = self._workdir(req)
         self._install_id = req["install_id"]
         poll_s = int(req.get("poll_seconds") or 30)
-        head = self._probe_one(sid, poll_s=poll_s)
+        try:
+            head = self._probe_one(sid, work, poll_s=poll_s)
+        except Exception:
+            # Providers refuse in their own ways to run something in a sandbox
+            # that is over, and no owner can be read once it was removed.
+            if work == WORK or not self._has_ended(sid):
+                raise
+            head = {"ok": True, "ready": False, "gone": "sandbox"}
         # probe_only: caller wants status (job_exit_code/tails/wall_s) without
         # streaming out.tar.gz — used by the host's status() so the poller can
         # cheaply detect terminal state and only stream the tarball once, in
@@ -796,7 +903,7 @@ class ByocResident:
         rc = -1
         stream_err: tuple[str, str] | None = None
         try:
-            r = self._p.exec(sid, ["cat", f"{WORK}/out.tar.gz"])
+            r = self._p.exec(sid, ["cat", f"{work}/out.tar.gz"])
             with open(os.path.join(stage, "out.tar.gz"), "wb") as out:
                 for chunk in r.stdout:
                     out.write(chunk)
@@ -816,6 +923,16 @@ class ByocResident:
                 rc = r.wait()
             except Exception:
                 pass
+            # Part of an archive can only be recorded as one that cannot be read,
+            # and that is final. The whole one is still in the sandbox, unless the
+            # wrapper could not make it, or somebody has deleted it since.
+            if (
+                rc != 0
+                and not stream_err
+                and not phase_err
+                and self._is_there(sid, f"{work}/out.tar.gz")
+            ):
+                stream_err = ("transient", f"the download broke off (exit code {rc})")
         except Exception as e:
             if stream_err is None:
                 stream_err = (
@@ -848,12 +965,23 @@ class ByocResident:
             out["phase_read_error"] = phase_err
         return out
 
+    def _is_there(self, sid: str, path: str) -> bool:
+        """Whether this file is in the sandbox. No answer is a yes."""
+        try:
+            asked = self._p.exec(sid, ["bash", "-c", f"[ -e {path} ] || exit 3"])
+            return self._drain_wait(asked) != 3
+        except Exception:
+            return True
+
     def _op_probe_many(self, req: dict[str, Any]) -> dict[str, Any]:
         """Batched probe-only for the host's statusBatch(): probe N sandboxes
         in one helper round-trip so the poller's tick spawns one confined
         subprocess per provider, not one per sandbox. Per-slot errors are
         caught and returned as `{ok:False, kind, msg}` so one bad sandbox
-        doesn't kill the batch."""
+        doesn't kill the batch.
+
+        A slot names a sandbox and no job, so what it reports is about a job
+        that works in ``/work`` itself, as all of them did once."""
         self._install_id = req["install_id"]
         sids = req.get("sandbox_ids")
         if not isinstance(sids, list):
@@ -875,7 +1003,7 @@ class ByocResident:
                 )
                 continue
             try:
-                r = self._probe_one(sid, poll_s=2)
+                r = self._probe_one(sid, WORK, poll_s=2)
             except ByocError as e:
                 kind = e.kind if e.kind in BASE_ERROR_KINDS else "transient"
                 r = {"ok": False, "kind": kind, "msg": self._redact(e.msg)}
@@ -945,7 +1073,7 @@ class ByocResident:
         return {"ok": True, "size": written}
 
     def _op_tail(self, req: dict[str, Any]) -> dict[str, Any]:
-        """Follow ``/work/{stdout,stderr}.log`` in the sandbox and stream each
+        """Follow a job's ``{stdout,stderr}.log`` in the sandbox and stream each
         line to this process's own stdout as newline-delimited JSON
         ``{"s":"out"|"err","c":text}`` — one record per log line, with
         ``_redact()`` applied before it leaves the confined helper.
@@ -958,6 +1086,7 @@ class ByocResident:
         ended on their own — which in practice means the sandbox is gone.
         """
         sid = req["sandbox_id"]
+        work = self._workdir(req)
         if self._p.read_owner(sid) != req["install_id"]:
             raise ByocError("ownership_mismatch", self._owner_msg(sid))
         lock = threading.Lock()
@@ -984,10 +1113,10 @@ class ByocResident:
 
         threads = [
             threading.Thread(
-                target=follow, args=("out", f"{WORK}/stdout.log"), daemon=True
+                target=follow, args=("out", f"{work}/stdout.log"), daemon=True
             ),
             threading.Thread(
-                target=follow, args=("err", f"{WORK}/stderr.log"), daemon=True
+                target=follow, args=("err", f"{work}/stderr.log"), daemon=True
             ),
         ]
         for t in threads:
@@ -999,6 +1128,9 @@ class ByocResident:
     def _op_terminate(self, req: dict[str, Any]) -> dict[str, Any]:
         sid = req["sandbox_id"]
         if self._p.read_owner(sid) != req["install_id"]:
+            # Nobody owns one that was removed. That is what was asked for.
+            if self._has_ended(sid):
+                return {"ok": True}
             raise ByocError("ownership_mismatch", self._owner_msg(sid))
         self._p.terminate(sid)
         return {"ok": True}
@@ -1014,10 +1146,30 @@ class ByocResident:
         # TMPDIR is set, every operation was refused.
         stage = req.get("stage")
         real = os.path.realpath(self._started_on)
-        named = os.path.basename(real).startswith(STAGE_PREFIX)
+        names = (STAGE_PREFIX, FORMER_STAGE_PREFIX)
+        named = os.path.basename(real).startswith(names)
         if stage != self._started_on or not named or not os.path.isdir(real):
             raise ByocError("invalid_request", "bad stage path")
         return real
+
+    @classmethod
+    def _workdir(cls, req: dict[str, Any]) -> str:
+        """Where the job of this request works in the sandbox.
+
+        A request without a name is about a job from when all of them shared
+        ``/work``. Or it comes from a host of that time, which was upgraded in place
+        and is still in memory, while this file is read from disk for every operation.
+        """
+        named = req.get("workdir")
+        return WORK if named is None else cls._job_dir(named)
+
+    @staticmethod
+    def _job_dir(named: Any) -> str:
+        """A directory right under ``/work``, by a name that is safe in a shell."""
+        if isinstance(named, str) and named.startswith(f"{WORK}/"):
+            if re.fullmatch("[A-Za-z0-9][A-Za-z0-9._-]*", named[len(WORK) + 1 :]):
+                return named
+        raise ByocError("invalid_request", f"bad job directory: {named!r}")
 
     @staticmethod
     def _owner_msg(sid: str) -> str:
@@ -1027,7 +1179,7 @@ class ByocResident:
             f"or by another machine; compute.create() will return a fresh one."
         )
 
-    def _tails(self, sid: str) -> dict[str, str]:
+    def _tails(self, sid: str, work: str) -> dict[str, str]:
         sep = b"\0---SEP---\0"
         try:
             r = self._p.exec(
@@ -1035,9 +1187,9 @@ class ByocResident:
                 [
                     "bash",
                     "-c",
-                    f"tail -c {TAIL_BYTES} {WORK}/stdout.log 2>/dev/null;"
+                    f"tail -c {TAIL_BYTES} {work}/stdout.log 2>/dev/null;"
                     f" printf '\\0---SEP---\\0';"
-                    f" tail -c {TAIL_BYTES} {WORK}/stderr.log 2>/dev/null",
+                    f" tail -c {TAIL_BYTES} {work}/stderr.log 2>/dev/null",
                 ],
             )
             buf = b"".join(r.stdout)

@@ -108,8 +108,8 @@ not, the answer is "unsupported", never a guess.
 
 An observation result must name the exact identity it was made for, and a
 response must never be attributed to a job whose identity does not match. This
-matters more than it looks on BYOC: a sandbox is warm and reused, and submitting
-job B wipes `/work`, so a sandbox id alone is not a job identity.
+matters more than it looks on BYOC: a sandbox is warm and reused, and its jobs have
+a directory each in there, so a sandbox id alone is not a job identity.
 
 | Identity fact | Proposed rule |
 | --- | --- |

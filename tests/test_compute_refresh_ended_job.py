@@ -436,16 +436,16 @@ def test_a_sandbox_job_without_a_readable_exit_code_says_so(rented, cloud):
     assert list(cloud.sandboxes.values()) == [None]
 
 
-def test_a_sandbox_that_went_to_another_job_says_nothing_about_this_one(rented, cloud):
-    """Every submit empties a reused sandbox, so what it reports is the other's."""
+def test_what_another_job_in_the_sandbox_left_says_nothing_about_this_one(
+    rented, cloud
+):
     first, second = _rent(rented), _rent(rented)
     cloud.finish(None)
     assert len(cloud.sandboxes) == 1
 
-    assert rented.result({"job_id": first})["status"] == states.FAILED
+    assert rented.result({"job_id": first})["status"] == states.RUNNING
     assert rented.result({"job_id": second})["status"] == states.UNKNOWN
-    assert "no exit code" not in _row(rented, first)["reason"]
-    assert _row(rented, first)["reason"].endswith(second)
+    assert _row(rented, first)["reason"] is None
     assert "no exit code" in _row(rented, second)["reason"]
 
 

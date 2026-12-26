@@ -1,55 +1,68 @@
-"""The jobs that share a sandbox must not be told each other's results.
+"""The jobs that share a sandbox must not get in each other's way.
 
-A sandbox provider keeps one sandbox, and every submit wipes its `/work`. A poll read
-whatever lay there. So a job that had ended with exit 3, and was asked only after the
-next one had run, came back as `succeeded` with exit 0 and the files of the other.
+A sandbox provider keeps one sandbox for the jobs of a session. They used to share
+one directory in there as well, and every submit wiped it. The next job took away the
+files of the one before, whether that had finished or not, and a poll of the older job
+was given the exit code and the files of the newer one.
 
-What a poll may say about a job:
+Now each job has a directory of its own in the sandbox:
 
-  * its own outcome, when nobody was sent to its sandbox after it;
-  * that a later job cleared its results. That ends it, or its record would hold a
-    slot for good over something nobody can ever read;
-  * that it cannot be told, while somebody may have been there. Nothing is collected
-    then, and nothing is made up.
+  * its outcome and its files stay there until they are collected, whatever is sent
+    there after it, and whatever becomes of that;
+  * a stop destroys the sandbox, so all that had finished in there is collected first;
+  * the directory of a job that is over goes when the next job is sent there.
+
+A record from before that names no directory. The last part of this file is about
+those. What lies there may be another job's, and then nobody is given it.
 """
 
 from __future__ import annotations
 
-import json
+import os
 import sqlite3
+import sys
+import tempfile
+import time
+import types
+from pathlib import Path
 
 import pytest
 
 from openai4s.compute import states
-from openai4s.compute.manager import ComputeError
+from openai4s.compute.manager import ComputeError, ComputeManager
 from openai4s.compute.stage11 import harvest_artifact_receipts
 from openai4s.store import get_store
+from openai4s_compute_provider import (
+    STAGE_PREFIX,
+    ByocError,
+    ByocResident,
+    _constants,
+)
+from tests import test_compute_time_limits
 from tests import test_compute_warm_sandbox as warm
-from tests.test_compute_cancel_ended_job import _collected, _has_words, _refresh
-from tests.test_compute_warm_sandbox import _close, _events, _page, _rent, _row
+from tests.test_compute_cancel_ended_job import (
+    _collected,
+    _has_words,
+    _refresh,
+    _until,
+)
+from tests.test_compute_warm_sandbox import _close, _events, _page, _rent, _row, _rows
 
 # The provider is a stand-in, so what the routes answer here is not evidence for
 # the captured response contract.
 pytestmark = pytest.mark.stubbed_backend
 
 cloud, agent, web = warm.cloud, warm.agent, warm.web
+#: Sandboxes that are folders of this computer. What runs in there really runs.
+folders = test_compute_time_limits.folders
+
+#: The page has a manager that is built from the record for each request. So has the
+#: agent, after the service was started again.
+ANYONE = pytest.mark.parametrize("who", ["the agent", "the page"])
 
 
-@pytest.fixture
-def ask(agent, monkeypatch):
-    """Poll a job as the agent, as the page, or after the service was started again."""
-
-    def poll(who: str, job_id: str) -> dict:
-        if who == "after a restart":
-            # What only the process knew that had submitted the jobs.
-            monkeypatch.setattr("openai4s.compute.manager._SENT_TO", {})
-        manager = agent if who == "the agent" else _page(agent)
-        return manager.result({"job_id": job_id})
-
-    return poll
-
-
-ANYONE = pytest.mark.parametrize("who", ["the agent", "the page", "after a restart"])
+def _by(agent, who):
+    return agent if who == "the agent" else _page(agent)
 
 
 def _collected_for(agent, job_id) -> dict[str, str]:
@@ -57,428 +70,962 @@ def _collected_for(agent, job_id) -> dict[str, str]:
     return {p.name: p.read_text() for p in root.rglob("*") if p.is_file()}
 
 
-def _was_cleared_by(agent, job_id, later) -> bool:
-    """The record ends the job for want of an outcome, and names the later job."""
-    row = _row(agent, job_id)
-    assert (row["status"], row["exit_code"]) == (states.FAILED, None)
-    assert row["termination_reason"] == states.REASON_NO_EXIT_CODE
-    assert row["terminal_at"] and not row["artifact_manifest"]
-    assert _has_words(row["reason"])
-    assert _events(agent, job_id).count(states.FAILED) == 1
-    assert _collected_for(agent, job_id) == {}
-    return row["reason"].endswith(later)
-
-
-def _stays_open(agent, job_id) -> dict:
-    row = _row(agent, job_id)
-    assert states.is_live(row["status"]), row
-    assert row["exit_code"] is None and not row["artifact_manifest"]
-    assert _collected_for(agent, job_id) == {}
-    return row
-
-
-# --------------------------------------------------------------------------
-# a later job was there
-# --------------------------------------------------------------------------
-
-
-@ANYONE
-@pytest.mark.parametrize("over", [True, False])
-def test_an_older_job_is_not_given_the_results_of_a_later_one(
-    agent, cloud, ask, who, over
-):
-    older = _rent(agent)
-    if over:
-        cloud.finish(3, answer_txt="the older job's\n")
-    newer = _rent(agent)
-    cloud.finish(0, answer_txt="the newer job's\n")
-    cloud.ops.clear()
-
-    reply = ask(who, older)
-
-    assert (reply["status"], reply["exit_code"]) == (states.FAILED, None)
-    assert reply["output_files"] == reply["featured_files"] == []
-    assert cloud.ops == [], "there is nothing of it left to ask for"
-    assert _was_cleared_by(agent, older, newer)
-    assert reply["reason"] == _row(agent, older)["reason"]
-    assert harvest_artifact_receipts(reply, workspace=agent._workspace) == []
-    # It holds no slot any more, and what it is told stays what it was told.
-    assert agent.status({})["live"] == 1
-    again = agent.result({"job_id": older})
-    assert (again["status"], again["reason"]) == (reply["status"], reply["reason"])
-
-    reply = ask(who, newer)
-
-    assert (reply["status"], reply["exit_code"]) == (states.SUCCEEDED, 0)
-    assert _collected_for(agent, newer) == {"answer.txt": "the newer job's\n"}
-    assert agent.status({})["live"] == 0
-
-
-@pytest.mark.parametrize("comes", ["before the look", "after the files"])
-def test_a_later_job_may_come_while_the_older_one_is_asked(agent, cloud, comes):
-    """The provider is asked for seconds, and brings the files after that. In the
-    second case they are the older job's own. Nothing that this side can see tells
-    the two apart."""
-    older = _rent(agent)
-    cloud.finish(3, answer_txt="the older job's\n")
-    page, later = _page(agent), []
-
-    def meanwhile():
-        later.append(_rent(agent))
-        cloud.finish(0, answer_txt="the newer job's\n")
-
-    (cloud.before if comes == "before the look" else cloud.after)["wait"] = meanwhile
-
-    assert page.result({"job_id": older})["status"] == states.FAILED
-
-    assert _was_cleared_by(agent, older, later[0])
-    assert agent.result({"job_id": later[0]})["status"] == states.SUCCEEDED
-
-
-def test_of_many_jobs_each_is_told_only_of_itself(agent, cloud):
-    jobs = [_rent(agent) for _ in range(4)]
-    cloud.finish(0, answer_txt="the last job's\n")
-
-    ended = [agent.result({"job_id": job_id})["status"] for job_id in jobs]
-
-    assert ended == [states.FAILED] * 3 + [states.SUCCEEDED]
-    assert agent.status({})["live"] == 0
-    assert _collected_for(agent, jobs[3]) == {"answer.txt": "the last job's\n"}
-
-
-def test_a_job_that_was_collected_in_time_keeps_its_results(agent, cloud):
-    older = _rent(agent)
-    cloud.finish(3, answer_txt="the older job's\n")
-    assert agent.result({"job_id": older})["exit_code"] == 3
-    _rent(agent)
-    cloud.finish(0, answer_txt="the newer job's\n")
-
-    assert _page(agent)._store.get_compute_job(older)["exit_code"] == 3
-    assert agent.result({"job_id": older})["exit_code"] == 3
-    assert _collected_for(agent, older) == {"answer.txt": "the older job's\n"}
-
-
-@pytest.mark.parametrize("asked", ["by a poll", "by a cancel"])
-def test_the_order_of_two_jobs_does_not_go_by_the_clock(agent, cloud, asked):
-    """It is set back now and then, and after that the older job looked like the
-    last one."""
-    older = _rent(agent)
-    store = get_store(agent.cfg.db_path)
-    store._compute_jobs._clock_ms = lambda: 1
-    newer = _rent(agent)
-    cloud.finish(0, answer_txt="the newer job's\n")
-
-    if asked == "by a poll":
-        agent.result({"job_id": older})
-        assert _was_cleared_by(agent, older, newer)
-        assert agent.result({"job_id": newer})["status"] == states.SUCCEEDED
-    else:
-        agent.cancel({"job_id": older})
-        assert _row(agent, older)["status"] == states.CANCELLED
-    assert _row(agent, newer)["exit_code"] == 0
-    assert _collected_for(agent, older) == {}
-    assert _collected_for(agent, newer) == {"answer.txt": "the newer job's\n"}
-
-
-def test_jobs_that_went_elsewhere_do_not_matter(agent, cloud):
-    """However many of them there are, and whatever became of them."""
-    job_id = _rent(agent)
-    cloud.finish(3, answer_txt="42\n")
-    store = get_store(agent.cfg.db_path)
-    for n in range(210):
-        there = {"provider": "byoc:fake"} if n % 2 else {"provider": "byoc:other"}
-        store.create_compute_job(
-            job_id=f"job-{n:03}",
-            status=states.STAGING,
-            owner_key=agent._owner_key,
-            **there,
-        )
-        name = {"sandbox_id": "sbx-9"} if n % 2 else {"sandbox_id": "sbx-1"}
-        store.update_compute_job(f"job-{n:03}", status=states.RUNNING, **name)
-    # Nobody but its own session can have sent a job there.
-    store.create_compute_job(
-        job_id="job-theirs", provider="byoc:fake", status="staging", owner_key="/other"
-    )
-
-    reply = _page(agent).result({"job_id": job_id})
-
-    assert (reply["status"], reply["exit_code"]) == (states.FAILED, 3)
-    assert _collected_for(agent, job_id) == {"answer.txt": "42\n"}
-
-
-def test_a_later_job_that_was_refused_leaves_the_results_alone(agent, cloud, ask):
-    """It was sent to the same sandbox, and it certainly did not start there."""
-    older = _rent(agent)
-    cloud.finish(3, answer_txt="the older job's\n")
-    cloud.refuse["submit"] = "unauthorized"
-    with pytest.raises(ComputeError):
-        _rent(agent)
-
-    assert ask("after a restart", older)["exit_code"] == 3
-    assert _collected_for(agent, older) == {"answer.txt": "the older job's\n"}
-
-
-# --------------------------------------------------------------------------
-# nobody can tell
-# --------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("then", ["it gets in", "it is refused"])
-def test_while_a_later_job_is_on_its_way_nothing_is_decided(agent, cloud, then):
-    older = _rent(agent)
-    cloud.finish(3, answer_txt="the older job's\n")
-    page, replies = _page(agent), []
-    hooks = cloud.before if then == "it is refused" else cloud.after
-    hooks["submit"] = lambda: replies.append(page.result({"job_id": older}))
-    if then == "it is refused":
-        cloud.refuse["submit"] = "unauthorized"
-        with pytest.raises(ComputeError):
-            _rent(agent)
-    else:
-        newer = _rent(agent)
-
-    [reply] = replies
-    assert (reply["status"], reply["exit_code"]) == (states.UNKNOWN, None)
-    assert "again" in reply["hint"]
-    assert "wait" not in cloud.ops
-    # It is about to show, so the record is not made to say that nobody knows.
-    row = _stays_open(agent, older)
-    assert (row["status"], row["reason"]) == (states.RUNNING, None)
-
-    page.result({"job_id": older})
-    if then == "it is refused":
-        assert _row(agent, older)["exit_code"] == 3
-        assert _collected_for(agent, older) == {"answer.txt": "the older job's\n"}
-    else:
-        assert _was_cleared_by(agent, older, newer)
-
-
-@ANYONE
-@pytest.mark.parametrize("landed", [True, False])
-def test_a_later_submit_without_an_answer_leaves_both_open(
-    agent, cloud, ask, who, landed
-):
-    """What lies there is the first job's or the second one's. Neither is told, and
-    both can be ended."""
-    first = _rent(agent)
-    cloud.finish(3, answer_txt="whose?\n")
-    if landed:
-        cloud.after["submit"] = _lose_the_answer
-    else:
-        cloud.refuse["submit"] = "transient"
-    with pytest.raises((ComputeError, OSError)):
-        _rent(agent)
-    cloud.refuse.clear()
-    if landed:
-        cloud.finish(0, answer_txt="whose?\n")
-    [second] = [row["job_id"] for row in warm._rows(agent)[1:]]
-    lost_because = _row(agent, second)["reason"]
-    cloud.ops.clear()
-
-    for job_id in (first, second):
-        reply = ask(who, job_id)
-        assert (reply["status"], reply["exit_code"]) == (states.UNKNOWN, None)
-        assert reply["error_kind"] == "unknown_state"
-        assert "cancel" in reply["hint"]
-
-    assert cloud.ops == []
-    # The page shows the record, so that says why there is no result.
-    assert _has_words(_stays_open(agent, first)["reason"])
-    assert _stays_open(agent, second)["reason"] == lost_because
-    assert _page(agent).status({})["live"] == 2
-
-    _page(agent).cancel({"job_id": first})
-
-    assert [row["status"] for row in warm._rows(agent)] == [states.CANCELLED] * 2
-    # Of the two notes only the one that is still so is kept.
-    assert [row["reason"] for row in warm._rows(agent)] == ["", lost_because]
+def _ends(agent, *jobs) -> list[tuple]:
+    rows = [_row(agent, job_id) for job_id in jobs]
+    return [(row["status"], row["exit_code"]) for row in rows]
 
 
 def _lose_the_answer():
     raise OSError("the helper died")
 
 
+def _locked(*_args, **_fields):
+    raise sqlite3.OperationalError("database is locked")
+
+
+# --------------------------------------------------------------------------
+# each job has its own outcome and its own files
+# --------------------------------------------------------------------------
+
+
 @ANYONE
-def test_a_submit_without_an_answer_is_followed_up_in_its_own_sandbox(
-    agent, cloud, ask, who
+@pytest.mark.parametrize("asked_first", ["the older", "the newer"])
+@pytest.mark.parametrize("had_ended", [True, False])
+def test_a_job_is_told_how_it_ended_itself(agent, cloud, who, asked_first, had_ended):
+    """And not how the job ended that came after it, with exit 0 and other files."""
+    older = _rent(agent)
+    if had_ended:
+        cloud.finish(3, older, answer_txt="the older job's\n")
+    newer = _rent(agent)
+    cloud.finish(0, newer, answer_txt="the newer job's\n")
+    if not had_ended:
+        cloud.finish(3, older, answer_txt="the older job's\n")
+    assert cloud.running == ["sbx-1"]
+
+    for job_id in (older, newer) if asked_first == "the older" else (newer, older):
+        reply = _by(agent, who).result({"job_id": job_id})
+        assert (reply["status"], reply["exit_code"]) == (
+            (states.FAILED, 3) if job_id == older else (states.SUCCEEDED, 0)
+        )
+
+    assert _ends(agent, older, newer) == [(states.FAILED, 3), (states.SUCCEEDED, 0)]
+    assert _collected_for(agent, older) == {"answer.txt": "the older job's\n"}
+    assert _collected_for(agent, newer) == {"answer.txt": "the newer job's\n"}
+    assert agent.status({})["live"] == 0
+
+
+def test_a_job_goes_on_while_others_come_and_end(agent, cloud):
+    first, second = _rent(agent), _rent(agent)
+    cloud.finish(0, second, answer_txt="2\n")
+    assert agent.result({"job_id": second})["status"] == states.SUCCEEDED
+    third = _rent(agent)
+
+    assert agent.result({"job_id": first})["status"] == states.RUNNING
+    assert agent.status({})["live"] == 2
+
+    cloud.finish(0, first, answer_txt="1\n")
+    assert agent.result({"job_id": first})["status"] == states.SUCCEEDED
+    assert _collected_for(agent, first) == {"answer.txt": "1\n"}
+    assert agent.result({"job_id": third})["status"] == states.RUNNING
+
+
+@pytest.mark.parametrize("at", ["before the submit", "after the submit"])
+def test_a_job_is_collected_while_the_next_one_is_sent(agent, cloud, at):
+    older = _rent(agent)
+    cloud.finish(3, older, answer_txt="42\n")
+    page, replies = _page(agent), []
+    hooks = cloud.before if at == "before the submit" else cloud.after
+    hooks["submit"] = lambda: replies.append(page.result({"job_id": older}))
+
+    newer = _rent(agent)
+
+    assert [reply["exit_code"] for reply in replies] == [3]
+    assert _collected_for(agent, older) == {"answer.txt": "42\n"}
+    assert _row(agent, newer)["status"] == states.RUNNING
+
+
+@pytest.mark.parametrize("comes", ["before the look", "after the files"])
+def test_the_next_job_comes_while_one_is_collected(agent, cloud, comes):
+    """The provider is asked for seconds, and brings the files after that."""
+    older = _rent(agent)
+    cloud.finish(3, older, answer_txt="the older job's\n")
+    page, later = _page(agent), []
+
+    def meanwhile():
+        later.append(_rent(agent))
+        cloud.finish(0, later[0], answer_txt="the newer job's\n")
+
+    (cloud.before if comes == "before the look" else cloud.after)["wait"] = meanwhile
+
+    assert page.result({"job_id": older})["exit_code"] == 3
+    assert agent.result({"job_id": later[0]})["exit_code"] == 0
+    assert _collected_for(agent, older) == {"answer.txt": "the older job's\n"}
+    assert _collected_for(agent, later[0]) == {"answer.txt": "the newer job's\n"}
+
+
+@ANYONE
+@pytest.mark.parametrize("submit", ["refused", "unanswered", "landed, unanswered"])
+def test_a_submit_that_went_wrong_costs_the_job_before_it_nothing(
+    agent, cloud, who, submit
 ):
-    """Nobody else was ever there, so what is found can only be its own."""
+    """The files were wiped by then. After a refusal the older job said running for
+    good, and without an answer nobody could tell whose files were in there."""
+    older = _rent(agent)
+    cloud.finish(3, older, answer_txt="42\n")
+    if submit == "landed, unanswered":
+        cloud.after["submit"] = _lose_the_answer
+    else:
+        kinds = {"refused": "unauthorized", "unanswered": "transient"}
+        cloud.refuse["submit"] = kinds[submit]
+    with pytest.raises((ComputeError, OSError)):
+        _rent(agent)
+    cloud.refuse.clear()
+
+    assert _by(agent, who).result({"job_id": older})["exit_code"] == 3
+
+    assert _collected_for(agent, older) == {"answer.txt": "42\n"}
+    later = _rows(agent)[-1]["status"]
+    assert later == (states.FAILED if submit == "refused" else states.UNKNOWN)
+
+
+@ANYONE
+def test_a_submit_without_an_answer_is_followed_up_where_it_went(agent, cloud, who):
+    """What another job left in there says nothing about it."""
+    beside = _rent(agent)
+    cloud.finish(0, beside, answer_txt="another job's\n")
     cloud.after["submit"] = _lose_the_answer
     with pytest.raises(OSError):
         _rent(agent)
-    [job_id] = [row["job_id"] for row in warm._rows(agent)]
-    assert _row(agent, job_id)["status"] == states.UNKNOWN
-    assert ask(who, job_id)["status"] == states.RUNNING
-    cloud.finish(3, answer_txt="42\n")
+    lost = _rows(agent)[-1]["job_id"]
+    assert _by(agent, who).result({"job_id": lost})["status"] == states.RUNNING
 
-    reply = ask(who, job_id)
+    cloud.finish(3, lost, answer_txt="42\n")
+    reply = _by(agent, who).result({"job_id": lost})
 
     assert (reply["status"], reply["exit_code"]) == (states.FAILED, 3)
-    assert _collected_for(agent, job_id) == {"answer.txt": "42\n"}
-
-
-def test_a_later_submit_that_a_restart_cut_short_may_have_got_in(agent, cloud, ask):
-    first = _rent(agent)
-    cloud.finish(0, answer_txt="whose?\n")
-    get_store(agent.cfg.db_path).create_compute_job(
-        job_id="job-zzz",
-        provider="byoc:fake",
-        status=states.STAGING,
-        owner_key=agent._owner_key,
-    )
-
-    assert ask("after a restart", first)["status"] == states.UNKNOWN
-
-    assert _has_words(_stays_open(agent, first)["reason"])
-    assert "wait" not in cloud.ops
+    assert _collected_for(agent, lost) == {"answer.txt": "42\n"}
 
 
 @pytest.mark.parametrize("unrecorded", ["the older one", "the newer one"])
-def test_a_job_that_could_not_be_recorded_counts_too(
+def test_a_job_that_could_not_be_recorded_has_its_own_files_too(
     agent, cloud, monkeypatch, unrecorded
 ):
     """The database was locked when it was claimed. It ran all the same."""
-
-    def locked(**_fields):
-        raise sqlite3.OperationalError("database is locked")
-
     jobs = {}
     for which in ("the older one", "the newer one"):
         with monkeypatch.context() as patched:
             if which == unrecorded:
                 store = get_store(agent.cfg.db_path)
-                patched.setattr(store, "create_compute_job", locked)
+                patched.setattr(store, "create_compute_job", _locked)
             jobs[which] = _rent(agent)
-    older, newer = jobs.values()
-    cloud.finish(0, answer_txt="the newer job's\n")
+        cloud.finish(0, jobs[which], answer_txt=f"{which}'s\n")
     assert _row(agent, jobs[unrecorded]) is None
 
-    if unrecorded == "the newer one":
-        assert _page(agent).result({"job_id": older})["status"] == states.UNKNOWN
-        _stays_open(agent, older)
-    else:
-        assert agent.result({"job_id": older})["status"] == states.FAILED
-
-    assert _collected_for(agent, older) == {}
-    assert agent.result({"job_id": newer})["status"] == states.SUCCEEDED
-    assert _collected_for(agent, newer) == {"answer.txt": "the newer job's\n"}
+    for which, job_id in jobs.items():
+        assert agent.result({"job_id": job_id})["status"] == states.SUCCEEDED
+        assert _collected_for(agent, job_id) == {"answer.txt": f"{which}'s\n"}
 
 
 @pytest.mark.parametrize("kept", ["the record", "only memory"])
 def test_a_submit_that_got_through_is_followed_up_without_its_receipt(
-    agent, cloud, ask, monkeypatch, kept
+    agent, cloud, monkeypatch, kept
 ):
-    """The receipt could not be written. That it got in is known all the same, and
-    what the job before it had left there is gone."""
-    _rent(agent)
-    cloud.finish(3, answer_txt="the older job's\n")
-    monkeypatch.setattr(agent, "_persist_receipt", lambda *_args, **_fields: False)
-    if kept == "only memory":
-        monkeypatch.setattr(agent, "_persist", lambda *_args, **_fields: None)
-    job_id = _rent(agent)
-    monkeypatch.undo()
-    monkeypatch.setenv("OPENAI4S_COMPUTE_CONFINEMENT", "off")
-    monkeypatch.setattr("openai4s.compute.manager.subprocess.Popen", cloud)
-    cloud.finish(0, answer_txt="42\n")
+    """The receipt could not be written. The record names no more than the directory
+    then, and the agent knows the sandbox as well."""
+    with monkeypatch.context() as patched:
+        patched.setattr(agent, "_persist_receipt", lambda *_args, **_fields: False)
+        if kept == "only memory":
+            patched.setattr(agent, "_persist", lambda *_args, **_fields: None)
+        job_id = _rent(agent)
+    cloud.finish(3, job_id, answer_txt="42\n")
 
-    reply = ask("the agent" if kept == "only memory" else "after a restart", job_id)
+    who = agent if kept == "only memory" else _page(agent)
 
-    assert (reply["status"], reply["exit_code"]) == (states.SUCCEEDED, 0)
+    assert who.result({"job_id": job_id})["exit_code"] == 3
     assert _collected_for(agent, job_id) == {"answer.txt": "42\n"}
 
 
-def test_a_manager_that_saw_the_submit_under_way_learns_where_it_went(agent, cloud):
+@pytest.mark.parametrize("built", ["create", "submit"])
+def test_a_manager_that_saw_the_submit_under_way_learns_where_it_went(
+    agent, cloud, built
+):
     """A sub-agent's, say, which was made at that moment and stays."""
     others = []
-    cloud.before["submit"] = lambda: others.append(_page(agent))
+    cloud.before[built] = lambda: others.append(_page(agent))
     job_id = _rent(agent)
-    cloud.finish(0, answer_txt="42\n")
+    cloud.finish(0, job_id, answer_txt="42\n")
 
     assert others[0].result({"job_id": job_id})["status"] == states.SUCCEEDED
     assert _collected_for(agent, job_id) == {"answer.txt": "42\n"}
 
 
-def test_a_record_that_cannot_be_read_decides_nothing(agent, cloud, monkeypatch):
-    first = _rent(agent)
-    newer = _rent(agent)
-    cloud.finish(0, answer_txt="the newer job's\n")
-    page = _page(agent)
-
-    def locked(*_args, **_fields):
-        raise sqlite3.OperationalError("database is locked")
-
-    with monkeypatch.context() as patched:
-        patched.setattr(get_store(agent.cfg.db_path), "compute_jobs_in_sandbox", locked)
-        with pytest.raises(sqlite3.OperationalError):
-            page.result({"job_id": first})
-    _stays_open(agent, first)
-
-    page.result({"job_id": first})
-    assert _was_cleared_by(agent, first, newer)
+def test_the_record_says_where_a_job_works_before_it_is_sent(agent, cloud):
+    """A restart in the middle of the submit leaves it to look there."""
+    seen = []
+    cloud.before["create"] = lambda: seen.extend(_rows(agent))
+    job_id = _rent(agent)
+    assert [row["workdir"] for row in seen] == [f"/work/{job_id}"]
 
 
 @ANYONE
-def test_a_job_without_a_sandbox_on_record_is_answered(agent, cloud, ask, who):
+def test_a_job_without_a_sandbox_on_record_is_answered(agent, cloud, who):
     """The provider was asked for a sandbox and nothing came back."""
     cloud.refuse["create"] = "transient"
     with pytest.raises(ComputeError):
         _rent(agent)
-    cloud.refuse.clear()
-    [row] = warm._rows(agent)
+    [row] = _rows(agent)
 
-    reply = ask(who, row["job_id"])
+    reply = _by(agent, who).result({"job_id": row["job_id"]})
 
     assert (reply["status"], reply["exit_code"]) == (states.UNKNOWN, None)
     assert "no sandbox" in reply["reason"]
-    assert _stays_open(agent, row["job_id"])["reason"] == row["reason"]
+    after = _row(agent, row["job_id"])
+    assert (after["status"], after["reason"]) == (row["status"], row["reason"])
+
+
+def test_the_page_shows_each_job_with_its_own_files(web, cloud):
+    older, newer = web.submit()["job_id"], web.submit()["job_id"]
+    cloud.finish(3, older, older_txt="the older job's\n")
+    cloud.finish(0, newer, newer_txt="the newer job's\n")
+
+    for job_id, ended_as, name in (
+        (older, states.FAILED, "older.txt"),
+        (newer, states.SUCCEEDED, "newer.txt"),
+    ):
+        status, body = _refresh(web.client, web.frame, job_id)
+        assert (status, body["status"]) == (200, ended_as)
+        assert _collected(web.client, web.frame, job_id) == [name]
+    assert web.listed()["total_live_count"] == 0
 
 
 # --------------------------------------------------------------------------
-# a stop goes by the same rule
+# a stop destroys the sandbox of all of them
 # --------------------------------------------------------------------------
+
+
+@ANYONE
+@pytest.mark.parametrize("stop", ["cancel", "close"])
+def test_a_stop_collects_all_that_had_finished(agent, cloud, who, stop):
+    first, second, third = _rent(agent), _rent(agent), _rent(agent)
+    cloud.finish(0, first, answer_txt="1\n")
+    cloud.finish(3, second, answer_txt="2\n")
+    cloud.ops.clear()
+    manager = _by(agent, who)
+
+    if stop == "cancel":
+        reply = manager.cancel({"job_id": third})
+    else:
+        reply = _close(manager, third)
+
+    assert _ends(agent, first, second, third) == [
+        (states.SUCCEEDED, 0),
+        (states.FAILED, 3),
+        (states.CANCELLED, None),
+    ]
+    assert _collected_for(agent, first) == {"answer.txt": "1\n"}
+    assert _collected_for(agent, second) == {"answer.txt": "2\n"}
+    assert {job["job_id"] for job in reply["already_terminal"]} == {first, second}
+    assert cloud.ops.count("wait:look") == 3
+    assert cloud.ops[-1] == "terminate"
+    assert cloud.running == []
+
+
+@pytest.mark.parametrize("stop", ["cancel", "close"])
+def test_a_job_that_ends_while_a_stop_collects_another_is_not_lost(agent, cloud, stop):
+    """The files of one may take minutes to arrive. The stop had asked about the other
+    one before that, and would not ask again."""
+    late, ended, target = _rent(agent), _rent(agent), _rent(agent)
+    cloud.finish(0, ended, answer_txt="1\n")
+
+    def meanwhile():
+        if cloud.requests[-1][1].get("probe_only"):
+            cloud.after["wait"] = meanwhile  # that was a question, and no files
+        else:
+            cloud.finish(3, late, answer_txt="2\n")
+
+    cloud.after["wait"] = meanwhile
+    if stop == "cancel":
+        agent.cancel({"job_id": target})
+    else:
+        _close(agent, target)
+
+    assert _ends(agent, late, ended, target) == [
+        (states.FAILED, 3),
+        (states.SUCCEEDED, 0),
+        (states.CANCELLED, None),
+    ]
+    assert _collected_for(agent, late) == {"answer.txt": "2\n"}
+    assert cloud.running == []
 
 
 @pytest.mark.parametrize("stop", ["cancel", "close"])
 def test_a_stop_collects_a_job_whose_submit_had_no_answer(agent, cloud, stop):
-    """It had finished in a sandbox where nobody else ever was. The files go with it,
-    and a poll would have brought them."""
+    """The files go with the sandbox, and a poll would have brought them."""
+    beside = _rent(agent)
     cloud.after["submit"] = _lose_the_answer
     with pytest.raises(OSError):
         _rent(agent)
-    [job_id] = [row["job_id"] for row in warm._rows(agent)]
-    cloud.finish(0, answer_txt="42\n")
+    lost = _rows(agent)[-1]["job_id"]
+    cloud.finish(0, lost, answer_txt="42\n")
 
     if stop == "cancel":
-        agent.cancel({"job_id": job_id})
+        agent.cancel({"job_id": beside})
     else:
-        _close(agent, job_id)
+        _close(agent, lost)
 
-    assert _row(agent, job_id)["status"] == states.SUCCEEDED
-    assert _collected_for(agent, job_id) == {"answer.txt": "42\n"}
+    assert _ends(agent, beside, lost) == [
+        (states.CANCELLED, None),
+        (states.SUCCEEDED, 0),
+    ]
+    assert _collected_for(agent, lost) == {"answer.txt": "42\n"}
+
+
+def test_files_that_stay_away_keep_the_sandbox_once_and_not_once_each(agent, cloud):
+    """The first stop gives nothing up, and the second one all of it. If a stop went
+    no further than the first of these jobs, each would take one more."""
+    first, second, third = _rent(agent), _rent(agent), _rent(agent)
+    cloud.finish(0, first, answer_txt="1\n")
+    cloud.finish(3, second, answer_txt="2\n")
+    cloud.fail["wait"] = "stream reset"
+
+    with pytest.raises(ComputeError) as refused:
+        agent.cancel({"job_id": third})
+
+    assert refused.value.indeterminate is True
+    assert first in str(refused.value) and second in str(refused.value)
+    assert cloud.running == ["sbx-1"]
+    assert agent.cancel({"job_id": third})["status"] == states.CANCELLED
+    assert cloud.running == []
+    for job_id in (first, second):
+        row = _row(agent, job_id)
+        assert row["termination_reason"] == states.REASON_OUTPUTS_UNVERIFIED
+        assert "stream reset" in row["reason"] and _has_words(row["reason"])
+
+
+@pytest.mark.parametrize("fails", ["wait:look", "wait"])
+def test_one_job_that_cannot_be_collected_costs_the_others_nothing(agent, cloud, fails):
+    first, second, third = _rent(agent), _rent(agent), _rent(agent)
+    for job_id in (first, second, third):
+        cloud.finish(0, job_id, answer_txt="42\n")
+    cloud.fail[f"{fails} {first}"] = "stream reset"
+
+    if fails == "wait":
+        with pytest.raises(ComputeError, match=first):
+            agent.cancel({"job_id": third})
+    else:
+        # It could not even be asked, and that must not keep a sandbox running.
+        assert agent.cancel({"job_id": third})["released"] == [first]
+        assert _was_not_asked_about(agent, first)
+
+    assert _ends(agent, second, third) == [(states.SUCCEEDED, 0)] * 2
+    assert _collected_for(agent, second) == {"answer.txt": "42\n"}
+
+
+@pytest.fixture
+def hangs(monkeypatch):
+    """The jobs about which the provider gives no answer. Each question then takes all
+    the time that it is given. Holds those times under `None`."""
+    about: dict = {None: []}
+    run = ComputeManager._run_helper
+
+    def answer(self, prov, op, request, *rest, **limits):
+        if op != "wait" or request["workdir"].rpartition("/")[2] not in about:
+            return run(self, prov, op, request, *rest, **limits)
+        about[None].append(limits["timeout"])
+        time.sleep(limits["timeout"])
+        raise ComputeError("killed at its deadline", indeterminate=True)
+
+    monkeypatch.setattr(ComputeManager, "_run_helper", answer)
+    monkeypatch.setattr(ComputeManager, "_CANCEL_TIMEOUT_S", 0.2)
+    return about
+
+
+def _was_not_asked_about(agent, job_id) -> bool:
+    row = _row(agent, job_id)
+    assert row["status"] == states.CANCELLED
+    return "did not answer" in row["reason"] and _has_words(row["reason"])
+
+
+def test_a_provider_that_hangs_is_not_asked_about_each_job(agent, cloud, hangs):
+    """The sandbox bills. But what is on record then must not read as if it were known
+    that these jobs had not ended."""
+    jobs = [_rent(agent) for _ in range(4)]
+    hangs |= dict.fromkeys(jobs)
+
+    assert agent.cancel({"job_id": jobs[3]})["released"] == jobs[:3]
+
+    assert len(hangs[None]) == 2 and sum(hangs[None]) <= 0.2
+    assert all(_was_not_asked_about(agent, job_id) for job_id in jobs)
     assert cloud.running == []
 
 
+def test_one_question_without_an_answer_does_not_use_up_the_time(agent, cloud, hangs):
+    silent, ended, target = _rent(agent), _rent(agent), _rent(agent)
+    cloud.finish(0, ended, answer_txt="42\n")
+    hangs[silent] = None
+
+    assert agent.cancel({"job_id": target})["released"] == [silent]
+
+    assert _ends(agent, ended) == [(states.SUCCEEDED, 0)]
+    assert _collected_for(agent, ended) == {"answer.txt": "42\n"}
+    assert _was_not_asked_about(agent, silent)
+    assert _row(agent, target)["reason"] == ""
+
+
+def test_a_job_that_gave_no_answer_is_asked_about_again(agent, cloud):
+    """There is time for that while the files of another one arrive."""
+    first, second, target = _rent(agent), _rent(agent), _rent(agent)
+    for job_id in (first, second):
+        cloud.finish(0, job_id, answer_txt="42\n")
+    cloud.before["wait"] = _lose_the_answer  # once
+
+    agent.cancel({"job_id": target})
+
+    assert _ends(agent, first, second) == [(states.SUCCEEDED, 0)] * 2
+    assert _row(agent, target)["reason"] == ""
+
+
 # --------------------------------------------------------------------------
-# through the web application
+# what is over is cleared away
 # --------------------------------------------------------------------------
 
 
-def test_the_page_says_what_became_of_the_older_job(web, cloud):
-    older = web.submit()["job_id"]
-    cloud.finish(3, answer_txt="the older job's\n")
-    newer = web.submit()["job_id"]
-    cloud.finish(0, answer_txt="the newer job's\n")
+def _directories(cloud) -> set[str]:
+    return {Path(name).name for name in cloud.sandboxes["sbx-1"]}
 
-    status, body = _refresh(web.client, web.frame, older)
 
-    assert status == 200, body
-    assert body["status"] == states.FAILED
-    assert _has_words(body["reason"]) and body["reason"].endswith(newer)
-    assert _collected(web.client, web.frame, older) == []
-    assert "answer.txt" not in json.dumps(body)
-    assert web.listed()["total_live_count"] == 1
+def _cleared(cloud) -> list[str]:
+    """What the last submit asked to be cleared away."""
+    sent = [request for op, request in cloud.requests if op == "submit"]
+    return [Path(name).name for name in sent[-1]["clear"]]
 
-    assert _refresh(web.client, web.frame, newer)[1]["status"] == states.SUCCEEDED
-    # And the agent, which had submitted both, is told the same.
-    told = web.dispatcher._m_compute_result({"job_id": older})
-    assert (told["status"], told["exit_code"]) == (states.FAILED, None)
+
+def test_a_directory_goes_with_the_first_submit_after_its_job_was_collected(
+    agent, cloud
+):
+    """Or a sandbox that is used all day fills up. Whatever may still be wanted
+    stays: a job that runs, one that nobody has asked about yet, and one whose
+    submit had no answer."""
+    ours, the_pages, waits = _rent(agent), _rent(agent), _rent(agent)
+    cloud.refuse["submit"] = "transient"
+    with pytest.raises(ComputeError):
+        _rent(agent)
+    cloud.refuse.clear()
+    for exit_code, job_id in ((0, ours), (3, the_pages), (0, waits)):
+        cloud.finish(exit_code, job_id, answer_txt="42\n")
+    agent.result({"job_id": ours})
+    assert _directories(cloud) == {ours, the_pages, waits}
+
+    fourth = _rent(agent)
+    assert _cleared(cloud) == [ours]
+    assert _directories(cloud) == {the_pages, waits, fourth}
+
+    _page(agent).result({"job_id": the_pages})
+    fifth = _rent(agent)
+    assert _cleared(cloud) == [the_pages], "each is cleared away once"
+    assert _directories(cloud) == {waits, fourth, fifth}
+    assert agent.result({"job_id": waits})["status"] == states.SUCCEEDED
+
+
+def test_what_could_not_be_cleared_away_is_tried_again(agent, cloud):
+    first = _rent(agent)
+    cloud.finish(0, first, answer_txt="42\n")
+    agent.result({"job_id": first})
+    for kind in ("unauthorized", "transient"):
+        cloud.refuse["submit"] = kind
+        with pytest.raises(ComputeError):
+            _rent(agent)
+        assert _cleared(cloud) == [first]
+    cloud.refuse.clear()
+
+    _rent(agent)
+    assert _cleared(cloud) == [first]
+    _rent(agent)
+    assert _cleared(cloud) == []
+
+
+def test_only_the_sandbox_that_a_job_goes_to_is_cleared(agent, cloud):
+    first = _rent(agent)
+    cloud.finish(0, first, answer_txt="42\n")
+    agent.result({"job_id": first})
+    cloud.expire()
+    _rent(agent)
+    assert cloud.running == ["sbx-2"]
+    assert _cleared(cloud) == []
+
+
+def test_a_job_does_not_fail_over_what_is_on_record_of_the_others(
+    agent, cloud, monkeypatch
+):
+    first = _rent(agent)
+    cloud.finish(0, first, answer_txt="42\n")
+    agent.result({"job_id": first})
+    store = get_store(agent.cfg.db_path)
+    monkeypatch.setattr(store, "compute_jobs_in_sandbox", _locked)
+
+    second = _rent(agent)
+
+    assert _cleared(cloud) == []
+    cloud.finish(0, second, answer_txt="43\n")
+    assert agent.result({"job_id": second})["status"] == states.SUCCEEDED
+    assert _collected_for(agent, second) == {"answer.txt": "43\n"}
+
+
+# --------------------------------------------------------------------------
+# with the helper, the wrapper and the commands as they are
+# --------------------------------------------------------------------------
+
+
+def _send(session, command: str, **spec) -> str:
+    spec = {"provider": "byoc:folders", "command": command, **spec}
+    return session.submit(spec)["job_id"]
+
+
+def _work(folders, session, job_id) -> Path:
+    """What is `/work` in the sandbox of this job."""
+    return folders.sandboxes / _row(session, job_id)["sandbox_id"] / "work"
+
+
+def _wait_for(work: Path, *jobs: str) -> None:
+    for job_id in jobs:
+        _until((work / job_id / ".phase").exists, f"the end of {job_id}")
+
+
+@pytest.mark.parametrize(
+    "ends", ["before the next is sent", "after the next has ended"]
+)
+def test_two_jobs_work_side_by_side(folders, ends):
+    """Each with its own input, output, logs and exit code, all under the same names.
+    And with its own secrets, which are hidden in what an answer quotes of its logs."""
+    session = folders("ws")
+    waits = "for _ in $(seq 400); do [ -e ../go ] && break; sleep 0.05; done; "
+    work, jobs = None, {}
+    for word, command in (
+        ("older", ("" if ends.startswith("before") else waits) + "{}; exit 3"),
+        ("newer", "{}"),
+    ):
+        given = session._workspace / word
+        given.mkdir(parents=True)
+        (given / "input.txt").write_text(f"{word}\n")
+        (given / "job.env").write_text(f"HF_TOKEN=hf_of_the_{word}_job\n")
+        jobs[word] = _send(
+            session,
+            command.format("cat input.txt | tee out/answer.txt; echo $HF_TOKEN >&2"),
+            inputs=[
+                {"src": str(given / "input.txt"), "dst_filename": "input.txt"},
+                {"src": str(given / "job.env"), "dst_filename": ".job_env"},
+            ],
+        )
+        work = _work(folders, session, jobs[word])
+        if word == "newer" or ends.startswith("before"):
+            _wait_for(work, jobs[word])
+    (work / "go").touch()
+    _wait_for(work, jobs["older"])
+    assert len([*folders.sandboxes.iterdir()]) == 1
+
+    for word, end in (("older", (states.FAILED, 3)), ("newer", (states.SUCCEEDED, 0))):
+        reply = session.result({"job_id": jobs[word]})
+        assert (reply["status"], reply["exit_code"]) == end
+        assert (reply["stdout_tail"], reply["stderr_tail"]) == (f"{word}\n", "***\n")
+        assert _collected_for(session, jobs[word]) == {
+            "answer.txt": f"{word}\n",
+            "stdout.log": f"{word}\n",
+            "stderr.log": f"hf_of_the_{word}_job\n",
+        }
+
+
+def test_only_the_directories_of_jobs_that_are_over_go(folders):
+    """What a job puts beside them is there for the next one, and is not collected."""
+    session = folders("ws")
+    first = _send(session, "echo 42 > ../kept.txt")
+    work = _work(folders, session, first)
+    _wait_for(work, first)
+    assert session.result({"job_id": first})["status"] == states.SUCCEEDED
+
+    second = _send(session, "cp ../kept.txt out/answer.txt")
+    _wait_for(work, second)
+
+    assert {entry.name for entry in work.iterdir()} == {"kept.txt", second}
+    session.result({"job_id": second})
+    assert _collected_for(session, second)["answer.txt"] == "42\n"
+
+
+@pytest.mark.parametrize(
+    "command, there",
+    [
+        ("mkdir results; echo 42 > results/answer.txt", "results/answer.txt"),
+        # An archive with a link in it is refused as a whole.
+        ("echo 42 > out/42.txt; ln -s 42.txt out/answer.txt", "out/answer.txt"),
+        ("echo 42 > answer.txt; rm -r out", "answer.txt"),
+    ],
+    ids=["beside out", "a link", "no archive"],
+)
+def test_files_that_did_not_arrive_are_there_for_the_next_job(folders, command, there):
+    """The command had done its work. To look for the files takes another job, and the
+    submit of that one was what deleted them."""
+    session = folders("ws")
+    first = _send(session, command, outputs=["*.txt"])
+    work = _work(folders, session, first)
+    _wait_for(work, first)
+    reply = session.result({"job_id": first})
+    assert (reply["status"], reply["exit_code"]) == (states.FAILED, 0)
+    assert f"/work/{first}" in reply["hint"]
+    assert not (work / first / "out.tar.gz.tmp").exists(), "it takes up room"
+
+    for wrong_path in ("no/", ""):
+        copy = f"cp ../{first}/{wrong_path}{there} out/"
+        second = _send(session, copy, outputs=["*.txt"])
+        _wait_for(work, second)
+        end = session.result({"job_id": second})["status"]
+        assert end == (states.FAILED if wrong_path else states.SUCCEEDED)
+
+    assert _collected_for(session, second)["answer.txt"] == "42\n"
+
+
+def test_a_job_that_fails_again_and_again_does_not_fill_the_sandbox(folders):
+    """None of what it promised ever arrives. But its command says itself that it did
+    not get there."""
+    session = folders("ws")
+    for _ in range(3):
+        job_id = _send(session, "exit 1", outputs=["*.txt"])
+        work = _work(folders, session, job_id)
+        _wait_for(work, job_id)
+        reply = session.result({"job_id": job_id})
+        assert reply["unharvested_outputs"] == ["*.txt"] and "hint" not in reply
+        assert [entry.name for entry in work.iterdir()] == [job_id]
+
+
+def test_a_directory_that_does_not_go_does_not_stop_the_next_job(folders, monkeypatch):
+    """Nobody reads what `rm` prints while the upload is fed to it. With a line for
+    each file that stays, it would fill the pipe, and nothing would go on."""
+    session = folders("ws")
+    monkeypatch.setattr(session, "_HELPER_TIMEOUT_S", 60)
+    names = "a-file-that-stays-{1..2000}"
+    first = _send(session, f"mkdir kept && cd kept && touch {names} && chmod a-w .")
+    work = _work(folders, session, first)
+    _wait_for(work, first)
+    assert session.result({"job_id": first})["status"] == states.SUCCEEDED
+
+    second = _send(session, "echo 42 > out/answer.txt")
+    _wait_for(work, second)
+
+    assert session.result({"job_id": second})["status"] == states.SUCCEEDED
+
+
+def test_an_upload_that_fails_leaves_nothing_behind(folders, monkeypatch):
+    """Nor does it touch what another job has there."""
+    session = folders("ws")
+    first = _send(session, "echo 42 > out/answer.txt")
+    work = _work(folders, session, first)
+    _wait_for(work, first)
+
+    def spoil(stage, *_args, **_fields):
+        (stage / "in.tar.gz").write_bytes(b"not an archive")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(session, "_stage_inputs", spoil)
+        with pytest.raises(ComputeError) as refused:
+            _send(session, "true")
+
+    assert refused.value.error_kind == "invalid_request"
+    assert [entry.name for entry in work.iterdir()] == [first]
+    assert session.result({"job_id": first})["status"] == states.SUCCEEDED
+    assert _collected_for(session, first)["answer.txt"] == "42\n"
+
+
+def test_a_manager_from_before_goes_on_as_it_did(folders, monkeypatch):
+    """After an upgrade in place it is still in memory, while the helper is read from
+    disk each time. It names no directory, and all its jobs use the one."""
+    session = folders("ws")
+    run = session._run_helper
+
+    def as_before(prov, op, request, *args, **kw):
+        request = {k: v for k, v in request.items() if k not in ("workdir", "clear")}
+        return run(prov, op, request, *args, **kw)
+
+    monkeypatch.setattr(session, "_run_helper", as_before)
+    monkeypatch.setattr(_constants, "STAGE_PREFIX", "openai4s-byoc-stage-")
+    for word in ("first", "second"):
+        job_id = _send(session, f"echo {word} > out/{word}.txt; touch {word}")
+        work = _work(folders, session, job_id)
+        _until((work / ".phase").exists, "the job to end")
+        assert session.result({"job_id": job_id})["status"] == states.SUCCEEDED
+        assert _collected_for(session, job_id)[f"{word}.txt"] == f"{word}\n"
+        assert not (work / job_id).exists()
+    assert (work / "second").exists() and not (work / "first").exists()
+
+
+class _Sandbox:
+    """One that does whatever it is told, except for the step that fails."""
+
+    token_scrub_regex = None
+
+    def __init__(self, fails: str = ""):
+        self.fails, self.done = fails, []
+
+    def read_owner(self, sandbox_id):
+        return "this install"
+
+    def exec(self, sandbox_id, argv, stdin=()):
+        self.done.append(argv[-1])
+        steps = {"upload": "tar -x", "launch": "_openai4s_wrapper"}
+        if self.fails and steps[self.fails] in argv[-1]:
+            raise ByocError("transient", "the stream broke")
+        return types.SimpleNamespace(stdout=[], wait=lambda: 0)
+
+
+def _ask_helper(sandbox, op, **request):
+    helper = ByocResident(sandbox)
+    with tempfile.TemporaryDirectory(prefix=STAGE_PREFIX) as stage:
+        (Path(stage) / "in.tar.gz").write_bytes(b"")
+        helper._started_on = stage
+        request |= {"sandbox_id": "s", "install_id": "this install", "stage": stage}
+        return getattr(helper, f"_op_{op}")(request)
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        "/work",
+        "/work/",
+        "/work/.",
+        "/work/..",
+        "/work/../etc",
+        "/work/job-1/out",
+        "/work/job 1",
+        "/work/$(id)",
+        "/work/-rf",
+        "/work/job-1\n",
+        "/etc",
+        "/home/job-1",
+        "job-1",
+        "",
+        1,
+    ],
+)
+@pytest.mark.parametrize("asked", ["to run", "to look", "to clear"])
+def test_the_helper_takes_only_the_directory_of_a_job(named, asked):
+    """The name goes into a shell command, and `rm -rf` is one of them."""
+    sandbox = _Sandbox()
+    op, request = "submit", {"workdir": named}
+    if asked == "to look":
+        op = "wait"
+    elif asked == "to clear":
+        request = {"workdir": "/work/job-2", "clear": ["/work/job-1", named]}
+
+    with pytest.raises(ByocError) as refused:
+        _ask_helper(sandbox, op, **request)
+
+    assert refused.value.kind == "invalid_request"
+    assert sandbox.done == []
+
+
+def test_the_helper_follows_the_logs_of_the_job_it_is_asked_for(tmp_path, monkeypatch):
+    """The manager does not ask for that yet."""
+    lines = os.open(tmp_path / "lines", os.O_WRONLY | os.O_CREAT)
+    monkeypatch.setattr(sys, "stdout", types.SimpleNamespace(fileno=lambda: lines))
+    sandbox = _Sandbox()
+
+    _ask_helper(sandbox, "tail", workdir="/work/job-1")
+
+    assert sorted(sandbox.done) == ["/work/job-1/stderr.log", "/work/job-1/stdout.log"]
+
+
+@pytest.mark.parametrize(
+    "workdir, fails, undone",
+    [
+        ("/work/job-1", "upload", ["rm -rf /work/job-1"]),
+        # It may be running, and then it needs them. The next look at it tells.
+        ("/work/job-1", "launch", []),
+        ("/work/job-1", "", ["rm -rf /work/job-1"]),
+        # The files of the job before it may still be in there.
+        (None, "upload", ["rm -f /work/run.sh"]),
+    ],
+    ids=["upload", "launch", "no time left", "a manager from before"],
+)
+def test_a_job_that_was_not_started_leaves_no_files(workdir, fails, undone):
+    sandbox = _Sandbox(fails)
+    request = {"workdir": workdir}
+    if not fails:
+        request |= {"min_run_s": 30, "sandbox_deadline_epoch": int(time.time())}
+    with pytest.raises(ByocError):
+        _ask_helper(sandbox, "submit", **request)
+    assert [done for done in sandbox.done if " && " not in done] == undone
+
+
+# --------------------------------------------------------------------------
+# records from before
+# --------------------------------------------------------------------------
+
+#: What was on record of a submit that did not go through.
+_REFUSED = {
+    "status": states.FAILED,
+    "termination_reason": states.REASON_SUBMIT_REJECTED,
+    "submitted_at": None,
+}
+_UNANSWERED = {
+    "status": states.UNKNOWN,
+    "termination_reason": states.REASON_SUBMIT_INDETERMINATE,
+    "reason": "the stream broke",
+    "submitted_at": None,
+}
+_CUT_SHORT = {"status": states.STAGING, "sandbox_id": None, "submitted_at": None}
+
+
+@pytest.fixture
+def before(agent, cloud):
+    """Puts jobs on record that all worked in `/work`. A job had ended in there."""
+    store = get_store(agent.cfg.db_path)
+    # One name for each test: this process remembers which sandboxes it destroyed.
+    sandbox_id = f"sbx-{agent.cfg.data_dir.name}"
+    ended = {"phase": 0, "files": {"answer_txt": "42\n"}}
+    cloud.sandboxes[sandbox_id] = {"/work": ended}
+    names = (f"job-before-{number}" for number in range(1000))
+
+    def job(**record) -> str:
+        job_id = next(names)
+        store.create_compute_job(
+            job_id=job_id,
+            provider=record.pop("provider", "byoc:fake"),
+            status=states.STAGING,
+            owner_key=record.pop("owner_key", agent._owner_key),
+        )
+        there = {"sandbox_id": sandbox_id, "status": states.RUNNING, "submitted_at": 1}
+        store.update_compute_job(job_id, **{**there, **record})
+        return job_id
+
+    return job
+
+
+@pytest.mark.parametrize("clock", ["goes on", "was set back"])
+def test_a_job_from_before_is_not_given_the_results_of_a_later_one(
+    agent, cloud, before, clock
+):
+    """Every submit had wiped `/work`, so its own are gone. Nobody can ever read them,
+    and left open it would hold its slot for good."""
+    older = before()
+    if clock == "was set back":
+        get_store(agent.cfg.db_path)._compute_jobs._clock_ms = lambda: 1
+    newer = before()
+
+    reply = _page(agent).result({"job_id": older})
+
+    row = _row(agent, older)
+    assert (row["status"], row["exit_code"]) == (states.FAILED, None)
+    assert row["termination_reason"] == states.REASON_NO_EXIT_CODE
+    assert row["terminal_at"] and not row["artifact_manifest"]
+    assert _has_words(row["reason"]) and row["reason"].endswith(newer)
+    assert _events(agent, older).count(states.FAILED) == 1
+    assert cloud.ops == [], "there is nothing of it left to ask for"
+    assert (reply["status"], reply["exit_code"]) == (states.FAILED, None)
+    assert reply["reason"] == row["reason"]
+    assert reply["output_files"] == reply["featured_files"] == []
+    assert harvest_artifact_receipts(reply, workspace=agent._workspace) == []
+
+    assert _page(agent).result({"job_id": newer})["status"] == states.SUCCEEDED
+    assert _collected_for(agent, newer) == {"answer.txt": "42\n"}
+    assert _collected_for(agent, older) == {}
+
+
+@pytest.mark.parametrize(
+    "later", [_UNANSWERED, _CUT_SHORT], ids=["no answer", "a restart"]
+)
+def test_nobody_is_given_what_may_be_of_either_of_two_jobs(agent, cloud, before, later):
+    """Nobody knows whether the second one got in there. Neither is told, and a cancel
+    ends them."""
+    first, second = before(), before(**later)
+
+    for job_id in (first, second):
+        reply = _page(agent).result({"job_id": job_id})
+        assert (reply["status"], reply["exit_code"]) == (states.UNKNOWN, None)
+        assert reply["error_kind"] == "unknown_state"
+
+    assert cloud.ops == []
+    assert _collected_for(agent, first) == _collected_for(agent, second) == {}
+    row = _row(agent, first)
+    assert states.is_live(row["status"]) and _has_words(row["reason"])
+    assert _row(agent, second)["reason"] == later.get("reason")
+
+    assert _page(agent).cancel({"job_id": first})["status"] == states.CANCELLED
+
+    assert cloud.ops == ["terminate"], "a stop goes by the same rule"
+    assert not _row(agent, first)["reason"]
+    if later is _UNANSWERED:
+        assert _row(agent, second)["status"] == states.CANCELLED
+
+
+def test_a_job_that_was_never_in_there_does_not_matter(agent, cloud, before):
+    """However many of them there are, and whatever became of them."""
+    job_id = before()
+    before(**_REFUSED)
+    before(owner_key="/another/session")
+    for _ in range(210):
+        before(sandbox_id="sbx-9")
+    before(provider="byoc:other")
+    replies = []
+    # And one that is on its way to a sandbox of its own right now.
+    cloud.before["create"] = lambda: replies.append(
+        _page(agent).result({"job_id": job_id})
+    )
+    _rent(agent)
+
+    assert [reply["status"] for reply in replies] == [states.SUCCEEDED]
+    assert _collected_for(agent, job_id) == {"answer.txt": "42\n"}
+
+
+def test_a_job_from_before_has_no_directory_to_clear_away(agent, cloud):
+    first = _rent(agent)
+    cloud.finish(0, first, answer_txt="42\n")
+    agent.result({"job_id": first})
+    get_store(agent.cfg.db_path).update_compute_job(first, workdir=None)
+
+    _rent(agent)
+
+    assert cloud.running == ["sbx-1"]
+    assert _cleared(cloud) == []
+
+
+def test_a_stop_collects_only_the_last_job_from_before(agent, cloud, before):
+    older, newer = before(), before()
+
+    reply = _page(agent).cancel({"job_id": older})
+
+    assert reply["status"] == states.CANCELLED
+    assert cloud.ops == ["wait:look", "wait", "terminate"]
+    assert _ends(agent, older, newer) == [
+        (states.CANCELLED, None),
+        (states.SUCCEEDED, 0),
+    ]
+    assert _collected_for(agent, newer) == {"answer.txt": "42\n"}
+    assert _collected_for(agent, older) == {}
+
+
+def test_a_record_with_another_spelling_of_the_workspace_is_no_exception(
+    agent, cloud, before, tmp_path
+):
+    """From before the data directory moved, for instance, and left a link behind."""
+    (tmp_path / "old").symlink_to(tmp_path)
+    then = str(tmp_path / "old" / agent._workspace.name)
+    older, newer = before(owner_key=then), before(owner_key=then)
+
+    assert _page(agent).result({"job_id": older})["status"] == states.FAILED
+
+    assert _row(agent, older)["reason"].endswith(newer)
+    assert _collected_for(agent, older) == {}
+
+
+def test_a_record_that_cannot_be_read_decides_nothing(
+    agent, cloud, before, monkeypatch
+):
+    older, newer = before(), before()
+    page = _page(agent)
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            get_store(agent.cfg.db_path), "compute_jobs_in_sandbox", _locked
+        )
+        with pytest.raises(sqlite3.OperationalError):
+            page.result({"job_id": older})
+    assert _ends(agent, older) == [(states.RUNNING, None)]
+
+    page.result({"job_id": older})
+    assert _row(agent, older)["reason"].endswith(newer)

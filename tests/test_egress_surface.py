@@ -355,8 +355,11 @@ _SKILLS = Path(__file__).resolve().parent.parent / "skills"
 #: Re-pinned when `remote-compute-nvidia/SKILL.md` said what `not_found` means
 #: now that a submit replaces a container that is gone: three more lines above
 #: its last `curl` mention, which moved from 224 to 227. Nothing else changed.
+#: Re-pinned when each job in a sandbox got a directory of its own: to say so takes
+#: one more line near the top of that file and of the `provider.py` beside it, and
+#: the seven sites below moved down by it. Nothing entered or left.
 _PINNED_SKILL_EGRESS_FINGERPRINT = (
-    "9fcd2969d10e3d66d62b2e34c20d2a692d213ffd3562fcafb2173075df728cd2"
+    "e6c7650c31ccb2f4eb59ad46d70576500c738ef22ed6c536b0650a36f970a6f6"
 )
 
 _SKILL_EGRESS_PATTERNS = (

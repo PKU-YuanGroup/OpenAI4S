@@ -26,10 +26,11 @@ forms that share ONE job contract, chosen per handle by
   local accelerator or just want the managed API.
 
 Both forms create a Docker container that plays the "sandbox" role: inputs are
-untarred into `/work`, the job wrapper runs, and `/work/out.tar.gz` is
-harvested back into your workspace under `hpc/<jobId>/` — identical to every
-other `byoc:` provider. The only prerequisite the open-source install needs is
-Docker (and, for `self_hosted`, the NVIDIA Container Toolkit for `--gpus`).
+untarred into the job's own directory there, `/work/<jobId>`, the job wrapper
+runs in it, and its `out.tar.gz` is harvested back into your workspace under
+`hpc/<jobId>/` — identical to every other `byoc:` provider. The only
+prerequisite the open-source install needs is Docker (and, for `self_hosted`,
+the NVIDIA Container Toolkit for `--gpus`).
 
 If `compute.create('byoc:nvidia', …)` returns `unknown provider 'byoc:nvidia'`,
 the provider isn't discoverable in this install — confirm
@@ -243,9 +244,16 @@ The first `submit_job()` creates a container; subsequent calls reuse it warm
 (weights stay hot in the NIM server), from another handle too. A `.result()`
 harvest does **not** terminate the container — it runs until `c.close()`. Call
 that after the last job: it tears the container down (`docker rm -f`), and
-whatever still runs in there ends. **Sequential only**: each submit wipes
-`/work`, so call job N+1's `submit_job()` only after `.result()` has reported
-job N terminal. A second handle does not get a container of its own.
+whatever still runs in there ends. A second handle does not get a container of
+its own.
+
+Every job starts in a fresh directory of its own, `/work/<jobId>`, so a second
+one can be submitted before the first is harvested. **Jobs that overlap run at
+the same time** and share the GPU and the NIM server. If that is too much, call
+the next `submit_job()` after `.result()` has reported the last job terminal.
+Use relative paths (`out/…`); nothing is harvested from `/work/out`. Leave what
+later jobs should find, such as a venv or downloads, in `/work/cache`: a job's
+own directory is removed by the next submit once the job has been harvested.
 
 `job.cancel()` removes the container as well, and every job in it ends. The next
 `submit_job()` creates a new one, as it does when the container was removed, has

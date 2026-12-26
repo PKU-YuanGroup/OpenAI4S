@@ -15,12 +15,13 @@ speaks two forms that share ONE JSON schema and ONE exec contract, selected by
     ``https://integrate.api.nvidia.com`` with a ``Bearer nvapi-…`` key
     (``NVIDIA_API_KEY``).
 
-Both forms create a Docker container that plays the role of the byoc
-"sandbox": the base ``ByocResident`` untars inputs into ``/work``, launches the
-job wrapper, and harvests ``/work/out.tar.gz`` — identical to every other byoc
-provider. Ownership + reconciliation ride Docker labels. Stdlib + the ``docker``
-CLI only; no third-party SDK, so the open-source install needs nothing beyond
-Docker (and the NVIDIA Container Toolkit for the self-hosted GPU form).
+Both forms create a Docker container that plays the role of the byoc "sandbox":
+the base ``ByocResident`` untars inputs into a directory under ``/work``, one
+for each job, launches the job wrapper there, and harvests its ``out.tar.gz`` —
+identical to every other byoc provider. Ownership + reconciliation ride Docker
+labels. Stdlib + the ``docker`` CLI only; no third-party SDK, so the
+open-source install needs nothing beyond Docker (and the NVIDIA Container
+Toolkit for the self-hosted GPU form).
 """
 
 from __future__ import annotations

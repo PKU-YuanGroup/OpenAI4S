@@ -26,9 +26,10 @@ class ByocProvider(Protocol):
     """The full provider surface. ``list_dir`` / ``list_volumes`` /
     ``read_file`` are optional — a provider without a browsable persistent
     store simply omits them and the matching op surfaces ``invalid_request``.
-    ``has_ended`` is optional too: without it, a submit that fails because the
-    sandbox is over looks like any other failure, whatever kind the error has,
-    and the job is not sent to a new sandbox.
+    ``has_ended`` is optional too. Without it, what fails because the sandbox is
+    over looks like any other failure, whatever kind the error has: a job is not
+    sent to a new sandbox, and those in the old one stay on record as running until
+    a stop of them is confirmed.
     """
 
     secret_env_prefixes: tuple[str, ...]
@@ -70,9 +71,11 @@ class ByocProvider(Protocol):
     def has_ended(self, sandbox_id: str) -> bool:
         """Whether this sandbox has ended and will never run anything again:
         its lifetime ran out, its main process exited, or it was removed.
-        Asked only after an upload into it failed. Answer True only on the
-        provider's word, and raise when it cannot be asked: on a True the host
-        gives the sandbox up and sends the job to a new one."""
+        Asked only after something else about it failed: an upload into it, a look
+        at a job in there, or reading its owner before it is terminated. Answer True
+        only on the provider's word, and raise when it cannot be asked. On a True the
+        host gives the sandbox up, sends the job to a new one, and records those that
+        were in there as over."""
         ...
 
     def list_dir(

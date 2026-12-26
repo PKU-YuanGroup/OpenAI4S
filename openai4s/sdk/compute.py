@@ -251,8 +251,11 @@ class _ComputeInstance:
 
         For byoc providers, the FIRST submit_job() creates the container;
         subsequent calls reuse it (weights/caches stay warm), from another
-        handle too. Sequential only — submit job N+1 only after ``.result()``
-        reports job N terminal, since each submit wipes /work.
+        handle too. Each job starts in its own fresh directory there, and only
+        ``./out/`` and the logs in it are harvested. Jobs that overlap share the
+        GPU and memory, so submit job N+1 after ``.result()`` reports job N
+        terminal if it needs them to itself. Leave what later jobs should
+        find in ``/work/cache``.
 
           intent — REQUIRED one-line approval-modal headline; name tool,
             target, scale, e.g. ``intent='run boltz2 on 3 seqs (A100, ~8min)'``.

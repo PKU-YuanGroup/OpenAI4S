@@ -91,9 +91,10 @@ REASON_SUBMIT_REJECTED = "submit_rejected"
 REASON_SUBMIT_INDETERMINATE = "submit_indeterminate"
 REASON_USER_CANCELLED = "user_cancelled"
 #: No exit code of the job can be read, now or later. It was already over when
-#: somebody stopped it and had left none: it was killed, or its host restarted. Or
-#: a later job in the same sandbox cleared it. Recorded on ``failed``, which then
-#: claims neither an outcome nor that a stop is what ended the job.
+#: somebody stopped it and had left none: it was killed, or its host restarted. Or,
+#: for a job from 1.0.4 or earlier, a later one in the same sandbox cleared it.
+#: Recorded on ``failed``, which then claims neither an outcome nor that a stop is
+#: what ended the job.
 REASON_NO_EXIT_CODE = "no_exit_code"
 #: The sandbox it shared was destroyed to stop something else in there. The job
 #: ended with that, though nobody had asked for this one to stop.
