@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from openai4s.compute import states
+from openai4s.compute import manager, states
 from openai4s.compute.manager import (
     HARVEST_MARGIN_S,
     MIN_RUN_S,
@@ -449,20 +449,29 @@ def test_one_job_that_cannot_be_collected_costs_the_others_nothing(agent, cloud,
 @pytest.fixture
 def hangs(monkeypatch):
     """The jobs about which the provider gives no answer. Each question then takes all
-    the time that it is given. Holds those times under `None`."""
+    the time that it is given, by a clock that nothing else moves on. Holds those times
+    under `None`."""
     about: dict = {None: []}
-    run = ComputeManager._run_helper
+    run, now = ComputeManager._run_helper, [0.0]
+
+    def wait(seconds):
+        now[0] += seconds
 
     def answer(self, prov, op, request, *rest, **limits):
         if op != "wait" or request["workdir"].rpartition("/")[2] not in about:
             return run(self, prov, op, request, *rest, **limits)
         about[None].append(limits["timeout"])
-        time.sleep(limits["timeout"])
+        wait(limits["timeout"])
         raise ComputeError("killed at its deadline", indeterminate=True)
 
+    clock = vars(time) | {"monotonic": lambda: now[0], "sleep": wait}
     monkeypatch.setattr(ComputeManager, "_run_helper", answer)
-    monkeypatch.setattr(ComputeManager, "_CANCEL_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(manager, "time", types.SimpleNamespace(**clock))
     return about
+
+
+#: For one question, and for all of them together.
+_ONE, _ALL = ComputeManager._CANCEL_TIMEOUT_S, 2 * ComputeManager._CANCEL_TIMEOUT_S
 
 
 def _was_not_asked_about(agent, job_id) -> bool:
@@ -479,7 +488,7 @@ def test_a_provider_that_hangs_is_not_asked_about_each_job(agent, cloud, hangs):
 
     assert agent.cancel({"job_id": jobs[3]})["released"] == jobs[:3]
 
-    assert len(hangs[None]) == 2 and sum(hangs[None]) <= 0.4
+    assert sum(hangs[None]) == _ALL
     assert all(_was_not_asked_about(agent, job_id) for job_id in jobs)
     assert cloud.running == []
 
@@ -492,7 +501,7 @@ def test_a_job_that_is_alone_has_all_the_time_there_is_for_one(agent, hangs):
 
     assert agent.cancel({"job_id": job_id}) == {"status": "cancelled"}
 
-    assert len(hangs[None]) == 2 and min(hangs[None]) > 0.15
+    assert hangs[None] == [_ONE, _ONE]
     assert _was_not_asked_about(agent, job_id)
 
 
