@@ -150,27 +150,52 @@ function readsAsJson(text: string, a: ArtifactRef): boolean {
   return nm.endsWith(".json") || (!delimited && opensAsJson(text));
 }
 
+/** What stands behind a quoted cell: white space at most, then a delimiter, a line break or the end. */
+const CELL_END = /[^\S\t\n]*(?:[\t,;|\n]|$)/y;
+
 /**
- * The first record with any non-space character, else "". A record ends where
- * parseDelimited ends it, at the first line break outside quotes: cut at the
- * line, a header cell that holds one (`"dose\n(mg)"\tresponse`) hid every
- * delimiter behind it. Behind a quote that never closes all the text is one
- * row, so no table by any delimiter, and the first line is enough.
+ * The last character of the quoted cell that opens at `open`: its closing
+ * quote, on a line below only where nothing but white space parts it from the
+ * cell's end. A cell that runs on without such a quote is cut at its line.
+ */
+function quotedCellEnd(text: string, open: number): number {
+  let close = text.indexOf('"', open + 1);
+  while (close >= 0) {
+    let next = close + 1;
+    while (text.charCodeAt(next) === 13) next++; // tableShape's text still has its \r
+    if (text.charAt(next) !== '"') break;
+    close = text.indexOf('"', next + 1);
+  }
+  CELL_END.lastIndex = close + 1;
+  if (close >= 0 && CELL_END.test(text)) return close;
+  const end = close < 0 ? text.length : close;
+  const line = text.slice(open, end).indexOf("\n");
+  return line < 0 ? end : open + line - 1;
+}
+
+/**
+ * The first record with any non-space character, else "". A record ends at the
+ * first line break outside a quoted cell: cut at the line, a header cell that
+ * holds one (`"dose\n(mg)"\tresponse`) hid every delimiter behind it. A quoted
+ * cell starts with its quote. Any other quote is text: in a table written
+ * without quoting, the inch mark of `OD (")` took the rows below into the
+ * header, up to the next one (`12" pipe`).
  */
 export function firstFilledRecord(raw: string): string {
-  for (let start = 0; start < raw.length; ) {
-    let quoted = false;
-    let end = start;
-    for (; end < raw.length; end++) {
-      const c = raw.charCodeAt(end);
-      if (c === 34) quoted = !quoted;
-      else if (c === 10 && !quoted) break;
+  let start = 0;
+  let opens = true; // this cell holds nothing but white space so far
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw.charAt(i);
+    if (c === "\n") {
+      const record = raw.slice(start, i);
+      if (record.trim()) return record;
+      start = i + 1;
     }
-    const record = raw.slice(start, end);
-    if (record.trim()) return quoted ? record.split("\n", 1)[0] || "" : record;
-    start = end + 1;
+    if (c === '"' && opens) i = quotedCellEnd(raw, i);
+    opens = /[\t,;|\n]/.test(c) || (opens && !c.trim());
   }
-  return "";
+  const rest = raw.slice(start);
+  return rest.trim() ? rest : "";
 }
 
 /**

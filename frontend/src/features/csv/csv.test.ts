@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { csvFields, delimiterFor, parseDelimited, parseTable, tableShape } from "./csv";
+import { csvFields, delimiterFor, firstFilledRecord, parseDelimited, parseTable, tableShape } from "./csv";
 
 /**
  * Quoted-newline sample. The three consumers that used to disagree
@@ -146,6 +146,25 @@ describe("undeclared tables, as pandas writes them", () => {
   it("answers no table when a quote in the header never closes", () => {
     expect(parseTable('pipe 5"\tlength\n1\t2\n', undeclared)).toBeNull();
     expect(tableShape('pipe 5"\tlength\n1\t2\n', undeclared)).toBeNull();
+  });
+});
+
+describe("where the first record ends", () => {
+  it("runs over the line breaks of quoted cells", () => {
+    expect(firstFilledRecord('"dose\n(mg)" , "say ""hi""\n\nthere",x\n1,2,3\n')).toBe('"dose\n(mg)" , "say ""hi""\n\nthere",x');
+    expect(firstFilledRecord('\n \n"dose\n(mg)"\n1\n')).toBe('"dose\n(mg)"');
+  });
+
+  it("stops at the line when a quote is an inch mark", () => {
+    for (const header of ['id,name,OD (")', 'id\t5"\tname', '6" x 4",12" pipe,id']) {
+      expect(firstFilledRecord(header + '\n1,elbow,6.6\n2,12" pipe,8.6\n"3",a,b\n')).toBe(header);
+    }
+  });
+
+  it("stops at the line when the cell a quote opens is never closed as one", () => {
+    expect(firstFilledRecord('"OD,length\n1,2\n')).toBe('"OD,length');
+    expect(firstFilledRecord('"OD,length\n12" pipe,2\n')).toBe('"OD,length');
+    expect(firstFilledRecord('id,"\n')).toBe('id,"');
   });
 });
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseTable, tableShape } from "../features/csv/csv";
+import { firstFilledRecord, parseTable, tableShape } from "../features/csv/csv";
 import { fc } from "./fc";
 
 /** Properties of the table reader behind the viewer, the Files tiles and the Notebook (`features/csv`). */
@@ -96,6 +96,28 @@ describe("reading a delimited table", () => {
           });
         });
       }),
+    );
+  });
+
+  /**
+   * Rule: the first record is the header as written, the line breaks of its
+   * quoted cells included, and nothing of the rows below. A quote inside a
+   * cell written without quoting (`12" pipe`) is text wherever it stands.
+   */
+  it("ends the header's record where the header ends", async () => {
+    const inch = fc.constantFrom('OD (")', '12" pipe', '5"', '6" x 4"', '3\'4"');
+    const row = fc.array(fc.oneof(cellText.map((cell) => writeCell(cell, ",", true)), inch), { minLength: 1, maxLength: 5 });
+    await fc.assert(
+      fc.property(
+        row.filter((cells) => cells.join("").trim() !== ""),
+        fc.array(row, { maxLength: 6 }),
+        fc.constantFrom(...DELIMITERS),
+        fc.constantFrom("", "\n", " \n\n"),
+        (head, rows, sep, blankLines) => {
+          const text = blankLines + [head, ...rows].map((cells) => cells.join(sep)).join("\n");
+          expect(firstFilledRecord(text)).toBe(head.join(sep));
+        },
+      ),
     );
   });
 

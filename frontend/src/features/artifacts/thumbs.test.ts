@@ -282,6 +282,23 @@ describe("thumbnail read budget, concurrency and consumers (A1)", () => {
     expect(texts(tile)).toContain("response");
   });
 
+  it("keeps the rows of a truncated table out of a column name that holds an inch mark", async () => {
+    const rows = "1,elbow,6.625\n".repeat(12000);
+    setArtifactsFetch(async () => new Response('id,name,OD (")\n' + rows + '2,12" pipe,8.625\n' + rows));
+    const tile = tileThumb({
+      id: "fittings",
+      filename: "fittings.csv",
+      content_type: "text/csv",
+      version_id: "v1",
+    });
+    await vi.waitFor(() => expect(texts(tile)).toContain(filesT("files.thumb.partial")), {
+      timeout: 2000,
+    });
+    expect(texts(tile).filter((text) => text.includes("\n") || text.length > 40)).toEqual([]);
+    expect(texts(tile)).toContain("name");
+    expect(texts(tile).some((text) => text.startsWith("OD ("))).toBe(true);
+  });
+
   it("marks a truncated molecule tile as a partial preview", async () => {
     const atoms = Array.from({ length: 12000 }, (_, i) =>
       `ATOM  ${String(i).padStart(5)}  CA  ALA A${String(i).padStart(4)}      ${(i * 0.1).toFixed(3)}   1.000   2.000  1.00  0.00           C`,

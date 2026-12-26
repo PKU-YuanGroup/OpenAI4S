@@ -9,4 +9,4 @@ CSV/TSV parser. `scientific_renderers.js` is not modified; the RFC-4180-ish loop
 | File | Responsibility |
 | --- | --- |
 | [`csv.ts`](csv.ts) | `parseDelimited`, `csvFields`/`csv`, `delimiterFor`, `parseTable`, and `tableShape` (row count and columns in one pass, for thumbnails). |
-| [`csv.test.ts`](csv.test.ts) | Quoted-newline sample: three paths, same grid; a declared CSV is never sniffed as JSON; an undeclared table is read behind a blank corner cell and a header cell with a line break; repeated headers and cells past the header keep their own columns; `tableShape` agrees with `parseTable`. |
+| [`csv.test.ts`](csv.test.ts) | Quoted-newline sample: three paths, same grid; a declared CSV is never sniffed as JSON; an undeclared table is read behind a blank corner cell and a header cell with a line break; the first record ends at its line where a quote is an inch mark; repeated headers and cells past the header keep their own columns; `tableShape` agrees with `parseTable`. |
