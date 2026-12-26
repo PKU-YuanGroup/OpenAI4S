@@ -149,6 +149,24 @@ describe("send(): a message the server refuses before admission", () => {
     dialogMock.answer = () => false;
   });
 
+  it("a send stopped by an upload the busy session never took says why in the page's language", async () => {
+    try {
+      await setLang("zh");
+      const error = Object.assign(new Error("session workspace is busy with another execution"), {
+        status: 409, code: "trusted_capture_busy", requestId: "r1",
+      });
+      UPLOAD_STATE.failures.add({
+        frameId: "frame_1", projectId: "proj_1",
+        results: [{ ok: false, frameId: "frame_1", filename: "late.csv", error }],
+      });
+      await send("hello");
+      expect(lastHint()).toBe("错误：上传失败：会话正忙，请等当前任务或后台任务结束后再试");
+      expect(nodes.composer!.value).toBe("hello");
+    } finally {
+      await setLang("system");
+    }
+  });
+
   it.each(["before sending", "during preflight"])("keeps the draft when a model choice starts %s", async (timing) => {
     const originalFetch = globalThis.fetch;
     let finishChoice: (value: Response) => void = () => {};

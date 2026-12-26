@@ -119,8 +119,8 @@ F-17 artifacts + Files (M-03). Version cache, Files search/filter/pagination/dee
 | [`ui.r1.test.ts`](ui.r1.test.ts) | R1-UIB-15: the folder hint for same-named tabs (sibling runs, a shared nearest folder, a root file, three-way, no collision, the same file twice, a backslash path) and the tab strip showing it only on the colliding tabs with an `aria-label`. |
 | [`ui.h95.test.ts`](ui.h95.test.ts) | H-95: a dock tab is titled by the file name, the path is its tooltip, and a pinned version is a small icon rather than a " · Pinned version" suffix. |
 | [`ui.test.ts`](ui.test.ts) | Deep-link apply / `openViewer` exact pin / stale does not open latest. |
-| [`editor.ts`](editor.ts) | Version-bound drafts, bounded UTF-8 storage, checksum reads and conditional saves. A UTF-8 BOM is kept out of the textarea and restored first on save (ART-13), so typing at the top never lands before it. |
+| [`editor.ts`](editor.ts) | Version-bound drafts, bounded UTF-8 storage, checksum reads and conditional saves. A UTF-8 BOM is kept out of the textarea and restored first on save (ART-13), so typing at the top never lands before it. A save refused because the session is busy leaves the draft open, to edit and to save again. |
 | [`editor-view.ts`](editor-view.ts) | Editor controls and read-only conflict/unknown-result recovery. |
-| [`editor.test.ts`](editor.test.ts) | Load, version, save, reconciliation and draft capacity contracts. |
+| [`editor.test.ts`](editor.test.ts) | Load, version, save, reconciliation and draft capacity contracts, and a save refused because the session is busy. |
 
 - [`validation.ts`](validation.ts): Validate every required metadata-export version and artifact row without dropping malformed records.

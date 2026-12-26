@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LANG, setLang } from "../../i18n/runtime";
 import { _openGen, currentId, project, sessions } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
 import { _resetAttachments, composerAttachments } from "./attachments";
 import {
+  UPLOAD_BUSY_WAIT_MS,
   UPLOAD_STATE,
   UPLOAD_TIMING,
   UPLOAD_WAIT_LIMIT_MS,
@@ -641,6 +643,48 @@ describe("UP-1/UP-2: several files and a busy session", () => {
       expect(calls.filter((c) => c.path === "/uploads")).toHaveLength(2);
     } finally {
       Object.assign(UPLOAD_TIMING, original);
+    }
+  });
+
+  it.each([
+    [["late.csv"], "上传失败：会话正忙，请等当前任务或后台任务结束后再试"],
+    [["late.csv", "later.csv"], "已上传 0/2 个文件。未上传：" +
+      "late.csv (会话正忙，请等当前任务或后台任务结束后再试); later.csv (会话正忙，请等当前任务或后台任务结束后再试)"],
+  ])("an upload that waited its limit out says why in the page's language (%j)", async (names, says) => {
+    const before = LANG;
+    vi.unstubAllGlobals();
+    await setLang("zh");
+    stubReader((f) => `data:text/csv;base64,${f.name}`);
+    stubSequencedFetch((path) => path === "/uploads"
+      ? {
+          status: 409,
+          body: {
+            error: "session workspace is busy with another execution",
+            code: "trusted_capture_busy", status: 409, request_id: "r1",
+          },
+        }
+      : { status: 200, body: {} });
+    const said: string[] = [];
+    const line = { innerHTML: "", appendChild: (n: { textContent: string }) => said.push(n.textContent) };
+    vi.stubGlobal("window", {});
+    vi.stubGlobal("document", {
+      querySelector: (sel: string) => (sel === "#composer-hint" ? line : null),
+      getElementById: () => null,
+      createElement: () => ({ style: {}, textContent: "" }),
+    });
+    const original = { ...UPLOAD_TIMING };
+    let clock = 0;
+    UPLOAD_TIMING.now = () => (clock += UPLOAD_BUSY_WAIT_MS + 1);
+    currentId.value = "frame_a";
+    try {
+      const results = await uploadFiles(names.map(file));
+      expect(results.map((r) => r.ok)).toEqual(names.map(() => false));
+      await Promise.resolve();
+      expect(said.at(-1)).toBe(says);
+    } finally {
+      Object.assign(UPLOAD_TIMING, original);
+      vi.unstubAllGlobals();
+      await setLang(before);
     }
   });
 

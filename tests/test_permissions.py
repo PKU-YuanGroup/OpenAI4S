@@ -16,6 +16,7 @@ from openai4s.permissions import PermissionBroker, broker, suggest_patterns
 from openai4s.server.action_timeline import ActionTimelineService
 from openai4s.store import get_store
 from openai4s.tools.taxonomy import SIDE_EFFECT_CLASSES
+from tests._timing import assert_reading_time_is_linear
 
 
 def _store(tmp_path):
@@ -1460,9 +1461,8 @@ def test_installs_packages_reads_a_long_command_in_linear_time(command):
     request."""
     from openai4s.storage.permissions import installs_packages
 
-    started = time.perf_counter()
     assert installs_packages("bash", command) is False
-    assert time.perf_counter() - started < 2.0
+    assert_reading_time_is_linear(lambda text: installs_packages("bash", text), command)
 
 
 def test_standing_allow_never_answers_for_a_package_install(tmp_path):

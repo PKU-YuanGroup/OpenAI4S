@@ -275,7 +275,10 @@ def _requirements(value: object) -> tuple[str, ...]:
 
 
 #: A hyphenated compound (``chia-pet``, ``hi-c``, ``rna-seq``, ``t-test``).
-_COMPOUND = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)+")
+#: It is looked for only where a word begins. Without that, the search began again
+#: at each letter of a word without a hyphen: minutes for a DNA sequence of 100,000
+#: letters, and `re` lets no other thread run meanwhile.
+_COMPOUND = re.compile(r"(?<![a-z0-9])[a-z0-9]+(?:-[a-z0-9]+)+")
 #: CJK ideographs (Extension A, the unified block, compatibility ideographs).
 _CJK_RUN = re.compile(r"[㐀-䶿一-鿿豈-﫿]+")
 #: Compound fragments this short are not evidence of what a Skill is about.

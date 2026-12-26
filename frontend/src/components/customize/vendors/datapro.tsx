@@ -1,6 +1,7 @@
 import { useState } from "preact/hooks";
 import { t } from "../../../i18n";
 import { api, apiErrorText } from "../../../features/customize/api";
+import { sessionBusyText } from "../../../features/chrome/session-busy";
 import { currentId } from "../../../stores/session";
 import {
   DATAPRO_CONNECTOR_ID,
@@ -114,7 +115,7 @@ export function DataProCard({
       const saved = response.artifact as Record<string, unknown> | undefined;
       setArtifact(saved && typeof saved === "object" ? saved : null);
     } catch (error) {
-      setStatus(t("cust.datapro.requestFailed", apiErrorText(error)));
+      setStatus(t("cust.datapro.requestFailed", sessionBusyText(error) ?? apiErrorText(error)));
       setStatusClass("datapro-status bad");
       setResult(t("cust.datapro.noResult"));
       setArtifact(null);

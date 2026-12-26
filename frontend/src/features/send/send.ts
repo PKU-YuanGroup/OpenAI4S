@@ -49,6 +49,7 @@ import {
 import { restoreAttachments, takeAttachments, type ComposerAttachment } from "../chrome/attachments";
 import { clearDraft } from "../chrome/drafts";
 import { askConfirm } from "../chrome/dialog";
+import { sessionBusyText } from "../chrome/session-busy";
 import { loadSkillsCatalog } from "../autocomplete/catalog";
 import { acHoldSend, acPending } from "../autocomplete/composer";
 import {
@@ -385,8 +386,8 @@ export async function send(text?: string | null, opts?: { execute?: boolean; pla
       return;
     }
     if (!uploadReady.ok) {
-      const failure = uploadReady.failures[0];
-      hint(t("upload.failed", apiErrorText(failure && failure.error)), true);
+      const error = uploadReady.failures[0]?.error;
+      hint(t("upload.failed", sessionBusyText(error) ?? apiErrorText(error)), true);
       // Reported once, then consumed. The refusal exists so this Enter cannot
       // ask the agent about bytes that never arrived -- it was never meant to
       // outlive the warning. Left latched, every later Enter in this

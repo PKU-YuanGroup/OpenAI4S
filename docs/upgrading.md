@@ -70,6 +70,17 @@ One change can need an edit in your own scripts:
 
 What else changes:
 
+- **The daemon no longer stops answering.** In 1.0.4 and earlier, uploading a
+  file could stop it for good when, at the same moment, a session was created,
+  deleted, or used for the first time since the daemon had started, or a project
+  was deleted. Restoring an earlier version of a file could do the same, and so
+  could copying a file from another session (`host.materialise_artifact`). With
+  `OPENAI4S_SECRET_STORE=plaintext`, changing the API key of a model profile
+  could do it too, when another request read a key at that moment. From then on,
+  every request that needed the database waited until the daemon was restarted.
+  Also, a message with a very long word in it, such as a DNA sequence of 100,000
+  letters, no longer keeps every other request waiting for minutes while its
+  turn begins.
 - **A session exported as Markdown.** Under each Cell stands the image that
   this Cell saved, with the version and the name the file has now. 1.0.4 used
   the file's newest version, and only under the first Cell that wrote a file of
@@ -93,6 +104,17 @@ What else changes:
   goes. A job's state and what a cancel achieved are said in the interface's
   language, and a cancel that is not confirmed still warns that the job may be
   running and billing.
+- **Changing a file while the session is busy.** While a turn, a Cell or a
+  background job runs, the server refuses to save an edit of a session's file, and
+  to restore, rename or delete one. In 1.0.4 the text editor locked the draft after
+  such a refusal and did not say why. Save stayed off even when the run had
+  finished, so the draft could only be copied or discarded. Now the editor says
+  that the session was busy and stays open: go on editing, and press Save again when
+  the run or the job has finished. The page does not save by itself. If the file has
+  got a new version meanwhile, that save reports a conflict, as it did before.
+  Restoring, renaming, deleting, uploading and importing files give this reason in
+  the interface's language, and a refused restore gives it in the version history,
+  which used to cover it.
 - **Stopping a kernel.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
@@ -100,7 +122,8 @@ What else changes:
 - **Narrow windows.** Where the window is 900 px wide or less, the panel on the
   right covers the whole page. The status line under the composer, which says
   what a stop, a cancel or a refresh achieved, is now repeated at the foot of
-  that panel.
+  that panel. A file's version history opens over the panel; it used to open
+  behind it.
 - **The page of a shared session now takes clicks.** Since 0.2.0, the first
   release with this page, the closed preview covered it, so a mouse reached
   neither the files nor "Run locally" nor the language button. Escape closes the

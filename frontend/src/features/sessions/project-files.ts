@@ -5,6 +5,7 @@ import { _openGen, currentId, openedFrameId } from "../../stores/session";
 import { _modalMode } from "../../stores/ui";
 import { bytes } from "../artifacts/api";
 import { renderSheet } from "../artifacts/sheet";
+import { sessionBusyText } from "../chrome/session-busy";
 import { createUploadSession, uploadFiles, uploadTarget, type UploadCreation, type UploadResult } from "../chrome/upload";
 import { parseTable } from "../csv/csv";
 import { API, ApiError, api, apiErrorText } from "./api";
@@ -362,7 +363,7 @@ export async function openProjectFiles(
           node.disabled = false;
           node.textContent = copy("importView");
           const stopped = IMPORT_STOPS[String((error as { code?: unknown } | null)?.code || "")];
-          status.textContent = stopped ? copy(stopped, projectName) : copy("importFailed", apiErrorText(error));
+          status.textContent = stopped ? copy(stopped, projectName) : copy("importFailed", sessionBusyText(error) ?? apiErrorText(error));
           node.after(status);
         },
       );

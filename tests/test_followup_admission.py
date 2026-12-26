@@ -38,6 +38,7 @@ from openai4s.config import Config, LLMConfig
 from openai4s.server import gateway as gateway_mod
 from openai4s.server import local_auth
 from openai4s.store import Store
+from tests._timing import RENDEZVOUS_TIMEOUT
 
 
 class _Hub:
@@ -2659,7 +2660,7 @@ def _scripted_turns(client, monkeypatch):
 
 def _drain(client):
     for job in list(client.runner._jobs.values()):
-        assert job.done.wait(20), "a turn did not finish"
+        assert job.done.wait(RENDEZVOUS_TIMEOUT), "a turn did not finish"
 
 
 def test_a_turn_whose_accepted_write_failed_still_runs_exactly_once(

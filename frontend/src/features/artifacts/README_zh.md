@@ -119,8 +119,8 @@ F-17 artifacts + Files（M-03）。版本缓存、Files 搜索/过滤/分页/深
 | [`ui.r1.test.ts`](ui.r1.test.ts) | R1-UIB-15：同名标签的文件夹提示（同级的运行目录、共享最近一层文件夹、根目录文件、三个同名、没有重名、同一文件两次、反斜杠路径），以及标签栏只在重名标签上显示它并带 `aria-label`。 |
 | [`ui.h95.test.ts`](ui.h95.test.ts) | H-95：dock 标签只写文件名，路径放在悬浮提示里，固定版本用小图标表示，不再加“· 固定版本”后缀。 |
 | [`ui.test.ts`](ui.test.ts) | 深链 apply / `openViewer` 精确 pin / stale 不打开 latest。 |
-| [`editor.ts`](editor.ts) | 版本绑定草稿、有界 UTF-8 存储、校验读取与条件保存。UTF-8 BOM 不进入文本框，保存时放回文件最前（ART-13），在开头输入的字符不会跑到 BOM 前面。 |
+| [`editor.ts`](editor.ts) | 版本绑定草稿、有界 UTF-8 存储、校验读取与条件保存。UTF-8 BOM 不进入文本框，保存时放回文件最前（ART-13），在开头输入的字符不会跑到 BOM 前面。会话正忙而被拒绝的保存不会锁住草稿：可以继续修改，也可以再次保存。 |
 | [`editor-view.ts`](editor-view.ts) | 编辑控件及冲突／未知结果的只读恢复。 |
-| [`editor.test.ts`](editor.test.ts) | 加载、版本、保存、核对和草稿容量合同。 |
+| [`editor.test.ts`](editor.test.ts) | 加载、版本、保存、核对和草稿容量合同，以及会话正忙时被拒绝的保存。 |
 
 - [`validation.ts`](validation.ts): 完整校验元数据导出必需版本与产物行，不静默丢弃畸形记录。

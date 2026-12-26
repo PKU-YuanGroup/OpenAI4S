@@ -150,6 +150,10 @@ def _capture_synthetic(tmp_path: Path) -> Path:
             "tests.conftest",
             "-p",
             "no:cacheprovider",
+            # Not the folder every run of this user shares: at its end a run
+            # deletes the old ones there, and another suite's is gigabytes.
+            "--basetemp",
+            str(tmp_path / "inner"),
             "--no-header",
             str(suite / "test_synthetic.py"),
         ],
@@ -158,7 +162,9 @@ def _capture_synthetic(tmp_path: Path) -> Path:
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        timeout=120,
+        # Only ends a run that hangs: with the machine busy, it has taken more
+        # than two minutes.
+        timeout=300,
     )
     assert proc.returncode == 0, proc.stdout
     return destination

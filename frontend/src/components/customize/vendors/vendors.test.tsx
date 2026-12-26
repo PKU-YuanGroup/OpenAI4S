@@ -76,6 +76,7 @@ vi.mock("../../../features/customize/actions", async (importOriginal) => ({
   custTab: vi.fn(),
 }));
 
+import { LANG } from "../../../i18n/runtime";
 import { ConnectorRow, ConnectorsTab } from "../ConnectorsTab";
 import { ActionStatus } from "../ui";
 import { NetworkTab } from "../NetworkTab";
@@ -159,6 +160,28 @@ afterEach(() => {
 });
 
 describe("DataPro card on Connectors", () => {
+  it("a search whose result the running session could not take says to try again", async () => {
+    routes({
+      "GET /connectors": () => Promise.resolve(response({ connectors: [] })),
+      "GET /datapro/config": () => Promise.resolve(response({ key_configured: true, connector_enabled: true })),
+      "POST /datapro/search": () => Promise.resolve(response({
+        error: "session workspace is busy with another execution", code: "trusted_capture_busy", status: 409,
+      }, 409)),
+    });
+    renderCard(ConnectorsTab, DataProCard);
+    await settle();
+    (find(renderCard(ConnectorsTab, DataProCard), (node) => node.props?.id === "datapro-query")!.props!
+      .onInput as (e: unknown) => void)({ target: { value: "synthetic query" } });
+    find(renderCard(ConnectorsTab, DataProCard), (node) => node.props?.["data-action"] === "datapro-search")!.props!.onClick!();
+    await settle();
+    const status = find(renderCard(ConnectorsTab, DataProCard), (node) => node.props?.["data-datapro-status"] !== undefined)!;
+    expect(text(status)).toBe(
+      "cust.datapro.requestFailed " + (LANG === "zh"
+        ? "会话正忙，请等当前任务或后台任务结束后再试"
+        : "the session is busy; try again when the current run or background job finishes"),
+    );
+  });
+
   it("shows the key and connector state the config read brings, and acts on it", async () => {
     const read = deferred<Response>();
     routes({
