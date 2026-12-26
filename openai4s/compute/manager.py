@@ -54,6 +54,7 @@ applied to the byoc helper — see ``confinement_status``.
 from __future__ import annotations
 
 import errno
+import itertools
 import json
 import math
 import os
@@ -5650,46 +5651,62 @@ class ComputeManager:
         """Collect every job that is over in a sandbox which a stop is to destroy.
 
         To bring back the files of one may take minutes, and another may end meanwhile.
-        So after each of these the rest are asked about once more. If the files of one
-        do not come, those of the others are collected all the same before this raises.
-        Then a second stop has nothing left to wait for.
+        So each has to answer once more after the last of these. If the files of one do
+        not come, those of the others are collected all the same before this raises. Then
+        a second stop has nothing left to wait for.
 
-        A question without an answer does not keep a sandbox running and billing, and a
-        provider that hangs may do so for every job. So all of these get no more than
-        ``_CANCEL_TIMEOUT_S`` together, and one alone half of it. Another try comes after
-        all the others. A job that ends without an answer has that on record.
+        A question without an answer is asked once more, after all the others. It does
+        not keep a sandbox running and billing, and a provider that hangs may do so for
+        every job. So one of these gets ``_CANCEL_TIMEOUT_S``, and all together twice
+        that. A job that ends without an answer has that on record.
         """
         kept_back: dict[str, ComputeError] = {}
-        asked: set[str] = set()
-        patience = float(self._CANCEL_TIMEOUT_S)
-        while True:
-            waiting = self._live_jobs_in(pid, sandbox_id)
-            waiting.sort(key=lambda job: bool(job.get("unanswered")))
-            job = next((job for job in waiting if job["job_id"] not in asked), None)
-            if job is None:
-                break
-            asked.add(job["job_id"])
-            job["unanswered"] = True
+        failures: dict[str, int] = {}
+        # Which came first, by number: the last question about a job, or the last job
+        # that was collected.
+        turn = itertools.count(1)
+        asked: dict[str, int] = {}
+        collected_last = 0
+        patience = 2.0 * self._CANCEL_TIMEOUT_S
+
+        def has_to_answer(job_id: str) -> bool:
+            if job_id in kept_back or failures.get(job_id, 0) > 1:
+                return False
+            return job_id in failures or asked.get(job_id, 0) <= collected_last
+
+        while waiting := [
+            job
+            for job in self._live_jobs_in(pid, sandbox_id)
+            if has_to_answer(job["job_id"])
+        ]:
             if patience <= 0:
-                continue
-            asked_at = time.monotonic()
+                for job in waiting:
+                    job["unanswered"] = True
+                break
+            job = min(waiting, key=lambda job: asked.get(job["job_id"], 0))
+            job_id = job["job_id"]
+            asked[job_id] = next(turn)
+            started = time.monotonic()
             try:
                 over = self._look_in_sandbox(
-                    pid, job, min(patience, self._CANCEL_TIMEOUT_S / 2)
+                    pid, job, min(patience, self._CANCEL_TIMEOUT_S)
                 )
             except Exception:  # noqa: BLE001 - whatever it was, no answer
-                patience -= time.monotonic() - asked_at
+                patience -= time.monotonic() - started
+                failures[job_id] = failures.get(job_id, 0) + 1
+                job["unanswered"] = True
                 continue
             job["unanswered"] = False
+            failures.pop(job_id, None)
             if over is None:
                 continue
             try:
                 self._settle(job, over)
             except ComputeError as error:
-                kept_back[job["job_id"]] = error
+                kept_back[job_id] = error
             else:
                 collected.append(job)
-                asked = set(kept_back)
+                collected_last = next(turn)
         errors = list(kept_back.values())
         if len(errors) == 1:
             raise errors[0]

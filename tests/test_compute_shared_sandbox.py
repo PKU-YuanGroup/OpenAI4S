@@ -435,6 +435,7 @@ def test_one_job_that_cannot_be_collected_costs_the_others_nothing(agent, cloud,
     if fails == "wait":
         with pytest.raises(ComputeError, match=first):
             agent.cancel({"job_id": third})
+        assert cloud.ops.count("wait") == 3, "once for each: it may be large"
     else:
         # It could not even be asked, and that must not keep a sandbox running.
         assert agent.cancel({"job_id": third})["released"] == [first]
@@ -477,9 +478,21 @@ def test_a_provider_that_hangs_is_not_asked_about_each_job(agent, cloud, hangs):
 
     assert agent.cancel({"job_id": jobs[3]})["released"] == jobs[:3]
 
-    assert len(hangs[None]) == 2 and sum(hangs[None]) <= 0.2
+    assert len(hangs[None]) == 2 and sum(hangs[None]) <= 0.4
     assert all(_was_not_asked_about(agent, job_id) for job_id in jobs)
     assert cloud.running == []
+
+
+def test_a_job_that_is_alone_has_all_the_time_there_is_for_one(agent, hangs):
+    """`docker version` can take 25 s on a busy computer. A job that was asked about for
+    22 s, and once, went on record as cancelled, with all that it had done."""
+    job_id = _rent(agent)
+    hangs[job_id] = None
+
+    assert agent.cancel({"job_id": job_id}) == {"status": "cancelled"}
+
+    assert len(hangs[None]) == 2 and min(hangs[None]) > 0.15
+    assert _was_not_asked_about(agent, job_id)
 
 
 def test_one_question_without_an_answer_does_not_use_up_the_time(agent, cloud, hangs):
@@ -506,6 +519,21 @@ def test_a_job_that_gave_no_answer_is_asked_about_again(agent, cloud):
 
     assert _ends(agent, first, second) == [(states.SUCCEEDED, 0)] * 2
     assert _row(agent, target)["reason"] == ""
+
+
+def test_a_stop_does_not_ask_about_every_job_after_each_that_it_collects(agent, cloud):
+    """Each question takes a second or two, and all the while the sandbox bills."""
+    agent.set_concurrency({"max_concurrent": 20})
+    running, ended = ([_rent(agent) for _ in range(8)] for _ in range(2))
+    for job_id in ended:
+        cloud.finish(0, job_id, answer_txt="42\n")
+    cloud.ops.clear()
+
+    agent.cancel({"job_id": running[-1]})
+
+    assert _ends(agent, *ended) == [(states.SUCCEEDED, 0)] * 8
+    assert _ends(agent, *running) == [(states.CANCELLED, None)] * 8
+    assert cloud.ops.count("wait:look") <= 24, "it was 80"
 
 
 # --------------------------------------------------------------------------
