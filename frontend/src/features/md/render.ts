@@ -324,12 +324,13 @@ export function mdInline(t: string | null | undefined, options: MdRenderOptions 
   // What is set aside is text as written. A code span, a formula or a
   // footnote reference inside a link target or an alt text goes back to its
   // source here, not to the element drawn for it later: that element's own
-  // quotes ended the attribute it was restored into.
+  // quotes ended the attribute it was restored into. The reference goes first:
+  // its source may itself hold a code span's or a formula's placeholder.
   const asWritten = (value: string): string =>
     value
+      .replace(mdNoteRestore, (_m, k: string) => esc(noteSources[+k]))
       .replace(mdCodeRestore, (_m, k: string) => (codes[+k] == null ? "" : "`" + esc(codes[+k]) + "`"))
-      .replace(mdMathRestore, (_m, k: string) => esc(maths[+k]?.raw))
-      .replace(mdNoteRestore, (_m, k: string) => esc(noteSources[+k]));
+      .replace(mdMathRestore, (_m, k: string) => esc(maths[+k]?.raw));
   // A link's or an image's attributes, and a link target shown as text, are
   // set aside until emphasis has run: `_draft_` in a URL became <em> inside
   // the href, and `_see [a](…) now_` opened emphasis inside `target="_blank"`.

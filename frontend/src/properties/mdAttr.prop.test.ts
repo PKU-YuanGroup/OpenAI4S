@@ -164,6 +164,16 @@ describe("attributes written by the Markdown renderer", () => {
     );
   });
 
+  it("points a link at its target as written when a footnote reference in it holds a formula or a code span", () => {
+    // The note's label is the placeholder that stands for the formula or the
+    // code span, typed by hand: the one way such a reference finds a note.
+    for (const [inner, label] of [["$z$", mark(0xe002, 0)], ["`z`", mark(0xe000, 0)]]) {
+      expect(renderMd("[a](https://x.org/[^" + inner + "])\n\n[^" + label + "]: note")).toContain(
+        '<p><a href="https://x.org/[^' + inner + ']" target="_blank" rel="noopener">a</a></p>',
+      );
+    }
+  });
+
   it("writes an image's alt text as written when it holds a formula or a code span", () => {
     expect(renderMd('![growth $x^2$ and `a "b"`](https://x.org/i.png)')).toBe(
       '<p><img alt="growth $x^2$ and `a &quot;b&quot;`" src="https://x.org/i.png"></p>',
