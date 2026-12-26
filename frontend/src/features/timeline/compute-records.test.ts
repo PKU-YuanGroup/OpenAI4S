@@ -1133,24 +1133,24 @@ describe("a refresh or a cancel updates the row it was for", () => {
       verb: "cancel",
       reply: (service) => alreadyEnded(service, "job-1", "succeeded"),
       warning: false,
-      en: "Job job-1 had already ended (completed), so nothing was cancelled.",
-      zh: "远程任务 job-1 此前已结束（已完成），这次没有取消任何任务。",
+      en: "Job job-1 had already ended (completed), so it was not cancelled.",
+      zh: "远程任务 job-1 此前已结束（已完成），所以没有被取消。",
     },
     {
       name: "409, failed",
       verb: "cancel",
       reply: (service) => alreadyEnded(service, "job-1", "failed"),
       warning: false,
-      en: "Job job-1 had already ended (failed), so nothing was cancelled.",
-      zh: "远程任务 job-1 此前已结束（失败），这次没有取消任何任务。",
+      en: "Job job-1 had already ended (failed), so it was not cancelled.",
+      zh: "远程任务 job-1 此前已结束（失败），所以没有被取消。",
     },
     {
       name: "409, timed out",
       verb: "cancel",
       reply: (service) => alreadyEnded(service, "job-1", "timed_out"),
       warning: false,
-      en: "Job job-1 had already ended (timed out), so nothing was cancelled.",
-      zh: "远程任务 job-1 此前已结束（已超时），这次没有取消任何任务。",
+      en: "Job job-1 had already ended (timed out), so it was not cancelled.",
+      zh: "远程任务 job-1 此前已结束（已超时），所以没有被取消。",
     },
     {
       name: "409, cancelled before",
@@ -1219,6 +1219,27 @@ describe("a refresh or a cancel updates the row it was for", () => {
       });
     }
   }
+
+  it("does not say that nothing was cancelled when the sandbox ended another job", async () => {
+    const service = fakeService({ f: jobs(["job-1", "job-2"]) }, 20);
+    // The job had finished and was collected. Then its sandbox was destroyed, and
+    // the other job with it.
+    service.act = () => {
+      service.write("job-2", { status: "cancelled", termination_reason: "sandbox_destroyed" });
+      return alreadyEnded(service, "job-1", "succeeded");
+    };
+    await open("all");
+    click(buttonOf("cancel", "job-1"));
+    await settle();
+    await loadComputeTasks("f");
+    const said = () => [hints.at(-1)!.text, textOf(rowOf("job-2"))];
+    expect(said()[0]).toBe("Job job-1 had already ended (completed), so it was not cancelled.");
+    expect(said()[1]).toContain("a cancel was requested for another job in it");
+    expect(said().join(" ")).not.toMatch(/nothing was cancelled|another job in it was cancelled/);
+    await speak("zh");
+    expect(said()[1]).toContain("可能是有人要求取消同一沙箱里的另一个任务");
+    expect(said().join(" ")).not.toMatch(/没有取消任何任务|可能是取消了/);
+  });
 
   it("asks in the UI language before cancelling", async () => {
     fakeService({ f: jobs(ORIGINAL) });
@@ -1299,9 +1320,9 @@ describe("a refresh or a cancel updates the row it was for", () => {
     // Nobody cancelled this one: it ended with the sandbox it shared.
     service.write("job-8", { termination_reason: "sandbox_destroyed" });
     await loadComputeTasks("f");
-    expect(textOf(rowOf("job-8"))).toContain("another job in it was cancelled");
+    expect(textOf(rowOf("job-8"))).toContain("a cancel was requested for another job in it");
     await speak("zh");
-    expect(textOf(rowOf("job-8"))).toContain("取消了同一沙箱里的另一个任务");
+    expect(textOf(rowOf("job-8"))).toContain("要求取消同一沙箱里的另一个任务");
   });
 
   it("a released job says that it was released, not what was written on it before", async () => {
