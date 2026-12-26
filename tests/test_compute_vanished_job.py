@@ -294,7 +294,11 @@ def test_a_job_whose_directory_was_deleted_is_over(lab, proc):
     _until((directory / ".phase").exists, "the job to end")
     shutil.rmtree(directory)
 
-    assert session.result({"job_id": job_id})["status"] == states.FAILED
+    reply = session.result({"job_id": job_id})
+
+    assert reply["status"] == states.FAILED
+    assert reply["hint"] == "submit it again if its results are still wanted"
+    assert "hint" not in session.result({"job_id": job_id}), "nothing is left to fetch"
     assert _over_without_a_code(session, job_id, "its directory")
     assert session.status({})["live"] == 0
 
