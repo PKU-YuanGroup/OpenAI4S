@@ -1137,9 +1137,22 @@ def test_a_job_after_the_lifetime_ran_out_gets_a_new_sandbox(modal_jobs):
     assert manager._jobs[reply["job_id"]]["sandbox_id"] == new
     launched = [c for c in fake.calls("exec") if "_openai4s_wrapper" in c["argv"][-1]]
     assert [c["sandbox"] for c in launched] == [old, new], "once each, never twice"
-    # Modal lets the old one be terminated again, so its job can be put to rest.
-    assert manager.cancel({"job_id": first}) == {"status": "cancelled"}
+    # Nobody cancelled the job in the old one, and Modal lets that be terminated.
+    assert manager.cancel({"job_id": first})["status"] == "failed"
     assert manager.status({})["live"] == 1
+
+
+def test_a_job_whose_sandbox_ran_out_of_time_is_over(modal_jobs):
+    """Every poll of it was refused, in the same words as if it were at fault."""
+    manager, fake = modal_jobs
+    job_id = manager.submit({"provider": "byoc:modal", "command": "true"})["job_id"]
+    fake.expire()
+
+    reply = manager.result({"job_id": job_id})
+
+    assert (reply["status"], reply["exit_code"]) == ("failed", None)
+    assert "its sandbox ended" in reply["reason"]
+    assert manager.status({})["live"] == 0
 
 
 @pytest.mark.parametrize("asked", ["it runs", "no answer"])

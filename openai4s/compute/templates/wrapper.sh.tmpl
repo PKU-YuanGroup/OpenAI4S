@@ -43,6 +43,9 @@ t0=${EPOCHSECONDS:-$(date +%s)}
 setsid timeout --foreground --kill-after="$OSW_GRACE" "$OSW_JOB_TIMEOUT" bash run.sh \
   > stdout.log 2> stderr.log &
 wpid=$!
+# If this wrapper is killed, the job is over when its command is, and a poll of
+# the job looks for that. The launch made the directory.
+echo "$wpid" 2>/dev/null > .launched/command
 
 wd_pid=
 if [ "$OSW_DEADLINE" -gt 0 ] 2>/dev/null; then

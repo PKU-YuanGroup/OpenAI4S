@@ -710,13 +710,12 @@ def test_the_helper_follows_the_logs_of_the_job_it_is_asked_for(tmp_path, monkey
 @pytest.mark.parametrize(
     "workdir, fails, undone",
     [
-        ("/work/job-1", "upload", "rm -rf /work/job-1"),
-        # It may be running, so its files stay. Without `run.sh` it does not look so
-        # to a sandbox that ends by itself when nothing runs in it.
-        ("/work/job-1", "launch", "rm -f /work/job-1/run.sh"),
-        ("/work/job-1", "", "rm -rf /work/job-1"),
+        ("/work/job-1", "upload", ["rm -rf /work/job-1"]),
+        # It may be running, and then it needs them. The next look at it tells.
+        ("/work/job-1", "launch", []),
+        ("/work/job-1", "", ["rm -rf /work/job-1"]),
         # The files of the job before it may still be in there.
-        (None, "upload", "rm -f /work/run.sh"),
+        (None, "upload", ["rm -f /work/run.sh"]),
     ],
     ids=["upload", "launch", "no time left", "a manager from before"],
 )
@@ -727,7 +726,7 @@ def test_a_job_that_was_not_started_leaves_no_files(workdir, fails, undone):
         request |= {"min_run_s": 30, "sandbox_deadline_epoch": int(time.time())}
     with pytest.raises(ByocError):
         _ask_helper(sandbox, "submit", **request)
-    assert sandbox.done[-1] == undone
+    assert [done for done in sandbox.done if " && " not in done] == undone
 
 
 # --------------------------------------------------------------------------

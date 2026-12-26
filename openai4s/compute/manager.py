@@ -510,6 +510,26 @@ _WHOSE_RESULTS = (
     "cancel destroys that sandbox and ends every job in it"
 )
 
+# What the record of a sandbox job says when a poll has ended it, because no exit code
+# will ever come. The keys are what the helper found missing. A job whose processes are
+# gone may have left files, so that one goes on with where they are. The page looks these
+# up as well (`SERVICE_REASONS` in the timeline's `copy.ts`).
+_NOTHING_LEFT = {
+    "processes": (
+        "none of its processes is in its sandbox any more, and no exit code that can be "
+        "read (it may have been killed), so its outcome is not known; its files were not "
+        "collected; as long as the sandbox runs, a later job there can copy them from: "
+    ),
+    "directory": (
+        "its directory in the sandbox was deleted, with its exit code and its files, so "
+        "its outcome is not known"
+    ),
+    "sandbox": (
+        "its sandbox ended, on its own or from outside, before the results of this job "
+        "had been collected, so its outcome is not known and its files are lost"
+    ),
+}
+
 # What a live row says once a poll has found the job over and nothing shows how
 # it went. The row stays live, because the job may have done all its work; this
 # is why it still says `running`, and what a person can do. The first one ends
@@ -3939,7 +3959,10 @@ class ComputeManager:
                 stage,
             )
             if not rep.get("ready"):
-                return {
+                over = (
+                    self._without_a_job(job, rep["gone"]) if rep.get("gone") else None
+                )
+                return over or {
                     "status": "running",
                     "job_id": job["job_id"],
                     "hint": "job still running — call .result() again later",
@@ -4129,27 +4152,7 @@ class ComputeManager:
             return None
         why, other = doubt
         if why == "cleared":
-            reason = _CLEARED_BY + other
-            conflict = self._commit_terminal(
-                job,
-                states.FAILED,
-                event=states.FAILED,
-                event_payload={"exit_code": None, "cleared_by": other},
-                terminal_at=_now_ms(),
-                reason=reason,
-                termination_reason=states.REASON_NO_EXIT_CODE,
-            )
-            if conflict is not None:
-                return self._terminal_conflict_result(job, states.FAILED, conflict, [])
-            return {
-                "status": states.FAILED,
-                "exit_code": None,
-                "output_files": [],
-                "featured_files": [],
-                "reason": reason,
-                "left_on_remote": False,
-                "hint": "submit it again if its results are still wanted",
-            }
+            return self._end_without_code(job, _CLEARED_BY + other, cleared_by=other)
         if self._recorded(job)["status"] != states.UNKNOWN:
             # The page shows the record. After a submit without an answer that says
             # `unknown` already, and why.
@@ -4165,6 +4168,93 @@ class ComputeManager:
                 "it holds its slot until you cancel it, which ends the other jobs in "
                 "that sandbox too"
             ),
+        }
+
+    def _without_a_job(self, job: dict, gone: str) -> dict | None:
+        """What a poll answers when the helper found that no exit code will ever come.
+
+        ``gone`` is what it missed: the ``processes`` of the job, its ``directory``, the
+        ``sandbox``, or the ``launch``, which then never happens either. The job ends here,
+        with what is known about it. Left live it would hold its slot until somebody
+        cancels it, and that ends the jobs beside it.
+
+        One stays open, and is not said to run: nothing of it has started, and no other
+        job has got into the sandbox that was made for it. That bills, and on the page
+        nothing but a stop of this job destroys it.
+
+        None if this is not for a poll to say.
+        """
+        pid, sandbox_id = job["provider"].split(":", 1)[1], job["sandbox_id"]
+        with _AT_WORK_LOCK:
+            at_work = (self._install_id, pid, sandbox_id) in _AT_WORK.values()
+        # In this order: a stop has noted the end of the sandbox before it leaves.
+        if at_work or self._is_destroyed(pid, sandbox_id):
+            # That may be why it is gone, and a stop records what it has ended.
+            return None
+        started = self._got_in(self._recorded(job))
+        if gone == "launch" and started:
+            # Then the job itself has deleted what the launch left, and may be at work.
+            return None
+        reason = self._lasting_reason(job)
+        if gone in ("launch", "directory") and not started:
+            there = []
+            if self._store is not None:
+                there = self._store.compute_jobs_in_sandbox(
+                    self._owner_key, job["provider"], sandbox_id
+                )
+            if not any(map(self._got_in, there)):
+                return {
+                    "status": states.UNKNOWN,
+                    "job_id": job["job_id"],
+                    "exit_code": None,
+                    "error_kind": "unknown_state",
+                    "reason": reason,
+                    "left_on_remote": False,
+                    "hint": (
+                        "nothing of it is running, but its sandbox may still be billing; "
+                        "a cancel destroys that, or submit the job again, which uses it"
+                    ),
+                }
+        if gone == "processes":
+            reason = _NOTHING_LEFT[gone] + str(job.get("workdir"))
+        return self._end_without_code(
+            job,
+            reason or _NOTHING_LEFT.get(gone, ""),
+            (
+                states.REASON_SUBMIT_REJECTED
+                if gone == "launch"
+                else states.REASON_NO_EXIT_CODE
+            ),
+            gone=gone,
+        )
+
+    def _end_without_code(
+        self,
+        job: dict,
+        reason: str,
+        termination: str = states.REASON_NO_EXIT_CODE,
+        **because: Any,
+    ) -> dict:
+        """End a job of which nobody will ever read an exit code. Returns the answer."""
+        conflict = self._commit_terminal(
+            job,
+            states.FAILED,
+            event=states.FAILED,
+            event_payload={"exit_code": None, **because},
+            terminal_at=_now_ms(),
+            reason=reason,
+            termination_reason=termination,
+        )
+        if conflict is not None:
+            return self._terminal_conflict_result(job, states.FAILED, conflict, [])
+        return {
+            "status": states.FAILED,
+            "exit_code": None,
+            "output_files": [],
+            "featured_files": [],
+            "reason": reason,
+            "left_on_remote": False,
+            "hint": "submit it again if its results are still wanted",
         }
 
     def _doubt(self, job: dict) -> tuple[str, str] | None:
@@ -4929,6 +5019,11 @@ class ComputeManager:
         except Exception:  # noqa: BLE001
             return None
         if not seen.get("ready"):
+            # As in `_without_a_job`. One of which nobody knows whether it started is for
+            # the stop to end.
+            ended = seen.get("gone") not in (None, "launch")
+            if ended and self._got_in(self._recorded(job)):
+                return _AlreadyOver(None)
             return None
         return _AlreadyOver(seen.get("job_exit_code"), _time_limit(seen))
 

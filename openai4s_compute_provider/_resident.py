@@ -50,6 +50,75 @@ from ._constants import (
 )
 from ._protocol import ByocError, ByocProvider
 
+#: What has to be the same for a process number to mean the same process: the list it
+#: is on, and the machine since its last start. Says nothing where there is no /proc.
+_SAME_LIST = "readlink /proc/self/ns/pid; cat /proc/sys/kernel/random/boot_id"
+
+#: Looks for a job from its own directory. Exits with 0 once the job has ended, and with
+#: a key of `_NOT_THERE` if no exit code will ever come. The host then closes the record,
+#: so whatever else this finds, or cannot tell, is a 2, as while the job is at work.
+#:
+#: The launch makes `.launched` before it starts the wrapper. If there is none, this makes
+#: it. Only one of them can, so a launch that was held up finds that its turn is over, and
+#: a job that is said not to have started does not start later on.
+_LOOK = (
+    r"""
+ended() {
+  case $(cat .phase) in done:[0-9]* | harvest_failed:[0-9]*) ;; *) return 1 ;; esac
+}
+at_work() {
+  kill -0 "$1" || return 1
+  # A zombie is not. One that was killed stays on the list as such where nobody asks for
+  # its exit code, and a main process that is only `sleep` does not.
+  if read -r state < "/proc/$1/stat"; then
+    state=${state##*) }
+    [ "${state%% *}" != Z ] || return 1
+  fi
+  # Nor is a process that got the number after the sandbox was started again.
+  [ ! -d "/proc/$1/cwd" ] || [ "/proc/$1/cwd" -ef . ]
+}
+until ended; do
+  if [ -e .launched/never ]; then
+    exit 3
+  elif [ ! -d .launched ]; then
+    # With a log there, it did start, and has deleted the mark itself.
+    if [ -f _openai4s_wrapper.sh ] && [ ! -e stdout.log ] && mkdir .launched; then
+      rm -f run.sh
+      touch .launched/never
+      exit 3
+    fi
+  elif { read -r wrapper; list=$(cat); } < .launched/pid && [ -n "$wrapper" ] &&
+"""
+    f'    [ "$list" = "$({_SAME_LIST})" ] &&'
+    r"""
+    ! at_work "$wrapper" && ! at_work "$(cat .launched/command)"; then
+    # Unless it ended after the loop had looked.
+    ended && break
+    exit 5
+  fi
+  [ $((left -= 1)) -ge 0 ] || exit 2
+  sleep 2
+done 2>/dev/null
+exit 0
+"""
+)
+
+#: What is missing of a job that will never have an exit code.
+_NOT_THERE = {3: "launch", 4: "directory", 5: "processes"}
+
+
+def _look_for_job(work: str, more: int) -> str:
+    """The script that looks for the job in ``work`` now, and ``more`` times after it."""
+    return (
+        f"export LC_ALL=C\n"
+        f"why=$(cd {work} 2>&1) || case $why in\n"
+        f'  *"No such file or directory") exit 4 ;;\n'
+        f"  *) exit 2 ;;\n"
+        f"esac\n"
+        f"cd {work} || exit 2\n"
+        f"left={more}\n{_LOOK}"
+    )
+
 
 def scrub_secret_env(extra_prefixes: tuple[str, ...] = ()) -> None:
     """Delete secret-bearing environment variables from ``os.environ`` in place.
@@ -420,6 +489,14 @@ class ByocResident:
             pass
         return r.wait()
 
+    def _has_ended(self, sid: str) -> bool:
+        """Whether the provider says that this sandbox is over. No answer is a no."""
+        has_ended = getattr(self._p, "has_ended", None)
+        try:
+            return bool(callable(has_ended) and has_ended(sid))
+        except Exception:
+            return False
+
     def _refuse_if_ended(self, sid: str, stage: str) -> None:
         """Raise ``not_found`` when an upload failed because the sandbox is over.
 
@@ -429,12 +506,7 @@ class ByocResident:
         job is launched, never after. A provider without the optional hook, or
         one that cannot answer now, leaves the failure as it was.
         """
-        has_ended = getattr(self._p, "has_ended", None)
-        try:
-            ended = callable(has_ended) and has_ended(sid)
-        except Exception:
-            return
-        if ended:
+        if self._has_ended(sid):
             self._nothing_left(stage)
             raise ByocError(
                 "not_found", f"sandbox {sid} has ended; the job was not started"
@@ -496,10 +568,13 @@ class ByocResident:
             # and a sandbox that ends itself when idle would never do so. Before
             # the launch the job's whole directory goes: a refused job is on record
             # without its sandbox, so no later submit would clear it. After the
-            # launch the job may be at work in there. Best effort.
-            undo = f"rm -f {work}/run.sh"
-            if work != WORK and not self._starting:
-                undo = f"rm -rf {work}"
+            # launch the job may be at work in there, and needs its run.sh. The
+            # next look at it tells, and takes run.sh away if it is not. Best effort.
+            undo = f"rm -rf {work}"
+            if work == WORK:
+                undo = f"rm -f {work}/run.sh"
+            elif self._starting:
+                return
             try:
                 self._drain_wait(self._p.exec(sid, ["bash", "-c", undo]))
             except Exception:
@@ -604,14 +679,19 @@ class ByocResident:
         # `docker exec` exits 255 when it loses the daemon behind a job that goes
         # on. The host takes any kind but `transient` for a job that did not start.
         self._starting = True
+        take, note = f"cd {work}", ""
+        if work != WORK:
+            # For `_LOOK`: only once, and which process it is.
+            take += " && mkdir .launched"
+            note = f"{{ echo $!; {_SAME_LIST}; }} > .launched/pid 2>/dev/null; :; "
         try:
             r2 = self._p.exec(
                 sid,
                 [
                     "bash",
                     "-c",
-                    f"cd {work} && {{ {launch}"
-                    "bash _openai4s_wrapper.sh </dev/null >/dev/null 2>&1 & }",
+                    f"{take} && {{ {launch}"
+                    f"bash _openai4s_wrapper.sh </dev/null >/dev/null 2>&1 & {note}}}",
                 ],
             )
             rc2 = self._drain_wait(r2)
@@ -633,22 +713,30 @@ class ByocResident:
         `_op_probe_many`, for the job in the directory ``work``. Ownership check
         + bounded `.phase` poll + tails; never streams `out.tar.gz`. Raises
         ByocError for ownership/not_found — callers map that into the per-slot
-        error shape."""
+        error shape.
+
+        If no exit code will ever come, ``gone`` in the reply names what is not
+        there any more. A host a release behind takes that reply for "not yet"."""
         if self._p.read_owner(sid) != self._install_id:
             raise ByocError("ownership_mismatch", self._owner_msg(sid))
         # Bounded poll: the wrapper writes .phase last (after out.tar.gz mv),
         # so its presence means the harvest is complete and atomic.
-        probe = self._p.exec(
-            sid,
-            [
-                "bash",
-                "-c",
-                f"for i in $(seq {max(1, poll_s // 2)}); do "
-                f"[ -f {work}/.phase ] && exit 0; sleep 2; done; exit 2",
-            ],
+        #
+        # A job in ``/work`` itself is from before the launch left word of it.
+        look = (
+            f"for i in $(seq {max(1, poll_s // 2)}); do "
+            f"[ -f {work}/.phase ] && exit 0; sleep 2; done; exit 2"
         )
-        if self._drain_wait(probe) != 0:
-            return {"ok": True, "ready": False}
+        if work != WORK:
+            look = _look_for_job(work, poll_s // 2)
+        found = self._drain_wait(self._p.exec(sid, ["bash", "-c", look]))
+        if found != 0:
+            gone = _NOT_THERE.get(found, "") if work != WORK else ""
+            if not gone and found != 2 and work != WORK and self._has_ended(sid):
+                # The look never ran: `docker exec` exits 1 when a container has
+                # stopped.
+                gone = "sandbox"
+            return {"ok": True, "ready": False, **({"gone": gone} if gone else {})}
         # Forwarded user creds (HF_TOKEN etc.) live only in $work/.job_env on
         # the sandbox; pull them into the scrub set so _tails() redacts them.
         # Source .job_env in a fresh shell and emit env -0 — NUL-delimited
@@ -791,7 +879,14 @@ class ByocResident:
         work = self._workdir(req)
         self._install_id = req["install_id"]
         poll_s = int(req.get("poll_seconds") or 30)
-        head = self._probe_one(sid, work, poll_s=poll_s)
+        try:
+            head = self._probe_one(sid, work, poll_s=poll_s)
+        except Exception:
+            # Providers refuse in their own ways to run something in a sandbox
+            # that is over, and no owner can be read once it was removed.
+            if work == WORK or not self._has_ended(sid):
+                raise
+            head = {"ok": True, "ready": False, "gone": "sandbox"}
         # probe_only: caller wants status (job_exit_code/tails/wall_s) without
         # streaming out.tar.gz — used by the host's status() so the poller can
         # cheaply detect terminal state and only stream the tarball once, in
@@ -1014,6 +1109,9 @@ class ByocResident:
     def _op_terminate(self, req: dict[str, Any]) -> dict[str, Any]:
         sid = req["sandbox_id"]
         if self._p.read_owner(sid) != req["install_id"]:
+            # Nobody owns one that was removed. That is what was asked for.
+            if self._has_ended(sid):
+                return {"ok": True}
             raise ByocError("ownership_mismatch", self._owner_msg(sid))
         self._p.terminate(sid)
         return {"ok": True}

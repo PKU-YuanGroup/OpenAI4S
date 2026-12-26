@@ -60,6 +60,12 @@ const COPY: CopyTable = {
       "None of the processes recorded for this job was found on the host, and no exit code can be read: it may have been killed, or the host restarted. How it ended is not known. Anything it left is on the host in {0}; look there before you submit it again. The job stays listed as running until a cancel is confirmed.",
     "compute.reason.noCodeInSandbox":
       "The sandbox reports that this job is over, but no exit code can be read. How it ended is not known, and its files were not collected. The sandbox may still be billing. The job stays listed as running until a cancel is confirmed. A cancel destroys the sandbox: the files of this job are lost, and any other job in it ends too.",
+    "compute.reason.noProcessInSandbox":
+      "None of this job's processes is in its sandbox any more, and no exit code can be read: it may have been killed. How it ended is not known, and its files were not collected. As long as the sandbox runs, a later job there can copy them from {0}.",
+    "compute.reason.directoryDeleted":
+      "This job's directory in the sandbox was deleted, and its exit code and files with it. How the job ended is not known.",
+    "compute.reason.sandboxEnded":
+      "The sandbox ended, on its own or from outside, before this job's results were collected. How the job ended is not known, and its files are lost.",
     "compute.reason.filesPending":
       "The job has ended on the remote, but its files are not here yet. Refreshing tries again. Cancelling tries once more and then gives them up. ({0})",
     "compute.reason.filesOnHost":
@@ -142,6 +148,12 @@ const COPY: CopyTable = {
       "记录中属于这个任务的进程，在那台主机上一个也没有找到，退出码也读不到：它可能被终止了，或主机重启过，结局未知。它留下的文件在那台主机的 {0} 里，重新提交前先去看看。取消得到确认之前，它会一直显示为运行中。",
     "compute.reason.noCodeInSandbox":
       "沙箱报告这个任务已经结束，但读不到退出码：结局未知，文件也没有收回。沙箱可能仍在计费。取消得到确认之前，它会一直显示为运行中。取消会销毁沙箱：这个任务的文件会丢失，沙箱里的其他任务也会结束。",
+    "compute.reason.noProcessInSandbox":
+      "这个任务的进程都已不在沙箱里，退出码也读不到：它可能被终止了，结局未知，文件也没有收回。只要沙箱还在运行，之后的任务可以从 {0} 复制它留下的文件。",
+    "compute.reason.directoryDeleted":
+      "这个任务在沙箱里的目录被删除了，退出码和文件也随之丢失，结局未知。",
+    "compute.reason.sandboxEnded":
+      "沙箱在这个任务的结果收回之前就结束了（自己到期，或在外部被关闭）：结局未知，文件已经丢失。",
     "compute.reason.filesPending":
       "任务在远端已经结束，但文件还没有收回。刷新会重试；取消会再试一次，仍收不回就放弃这些文件。（{0}）",
     "compute.reason.filesOnHost": "文件没能收回，仍在那台主机的任务目录里。（{0}）",
@@ -210,6 +222,14 @@ const SERVICE_REASONS: ReadonlyMap<string, string> = new Map([
     "the sandbox reports this job as over, but no exit code can be read, so its outcome is not known and its files were not collected; the sandbox may still be billing; its record says running until a cancel is confirmed, and a cancel destroys the sandbox with everything in it, other jobs included",
     "compute.reason.noCodeInSandbox",
   ],
+  [
+    "its directory in the sandbox was deleted, with its exit code and its files, so its outcome is not known",
+    "compute.reason.directoryDeleted",
+  ],
+  [
+    "its sandbox ended, on its own or from outside, before the results of this job had been collected, so its outcome is not known and its files are lost",
+    "compute.reason.sandboxEnded",
+  ],
 ]);
 
 /** How its notes begin that go on with something about the one job: its folder, an error, a second note, or the job that took its place. */
@@ -217,6 +237,10 @@ const SERVICE_REASON_STARTS: readonly (readonly [string, string])[] = [
   [
     "a later job in the same sandbox cleared this one's exit code and files, so its outcome is not known: ",
     "compute.reason.clearedBy",
+  ],
+  [
+    "none of its processes is in its sandbox any more, and no exit code that can be read (it may have been killed), so its outcome is not known; its files were not collected; as long as the sandbox runs, a later job there can copy them from: ",
+    "compute.reason.noProcessInSandbox",
   ],
   [
     "none of the processes recorded for this job was found on the host, and no exit code that can be read (it may have been killed, or its host restarted), so its outcome is not known; its record says running until a cancel is confirmed; before submitting it again, look at what it left on the host in: ",

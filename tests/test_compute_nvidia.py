@@ -371,6 +371,30 @@ def test_the_next_job_gets_a_new_container(docker_jobs, how):
     assert [c[c.index("bash") - 1] for c in launched] == [first, second]
 
 
+@pytest.mark.parametrize("how", ["removed", "stopped"])
+@pytest.mark.parametrize("asks", ["result", "cancel"])
+def test_a_job_whose_container_is_gone_is_over(docker_jobs, how, asks):
+    """It held its slot for good. No owner can be read from a container that was
+    removed, so not even a cancel was confirmed."""
+    manager, containers = docker_jobs
+    job_id = manager.submit({"provider": "byoc:nvidia", "command": "true"})["job_id"]
+    container = containers / manager._jobs[job_id]["sandbox_id"]
+    if how == "removed":
+        container.unlink()
+    else:
+        owner = json.loads(container.read_text())[1]
+        container.write_text(json.dumps([False, owner]))
+
+    reply = getattr(manager, asks)({"job_id": job_id})
+
+    assert reply["status"] == "failed"
+    row = manager._store.get_compute_job(job_id)
+    assert (row["exit_code"], row["termination_reason"]) == (None, "no_exit_code")
+    assert manager.status({})["live"] == 0
+    # A poll removes nothing. That is for a stop.
+    assert container.exists() == (how == "stopped" and asks == "result")
+
+
 @pytest.mark.parametrize(
     "container, lost_at",
     [
