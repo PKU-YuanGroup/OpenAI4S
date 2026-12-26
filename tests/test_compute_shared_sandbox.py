@@ -545,6 +545,20 @@ def test_a_directory_goes_with_the_first_submit_after_its_job_was_collected(
     assert agent.result({"job_id": waits})["status"] == states.SUCCEEDED
 
 
+def test_only_a_directory_that_this_app_names_is_cleared_away(agent, cloud):
+    """Whatever else is on record there, the helper would refuse it, and with it every
+    job that is sent to this sandbox."""
+    first = _rent(agent)
+    cloud.finish(0, first, answer_txt="42\n")
+    agent.result({"job_id": first})
+    with agent._store._lock, agent._store._conn as db:
+        db.execute("UPDATE compute_jobs SET workdir='/work' WHERE job_id=?", (first,))
+
+    _rent(agent)
+
+    assert _cleared(cloud) == []
+
+
 def test_what_could_not_be_cleared_away_is_tried_again(agent, cloud):
     first = _rent(agent)
     cloud.finish(0, first, answer_txt="42\n")
@@ -674,20 +688,23 @@ def test_only_the_directories_of_jobs_that_are_over_go(folders):
         ("mkdir results; echo 42 > results/answer.txt", "results/answer.txt"),
         # An archive with a link in it is refused as a whole.
         ("echo 42 > out/42.txt; ln -s 42.txt out/answer.txt", "out/answer.txt"),
+        ("echo 42 > out/42.txt; ln -s 42.txt out/answer.txt; exit 3", "out/answer.txt"),
         ("echo 42 > answer.txt; rm -r out", "answer.txt"),
     ],
-    ids=["beside out", "a link", "no archive"],
+    ids=["beside out", "a link", "a link, then an error", "no archive"],
 )
 def test_files_that_did_not_arrive_are_there_for_the_next_job(folders, command, there):
-    """The command had done its work. To look for the files takes another job, and the
-    submit of that one was what deleted them."""
+    """To look for them takes another job, and the submit of that one deleted them."""
     session = folders("ws")
     first = _send(session, command, outputs=["*.txt"])
     work = _work(folders, session, first)
     _wait_for(work, first)
     reply = session.result({"job_id": first})
-    assert (reply["status"], reply["exit_code"]) == (states.FAILED, 0)
+    exit_code = 3 if command.endswith("exit 3") else 0
+    assert (reply["status"], reply["exit_code"]) == (states.FAILED, exit_code)
     assert f"/work/{first}" in reply["hint"]
+    # The page may have asked first.
+    assert session.result({"job_id": first})["hint"] == reply["hint"]
     assert not (work / first / "out.tar.gz.tmp").exists(), "it takes up room"
 
     for wrong_path in ("no/", ""):
@@ -698,6 +715,8 @@ def test_files_that_did_not_arrive_are_there_for_the_next_job(folders, command, 
         assert end == (states.FAILED if wrong_path else states.SUCCEEDED)
 
     assert _collected_for(session, second)["answer.txt"] == "42\n"
+    session.close({"provider": "byoc:folders"})
+    assert "hint" not in session.result({"job_id": first}), "they went with the sandbox"
 
 
 def test_a_job_that_fails_again_and_again_does_not_fill_the_sandbox(folders):

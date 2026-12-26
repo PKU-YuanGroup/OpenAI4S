@@ -29,10 +29,12 @@ while a pattern it declared in ``outputs`` matched nothing is ``failed`` with
 for failure, it must never be resolved to success by default, and it counts as
 live — something may be running out there, and forgetting it is how a sandbox
 bills unnoticed. Every path that cannot produce an exit code lands there
-deliberately, but for two, which record ``failed`` with
+deliberately, but for three, which record ``failed`` with
 ``termination_reason: no_exit_code``. A cancel or a ``close`` finds the job gone
 without one: the caller asked to be rid of the job, and there is nothing left to
-wait for. Or a poll finds that a later job had cleared the exit code and the files
+wait for. Or a poll finds that nothing is left of a job in its sandbox. Left live,
+that one would hold its slot until a cancel destroys the sandbox, with the jobs
+beside it. Or a poll finds that a later job had cleared the exit code and the files
 of this one, so that nobody can ever read them. That happens only to a job from
 1.0.4 or earlier, when the jobs in a sandbox shared one directory.
 
@@ -3684,6 +3686,9 @@ class ComputeManager:
         the job next collects its files from there. After that the next submit clears
         it away, or a sandbox that is used all day would fill up. Except for one with
         :meth:`_unfetched` work in it, which only another job can fetch.
+
+        The helper refuses a submit that names any other place, so one that a record
+        has from somewhere else is not passed on.
         """
         if self._store is None:
             return {}
@@ -3696,7 +3701,7 @@ class ComputeManager:
         return {
             row["job_id"]: row["workdir"]
             for row in rows
-            if row["workdir"]
+            if row["workdir"] == _sandbox_workdir(row["job_id"])
             and states.is_terminal(row["status"])
             and row["job_id"] not in self._cleared
             and not self._unfetched(row)
@@ -3706,13 +3711,32 @@ class ComputeManager:
     def _unfetched(row: dict) -> bool:
         """Whether a job that is over may have done work that nobody has got.
 
-        Its command exited with 0 and its files are not all here: they could not be
-        brought back, or are not where they were looked for. Or it left no exit code.
-        One that failed by its own account does not count, whatever it had promised.
+        It left no exit code. Or nothing of it arrived, not even its logs, because its
+        archive could not be made or was refused. Or its command exited with 0 and what
+        it had promised was not in there: that may lie beside ``out/``. If the command
+        failed, a missing file is no surprise, and a script may fail many times until
+        it works. Its directories are not kept.
         """
-        if row["exit_code"] == 0:
-            return row["termination_reason"] == states.REASON_OUTPUTS_UNVERIFIED
-        return row["termination_reason"] == states.REASON_NO_EXIT_CODE
+        if row["exit_code"] is None:
+            return row["termination_reason"] == states.REASON_NO_EXIT_CODE
+        if not row["artifact_manifest"]:
+            return True
+        unverified = row["termination_reason"] == states.REASON_OUTPUTS_UNVERIFIED
+        return row["exit_code"] == 0 and unverified
+
+    def _say_where_it_is(self, result: dict, row: dict) -> None:
+        """Tell whoever asks for a sandbox job how to get what did not arrive."""
+        if not row.get("workdir") or result["exit_code"] is None:
+            return  # one that left no exit code has it in its reason
+        if _FILES_GONE in str(row.get("reason") or ""):
+            return  # somebody looked, and it is not there
+        pid, sandbox_id = row["provider"].split(":", 1)[1], row["sandbox_id"]
+        if self._unfetched(row | result) and not self._is_destroyed(pid, sandbox_id):
+            result["hint"] = (
+                f"what the job wrote is still in its sandbox, in {row['workdir']}, for "
+                f"as long as that runs: another job there can copy it into its own "
+                f"out/, with `cp -rL`, since an archive with a link in it is refused"
+            )
 
     def _create_sandbox(
         self, prov: dict, job_id: str, spec: Any, creds: dict, stage: Path
@@ -4438,12 +4462,7 @@ class ComputeManager:
             result["reason"] = reason
         if status == states.TIMED_OUT and termination:
             result["termination_reason"] = termination
-        left = {"exit_code": exit_code, "termination_reason": termination}
-        if job.get("workdir") and self._unfetched(left):
-            result["hint"] = (
-                f"what the job wrote stays in the sandbox, in {job['workdir']}, as long "
-                f"as that runs; another job there can copy it into its own out/"
-            )
+        self._say_where_it_is(result, job | {"termination_reason": termination})
         if phase_err:
             result["phase_read_error"] = phase_err
         if harvest_error:
@@ -4546,11 +4565,7 @@ class ComputeManager:
         None if this is not for a poll to say.
         """
         pid, sandbox_id = job["provider"].split(":", 1)[1], job["sandbox_id"]
-        with _AT_WORK_LOCK:
-            at_work = (self._install_id, pid, sandbox_id) in _AT_WORK.values()
-        # In this order: a stop has noted the end of the sandbox before it leaves.
-        if at_work or self._is_destroyed(pid, sandbox_id):
-            # That may be why it is gone, and a stop records what it has ended.
+        if self._may_be_stopped(pid, sandbox_id):
             return None
         started = self._got_in(self._recorded(job))
         if gone == "launch" and started:
@@ -4593,6 +4608,21 @@ class ComputeManager:
             ),
             gone=gone,
         )
+
+    def _may_be_stopped(self, pid: str, sandbox_id: str, stops: int = 1) -> bool:
+        """Whether something may be gone from this sandbox because of a stop.
+
+        Then it is for that stop to record what it has ended, and why. A stop that asks
+        is at work there itself, so there have to be two. A submit does not count, since
+        it destroys no sandbox that holds an open job.
+        """
+        there = (self._install_id, pid, sandbox_id)
+        with _AT_WORK_LOCK:
+            at_work = [who for who, at in _AT_WORK.items() if at == there]
+        if sum(not isinstance(who, Path) for who in at_work) >= stops:
+            return True
+        # In this order: a stop has noted the end of the sandbox before it leaves.
+        return self._is_destroyed(pid, sandbox_id)
 
     def _end_without_code(
         self,
@@ -4763,6 +4793,8 @@ class ComputeManager:
             # of two clocks did is not in the status.
             if row.get("termination_reason"):
                 result["termination_reason"] = row["termination_reason"]
+        if not left_on_remote:
+            self._say_where_it_is(result, row)
         return result
 
     def _result_ssh(self, job: dict) -> dict:
@@ -5421,7 +5453,11 @@ class ComputeManager:
             # As in `_without_a_job`. One of which nobody knows whether it started is for
             # the stop to end.
             ended = seen.get("gone") not in (None, "launch")
-            if ended and self._got_in(self._recorded(job)):
+            if (
+                ended
+                and self._got_in(self._recorded(job))
+                and not self._may_be_stopped(pid, job["sandbox_id"], stops=2)
+            ):
                 return _AlreadyOver(None)
             return None
         return _AlreadyOver(seen.get("job_exit_code"), _time_limit(seen))

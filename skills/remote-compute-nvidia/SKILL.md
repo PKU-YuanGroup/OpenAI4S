@@ -224,6 +224,10 @@ start, and its log says why (`docker logs`, with the id in the message). A
 resubmit runs into the same thing. A container that ended after earlier jobs
 ran in it is no error: the submit replaces it, see "Warm reuse and `close()`".
 
+A job that is `failed` without an `exit_code` will never report one, and
+`r['reason']` says why: its processes were killed, or the container is gone and
+the outputs with it. Resubmit it.
+
 A plain non-zero `exit_code` with logs is the NIM tool failing on inputs —
 inspect `stdout_tail`/`stderr_tail`. A `4xx`/`5xx` in the curl output means the
 endpoint was reachable and answered: an application/request problem (wrong
@@ -254,6 +258,9 @@ the next `submit_job()` after `.result()` has reported the last job terminal.
 Use relative paths (`out/…`); nothing is harvested from `/work/out`. Leave what
 later jobs should find, such as a venv or downloads, in `/work/cache`: a job's
 own directory is removed by the next submit once the job has been harvested.
+If its files did not arrive, for instance because a link in `out/` made the
+harvest refuse all of it, the directory stays, and `r['hint']` names it. Fetch
+them with another job: `cp -rL ../<jobId>/out/. out/`.
 
 `job.cancel()` removes the container as well, and every job in it ends. The next
 `submit_job()` creates a new one, as it does when the container was removed, has

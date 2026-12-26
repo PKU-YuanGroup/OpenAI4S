@@ -67,6 +67,12 @@ credentials and remote jobs are tied to the real path of the data directory.
 Install 1.0.4 again before anything opens the restored copy: for PyPI,
 `python -m pip install "openai4s[science]==1.0.4"`.
 
+Before you stop the new daemon, refresh the open jobs of sandbox providers
+(`byoc:*`), and cancel those that are still running. The copy knows nothing of a
+job that was submitted after it was made, while its sandbox goes on billing. And
+if 1.0.4 opens the upgraded database, it lists these jobs but does not find their
+results: it calls them running until you cancel them.
+
 Two changes can need an edit in your own scripts:
 
 - **An empty list of child agents.** `host.collect([])` returns an empty
@@ -251,7 +257,11 @@ What else changes:
   inputs are there. So `input.csv` and `out/result.csv` go on working, but
   `/work/input.csv` is not found any more, and `/work/out/result.csv` is not
   collected. The rest of `/work` stays as the jobs leave it until the sandbox is
-  destroyed, so the next job finds an environment that was installed there. Jobs
+  destroyed, so the next job finds an environment that was installed there. When
+  a job is over, the next submit removes its directory, but not if its files did
+  not arrive: 1.0.4 deleted them all the same. The answer to the agent says where
+  they are, and another job can fetch them. If the download breaks off, the job
+  stays open and the next refresh tries again; 1.0.4 recorded it as failed. Jobs
   that 1.0.4 submitted and that are still open are given only what is certainly
   their own. One whose results a later job had cleared is recorded as failed,
   with an unknown outcome, and names that job. If a submit was never answered
@@ -260,6 +270,13 @@ What else changes:
   record are not looked at again. If the agent ever submitted a job to a sandbox
   provider before the one ahead of it had been collected, check the files of
   that earlier one.
+- **Sandbox jobs that are gone.** When a sandbox had ended by itself, or somebody
+  had removed it, 1.0.4 went on showing its jobs as running, and each held a
+  slot. A refresh did not change that, and if the sandbox had been removed,
+  neither did a cancel or `close()`. Now a refresh or a `.result()` records such
+  a job as failed, with an unknown outcome, and says why. It does the same for a
+  job whose processes were killed before they left an exit code, and it ends one
+  whose submit had failed and that never started.
 - **Stopping a kernel.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
