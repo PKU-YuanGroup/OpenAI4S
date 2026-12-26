@@ -186,7 +186,8 @@ not show such a process, or does not let the account read more about it, because
 `sudo` has started it for instance, or `sg` has changed its group, nobody can tell.
 It is then left alone as well, and the stop is unconfirmed unless the job has left
 an exit code. macOS does not tell at all: there a number counts as the job's if no
-process has it as its own.
+process has it as its own and no other job is at work in the process group with that
+number.
 
 One host name can lead to several login nodes, which share the home directory but
 not the processes. So a job notes the machine that it was started on. When nothing
