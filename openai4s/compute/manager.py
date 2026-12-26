@@ -1219,6 +1219,11 @@ _SSH_WRAPPER_MARK = "_o4s_pg="
 #:     names its job, and every process list shows that. That of a job of 1.0.4 or
 #:     earlier does not. So Linux is asked where such a one works. If nobody can tell,
 #:     it is the job's, unless no signal reaches it: another account's.
+#:   * The group of a wrapper has the number of a login shell that has ended, so no
+#:     process has that as its pid. On macOS it would count for any job that had it
+#:     before. So a number is left out there if a wrapper that does not name this job
+#:     is in the group, or something that descends from one. The job's own does not
+#:     name it either if 1.0.4 or earlier started it, but its pid leads to its group.
 #:   * With hidepid, Linux keeps a process off the list that another account runs,
 #:     whose group id is not the login's, or that cannot be dumped, although a
 #:     signal may reach it. So the kernel is asked about each group the list does
@@ -1262,11 +1267,14 @@ if [ -r /proc/self/stat ]; then
   table() { grep -a "" /dev/null /proc/[0-9]*/stat 2>/dev/null; }
   words=$(cat "/proc/$pid/cmdline" 2>/dev/null | tr "\000" " ")
   boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
-  ask=yes
+  ask=yes others=
 else
   table() { ps -A -o pid= -o ppid= -o pgid= -o stat= -o comm= 2>/dev/null; }
   words=$(ps -o args= -p "$pid" 2>/dev/null)
   boot=$(sysctl -n kern.bootsessionuuid 2>/dev/null)
+  others=$(ps -A -o pid= -o args= 2>/dev/null |
+    awk -v mark=" -c $mark" -v own="${dir##*/};" '
+      $0 ~ (mark "(job-|[$][(])") && !index($0, mark own) { printf ",%s", $1 }')
   ask=
 fi
 [ -n "$pgid" ] || pgid=$pid
@@ -1325,7 +1333,7 @@ look() {
     case ",$record$noted," in *",$one,"*) ;; *) noted=$noted,$one ;; esac
   done
   set -- "${1:-}" $(table | awk -v me=$$ -v job="$pid" -v record="$record$noted" \
-    -v ask="$ask" -v known="$known" -v signal="${1:-}" '
+    -v ask="$ask" -v others="$others" -v known="$known" -v signal="${1:-}" '
     function join(g) {
       if (g + 0 < 2 || (g in ours)) return
       ours[g] = 1; order[++joined] = g
@@ -1357,11 +1365,21 @@ look() {
       above[1] = 1
       for (p = me; (p in up) && !(p in above); p = up[p]) above[p] = 1
       if ((job in group) && group[job] + 0 > 1) take(job)
+      count = split(others, number, ",")
+      for (i = 2; i <= count; i++) other[number[i]] = 1
+      do {
+        more = 0
+        for (p in group) {
+          if (p in other) taken[group[p]] = 1
+          else if (up[p] in other) more = other[p] = 1
+        }
+      } while (more)
       count = split(record, number, ",")
       for (i = 1; i <= count; i++) {
         g = number[i]
         if (g + 0 < 2) continue
         if (ask) asked[g] = 1
+        else if (g in taken) continue
         else if (!(g in group)) join(g)
         else if (i == 3 && relay[g] && (up[g] in above)) join(g)
       }
@@ -1581,13 +1599,15 @@ def _ssh_cancel_script(pgid: str, pid: str, workdir: str) -> str:
     as its own is plainly not the job's. If one of them cannot be read, or is not
     shown at all, nobody can tell. It gets no signal, and the stop is not
     confirmed, unless the job has left an exit code. macOS does not tell at all.
-    There, a number counts if no process has it as its pid, and that of the
-    deadline also if a ``timeout`` without a parent has it. A process that has the
+    There, a number counts if no process has it as its pid, unless the wrapper of
+    another job or what descends from it is in that group. That of the deadline
+    counts also if a ``timeout`` without a parent has it. A process that has the
     number of another group of the job, which an earlier stop has noted, is not
     signalled there either, and the stop is not confirmed. 0 is "my own group" and
-    1 is init's, so neither ever counts. One other job can still be stopped in the
-    place of this one: on macOS, if 1.0.4 or earlier has started it and its wrapper
-    has this job's number by now. That one does not say whose it is.
+    1 is init's, so neither ever counts. On macOS another job can still be stopped
+    in the place of this one, because nothing says whose it is: if 1.0.4 or earlier
+    has started it and its wrapper has the number of this one's by now, or if its
+    wrapper was killed on its own and the rest has a number of this job.
 
     Exit 0 says nothing about who ended the job: one that had finished an hour
     earlier was reported as cancelled, with its results still on the host. The

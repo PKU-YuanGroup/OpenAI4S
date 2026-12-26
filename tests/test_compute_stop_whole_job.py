@@ -465,10 +465,11 @@ def _not_listed(*pids):
     )
 
 
-def _given_the_number(client, lab, job_id, number) -> None:
+def _given_the_number(client, lab, job_id, number, group=None) -> None:
     """The job's record names a process of today, as after a restart of its host."""
-    client.store.update_compute_job(job_id, pid=str(number), pgid=str(number))
-    (lab.job_dir(job_id) / ".pgid").write_text(f"{number} {number}")
+    group = group or number
+    client.store.update_compute_job(job_id, pid=str(number), pgid=str(group))
+    (lab.job_dir(job_id) / ".pgid").write_text(f"{number} {group}")
 
 
 def _asked_once(lab, job_id, *names) -> None:
@@ -1587,25 +1588,40 @@ def _nameless(script: str) -> str:
 
 
 #: How to tell whose a wrapper is: by the name in its command line, or else by the
-#: directory that it works in. macOS does not show that.
+#: directory that it works in. macOS does not show that. There, the group of a wrapper
+#: has another number, that of a login shell that has ended. A wrapper in a group with
+#: the job's number is another job's if its own number is not the job's, name or not.
 TOLD_APART = pytest.mark.parametrize(
-    "lab, named",
-    [("linux", True), ("linux", False), pytest.param("mac", True, marks=MAC.marks)],
+    "lab, named, numbers",
+    [
+        pytest.param("linux", True, ["pid"], id="linux"),
+        pytest.param("linux", False, ["pid"], id="linux-nameless"),
+        pytest.param("mac", True, ["pid"], id="mac-pid", marks=MAC.marks),
+        pytest.param("mac", True, ["pgid"], id="mac-group", marks=MAC.marks),
+        pytest.param("mac", True, ["pid", "pgid"], id="mac-both", marks=MAC.marks),
+        pytest.param("mac", False, ["pgid"], id="mac-nameless", marks=MAC.marks),
+    ],
     indirect=["lab"],
 )
 
 
+@pytest.mark.parametrize("how", ["refresh", "cancel"])
 @TOLD_APART
 def test_a_finished_job_is_not_taken_for_another_that_has_its_number(
-    client, lab, worker, named
+    client, lab, worker, named, numbers, how
 ):
     lab.changes += [] if named else [_nameless]
     frame = client.session()
     over = _ended(client, lab, frame, "echo 42 > answer.txt")
-    other, _processes = _started(client, lab, frame, worker("one"), "one")
-    number = client.store.get_compute_job(other)["pid"]
-    _given_the_number(client, lab, over, number)
-    assert _says(client, frame, over) == (states.SUCCEEDED, False)
+    other, others = _started(client, lab, frame, worker("one"), "one")
+    today = client.store.get_compute_job(other)
+    _given_the_number(client, lab, over, *(today[number] for number in numbers))
+    if how == "refresh":
+        assert _says(client, frame, over) == (states.SUCCEEDED, False)
+    else:
+        status, body = _cancel(client, frame, over)
+        assert (status, body["task"]["status"]) == (409, states.SUCCEEDED)
+    assert _still_there(others) == others
     assert _says(client, frame, other) == (states.RUNNING, False)
 
 
@@ -1613,7 +1629,7 @@ def test_a_finished_job_is_not_taken_for_another_that_has_its_number(
 @with_and_without_a_deadline
 @TOLD_APART
 def test_a_stop_leaves_the_job_alone_that_has_the_number_now(
-    client, lab, worker, named, spec, how
+    client, lab, worker, named, numbers, spec, how
 ):
     """It was stopped in the place of one that was gone already."""
     lab.changes += [] if named else [_nameless]
@@ -1621,7 +1637,8 @@ def test_a_stop_leaves_the_job_alone_that_has_the_number_now(
     gone, processes = _started(client, lab, frame, worker("one"), "one", **spec)
     _killed_by_hand(client, lab, gone, processes)
     other, others = _started(client, lab, frame, worker("two"), "two", **spec)
-    _given_the_number(client, lab, gone, client.store.get_compute_job(other)["pid"])
+    today = client.store.get_compute_job(other)
+    _given_the_number(client, lab, gone, *(today[number] for number in numbers))
 
     assert _says(client, frame, gone) == (states.RUNNING, True)
     if how == "cancel":
@@ -1635,6 +1652,61 @@ def test_a_stop_leaves_the_job_alone_that_has_the_number_now(
     assert _still_there(others) == others
     assert not (lab.job_dir(other) / "two.asked").exists()
     assert _says(client, frame, other) == (states.RUNNING, False)
+
+
+@pytest.mark.parametrize(
+    "where, answer",
+    [
+        ("on record", (409, states.FAILED)),
+        ("in the note of an earlier stop", (200, states.CANCELLED)),
+    ],
+    ids=["on record", "in the note of an earlier stop"],
+)
+def test_a_stop_leaves_a_group_alone_that_another_job_has_made(
+    client, lab, worker, where, answer
+):
+    """Its first process has ended, so its number is nobody's own. The others there
+    descend from the wrapper of that job."""
+    frame = client.session()
+    gone, processes = _started(client, lab, frame, worker("one"), "one")
+    _killed_by_hand(client, lab, gone, processes)
+    command = f"set -m; true | {worker('two')}; true"
+    other, others = _started(client, lab, frame, command, "two")
+    group = os.getpgid(int((lab.job_dir(other) / "two.pid").read_text()))
+    assert group not in others | {int(client.store.get_compute_job(other)["pgid"])}
+    if where == "on record":
+        _given_the_number(client, lab, gone, group)
+    else:
+        (lab.job_dir(gone) / ".cancel").write_text(f"groups  -,{group}\n")
+    lab.changes.append(_in_a_hurry)
+
+    status, body = _cancel(client, frame, gone)
+    assert (status, body["task"]["status"]) == answer
+
+    assert _still_there(others) == others
+    assert not (lab.job_dir(other) / "two.asked").exists()
+    assert _says(client, frame, other) == (states.RUNNING, False)
+
+
+def test_a_shell_that_outlives_its_wrapper_is_not_another_jobs(client, lab):
+    """The wrapper has forked it, so it has the same command line."""
+    last = "$(date +%s) - _o4s_t0"
+    waits = "touch forked; until [ -e go ]; do sleep 0.02; done; "
+    lab.changes.insert(
+        0, lambda script: script.replace(last, last.replace("date", f"{waits}date"))
+    )
+    frame = client.session()
+    job_id = _submit(client, frame, "true")
+    _until((lab.job_dir(job_id) / "forked").exists, "the command to end")
+    wrapper = int(client.store.get_compute_job(job_id)["pid"])
+    [shell] = [pid for pid, (up, _state) in _table().items() if up == wrapper]
+    lab.seen.add(shell)
+    os.kill(wrapper, signal.SIGKILL)
+    _until(lambda: not _still_there({wrapper}), "the wrapper to go")
+
+    assert _says(client, frame, job_id) == (states.RUNNING, False)
+    assert _stop(client, frame, job_id) is True
+    assert _still_there({shell}) == set()
 
 
 @pytest.mark.parametrize("named", [True, False])
