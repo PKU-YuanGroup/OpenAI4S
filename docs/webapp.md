@@ -375,6 +375,12 @@ keeps the draft and checks version facts using reads only. Even matching current
 bytes do not identify which request wrote them, and the UI never resends an
 unconfirmed save automatically. Historical version tabs remain read-only.
 
+While a turn, a Cell or another change holds the session's files, the server
+refuses a save with `409 trusted_capture_busy` and writes nothing. The status line
+says so, and the draft stays open: it can be edited and saved again, and Save is
+refused until the run has finished. The page does not save it by itself. If the
+run changed the same file, the next save reports a conflict.
+
 Drafts live only in the current page's memory, keyed by session, artifact and
 baseline version: at most 10 drafts and 8 MiB of original plus edited UTF-8 text.
 Oversized files remain read-only. Tab/session changes, real-time refreshes and
@@ -389,6 +395,10 @@ so save or copy first. Nothing is written to browser persistent storage.
 并发更新会返回冲突，避免覆盖新内容。保存响应丢失或格式错误时保留草稿，只读核对
 版本事实；即使当前内容相同，也不能确认是哪次请求写入，因此不会自动重发保存。
 历史固定版本标签始终只读。
+
+一轮对话、单元或另一处改动占用会话文件时，服务端以 `409 trusted_capture_busy` 拒绝
+保存，什么都不写入。状态行会说明原因，草稿仍可继续修改、再次保存；运行结束之前保存
+仍会被拒绝，页面也不会自动补存。如果这次运行改过同一个文件，再次保存会提示冲突。
 
 草稿仅保留在当前页面内存，按会话、产物和基线版本隔离，最多 10 份，原文及修改
 文本的 UTF-8 总量最多 8 MiB；超大文件只读。切标签、切会话、实时刷新和保存失败

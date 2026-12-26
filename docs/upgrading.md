@@ -93,6 +93,16 @@ What else changes:
   goes. A job's state and what a cancel achieved are said in the interface's
   language, and a cancel that is not confirmed still warns that the job may be
   running and billing.
+- **Changing a file while the session is busy.** While a turn or a Cell runs, the
+  server refuses to save an edit of a session's file, and to restore, rename or
+  delete one. In 1.0.4 the text editor closed the draft after such a refusal and
+  did not say why. Save stayed off even when the run had finished, so the draft
+  could only be copied or discarded. Now the editor says that the session was
+  busy and stays open: go on editing, and press Save again when the run has
+  finished. The page does not save by itself. If the run changed the same file,
+  that save reports a conflict, as it did before. Restoring, renaming, deleting
+  and the other actions on files give this reason in the interface's language,
+  and a refused restore gives it in the version history, which used to cover it.
 - **Stopping a kernel.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
