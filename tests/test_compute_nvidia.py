@@ -403,6 +403,29 @@ def test_a_container_from_before_the_label_is_taken_for_hosted(docker_jobs):
     assert "OPENAI4S_NIM_URL=https://integrate.api.nvidia.com" in last
 
 
+def test_the_form_belongs_to_the_container_until_that_is_closed(docker_jobs):
+    """As the guide says, or a job that was meant to stay here goes to NVIDIA."""
+    manager, containers = docker_jobs
+
+    def endpoint(**params):
+        manager.submit(
+            {
+                "provider": "byoc:nvidia",
+                "command": "true",
+                "provider_params": {"nvidia": params},
+            }
+        )
+        last = json.loads((containers / "calls.log").read_text().splitlines()[-1])
+        [url] = [arg for arg in last if arg.startswith("OPENAI4S_NIM_URL=")]
+        return url.partition("=")[2]
+
+    local = {"mode": "self_hosted", "image": "nim:1"}
+    assert endpoint(mode="hosted") == "https://integrate.api.nvidia.com"
+    assert endpoint(**local) == "https://integrate.api.nvidia.com"
+    manager.close({"provider": "byoc:nvidia"})
+    assert endpoint(**local) == "http://localhost:8000"
+
+
 @pytest.mark.parametrize("how", ["removed", "stopped"])
 def test_the_next_job_gets_a_new_container(docker_jobs, how):
     """A stopped container still shows its owner, and what fails in it is the

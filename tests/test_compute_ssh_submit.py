@@ -351,6 +351,27 @@ def test_a_refusal_of_the_host_is_still_called_one(client, lab):
     assert (row["status"], row["reason"]) == (states.FAILED, "ssh submit rejected")
 
 
+def test_a_job_that_was_not_started_says_how_to_submit_it_again(client, lab):
+    """Its record asks for that. Under its own key there was nothing to do but to
+    reconcile a job that never was."""
+    frame = client.session()
+    lab.answer = _refused
+    with pytest.raises(ComputeError, match="so nothing was started"):
+        _submit(client, frame, "echo once >> log.txt", idempotency_key="fold")
+
+    lab.answer = lambda script, run: None
+    with pytest.raises(ComputeError, match="never started.* another key$") as twice:
+        _submit(client, frame, "echo once >> log.txt", idempotency_key="fold")
+    assert twice.value.error_kind == "duplicate_request"
+
+    job_id = _ended(
+        client, lab, frame, "echo once >> log.txt", idempotency_key="fold-2"
+    )
+    assert _refresh(client, frame, job_id)[1]["status"] == states.SUCCEEDED
+    with pytest.raises(ComputeError, match=f"{job_id}.*; reconcile it instead of"):
+        _submit(client, frame, "echo once >> log.txt", idempotency_key="fold-2")
+
+
 @pytest.mark.parametrize("silent", [False, True], ids=["breaks", "hangs"])
 def test_an_acknowledgement_counts_however_the_connection_ends(client, lab, silent):
     frame = client.session()

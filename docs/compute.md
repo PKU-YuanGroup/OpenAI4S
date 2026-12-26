@@ -353,7 +353,9 @@ result — so reconcile surfaces the job with its receipt and lets a poll resolv
 it. Pass `idempotency_key` to `submit_job` to make a retry of the same logical
 work safe: a second submit under a key that already has a job is refused with
 `duplicate_request` rather than becoming a second remote job, and the key
-survives a restart, which is precisely when a client retries.
+survives a restart, which is precisely when a client retries. A job that was
+refused after it was put on record (`submit_rejected`) keeps its key as well. The
+refusal then says that this job was never started, so take another key.
 
 BYOC sandboxes carry an owner tag, the install id, and the helper refuses to
 poll, cancel or reuse a sandbox whose tag is not this install's. The id is kept

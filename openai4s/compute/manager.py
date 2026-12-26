@@ -3017,13 +3017,20 @@ class ComputeManager:
             idempotency_key, self._owner_key
         )
         if existing is not None:
-            raise ComputeError(
-                f"a job for idempotency key {idempotency_key!r} already "
-                f"exists ({existing['job_id']}, status "
-                f"{existing.get('status')!r}); reconcile it instead of "
-                f"submitting again",
-                "duplicate_request",
-            )
+            raise self._duplicate(idempotency_key, existing)
+
+    @staticmethod
+    def _duplicate(idempotency_key: str, first: dict) -> ComputeError:
+        """The refusal of a second submit under one key, which names the ``first``."""
+        way_out = "reconcile it instead of submitting again"
+        if first.get("termination_reason") == states.REASON_SUBMIT_REJECTED:
+            # Then there is nothing to reconcile, and its own refusal said to resubmit.
+            way_out = "it was never started, so submit this one under another key"
+        return ComputeError(
+            f"a job for idempotency key {idempotency_key!r} already exists "
+            f"({first['job_id']}, status {first.get('status')!r}); {way_out}",
+            "duplicate_request",
+        )
 
     def _claim(
         self,
@@ -3075,13 +3082,7 @@ class ComputeManager:
                     idempotency_key, self._owner_key
                 )
                 if winner is not None:
-                    raise ComputeError(
-                        f"a job for idempotency key {idempotency_key!r} already "
-                        f"exists ({winner['job_id']}, status "
-                        f"{winner.get('status')!r}); reconcile it instead of "
-                        f"submitting again",
-                        "duplicate_request",
-                    ) from exc
+                    raise self._duplicate(idempotency_key, winner) from exc
             # An integrity error with no idempotency key means a genuine
             # constraint bug (e.g. a job_id collision), not a race to paper
             # over — surface it rather than run unrecorded.
