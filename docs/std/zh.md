@@ -839,11 +839,11 @@ JSON 响应会被完整解析后放在 `result["json"]` 下（响应体最多 2 
 ssh 主机上的作业就是这样得到输入的；对 byoc，由 `submit_job(inputs=[...])` 暂存。
 
 ## host.ComputeInstance.close
-<!-- en: 9ad4cb6ecd -->
+<!-- en: b434fc7903 -->
 
 终止该句柄的容器（byoc），取消仍在运行的作业。它们在 ssh 主机上的工作目录会留下。
 
-每个句柄都应以 `close()` 结束，并在其最后一个作业之后调用。对 byoc，容器由各个句柄共用，别的句柄仍在里面运行的作业也会随之结束。容器不论空闲多久都会一直计费，直到 `close()`；只有 Modal 会在它的寿命结束时自行终止它。请在 `.result()` 报告作业已到终态、确认已收取输出，并且保存了 glob 未覆盖的内容之后再关闭。已经结束却没有被轮询过的作业会先收取输出，再列在 `already_terminal` 下。
+每个句柄都应以 `close()` 结束，并在其最后一个作业之后调用。对 byoc，容器由各个句柄共用，别的句柄仍在里面运行的作业也会随之结束。容器不论空闲多久都会一直计费，直到 `close()`；只有 Modal 会在它的寿命结束时自行终止它。请在 `.result()` 报告作业已到终态、确认已收取输出，并且保存了 glob 未覆盖的内容之后再关闭。已经结束却没有被轮询过的作业会先收取输出，再列在 `already_terminal` 下。沙箱已停止、或提供方不认识它，因而无从询问的作业，不会由此结束：只有 `job.cancel()` 才会放弃它。
 
 ## host.ComputeInstance.attach_job
 <!-- en: ef925a6b14 -->
@@ -891,7 +891,7 @@ ssh 主机上的作业就是这样得到输入的；对 byoc，由 `submit_job(i
 作业仍在运行时返回 `{'status': 'running', ...}`。到达终态后返回 `{status, exit_code, output_files, featured_files, left_on_remote, left_on_remote_files?, remote_workdir, stdout_tail?, stderr_tail?, job_wall_s?, ...}`。在 `status='failed'` 或 `status='timed_out'` 时不会抛出异常——请读取 `exit_code` / `error_kind`。
 
 ## host.ComputeJob.cancel
-<!-- en: 127d1f63df -->
+<!-- en: 467d759e2a -->
 
 终止正在运行的作业（在 ssh 主机上，先向它的进程发 `SIGTERM`，再发 `SIGKILL`；对 byoc，是销毁它的沙箱）。
 
@@ -900,6 +900,8 @@ ssh 主机上的作业就是这样得到输入的；对 byoc，由 `submit_job(i
 已经结束的作业不会被取消，而是先收取它的输出：`status` 是它的真实结局，并带有 `conflict`，之后 `.result()` 会返回这些文件。没有留下退出码的作业记为 `failed`，结局未知。
 
 对 byoc，取消会销毁沙箱，其中的作业全部随之结束：`released` 列出一起停止的其他作业，`already_terminal` 列出此前已经结束、先收取了输出的作业。下一次 `submit_job()` 会在新的沙箱里运行。
+
+如果那个沙箱已停止，或提供方不认识它，就无从询问里面的作业，`reason` 会说明这一点。只有在这之后的取消才会放弃它们，而且是一次全部放弃。
 
 抛出的错误若带有 `.indeterminate is True`（或其 `error_kind` 属于封闭的“取消结果不确定”集合），表示远端没有确认已停止。不要把这种情况当作已取消。
 

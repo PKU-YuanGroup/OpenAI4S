@@ -34,8 +34,8 @@ the state was last *established*, and the module deliberately omits a read time
 so a stale row cannot look freshly confirmed.
 
 **Every transport couples state and bytes.** The SSH path runs one bounded probe
-script (the job's wrapper is alive → `RUNNING`; else `.rc` → `RC <code>
-[TIMEOUT]`; else `NORC`, or `NORC LEFT` while other processes of the job are
+script (the job's wrapper is alive → `RUNNING`; else `rc` → `RC <code>
+[TIMEOUT]`; else `NORC`, with `LEFT` while other processes of the job are
 there; behind the tag `OPENAI4S_PROBE`, since a login script may print as well)
 and then harvests over SCP/tar inside the same `result()` call; an
 unreachable host returns `status: unknown` with `error_kind: unknown_state` and
@@ -81,7 +81,7 @@ submit are writes as well.
 | `GET …/compute/tasks` | Durable-record read only; owner-scoped; `polled: false`; zero remote action. |
 | SSH transport | Bounded probe then harvest, same call; unreachable host or missing exit code is `unknown`, not `failed`. |
 | BYOC transport | Resident `wait` op then in-sandbox archive harvest, same call; missing terminal evidence is `unknown`. |
-| Provider contract | No status operation; state lives in the host's wrapper files (`.phase`, `.rc`, `.timeout`) and needs a remote `exec` to read. |
+| Provider contract | No status operation; state lives in the files of the job's wrapper (`.phase` in a sandbox, `rc` and `timeout` in `~/.openai4s-jobs/.state/<job_id>/` over SSH) and needs a remote `exec` to read. |
 | Owner scope | `owner_key` is the session workspace; another session's id is `not_found` with no existence confirmation. |
 | SDK `status()` / `reconcile()` / `job_history()` | Local daemon counters; last-stop live rows with no resubmission; append-only event read. |
 | `compute_result` tool and SDK `.result()` | Write-capable: harvests files, may commit terminal state; not an observation call. |
@@ -96,7 +96,7 @@ not, the answer is "unsupported", never a guess.
 | Proposed surface | Proposed observation contract |
 | --- | --- |
 | Durable record (`status`, timestamps) | Observable locally with no remote call. It is recorded evidence, reported as such, and never presented as current remote truth. |
-| SSH process liveness (`pid`, `.rc`, `.timeout`) | Observable in principle with a probe that returns no bytes and writes nothing. Today the probe exists only inside `result()`, coupled to the harvest. |
+| SSH process liveness (`pid`, `rc`, `timeout`) | Observable in principle with a probe that returns no bytes and writes nothing. Today the probe exists only inside `result()`, coupled to the harvest. |
 | BYOC sandbox job state | Depends on the provider and the resident helper. The probe-only path exists but is unwired; every probe is still a remote `exec`. A provider that cannot answer yields `unsupported`. |
 | Scheduler or queue position for a `host.compute` job | Not modelled: the SSH transport runs its wrapper under `nohup`, and no provider contract exposes a queue. The separate `openai4s/orchestration/` control plane observes its own scheduler allocations — a different subsystem, not a compute-job observation. |
 | Remote file manifest or digest | Not observable without transfer. An observation must not imply that file contents were seen; only explicit retrieval harvests and hashes. |
@@ -134,7 +134,7 @@ archive — otherwise it answers `unsupported`.
 | Scope | Exactly one job identity per call, for the calling owner. No batch, no list, no "observe every live job" fan-out. |
 | Input identity | The durable record's own facts — `owner_key`/root frame, `job_id`, `provider`, remote handle. A caller-supplied remote path, command or process id is never accepted. |
 | Output | A normalized answer: observation `state`, `observed_at`, a bounded reason and at most the wrapper's status evidence. No file bytes, no manifest, no digest, no job-row write. |
-| Read-only transport | The probe may run one bounded remote read (for example `kill -0`, reading `.rc` or `.phase`) but must never stream `out.tar.gz`, unpack an archive or write the workspace/data directory. |
+| Read-only transport | The probe may run one bounded remote read (for example `kill -0`, reading `rc` or `.phase`) but must never stream `out.tar.gz`, unpack an archive or write the workspace/data directory. |
 | No resubmission | Observation cannot submit, retry, cancel or terminate; those remain separate explicit actions with their own permissions. |
 | Capability declaration | A provider or transport either declares observation support with a read-only probe or answers `unsupported`. An undeclared or unverifiable capability is `unsupported`, never a best-effort harvest. |
 | Bound and timeout | One bounded timeout per observation (the value is a later implementation decision). Expiry is `unknown`; there is no background retry, and repeated observations are independent bounded calls. |

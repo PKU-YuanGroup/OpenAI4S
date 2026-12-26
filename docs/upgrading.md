@@ -73,7 +73,7 @@ job that was submitted after it was made, while its sandbox goes on billing. And
 if 1.0.4 opens the upgraded database, it lists these jobs but does not find their
 results: it calls them running until you cancel them.
 
-Two changes can need an edit in your own scripts:
+Three changes can need an edit in your own scripts:
 
 - **An empty list of child agents.** `host.collect([])` returns an empty
   result at once. In 1.0.4 an empty list meant every direct child, and without
@@ -81,6 +81,14 @@ Two changes can need an edit in your own scripts:
   relied on that now calls `host.collect()` or passes `None`; the native tool
   `collect_children` leaves `child_ids` out. A list that names children, and
   the check of `timeout`, work as before.
+- **Sandbox jobs that name `/work`.** A job of a sandbox provider (`byoc:*`) now
+  starts in a directory of its own, `/work/<job_id>`. Its inputs are in there,
+  and only what is in there is collected. So use relative paths: `input.csv` and
+  `out/result.csv` go on working, but `/work/input.csv` is not found any more,
+  and `/work/out/result.csv` is not collected, even if the job succeeds. `/work`
+  is no longer cleared between jobs either. A job that creates something there
+  has to look first whether it exists:
+  `[ -d /work/env ] || python -m venv /work/env`.
 - **Sandbox jobs that run out of time.** A job of a sandbox provider (`byoc:*`)
   that reached its own `timeout_seconds` is now recorded as timed out, as an ssh
   job is. 1.0.4 recorded it as failed, with exit code 124. A script that looks
@@ -239,15 +247,17 @@ What else changes:
   `ssh` command to try in a terminal. If the connection is lost after that, the
   job says that it may be running there. A refresh looks for it on the host. A
   cancel ends it or, if it has not arrived there yet, keeps it from starting.
-  Refresh or cancel such jobs that 1.0.4 has left as well.
+  Refresh such jobs that 1.0.4 has left as well, and cancel those that are still
+  open then.
 - **SSH names that lead to several machines.** On many clusters, one host name
   leads to one login node today and to another tomorrow. They share the home
   directory, but each has its own processes. When a cancel reached another node
-  than the job's, 1.0.4 recorded the job as cancelled while it went on. Now a job
-  notes the machine that it was started on. On another one, a refresh and a
-  cancel say so and name the job's machine, and the job stays open. Make the name
-  lead to that machine, in `~/.ssh/config`, and cancel again. A job that 1.0.4
-  submitted has no such note: cancel it only while the name leads to its node.
+  than the job's, 1.0.4 recorded the job as cancelled while it went on. Now a
+  job notes the machine that it was started on. On another one, a refresh and a
+  cancel say so and name the job's machine, and the job stays open. Make the
+  name lead to that machine, in `~/.ssh/config`, and cancel again. A job that
+  1.0.4 submitted has no such note. Cancel it only while the name leads to its
+  node: on another one, a cancel records it as failed while it runs on.
 - **New jobs after a sandbox is gone.** The jobs of a sandbox provider
   (`byoc:*`) share one sandbox, and cancelling a job destroys it. In 1.0.4 the
   agent could not submit to that provider afterwards. Each attempt was refused
@@ -281,23 +291,21 @@ What else changes:
   files. Now each job has a directory of its own in the sandbox,
   `/work/<job_id>`, and is given only what is in there. The agent can submit the
   next job before it has collected the last one. If that one is still running,
-  both run at the same time. A command starts in its job's directory, and its
-  inputs are there. So `input.csv` and `out/result.csv` go on working, but
-  `/work/input.csv` is not found any more, and `/work/out/result.csv` is not
-  collected. The rest of `/work` stays as the jobs leave it until the sandbox is
-  destroyed, so the next job finds an environment that was installed there. When
-  a job is over, the next submit removes its directory, but not if its files did
-  not arrive or a time limit stopped it: 1.0.4 deleted them all the same. The
-  answer to the agent says where they are and how to fetch them. If the download
-  breaks off, the job stays open and the next refresh tries again; 1.0.4
-  recorded it as failed. Jobs that 1.0.4 submitted and that are still open are
-  given only what is certainly their own. One whose results a later job had
-  cleared is recorded as failed, with an unknown outcome, and names that job. If
-  a submit was never answered and it cannot be told whose results are in the
-  sandbox, nothing is collected, and the job stays open until it is cancelled.
-  Jobs that already have an end on record are not looked at again. If the agent
-  ever submitted a job to a sandbox provider before the one ahead of it had been
-  collected, check the files of that earlier one.
+  both run at the same time. The rest of `/work` stays as the jobs leave it
+  until the sandbox is destroyed, so the next job finds an environment that was
+  installed there. When a job is over, the next submit removes its directory,
+  but not if its files did not arrive or a time limit stopped it: 1.0.4 deleted
+  them all the same. The answer to the agent says where they are and how to
+  fetch them. If the download breaks off, the job stays open and the next
+  refresh tries again; 1.0.4 recorded it as failed. Jobs that 1.0.4 submitted
+  and that are still open are given only what is certainly their own. One whose
+  results a later job had cleared is recorded as failed, with an unknown
+  outcome, and names that job. If a submit was never answered and it cannot be
+  told whose results are in the sandbox, nothing is collected, and the job stays
+  open until it is cancelled. Jobs that already have an end on record are not
+  looked at again. If the agent ever submitted a job to a sandbox provider
+  before the one ahead of it had been collected, check the files of that earlier
+  one.
 - **Sandbox jobs that are gone.** When a sandbox had ended by itself, or
   somebody had removed it, 1.0.4 went on showing its jobs as running, and each
   held a slot. A refresh did not change that, and if the sandbox had been
@@ -311,8 +319,10 @@ What else changes:
   next refresh collects what they had finished. If the provider does not know a
   sandbox, it may have been removed. Or it is asked with other credentials now,
   or `docker` leads to another Docker, and then the sandbox may still be running
-  there. In both cases the jobs stay open until you cancel one of them twice:
-  the first time only tells you which case it is.
+  there. In both cases the jobs stay open until you cancel one of them. If its
+  row does not say yet which case it is, the cancel only tells you and ends
+  nothing, so that you can still get at the files. Closing a handle never ends
+  these jobs.
 - **NVIDIA jobs beside a server of their own.** With `mode: self_hosted`, a job
   runs beside a NIM server on your GPU. 1.0.4 started that server, but gave the
   job the address of NVIDIA's hosted service and your key for it, so the job sent
@@ -379,9 +389,12 @@ What else changes:
   The files are fetched before that answer, so it can take as long as a refresh.
   And it is 409 when the job ends while a cancel is on its way that the remote
   then does not confirm; 1.0.4 answered 202. It is 202 with the new reason
-  `sandbox_unconfirmed` when the job had ended but the provider did not confirm
-  that its sandbox is gone; `task` says how the job ended. A job of another
-  session, or one that does not exist, is still 404.
+  `sandbox_unconfirmed` when the job is over but the provider did not confirm
+  that its sandbox is gone; `task` says how the job ended. That can also be a
+  job that this cancel ended on record only, because the provider does not know
+  its sandbox. `hint` is no longer one fixed sentence: it says why a cancel did
+  not go through, if the record does. A job of another session, or one that does
+  not exist, is still 404.
   `POST /frames/{fid}/compute/tasks/{job_id}/refresh` answers `polled: false`
   when the job's host gave no usable answer; 1.0.4 answered `true` there as
   well. In `GET /diagnostics/status`,

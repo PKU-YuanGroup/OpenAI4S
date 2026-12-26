@@ -108,7 +108,7 @@ if r['status'] == 'succeeded':
 # `unknown` is not a finished job: poll again rather than closing over it.
 ```
 
-`command=` is interpolated into a `run.sh` and run with `bash run.sh`. For
+`command=` is interpolated into a `run.sh`, which `bash` runs. For
 anything beyond one program with arguments, ship a script through `inputs=`
 and run it. `inputs=` stage flat into the directory in which the command
 starts; only `./out/` plus `stdout.log`/`stderr.log` in there is harvested, so
@@ -142,8 +142,8 @@ ran out, the outputs are gone with it: resubmit with a longer `timeout`.
 
 If a job is `unknown` and `r['reason']` says that the provider does not know its
 sandbox, it may still run and bill: Modal answers the same to a token of another
-workspace. Tell the user, and do not cancel just to free the slot: a second
-`job.cancel()` ends every job in that sandbox on record only.
+workspace. Tell the user, and do not cancel just to free the slot: `job.cancel()`
+then ends every job in that sandbox, on record only. `c.close()` does not.
 
 ## Warm reuse and `close()`
 
@@ -164,8 +164,9 @@ own directory is removed by the next submit once the job has been harvested.
 If its files did not arrive, for instance because a link in `out/` made the
 harvest refuse all of it, or if a time limit stopped the job, the directory stays.
 `r['hint']` names it and says how to fetch what is in there. Mostly another job
-can: `cp -rL ../<jobId>/out/. out/`. Read the hint first, because sometimes the next
-job would destroy it.
+can: `cp -rL ../<jobId>/out/. out/`. Do not copy the whole directory, because its
+logs would take the place of the new ones. Read the hint first, because sometimes
+the next job would destroy it.
 
 `job.cancel()` destroys the sandbox as well, and every job in it ends. The next
 `submit_job()` creates a new one, as it does when the lifetime of the old one ran

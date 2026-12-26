@@ -174,7 +174,7 @@ Only `./out/` (plus `stdout.log`/`stderr.log`) is harvested. If your tool
 writes elsewhere, end `command=` with `cp -r <results> out/`. `outputs=` globs
 are a post-harvest featured/hidden filter, not a what-to-collect directive.
 
-`command=` is interpolated into a `run.sh` and run via `bash run.sh`. For
+`command=` is interpolated into a `run.sh`, which `bash` runs. For
 anything beyond a single program-with-args — nested quotes, heredocs,
 pipelines — write the script to a workspace file, ship it via `inputs=`, and
 use `command='bash script.sh'`. Multi-layer shell escaping inside `command=`
@@ -236,8 +236,8 @@ container was stopped, as it is when Docker is restarted, everything is still in
 there: once the user has started it again (`docker start`), `.result()` collects a
 job that had finished. If `docker` does not know the container, it was removed, or
 `docker` leads to another Docker than before, where the job may still run. Tell the
-user, and do not cancel just to free the slot: a second `job.cancel()` gives up
-every job in that container.
+user, and do not cancel just to free the slot: once `r['reason']` says this,
+`job.cancel()` gives up every job in that container. `c.close()` does not.
 
 A plain non-zero `exit_code` with logs is the NIM tool failing on inputs —
 inspect `stdout_tail`/`stderr_tail`. A `4xx`/`5xx` in the curl output means the
@@ -272,8 +272,9 @@ own directory is removed by the next submit once the job has been harvested.
 If its files did not arrive, for instance because a link in `out/` made the
 harvest refuse all of it, or if a time limit stopped the job, the directory stays.
 `r['hint']` names it and says how to fetch what is in there. Mostly another job
-can: `cp -rL ../<jobId>/out/. out/`. Read the hint first, because sometimes the next
-job would destroy it.
+can: `cp -rL ../<jobId>/out/. out/`. Do not copy the whole directory, because its
+logs would take the place of the new ones. Read the hint first, because sometimes
+the next job would destroy it.
 
 `job.cancel()` removes the container as well, and every job in it ends. The next
 `submit_job()` creates a new one, as it does when the container was removed, has

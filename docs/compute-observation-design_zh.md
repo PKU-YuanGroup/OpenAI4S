@@ -27,8 +27,8 @@
 的时间，模块刻意不写读取时间，避免陈旧行看起来像刚被确认过。
 
 **每条传输都把状态与字节绑在一起。** SSH 路径运行一条有界探测脚本
-（任务的外层脚本还活着 → `RUNNING`；否则 `.rc` → `RC <code> [TIMEOUT]`；否则
-`NORC`，任务的其他进程还在时为 `NORC LEFT`；回答前有 `OPENAI4S_PROBE` 标记，
+（任务的外层脚本还活着 → `RUNNING`；否则 `rc` → `RC <code> [TIMEOUT]`；否则
+`NORC`，任务的其他进程还在时带 `LEFT`；回答前有 `OPENAI4S_PROBE` 标记，
 因为登录脚本也可能打印内容），
 随后在同一次 `result()` 调用内通过 SCP/tar 取回产物；主机不可达时返回
 `status: unknown`、`error_kind: unknown_state` 与 `host_answered: false`，且从不缓存。BYOC 路径派发
@@ -67,7 +67,7 @@ provider 契约本身（[`ByocProvider`](../openai4s_compute_provider/_protocol.
 | `GET …/compute/tasks` | 只读持久记录；按所有者隔离；`polled: false`；零远端动作。 |
 | SSH 传输 | 同一次调用里先有界探测、后取回；主机不可达或缺少退出码记为 `unknown`，不是 `failed`。 |
 | BYOC 传输 | 同一次调用里先走 resident 的 `wait`、再取回沙箱内归档；缺失终态证据记为 `unknown`。 |
-| provider 契约 | 没有状态操作；状态存在于宿主的包装文件（`.phase`、`.rc`、`.timeout`），读取需要一次远端 `exec`。 |
+| provider 契约 | 没有状态操作；状态存在于任务外层脚本写的文件（沙箱里是 `.phase`，SSH 上是 `~/.openai4s-jobs/.state/<job_id>/` 里的 `rc` 和 `timeout`），读取需要一次远端 `exec`。 |
 | 所有者范围 | `owner_key` 是会话工作区；另一个会话的 id 为 `not_found`，不确认其存在。 |
 | SDK `status()` / `reconcile()` / `job_history()` | 本地 daemon 计数；上次停止时仍活跃的行且不重提；只追加事件读取。 |
 | `compute_result` 工具与 SDK `.result()` | 具备写能力：取回文件、可能提交终态；不是观察调用。 |
@@ -81,7 +81,7 @@ provider 契约本身（[`ByocProvider`](../openai4s_compute_provider/_protocol.
 | 拟议接口面 | 拟议观察契约 |
 | --- | --- |
 | 持久记录（`status`、时间戳） | 本地可读，零远端调用。它是已记录证据，并如实按此报告，绝不呈现为当前远端真值。 |
-| SSH 进程存活（`pid`、`.rc`、`.timeout`） | 原则上可用一次不返回字节、不写文件的探针观察；今天该探针只存在于 `result()` 内部，且与取回耦合。 |
+| SSH 进程存活（`pid`、`rc`、`timeout`） | 原则上可用一次不返回字节、不写文件的探针观察；今天该探针只存在于 `result()` 内部，且与取回耦合。 |
 | BYOC 沙箱任务状态 | 取决于 provider 与 resident 辅助进程。probe-only 路径存在但未接线；每次探测仍是一次远端 `exec`。provider 无法回答时给出 `unsupported`。 |
 | `host.compute` 任务的调度器或队列位置 | 未建模：SSH 传输把包装进程跑在 `nohup` 下，也没有 provider 契约暴露队列。另有的 `openai4s/orchestration/` 控制面观察它自己的调度器分配——那是不同的子系统，不是计算任务的观察。 |
 | 远端文件清单或摘要 | 不经传输不可观察。观察不得暗示看到过文件内容；只有显式取回才会取回并计算摘要。 |
@@ -116,7 +116,7 @@ sandbox id 并不构成任务身份。
 | 范围 | 每次调用恰好针对一个任务身份，且属于调用者所有者。没有批量、没有列表、没有“观察所有活跃任务”的扇出。 |
 | 输入身份 | 持久记录自身的事实——`owner_key`／根帧、`job_id`、`provider`、远端句柄。绝不接受调用者提供的远端路径、命令或进程 id。 |
 | 输出 | 归一化答案：观察 `state`、`observed_at`、有界原因，以及至多包装进程的状态证据。没有文件字节、没有清单、没有摘要，也不写任务行。 |
-| 只读传输 | 探针可以执行一次有界远端读取（例如 `kill -0`、读 `.rc` 或 `.phase`），但绝不流出 `out.tar.gz`、不解包归档、不写工作区／数据目录。 |
+| 只读传输 | 探针可以执行一次有界远端读取（例如 `kill -0`、读 `rc` 或 `.phase`），但绝不流出 `out.tar.gz`、不解包归档、不写工作区／数据目录。 |
 | 不重提 | 观察不能提交、重试、取消或终止；那些仍是独立的显式动作，各有自己的权限。 |
 | 能力声明 | provider 或传输要么声明用只读探针支持观察，要么回答 `unsupported`。未声明或无法验证的能力即 `unsupported`，绝不是尽力而为的取回。 |
 | 界限与超时 | 每次观察一个有时限的超时（数值留给后续实现决定）。到期即 `unknown`；没有后台重试，重复观察是相互独立的有界调用。 |

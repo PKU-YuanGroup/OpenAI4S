@@ -162,6 +162,10 @@ class _ComputeJob:
         those that had ended and were harvested first. The next
         submit_job() starts in a new sandbox.
 
+        If that sandbox was stopped, or the provider does not know it,
+        nobody can ask about the jobs in there, and ``reason`` says so.
+        Only a cancel that comes after that gives them up, all at once.
+
         A raised error with ``.indeterminate is True`` (or
         ``error_kind`` in the closed cancel-indeterminate set) means the
         remote did not confirm the stop. Do not treat that as cancelled.
@@ -447,7 +451,9 @@ class _ComputeInstance:
         its lifetime is over. Close once ``.result()`` has reported the job
         terminal, the harvest is confirmed, and you've saved anything the
         globs missed. A job that had ended without being polled is harvested
-        first and listed under ``already_terminal``."""
+        first and listed under ``already_terminal``. A job that nobody can
+        ask about, because its sandbox was stopped or the provider does not
+        know it, is not ended: only ``job.cancel()`` gives it up."""
         self._reuse_via = None
         return self._compute_call(
             "close",

@@ -156,7 +156,7 @@ the error text and wait; don't loop on your own.
 
 ## `c.submit_job` on SSH
 
-`command` is a job script. It runs with `bash run.sh` on the machine that the
+`command` is a job script. It runs with `bash` on the machine that the
 alias leads to. No scheduler is asked: directives such as `#SBATCH` are only
 comments.
 
@@ -183,9 +183,8 @@ shows what's there before harvest. The `|| true` matters: under
 line the user reads to decide whether to let this run on their allocation:
 name the tool, the target, and the scale; on a retry, say what's different.
 A file that already lives on the host needs no upload: read it by its absolute
-path. To go on from an earlier job, copy its results and not its whole directory:
-the files in there whose names begin with a dot are how the host keeps track of
-that job. `c.upload` takes one file of at most 512 MB. `outputs` — bare string is a featured
+path. To go on from an earlier job, copy the results that you need and not its
+whole directory: its logs would take the place of the new ones. `c.upload` takes one file of at most 512 MB. `outputs` — bare string is a featured
 deliverable; `{glob, visibility:'hidden'}` is diagnostic;
 `{glob, residency:'remote'}` stays on the cluster, is not owed to the harvest,
 and comes back in `left_on_remote_files`. The harvest caps at ~100 MB per file:
