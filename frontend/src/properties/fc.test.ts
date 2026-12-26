@@ -28,6 +28,8 @@ describe("the property-test gate profile", () => {
     expect(gate).toEqual({ seed: GATE_SEED, numRuns: GATE_RUNS });
     expect(profileFor({ OPENAI4S_FC_RUNS: "2000", OPENAI4S_FC_SEED: "7" })).toEqual({ seed: 7, numRuns: 2000 });
     expect(profileFor({ OPENAI4S_FC_SEED: "random" })).toEqual({ numRuns: GATE_RUNS });
+    // An empty input of a CI form asks for nothing.
+    expect(profileFor({ OPENAI4S_FC_RUNS: "", OPENAI4S_FC_SEED: " " })).toEqual(gate);
     // The properties beside this file run with what this run asked for.
     expect(fc.readConfigureGlobal()).toMatchObject(profileFor(env));
   });
@@ -46,11 +48,13 @@ function testFiles(dir: string): string[] {
 /**
  * The lines of `text` where an `fc.assert` does not stand behind `await`, so
  * its promise can be dropped. Only a comment that opens its line is left out:
- * a `/*` or `//` further in may be part of a string.
+ * a `/*` or `//` further in may be part of a string. An awaited one is not
+ * reported when the callback around it is async and dropped itself, as in
+ * `forEach(async () => …)`.
  */
 function unawaitedAsserts(text: string): number[] {
   const code = text.replace(/^[ \t]*(?:\/\*[\s\S]*?\*\/|\/\/[^\n]*)/gm, (comment) => comment.replace(/[^\n]/g, " "));
-  return [...code.matchAll(/(\bawait\s+)?\bfc\s*\.\s*assert\b/g)]
+  return [...code.matchAll(/(\bawait[ \t]+)?\bfc\s*\.\s*assert\b/g)]
     .filter((match) => !match[1])
     .map((match) => code.slice(0, match.index).split("\n").length);
 }
@@ -73,6 +77,7 @@ describe("a property that fails", () => {
     const call = "fc" + ".assert(p)";
     expect(unawaitedAsserts(`it("x", () => {\n  ${call};\n});`)).toEqual([2]);
     expect(unawaitedAsserts(`const limit = 0; // never true\n${call};`)).toEqual([2]);
+    expect(unawaitedAsserts(`const limit = 0; // must await\n${call};`)).toEqual([2]);
     expect(unawaitedAsserts(`[0].forEach((n) => ${call});`)).toEqual([1]);
     expect(unawaitedAsserts(`const run = ${call};`)).toEqual([1]);
     expect(unawaitedAsserts(`it("x", async () => {\n  // ${call} alone is dropped\n  await ${call};\n});`)).toEqual([]);

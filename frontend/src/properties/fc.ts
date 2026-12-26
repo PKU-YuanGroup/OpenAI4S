@@ -23,7 +23,7 @@ export const GATE_RUNS = 100;
 /** The seed and the number of runs `from` asks for; the gate's where it asks for none. */
 export function profileFor(from: Env): { numRuns: number; seed?: number } {
   const requestedRuns = Number(from.OPENAI4S_FC_RUNS);
-  const requestedSeed = from.OPENAI4S_FC_SEED;
+  const requestedSeed = from.OPENAI4S_FC_SEED?.trim();
   return {
     numRuns:
       Number.isInteger(requestedRuns) && requestedRuns > 0
@@ -32,7 +32,7 @@ export function profileFor(from: Env): { numRuns: number; seed?: number } {
     ...(requestedSeed === "random"
       ? {}
       : {
-          seed: Number.isInteger(Number(requestedSeed))
+          seed: requestedSeed && Number.isInteger(Number(requestedSeed))
             ? Number(requestedSeed)
             : GATE_SEED,
         }),
