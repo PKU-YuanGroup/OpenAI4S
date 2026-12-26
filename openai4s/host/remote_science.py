@@ -22,6 +22,8 @@ import uuid
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from openai4s.host.run_evidence import RunEvidence
+
 
 class RemoteScienceService:
     """Run verified folding and mutation-scoring wrappers on remote GPUs."""
@@ -34,12 +36,14 @@ class RemoteScienceService:
         environment: Callable[[], Mapping[str, str]] | None = None,
         job_suffix: Callable[[], str] | None = None,
         provenance_recorder: Callable[..., None] | None = None,
+        current_run: Callable[[], RunEvidence | None] | None = None,
     ) -> None:
         self._registry_factory = registry_factory
         self._run_command = run_command
         self._environment = environment
         self._job_suffix_factory = job_suffix
         self._provenance_recorder = provenance_recorder
+        self._current_run = current_run
         self._remote_provenance: list[dict] | None = None
 
     def _registry(self) -> Any:
@@ -68,7 +72,10 @@ class RemoteScienceService:
         remote_dir: str,
         provenance_json: str | None,
     ) -> None:
-        """Buffer one remote job's environment for the producing cell."""
+        """Note one remote job's environment for the run that asked for it.
+
+        Only a call that no run made is buffered here, for the next capture.
+        """
         environment = None
         if provenance_json:
             try:
@@ -82,6 +89,10 @@ class RemoteScienceService:
             "remote_dir": remote_dir,
             "env": environment,
         }
+        run = self._current_run() if self._current_run is not None else None
+        if run is not None:
+            run.remote.append(entry)
+            return
         buffer = getattr(self, "_remote_provenance", None)
         if buffer is None:
             buffer = []
@@ -89,7 +100,7 @@ class RemoteScienceService:
         buffer.append(entry)
 
     def pop_remote_provenance(self) -> list:
-        """Return and clear buffered remote-job provenance, drained per cell."""
+        """Return and clear what no run asked for (see `record_remote_provenance`)."""
         buffer = getattr(self, "_remote_provenance", None) or []
         self._remote_provenance = []
         return buffer

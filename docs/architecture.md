@@ -903,13 +903,22 @@ Python/R variables can be inspected or restored.
 
 [`server/artifacts.py`](../openai4s/server/artifacts.py) owns the durable
 workspace side of that transaction: deliverable diffing, Python figure export,
-one environment/provenance snapshot per producing cell, version registration,
+environment/provenance snapshots of the producing cell, version registration,
 immutable byte snapshots, and restore. In the Stage 1 flag-on path it freezes
 and verifies the snapshot before registration and asks the repository to reuse
 an identical current head while retaining a separate capture observation.
 Kernel system execution, remote provenance draining, event transport, and HTTP
 serialization remain injected Gateway ports, so the manager has no dependency
 on `SessionRunner`, `HostDispatcher`, or `WSHub`.
+
+A foreground Cell, background Cells and sub-agents can change one workspace at
+once, and a diff does not tell whose work a change is. What the dispatcher learns
+about a run while it serves the run's `host` calls
+([`host/run_evidence.py`](../openai4s/host/run_evidence.py): where results were
+computed, which files the run surely wrote) therefore travels with the result of
+that run. A file names the machines that one run used only if that run is known to
+have written it and no other did, or if it changed during a foreground Cell that
+nothing else ran beside.
 
 Artifact ownership separates three identifiers: `frame_id` is the actual
 producer (including a delegated child), `root_frame_id` is the session and

@@ -189,10 +189,21 @@ What else changes:
   itself. Files that a cancel brings back are treated in the same way.
 - **Where a fold or a score was computed.** When a Cell has called
   `host.fold` or `host.score_mutations`, Provenance names the machine and the
-  engine for the files that the Cell wrote. In 1.0.4, refreshing a remote job
-  before that Cell ended put this on the job's files instead, and the Cell's
-  own files had none. Now neither a refresh nor a cancel takes it. What 1.0.4
-  already recorded is not corrected.
+  engine for the files that the Cell wrote. 1.0.4 could put this on files that
+  had nothing to do with it. When a background Cell (`host.exec_background`)
+  had made the call, it went to the files of the next Cell to end, and the
+  background Cell's own files had none. Refreshing a remote job before the Cell
+  ended put it on the job's files. A file that a sub-agent wrote named the
+  machine of the Cell that had started it, or none, and never its own. Now each
+  Cell's files say what that Cell had computed, and only that. This includes
+  background Cells and the Cells of a sub-agent; the files of a background Cell
+  that a sub-agent started name no machine. A refresh or a cancel does not take
+  it, and a Cell that fails or is stopped does not leave it to another one.
+  In a background Cell, and in any Cell while another one is running, only a
+  file that the Cell is known to have written names a machine: the Cell opened
+  it itself, or wrote it through `host`. What a thread, a compiled library or
+  another program wrote names none, and neither does a file that two Cells wrote
+  at the same time. What 1.0.4 already recorded is not corrected.
 - **A remote job whose host does not answer.** When a refresh cannot ask the
   host, because the network is down, the sign-in is refused or the machine is
   off, the page now says so, and the job carries a note until its host answers
