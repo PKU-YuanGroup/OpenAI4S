@@ -450,10 +450,10 @@ _HARVEST_PENDING = "harvest pending: "
 # with the job's directory. The page looks both up by their text, to say them in
 # the reader's language (`SERVICE_REASONS` in the timeline's `copy.ts`).
 _NO_PROCESS = (
-    "no process of this job was found on the host, and no exit code that can be "
-    "read (it may have been killed, or its host restarted), so its outcome is not "
-    "known; its record says running until a cancel is confirmed; before submitting "
-    "it again, look at what it left on the host in: "
+    "none of the processes recorded for this job was found on the host, and no "
+    "exit code that can be read (it may have been killed, or its host restarted), "
+    "so its outcome is not known; its record says running until a cancel is "
+    "confirmed; before submitting it again, look at what it left on the host in: "
 )
 _NO_CODE_IN_SANDBOX = (
     "the sandbox reports this job as over, but no exit code can be read, so its "
@@ -791,28 +791,30 @@ def _parse_ssh_cancel_ack(stdout: str) -> _AlreadyOver | None:
 #: 0.2.0. The stop recognises the wrapper by it, so the two must not drift apart.
 _SSH_WRAPPER_MARK = "_o4s_pg="
 
-#: The stop itself, for whatever login shell the account has: sh, dash, ash, bash,
-#: ksh or zsh. `_ssh_cancel_script` sets `pid`, `pgid`, `dir`, `mark` and `tag` in
-#: front of it. `look` finds what is left of the job, sends it the signal it was
-#: given, if any, and fails when there is nothing. What is easy to break:
+#: What is left of a job, for whatever login shell the account has: sh, dash, ash,
+#: bash, ksh or zsh. A refresh and a stop share it, so that they cannot disagree.
+#: `_ssh_job_vars` sets `pid`, `pgid`, `dir`, `mark` and `tag` in front of it.
+#: `look` finds the job's processes, sends them the signal it was given, if any,
+#: and fails when there are none. What is easy to break:
 #:
-#:   * SIGTERM goes out once, to what is there at that moment. What a job starts
-#:     in answer to it, a copy of its results for instance, is left to finish.
-#:   * `timeout` is not sent SIGTERM. It would pass the signal on, and the work
-#:     would be interrupted a second time while it saves. It ends with its child.
-#:   * The wrapper is signalled first. If it saw its command die, it would write
-#:     that exit code to `.rc`, and the job would seem to have ended by itself.
-#:     After that its number is free for others and `pid` is dropped; while it
-#:     lives it is in one of the groups that are `known` by then.
+#:   * One look that finds nothing proves nothing: `table` takes the names first
+#:     and reads the files afterwards. A process that starts in between, and whose
+#:     parent ends in between, is in neither. So every caller looks twice, and a
+#:     look that finds nothing leaves `known` alone for the next one.
+#:   * With hidepid, Linux keeps a process off the list whose group id is not the
+#:     login's, or that cannot be dumped, although a signal reaches it. So the
+#:     kernel is asked about each group the list does not show. A zombie answers
+#:     for its group as well, which is why a group that has one is left out.
+#:   * Only a session that the job made is the job's. Once nothing but the number
+#:     from the record speaks for one, it can be the login of a person who has left
+#:     since, so one process in it has to work in the job's directory.
 #:   * A process of any user can have a line break in its name, and so write
 #:     lines of its own into the list. Under `/proc` the number is therefore
 #:     taken from the name of the file, and its last line counts. `ps` escapes.
-#:   * dash's `kill` rejects `--` before a negative number, and a redirection that
-#:     fails on a special builtin ends dash, so `.cancel` is left by `touch`: a
-#:     full disk must not prevent the stop.
+#:   * dash's `kill` rejects `--` before a negative number.
 #:   * zsh splits an unquoted command substitution into words, not a variable.
 #:   * The awk program is in single quotes and cannot contain one.
-_SSH_STOP = r"""
+_SSH_LOOK = r"""
 LC_ALL=C; export LC_ALL
 if [ -r /proc/self/stat ]; then
   table() { grep -a "" /dev/null /proc/[0-9]*/stat 2>/dev/null; }
@@ -824,17 +826,22 @@ fi
 [ -n "$pgid" ] || pgid=$pid
 case "$words" in ""|*"$mark"*) ;; *) pid= ;; esac
 [ -z "$dir" ] || set -- $(cat "$dir/.pgid" 2>/dev/null)
-limit=${3:-} known=-
+noted=${2:-} limit=${3:-} known=-
+here=$([ -n "$dir" ] && cd "$dir" >/dev/null 2>&1 && pwd -P) || here=-
+at_home() {
+  case "$(readlink "/proc/$1/cwd" 2>/dev/null)/" in "$here"/*) ;; *) return 1 ;; esac
+}
 look() {
   set -- "${1:-}" $(table | awk -v me=$$ -v job="$pid" -v recorded="$pgid" \
-    -v limit="$limit" -v known="$known" -v signal="${1:-}" '
+    -v noted="$noted" -v limit="$limit" -v known="$known" -v signal="${1:-}" '
     function join(g) {
       if (g + 0 < 2 || (g in ours)) return
       ours[g] = 1; order[++joined] = g
     }
     function take(p) {
       if (p in mine) return
-      mine[p] = 1; list[++found] = p; join(group[p])
+      mine[p] = 1; list[++found] = p; join(group[p]); sure[group[p]] = 1
+      if (session[p] in ours) sure[session[p]] = 1
     }
     {
       if ($0 ~ /^\//) {
@@ -847,28 +854,37 @@ look() {
         state = $4; up[p] = $2; group[p] = $3; session[p] = $3; threads = 1
       }
       relay[p] = (name ~ /^g?timeout$/)
-      if (state ~ /^[ZXx]/ && threads + 0 < 2) delete group[p]
+      over[p] = (state ~ /^[ZXx]/ && threads + 0 < 2)
     }
     END {
+      for (p in over) if (over[p]) { dead[group[p]] = 1; delete group[p] }
       if (!(me in group)) exit
       above[1] = 1
       for (p = me; (p in up) && !(p in above); p = up[p]) above[p] = 1
       if ((job in group) && group[job] + 0 > 1) take(job)
       if (!(recorded in group)) join(recorded)
+      if (!(noted in group)) join(noted)
       if (!(limit in group) || (relay[limit] && (up[limit] in above))) join(limit)
       count = split(known, before, ",")
-      for (i = 1; i <= count; i++) join(before[i])
+      for (i = 1; i <= count; i++) { join(before[i]); sure[before[i]] = 1 }
       do {
         had = found
         for (p in group)
-          if ((group[p] in ours) || (session[p] in ours) || (up[p] in mine)) take(p)
+          if ((group[p] in ours) || (session[p] in sure) || (up[p] in mine)) take(p)
       } while (found > had)
       for (i = 1; i <= found; i++) {
-        p = list[i]; live[group[p]] = 1; live[session[p]] = 1
+        p = list[i]; live[group[p]] = 1; live[session[p]] = 1; seen[group[p]] = 1
         if (relay[p] && signal != "KILL") apart[group[p]] = 1
       }
-      left = "-"
-      for (i = 1; i <= joined; i++) if (order[i] in live) left = left "," order[i]
+      left = unseen = doubt = "-"
+      for (i = 1; i <= joined; i++) {
+        g = order[i]
+        if (g in live) left = left "," g
+        if (!(g in seen) && !(g in dead)) unseen = unseen "," g
+      }
+      for (p in group)
+        if (!(p in mine) && (session[p] in ours) && session[p] != limit)
+          doubt = doubt "," p "/" session[p]
       to = ""
       for (i = 1; signal && i <= found; i++) {
         p = list[i]; g = group[p]
@@ -876,17 +892,70 @@ look() {
           if (!relay[p] || signal == "KILL") to = to " " p
         } else if (!(g in told)) { told[g] = 1; to = to " -" g }
       }
-      print found + 0, left to
+      print found + 0, left, unseen, doubt to
     }')
-  if [ $# -lt 3 ]; then
+  if [ $# -lt 5 ]; then
     echo "this host does not list its processes, so what is left is not known" >&2
     exit 1
   fi
-  sig=$1 left=$2 known=$3
-  shift 3
+  sig=$1 left=$2 now=$3 unseen=$4 doubt=$5
+  shift 5
+  for one in $(echo "$doubt" | tr "," " "); do
+    [ "$one" != - ] && at_home "${one%/*}" || continue
+    known=$known,${one#*/}
+    look "$sig"
+    return
+  done
+  [ "$left" -eq 0 ] || known=$now
   [ $# -eq 0 ] || kill "-$sig" "$@" 2>/dev/null
+  for one in $(echo "$unseen" | tr "," " "); do
+    [ "$one" != - ] && kill "-${sig:-0}" "-$one" 2>/dev/null || continue
+    left=$((left + 1))
+    case ",$known," in *",$one,"*) ;; *) known=$known,$one ;; esac
+  done
   [ "$left" -gt 0 ]
 }
+"""
+
+#: How the job is doing. What the wrapper left counts more than its number, which
+#: a zombie can still have, or by now a stranger. `.rc` is the last thing that it
+#: writes, but a command may write a file of that name too. So while a wrapper is
+#: there that works in the job's directory, the job is running. (macOS does not
+#: say where a process works. There, a wrapper is taken for this job's.)
+#: The `.timeout` marker rides back with the exit code: the wrapper writes it only
+#: when the deadline it was given is what ended the run, so the host never has to
+#: infer a walltime kill from the number 124, which a command is free to exit with
+#: on its own. `LEFT` says that something of the job is there without a wrapper to
+#: write its exit code: that can be killed on its own, and a stop ends it first
+#: while the rest still saves its files.
+_SSH_PROBE = r"""
+running() {
+  case "$words" in *"$mark"*) ;; *) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  [ ! -f "$dir/.rc" ] || [ ! -r /proc/self/stat ] || at_home "$pid"
+}
+if running; then echo RUNNING
+elif [ -f "$dir/.rc" ]; then
+  printf "RC %s %s\n" "$(cat "$dir/.rc")" \
+    "$([ -f "$dir/.timeout" ] && echo TIMEOUT || echo -)"
+elif look || look; then echo "NORC LEFT"
+else echo NORC
+fi
+"""
+
+#: The stop itself. What is easy to break, on top of the above:
+#:
+#:   * SIGTERM goes out once, to what is there at that moment. What a job starts
+#:     in answer to it, a copy of its results for instance, is left to finish.
+#:   * `timeout` is not sent SIGTERM. It would pass the signal on, and the work
+#:     would be interrupted a second time while it saves. It ends with its child.
+#:   * The wrapper is signalled first. If it saw its command die, it would write
+#:     that exit code to `.rc`, and the job would seem to have ended by itself.
+#:     After that its number is free for others and `pid` is dropped; while it
+#:     lives it is in one of the groups that are `known` by then.
+#:   * A redirection that fails on a special builtin ends dash, so `.cancel` is
+#:     left by `touch`: a full disk must not prevent the stop.
+_SSH_STOP = r"""
 over() {
   [ -n "$dir" ] || exit 0
   [ -f "$dir/.cancel" ] && set -- stopped
@@ -895,16 +964,24 @@ over() {
   echo "$tag $*"
   exit 0
 }
-look || over vanished
+look || look || over vanished
 [ -z "$dir" ] || touch "$dir/.cancel" 2>/dev/null
-look TERM || over stopped
+look TERM || look TERM || over stopped
 pid=
-for _ in 1 2 3 4 5 6 7 8 9 10; do look || over stopped; sleep 1; done
-for _ in 1 2 3; do look KILL || over stopped; sleep 1; done
-look || over stopped
+for _ in 1 2 3 4 5 6 7 8 9 10; do look || look || over stopped; sleep 1; done
+for _ in 1 2 3; do look KILL || look KILL || over stopped; sleep 1; done
+look || look || over stopped
 echo "process group survived SIGKILL: ${known#-,}" >&2
 exit 1
 """
+
+
+def _ssh_job_vars(pgid: str, pid: str, workdir: str) -> str:
+    """What the record has of a job, for the scripts above."""
+    return (
+        f"pgid={shlex.quote(str(pgid or ''))}; pid={shlex.quote(str(pid or ''))}; "
+        f"dir={workdir}; mark={_SSH_WRAPPER_MARK}; tag={_SSH_CANCEL_TAG};"
+    )
 
 
 def _ssh_cancel_script(pgid: str, pid: str = "", workdir: str = "") -> str:
@@ -935,8 +1012,9 @@ def _ssh_cancel_script(pgid: str, pid: str = "", workdir: str = "") -> str:
     Numbers are used again, and the record may be days old. One that a process
     has as its pid today counts only if that process is the job's: the wrapper,
     known by how its command line begins, or the deadline, known by its name and
-    by having lost its parent. 0 is "my own group" and 1 is init's, so neither
-    ever counts.
+    by having lost its parent. One that is only a session today counts if
+    something in it works in the job's directory. 0 is "my own group" and 1 is
+    init's, so neither ever counts.
 
     Exit 0 says nothing about who ended the job: one that had finished an hour
     earlier was reported as cancelled, with its results still on the host. Given
@@ -951,10 +1029,7 @@ def _ssh_cancel_script(pgid: str, pid: str = "", workdir: str = "") -> str:
         leaves its note first and signals second;
       * ``vanished``: it left none, and no stop had.
     """
-    return (
-        f"pgid={shlex.quote(str(pgid))}; pid={shlex.quote(str(pid or ''))}; "
-        f"dir={workdir}; mark={_SSH_WRAPPER_MARK}; tag={_SSH_CANCEL_TAG};{_SSH_STOP}"
-    )
+    return f"{_ssh_job_vars(pgid, pid, workdir)}{_SSH_LOOK}{_SSH_STOP}"
 
 
 class _BoundedSink:
@@ -3842,31 +3917,8 @@ class ComputeManager:
         if cached is not None:
             return cached
         alias, workdir = job["alias"], job["workdir"]
-        pid = job.get("pid") or ""
-        # Probe ordering matters. `kill -0` is asked first because the wrapper
-        # writes .rc *before* it exits: a live pid is authoritatively running,
-        # and a dead pid means .rc is already durable if it will ever be. The
-        # reverse order would race a just-finished job into `unknown`.
-        # The `.timeout` marker rides back with the exit code: the wrapper
-        # writes it only when the deadline it was given is what ended the run,
-        # so the host never has to infer a walltime kill from the number 124 —
-        # which a command is free to exit with on its own, deadline or not.
-        # `LEFT` says that a wrapper without an exit code left something running.
-        # It is not the whole job: it can be killed on its own, and a stop ends
-        # it first while the rest still saves its files.
-        probe = (
-            f"if kill -0 {shlex.quote(pid)} 2>/dev/null; then echo RUNNING; "
-            f"elif [ -f {workdir}/.rc ]; then "
-            f'printf "RC %s %s\\n" "$(cat {workdir}/.rc)" '
-            f'"$([ -f {workdir}/.timeout ] && echo TIMEOUT || echo -)"; '
-            f"else _o4s_left=; "
-            f"for _o4s_g in {shlex.quote(str(job.get('pgid') or ''))} "
-            f"$(cat {workdir}/.pgid 2>/dev/null); do "
-            # -0 is the group of this very shell, and -1 is every process.
-            f'case "$_o4s_g" in 0|1) ;; '
-            f'*) kill -0 -"$_o4s_g" 2>/dev/null && _o4s_left=" LEFT" ;; esac; '
-            f'done; echo "NORC$_o4s_left"; fi'
-        )
+        found = _ssh_job_vars(job.get("pgid"), job.get("pid"), workdir)
+        probe = f"{found}{_SSH_LOOK}{_SSH_PROBE}"
         try:
             check = _run_capped(self._ssh_argv(alias, probe), timeout=30)
         except (subprocess.TimeoutExpired, OSError) as e:

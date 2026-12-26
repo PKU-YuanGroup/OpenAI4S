@@ -11,6 +11,10 @@ the same way.
 So nothing here takes the script's word for it. Each test asks the machine for
 the processes the job had, and asks again after the stop.
 
+A refresh finds the job with the same script. It used to go by the number of the
+wrapper and by the groups on record, and so could say that a job was running
+which had finished, or that nothing was left of one whose work went on.
+
 There are two kinds of machine and the tests run on both. On Linux setsid(1)
 makes the job a session, and `/proc` lists every process with its session. macOS
 has no setsid(1), a job shares the group of the shell that submitted it, and
@@ -35,6 +39,7 @@ from openai4s.compute import registry, states
 from openai4s.compute.manager import ComputeError, ComputeManager
 from tests.test_compute_cancel_ended_job import (
     SHELLS,
+    _ended,
     _ends_recorded,
     _is_stop,
     _Lab,
@@ -153,9 +158,23 @@ elif re.fullmatch(re.escape(PROC) + "/[0-9]+/cmdline", file):
     args = ps("-o", "args=", "-p", file.split("/")[-2])
     if not args:
         sys.exit(1)
-    sys.stdout.buffer.write(args.rstrip().replace(b" ", b"\\0") + b"\\0")
+    if args != b"<defunct>\\n":  # Linux has no words for a zombie
+        sys.stdout.buffer.write(args.rstrip().replace(b" ", b"\\0") + b"\\0")
 else:
     os.execv({"cat": "/bin/cat", "grep": "/usr/bin/grep"}[me], [me, *asked])
+"""
+
+#: readlink(1), for the directory that a process works in.
+READLINK = """
+import os, re, subprocess, sys
+asked = re.fullmatch(re.escape(PROC) + "/([0-9]+)/cwd", sys.argv[-1])
+if not asked:
+    os.execv("/usr/bin/readlink", sys.argv)
+listing = ["/usr/sbin/lsof", "-a", "-p", asked[1], "-d", "cwd", "-Fn"]
+rows = subprocess.run(listing, capture_output=True, text=True).stdout.splitlines()
+names = [row[1:] for row in rows if row.startswith("n")]
+print("\\n".join(names))
+sys.exit(not names)
 """
 
 #: A timeout(1) that dies of the signal and leaves its command behind.
@@ -163,6 +182,16 @@ SILENT_TIMEOUT = """
 import os, subprocess, sys
 os.setpgid(0, 0)
 sys.exit(subprocess.run(sys.argv[sys.argv.index("bash"):]).returncode)
+"""
+
+#: A program of that name that heeds nothing and stays when its command is gone.
+LASTING_TIMEOUT = """
+import os, signal, subprocess, sys, time
+os.setpgid(0, 0)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+subprocess.run(sys.argv[sys.argv.index("bash"):])
+while True:
+    time.sleep(1)
 """
 
 
@@ -185,10 +214,10 @@ class _Machine(_Lab):
                 (proc / one / "stat").touch()
             self.install("setsid", SETSID)
             self.install("timeout", TIMEOUT)
+            where = f"BIN, PROC = {str(self.bin)!r}, {str(proc)!r}"
             for name in ("cat", "grep"):
-                self.install(
-                    name, f"BIN, PROC = {str(self.bin)!r}, {str(proc)!r}{READER}"
-                )
+                self.install(name, f"{where}{READER}")
+            self.install("readlink", f"{where}{READLINK}")
             self.changes = [lambda script: script.replace("/proc/", f"{proc}/")]
         elif kind == "mac" and (ON_LINUX or shutil.which("setsid")):
             self.changes = [
@@ -260,7 +289,7 @@ def stop(number, frame):
         log.write("whole ")
     os._exit(0)
 
-signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGTERM, signal.SIG_IGN if sys.argv[2:] else stop)
 with open(sys.argv[1] + ".tmp", "w") as mine:
     mine.write(str(os.getpid()))
 os.rename(sys.argv[1] + ".tmp", sys.argv[1] + ".pid")
@@ -271,7 +300,7 @@ while True:
 
 @pytest.fixture
 def worker(tmp_path):
-    """The command line of one worker, by its name."""
+    """The command line of one worker, by its name. A second word makes it stubborn."""
     program = tmp_path / "worker.py"
     program.write_text(WORKER)
     return lambda name: f"{sys.executable} -IS {program} {name}"
@@ -360,6 +389,22 @@ def _listed_too(pid, name, state, parent, group, threads=1, unless="false"):
         f'grep() {{ command grep "$@"; {unless} || echo "/proc/{pid}/stat:{stat}"; }}; '
         f"{script}"
     )
+
+
+def _not_listed(*pids):
+    """The list of processes without these, in the format of either machine."""
+    listed = "|".join(str(pid) for pid in pids)
+    return lambda script: (
+        f'ps() {{ command ps "$@" | command grep -Ev "^ *({listed}) "; }}; '
+        f'grep() {{ command grep "$@" | command grep -aEv "/({listed})/stat:"; }}; '
+        f"{script}"
+    )
+
+
+def _given_the_number(client, lab, job_id, number) -> None:
+    """The job's record names a process of today, as after a restart of its host."""
+    client.store.update_compute_job(job_id, pid=str(number), pgid=str(number))
+    (lab.job_dir(job_id) / ".pgid").write_text(f"{number} {number}")
 
 
 def _asked_once(lab, job_id, *names) -> None:
@@ -528,6 +573,18 @@ def test_a_session_leads_to_the_work_of_an_earlier_release(client, lab, worker):
     _stopped_without_its_wrapper(client, lab, frame, job_id, processes)
 
 
+@needs_timeout
+@pytest.mark.parametrize("lab", ["linux"], indirect=True)
+def test_one_process_in_the_jobs_directory_vouches_for_its_session(client, lab, worker):
+    """The work may go wherever it likes: `timeout` stays where it was started."""
+    frame = client.session()
+    command = f"cd /; {worker('$OLDPWD/one')}; true"
+    job_id, processes = _started_by_1_0_4(
+        client, lab, frame, command, "one", timeout_seconds=600
+    )
+    _stopped_without_its_wrapper(client, lab, frame, job_id, processes)
+
+
 @with_and_without_a_deadline
 @pytest.mark.parametrize("lab", ["linux"], indirect=True)
 def test_a_machine_without_ps(client, lab, worker, spec):
@@ -583,13 +640,55 @@ def test_work_that_ignores_the_signal_is_killed(client, lab, spec):
     assert client.store.get_compute_job(job_id)["status"] == states.CANCELLED
 
 
+@with_and_without_a_deadline
+def test_a_suspended_job_is_stopped_too(client, lab, worker, spec):
+    """SIGTERM waits until a process goes on. SIGKILL does not."""
+    lab.changes.append(_in_a_hurry)
+    frame = client.session()
+    job_id, processes = _started(client, lab, frame, worker("one"), "one", **spec)
+    for pid in processes:
+        os.kill(pid, signal.SIGSTOP)
+    assert _stop(client, frame, job_id) is True
+    assert _still_there(processes) == set()
+
+
+def test_a_timeout_that_does_not_end_with_its_command_is_killed(client, lab, worker):
+    """By its name it is spared the SIGTERM, but anything can have that name."""
+    lab.changes.append(_in_a_hurry)
+    lab.install("timeout", LASTING_TIMEOUT)
+    frame = client.session()
+    job_id, processes = _started(
+        client, lab, frame, worker("one"), "one", timeout_seconds=600
+    )
+    assert _stop(client, frame, job_id) is True
+    assert _still_there(processes) == set()
+
+
+def test_a_process_that_takes_its_time_to_die_is_waited_for(client, lab, worker):
+    """One that waits for a disk or a driver ends when that has answered. The
+    stand-in holds SIGKILL back until the stop has waited for it twice."""
+    busy = (
+        'kill() { [ "$1" != -KILL ] || [ "${waited:-0}" -ge 2 ] || '
+        '{ asked=yes; return 0; }; command kill "$@"; }; '
+        'sleep() { [ -z "${asked:-}" ] || waited=$((${waited:-0} + 1)); '
+        'command sleep "$@"; }; '
+    )
+    lab.changes.append(
+        lambda script: busy + _in_a_hurry(script) if _is_stop(script) else script
+    )
+    frame = client.session()
+    job_id, processes = _started(client, lab, frame, worker("one stubborn"), "one")
+    assert _stop(client, frame, job_id) is True
+    assert _still_there(processes) == set()
+
+
 @needs_timeout
 def test_the_wrapper_does_not_outlive_the_work(client, lab, worker):
     """It writes the exit code of its command. Were it still there when the
     command dies of the stop, the job would seem to have ended by itself."""
     slowly = (
-        'kill() { sent=$1; shift; for to; do command kill "$sent" "$to"; '
-        "sleep 0.5; done; }; "
+        'kill() { sent=$1; shift; none=1; for to; do command kill "$sent" "$to" '
+        '&& none=0; sleep 0.5; done; return "$none"; }; '
     )
     lab.changes.append(lambda script: slowly + script if _is_stop(script) else script)
     frame = client.session()
@@ -674,6 +773,345 @@ def test_a_process_whose_other_threads_still_run_is_running(client, lab, worker)
 
 
 # --------------------------------------------------------------------------
+# what the list of processes does not show
+# --------------------------------------------------------------------------
+
+
+@with_and_without_a_deadline
+def test_a_process_that_the_list_hides_is_stopped_all_the_same(
+    client, lab, worker, spec
+):
+    """With hidepid, Linux shows its user no process that has another group id, as
+    after `sg` or `newgrp`. The kernel still knows whether its group is there."""
+    lab.changes.append(_in_a_hurry)
+    frame = client.session()
+    command = f"{worker('one stubborn')}; true"
+    job_id, processes = _started(client, lab, frame, command, "one", **spec)
+    lab.changes.append(_not_listed((lab.job_dir(job_id) / "one.pid").read_text()))
+    assert _stop(client, frame, job_id) is True
+    assert _still_there(processes) == set()
+
+
+def test_a_process_that_the_list_hides_is_given_the_time_to_save(client, lab, worker):
+    frame = client.session()
+    command = f"{worker('one')}; true"
+    job_id, processes = _started(client, lab, frame, command, "one")
+    lab.changes.append(_not_listed((lab.job_dir(job_id) / "one.pid").read_text()))
+    assert _stop(client, frame, job_id) is True
+    assert _still_there(processes) == set()
+    _asked_once(lab, job_id, "one")
+
+
+#: `one` starts `two`, in a group of its own, and ends: when SIGTERM asks it to, or
+#: when the file `go` is there. `two` gives its number once `one` has gone, and ends
+#: when the file `seen` is there. With a second word, `one` does not heed SIGTERM
+#: and `two` goes on.
+HANDS_OVER = """
+import os, signal, subprocess, sys, time
+name, *goes_on = sys.argv[1:]
+asked = []
+
+def until(there):
+    end = time.monotonic() + 60
+    while not there() and time.monotonic() < end:
+        time.sleep(0.01)
+
+if name == "one":
+    signal.signal(signal.SIGTERM, lambda *_: asked.append(not goes_on))
+else:
+    until(lambda: os.getppid() != int(open("one.pid").read()))
+with open(name + ".tmp", "w") as mine:
+    mine.write(str(os.getpid()))
+os.rename(name + ".tmp", name + ".pid")
+if name == "one":
+    until(lambda: any(asked) or os.path.exists("go"))
+    again = [sys.executable, "-IS", sys.argv[0], "two", *goes_on]
+    subprocess.Popen(again, process_group=0)
+else:
+    until(lambda: not goes_on and os.path.exists("seen"))
+    open("finished", "w").close()
+"""
+
+
+def _hands_over(here, during):
+    """The list takes the names first and looks at each process afterwards. So one
+    is missing that starts in between, once its parent has ended too. The next list
+    has it. The change makes that happen to the list of this number, and it leaves
+    `seen` only two lists later: a stop that ends before that has missed `two`."""
+    return lambda script: (
+        f"grep() {{ echo >> {here}/lists; case $(($(wc -l < {here}/lists))) in "
+        f"{during}) touch {here}/go; "
+        f"until [ -s {here}/two.pid ]; do command sleep 0.01; done; "
+        f'command grep "$@" | command grep -av "/$(cat {here}/two.pid)/stat:" ;; '
+        f'{during + 2}) command grep "$@"; touch {here}/seen ;; '
+        f'*) command grep "$@" ;; esac; }}; {script}'
+    )
+
+
+@pytest.fixture
+def hands_over(tmp_path):
+    program = tmp_path / "hands_over.py"
+    program.write_text(HANDS_OVER)
+    return f"{sys.executable} -IS {program} one"
+
+
+@pytest.mark.parametrize("before", ["", IN_A_SESSION], ids=["job", "child"])
+@pytest.mark.parametrize("lab", ["linux"], indirect=True)
+def test_what_a_job_starts_when_it_is_asked_is_left_to_finish(
+    client, lab, hands_over, before
+):
+    """A copy of its results, for instance. The first list after the signal does not
+    have it, and nothing but a session, the job's or one that it made, leads there."""
+    frame = client.session()
+    command = f"{before}{hands_over}; true"
+    job_id, processes = _started(client, lab, frame, command, "one")
+    here = lab.job_dir(job_id)
+    lab.changes += [
+        lambda script: script.replace("sleep 1", "sleep 0.3"),
+        _hands_over(here, during=3),
+    ]
+
+    assert _stop(client, frame, job_id) is True
+
+    assert (here / "finished").exists(), "the copy was still at work"
+    assert _still_there({*processes, int((here / "two.pid").read_text())}) == set()
+
+
+def _only_one_left(client, lab, frame, command) -> str:
+    """A job of which nothing but `one` is there, in the group on the record."""
+    job_id, processes = _started(client, lab, frame, f"{command}; true", "one")
+    one = int((lab.job_dir(job_id) / "one.pid").read_text())
+    for pid in processes - {one}:
+        os.kill(pid, signal.SIGKILL)
+    _until(lambda: _still_there(processes) == {one}, "the rest of the job to go")
+    return job_id
+
+
+@pytest.mark.parametrize(
+    "during, confirmed",
+    [(1, True), (2, True), (13, True), (16, False)],
+    ids=["at first", "asking", "killing", "at last"],
+)
+@pytest.mark.parametrize("lab", ["linux"], indirect=True)
+def test_one_list_that_shows_nothing_is_not_believed(
+    client, lab, hands_over, during, confirmed
+):
+    """Each question whether anything is left is asked twice."""
+    frame = client.session()
+    job_id = _only_one_left(client, lab, frame, f"{hands_over} goes_on")
+    here = lab.job_dir(job_id)
+    lab.changes += [_in_a_hurry, _hands_over(here, during)]
+    if during > 13:
+        no_kill = 'kill() { [ "$1" = -KILL ] || command kill "$@"; }; '
+        lab.changes.append(lambda script: no_kill + script)
+
+    assert _stop(client, frame, job_id) is confirmed
+
+    two = int((here / "two.pid").read_text())
+    assert _still_there({two}) == (set() if confirmed else {two})
+
+
+# --------------------------------------------------------------------------
+# a refresh finds the same processes as a stop
+# --------------------------------------------------------------------------
+
+
+def _says(client, frame, job_id) -> tuple[str, bool]:
+    """What a refresh says of the job, and whether it notes that nothing is left."""
+    status, task = _refresh(client, frame, job_id)
+    assert status == 200, task
+    assert task.get("reason", "") == "" or "none of the processes" in task["reason"]
+    return task["status"], bool(task.get("reason"))
+
+
+@needs_timeout
+@pytest.mark.parametrize(
+    "shell", [*SHELLS, *(shell for shell in ("zsh", "ksh") if shutil.which(shell))]
+)
+def test_every_login_shell_tells_how_a_job_is_doing(client, lab, worker, shell):
+    lab.shell = shell
+    frame = client.session()
+    job_id, processes = _started(
+        client, lab, frame, f"{worker('one')}; true", "one", timeout_seconds=600
+    )
+    assert _says(client, frame, job_id) == (states.RUNNING, False)
+
+    wrapper = int(client.store.get_compute_job(job_id)["pid"])
+    os.kill(wrapper, signal.SIGKILL)
+    _until(lambda: not _still_there({wrapper}), "the wrapper to go")
+    assert _says(client, frame, job_id) == (states.RUNNING, False)
+
+    _killed_by_hand(client, lab, job_id, processes)
+    assert _says(client, frame, job_id) == (states.RUNNING, True)
+
+    # A shared home directory can show it a while after it was written.
+    (lab.job_dir(job_id) / ".rc").write_text("0")
+    assert _says(client, frame, job_id) == (states.SUCCEEDED, False)
+
+
+@contextlib.contextmanager
+def _somebody_else(lab, worker, folder, who):
+    """The number of a process that is not the job's, and whom to leave alone."""
+    if who == "a zombie":
+        ended = lab._popen([sys.executable, "-IS", "-c", ""], start_new_session=True)
+        _until(lambda: _table()[ended.pid][1].startswith("Z"), "it to end")
+        try:
+            yield ended.pid, set()
+        finally:
+            ended.wait(timeout=10)
+        return
+    command = f"{worker('member')} & exec {worker('leader')}"
+    leader = lab._popen(["bash", "-c", command], cwd=folder, start_new_session=True)
+    try:
+        for name in ("member", "leader"):
+            _until((folder / f"{name}.pid").exists, f"the {name} to start")
+        member = int((folder / "member.pid").read_text())
+        both = {leader.pid, member}
+        lab.seen |= both
+        yield (member if "member" in who else leader.pid), both
+    finally:
+        leader.kill()
+        leader.wait(timeout=10)
+
+
+WHO = pytest.mark.parametrize(
+    "who", ["a zombie", "the leader of a group", "a member of a group"]
+)
+
+
+@pytest.mark.parametrize("ask", [_refresh, _cancel], ids=["refresh", "cancel"])
+@WHO
+def test_a_finished_job_is_collected_whoever_has_its_number(
+    client, lab, worker, tmp_path, who, ask
+):
+    """The wrapper stays a zombie where nobody reaps it, as in a container whose
+    first process does not care. After a restart its number is somebody else's.
+    `kill -0` succeeds on all of them, and the job read as running for ever."""
+    frame = client.session()
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
+    with _somebody_else(lab, worker, tmp_path, who) as (number, others):
+        _given_the_number(client, lab, job_id, number)
+        status, answer = ask(client, frame, job_id)
+        task = answer if ask is _refresh else answer["task"]
+        assert status == (200 if ask is _refresh else 409), answer
+        assert (task["status"], task["exit_code"]) == (states.SUCCEEDED, 0)
+        assert _still_there(others) == others
+        assert not list(tmp_path.glob("*.asked"))
+
+
+@WHO
+def test_a_killed_job_is_called_lost_whoever_has_its_number(
+    client, lab, worker, tmp_path, who
+):
+    frame = client.session()
+    job_id, processes = _started(client, lab, frame, worker("one"), "one")
+    _killed_by_hand(client, lab, job_id, processes)
+    with _somebody_else(lab, worker, tmp_path, who) as (number, others):
+        _given_the_number(client, lab, job_id, number)
+        assert _says(client, frame, job_id) == (states.RUNNING, True)
+        assert _still_there(others) == others
+
+
+@pytest.mark.parametrize("lab", ["linux"], indirect=True)
+def test_a_finished_job_is_not_taken_for_another_that_has_its_number(
+    client, lab, worker
+):
+    """All wrappers begin alike. The directory that one works in tells whose it is."""
+    frame = client.session()
+    over = _ended(client, lab, frame, "echo 42 > answer.txt")
+    other, _processes = _started(client, lab, frame, worker("one"), "one")
+    number = client.store.get_compute_job(other)["pid"]
+    _given_the_number(client, lab, over, number)
+    assert _says(client, frame, over) == (states.SUCCEEDED, False)
+    assert _says(client, frame, other) == (states.RUNNING, False)
+
+
+@pytest.mark.parametrize("lab", [MAC], indirect=True)
+def test_a_finished_job_is_not_taken_for_one_of_another_account(client, lab, worker):
+    """macOS does not tell where a wrapper works. But no signal reaches one that
+    another account started, and the job of this one can be collected."""
+    frame = client.session()
+    over = _ended(client, lab, frame, "echo 42 > answer.txt")
+    other, _processes = _started(client, lab, frame, worker("one"), "one")
+    number = client.store.get_compute_job(other)["pid"]
+    _given_the_number(client, lab, over, number)
+    not_ours = f'kill() {{ [ "$2" != {number} ] && command kill "$@"; }}; '
+    lab.changes.append(lambda script: not_ours + script)
+    assert _says(client, frame, over) == (states.SUCCEEDED, False)
+
+
+def test_a_command_may_write_a_file_with_the_name_of_the_exit_code(client, lab, worker):
+    """The job is over when its wrapper has written one, not before."""
+    frame = client.session()
+    command = f"echo 0 > .rc; {worker('one')}"
+    job_id, _processes = _started(client, lab, frame, command, "one")
+    assert _says(client, frame, job_id) == (states.RUNNING, False)
+
+
+@needs_timeout
+@pytest.mark.parametrize("started_by", ["1.0.4", "this version"])
+@pytest.mark.parametrize("lab", ["linux"], indirect=True)
+def test_a_job_is_not_called_lost_while_a_stop_would_find_its_work(
+    client, lab, worker, started_by
+):
+    """The deadline of 1.0.4, and that of a command, lead groups that no record
+    names. Somebody who reads that nothing is left submits the job once more."""
+    frame = client.session()
+    if started_by == "1.0.4":
+        job_id, processes = _started_by_1_0_4(
+            client, lab, frame, f"{worker('one')}; true", "one", timeout_seconds=600
+        )
+    else:
+        command = f"timeout 600 {worker('one')}; true"
+        job_id, processes = _started(client, lab, frame, command, "one")
+    group = int(client.store.get_compute_job(job_id)["pgid"])
+    os.killpg(group, signal.SIGKILL)
+    _until(lambda: not _still_there({group}), "the wrapper to go")
+    assert _still_there(processes)
+
+    assert _says(client, frame, job_id) == (states.RUNNING, False)
+
+    assert _stop(client, frame, job_id) is True
+    assert _still_there(processes) == set()
+
+
+def test_a_refresh_counts_a_process_that_the_list_hides(client, lab, worker):
+    frame = client.session()
+    job_id = _only_one_left(client, lab, frame, worker("one"))
+    lab.changes.append(_not_listed((lab.job_dir(job_id) / "one.pid").read_text()))
+    assert _says(client, frame, job_id) == (states.RUNNING, False)
+
+
+@pytest.mark.parametrize("lab", ["linux"], indirect=True)
+def test_a_refresh_does_not_believe_one_list_that_shows_nothing(
+    client, lab, hands_over
+):
+    frame = client.session()
+    job_id = _only_one_left(client, lab, frame, f"{hands_over} goes_on")
+    lab.changes.append(_hands_over(lab.job_dir(job_id), during=1))
+    assert _says(client, frame, job_id) == (states.RUNNING, False)
+
+
+def test_a_machine_that_cannot_list_its_processes_does_not_call_a_job_lost(
+    client, lab, worker
+):
+    """Nobody has looked, so the record does not say that nothing was found."""
+    frame = client.session()
+    job_id, processes = _started(client, lab, frame, worker("one"), "one")
+    _killed_by_hand(client, lab, job_id, processes)
+    lab.changes.append(
+        lambda script: "ps() { return 127; }; grep() { return 127; }; " + script
+    )
+    answer = _manager(client, frame).result({"job_id": job_id})
+    assert answer["status"] == states.UNKNOWN
+    assert "does not list its processes" in answer["reason"]
+    assert not client.store.get_compute_job(job_id)["reason"]
+
+    lab.changes.pop()
+    assert _says(client, frame, job_id) == (states.RUNNING, True)
+
+
+# --------------------------------------------------------------------------
 # and nothing else is touched
 # --------------------------------------------------------------------------
 
@@ -707,6 +1145,51 @@ def test_numbers_that_now_belong_to_somebody_else(client, lab, worker, tmp_path,
     finally:
         somebody.kill()
         somebody.wait(timeout=10)
+
+
+#: A login shell that starts a program with `nohup ... &` and ends. The program
+#: leads a group of its own, in a session that has the number of the shell.
+LOGS_OUT = """
+import os, sys
+if os.fork():
+    os._exit(0)
+os.setsid()
+print(os.getpid(), flush=True)
+if os.fork() == 0:
+    os.setpgid(0, 0)
+    nothing = os.open(os.devnull, os.O_RDWR)
+    for stream in (0, 1, 2):
+        os.dup2(nothing, stream)
+    os.execv(sys.argv[1], sys.argv[1:])
+os._exit(0)
+"""
+
+
+@pytest.mark.parametrize("lab", ["linux"], indirect=True)
+def test_a_number_that_is_only_the_session_of_somebody_who_has_logged_out(
+    client, lab, worker, tmp_path
+):
+    """No process has it any more, and what was started there runs on."""
+    frame = client.session()
+    job_id, processes = _started(client, lab, frame, worker("one"), "one")
+    _killed_by_hand(client, lab, job_id, processes)
+    login = [sys.executable, "-IS", "-c", LOGS_OUT, *worker("train").split()]
+    said = subprocess.run(login, cwd=tmp_path, stdout=subprocess.PIPE, text=True)
+    session = int(said.stdout)
+    _until((tmp_path / "train.pid").exists, "the program to start")
+    train = int((tmp_path / "train.pid").read_text())
+    lab.seen.add(train)
+    _until(lambda: not _still_there({session}), "the login shell to go")
+    assert os.getsid(train) == session != os.getpgid(train)
+    _given_the_number(client, lab, job_id, session)
+
+    assert _says(client, frame, job_id) == (states.RUNNING, True)
+    status, body = _cancel(client, frame, job_id)
+
+    assert status == 409, body
+    assert body["task"]["termination_reason"] == "no_exit_code"
+    assert _still_there({train}) == {train}
+    assert not (tmp_path / "train.asked").exists()
 
 
 @needs_timeout

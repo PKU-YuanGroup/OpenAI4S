@@ -121,7 +121,7 @@ def _says_that_nobody_knows(task) -> bool:
     """
     note = task.get("reason", "")
     return (
-        "no process" in note
+        "none of the processes recorded for this job was found" in note
         and "no exit code" in note
         and "outcome is not known" in note
         and "says running until a cancel is confirmed" in note
