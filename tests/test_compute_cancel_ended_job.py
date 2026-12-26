@@ -222,14 +222,14 @@ def _has_words(reason: str) -> bool:
     """Whether the page says this note in the reader's language.
 
     It looks the note up by its text: whole, or by the beginning when an
-    error follows. A note reworded here alone would reach a Chinese page in
-    English.
+    error or a second note follows. A note reworded here alone would reach a
+    Chinese page in English.
     """
     copy = ROOT / "frontend/src/features/timeline/copy.ts"
     table = copy.read_text(encoding="utf-8").split("const SERVICE_REASONS")[1]
     notes = re.findall(r'"([^"]+)"', table.split("export function")[0])
     return any(
-        reason == note or (note.endswith(": ") and reason.startswith(note))
+        reason == note or (note.endswith((": ", "; ")) and reason.startswith(note))
         for note in notes
     )
 
@@ -1040,6 +1040,8 @@ class _Cloud:
         self.sandboxes: dict[str, dict | None] = {}
         self.ops: list[str] = []
         self.fail: dict[str, str] = {}
+        #: Those of a time limit, once `finish` was called, by the helper's names.
+        self.markers: dict[str, bool] = {}
 
     def __call__(self, argv, **_kw):
         cloud = self
@@ -1093,11 +1095,14 @@ class _Cloud:
             "ready": True,
             "job_exit_code": sandbox["phase"],
             "job_wall_s": 1,
+            "deadline_fired": False,
+            "job_timeout_fired": False,
             "stdout_tail": "",
             "stderr_tail": "",
+            **self.markers,
         }
         if request.get("probe_only"):
-            return {**reply, "deadline_fired": False, "job_timeout_fired": False}
+            return reply
         with tarfile.open(stage / "out.tar.gz", "w:gz") as archive:
             for name, text in sandbox["files"].items():
                 info = tarfile.TarInfo(name.replace("_", "."))

@@ -44,6 +44,10 @@ const COPY: CopyTable = {
     "compute.reason.released": "Cancelled when the session released its remote compute.",
     "compute.reason.sandboxDestroyed":
       "Ended when its sandbox was destroyed: another job in it was cancelled, or the session released its remote compute.",
+    "compute.reason.sandboxDeadline":
+      "Its sandbox was near the end of its lifetime, so the job was stopped while its files could still be collected. The command did not fail.",
+    "compute.reason.sandboxDeadlineAnd":
+      "Its sandbox was near the end of its lifetime, so the job was stopped while its files could still be collected. The command did not fail. Also: {0}",
     "compute.reason.noCodeHost":
       "The job was already gone and had left no exit code: it was killed, or its host restarted. How it ended is not known. Its files were not collected; they are still in its directory on the host.",
     "compute.reason.noCodeSandbox":
@@ -112,6 +116,10 @@ const COPY: CopyTable = {
     "compute.reason.released": "会话释放远程计算资源时一并取消。",
     "compute.reason.sandboxDestroyed":
       "沙箱被销毁，任务随之结束：可能是取消了同一沙箱里的另一个任务，也可能是会话释放了远程计算资源。",
+    "compute.reason.sandboxDeadline":
+      "沙箱快到期了，任务被提前停止，以便收回文件。命令本身没有出错。",
+    "compute.reason.sandboxDeadlineAnd":
+      "沙箱快到期了，任务被提前停止，以便收回文件。命令本身没有出错。另外：{0}",
     "compute.reason.noCodeHost":
       "任务的进程此前就已经不在了，也没有留下退出码：可能被终止，或主机重启过，结局未知。文件没有收回，仍在那台主机的任务目录里。",
     "compute.reason.noCodeSandbox":
@@ -163,6 +171,10 @@ const SERVICE_REASONS: ReadonlyMap<string, string> = new Map([
   ["handle_closed", "compute.reason.released"],
   ["sandbox_destroyed", "compute.reason.sandboxDestroyed"],
   [
+    "its sandbox was near the end of its lifetime (provider_params timeout), so the job was stopped while its files could still be collected; the command did not fail",
+    "compute.reason.sandboxDeadline",
+  ],
+  [
     "the job had already ended and left no exit code (it was killed, or its host restarted), so its outcome is not known; its files were not collected, they are still in its directory on the host",
     "compute.reason.noCodeHost",
   ],
@@ -172,7 +184,7 @@ const SERVICE_REASONS: ReadonlyMap<string, string> = new Map([
   ],
 ]);
 
-/** How its notes begin that go on with the error that kept a job's files away. */
+/** How its notes begin that go on with an error, or with a second note. */
 const SERVICE_REASON_STARTS: readonly (readonly [string, string])[] = [
   ["harvest pending: ", "compute.reason.filesPending"],
   [
@@ -180,6 +192,10 @@ const SERVICE_REASON_STARTS: readonly (readonly [string, string])[] = [
     "compute.reason.filesOnHost",
   ],
   ["its files could not be collected, they go with its sandbox: ", "compute.reason.filesInSandbox"],
+  [
+    "its sandbox was near the end of its lifetime (provider_params timeout), so the job was stopped while its files could still be collected; the command did not fail; ",
+    "compute.reason.sandboxDeadlineAnd",
+  ],
 ];
 
 /** A record's reason in the UI language; a provider's own text is shown as sent. */
@@ -187,7 +203,8 @@ export function computeReasonText(reason: string): string {
   const key = SERVICE_REASONS.get(reason);
   if (key) return computeRecordsT(key);
   for (const [start, note] of SERVICE_REASON_STARTS)
-    if (reason.startsWith(start)) return computeRecordsT(note, reason.slice(start.length));
+    if (reason.startsWith(start))
+      return computeRecordsT(note, computeReasonText(reason.slice(start.length)));
   return reason;
 }
 

@@ -719,9 +719,46 @@ class _AlreadyOver(NamedTuple):
 
     ``exit_code`` is None when the job left none that can be read, because it
     was killed or its host restarted. Its outcome is then not known.
+    ``time_limit`` is what :func:`_time_limit` made of a sandbox job.
     """
 
     exit_code: int | None
+    time_limit: str = ""
+
+
+#: On record for a job that was stopped because of the lifetime of its sandbox.
+_SANDBOX_DEADLINE_NOTE = (
+    "its sandbox was near the end of its lifetime (provider_params timeout), so the "
+    "job was stopped while its files could still be collected; the command did not fail"
+)
+
+
+def _time_limit(reply: dict) -> str:
+    """Which clock stopped a sandbox job, by the markers that its wrapper left.
+
+    ``"job"`` is its own ``timeout_seconds``, ``"sandbox"`` the lifetime of its
+    sandbox, and ``""`` neither. The exit code cannot tell: a command may exit with
+    124 or 143 by itself, or with 0 when it saves its work on being told to stop.
+    One that both clocks stopped had all the time that was asked for.
+    """
+    if reply.get("job_timeout_fired"):
+        return "job"
+    return "sandbox" if reply.get("deadline_fired") else ""
+
+
+def _with_time_limit(
+    time_limit: str, status: str, reason: str, termination: str | None
+) -> tuple[str, str, str | None]:
+    """How an end goes on record, given how it would without a time limit.
+
+    A poll and a stop both ask here, or they would record the same end differently.
+    """
+    if not time_limit:
+        return status, reason, termination
+    if time_limit == "sandbox":
+        reason = "; ".join(filter(None, [_SANDBOX_DEADLINE_NOTE, reason]))
+        termination = states.REASON_SANDBOX_DEADLINE
+    return states.TIMED_OUT, reason, termination
 
 
 def _parse_ssh_cancel_ack(stdout: str) -> _AlreadyOver | None:
@@ -3515,12 +3552,6 @@ class ComputeManager:
         featured, missing = manifest.reconcile(entries, job.get("outputs"))
         featured_files = [str(dest / rel) for rel in featured]
 
-        if rep.get("deadline_fired") or rep.get("job_timeout_fired"):
-            status = states.TIMED_OUT
-        elif exit_code == 0:
-            status = states.SUCCEEDED
-        else:
-            status = states.FAILED
         # Exited 0 but nothing verifiable came back. Calling that a success is
         # the single worst outcome available here, so it is a failure with the
         # cause recorded rather than a status of its own. `phase_err` is the
@@ -3530,8 +3561,6 @@ class ComputeManager:
         # there is no content hash standing behind it.
         unverified_files = manifest.unverified(entries)
         unverified = bool(phase_err or harvest_error or missing or unverified_files)
-        if unverified and status == states.SUCCEEDED:
-            status = states.FAILED
         notes = []
         if missing:
             notes.append(f"declared outputs never arrived: {', '.join(missing)}")
@@ -3540,6 +3569,12 @@ class ComputeManager:
                 f"harvested but unreadable, so unverifiable: "
                 f"{', '.join(unverified_files)}"
             )
+        status, reason, termination = _with_time_limit(
+            _time_limit(rep),
+            states.SUCCEEDED if exit_code == 0 and not unverified else states.FAILED,
+            phase_err or harvest_error or "; ".join(notes),
+            states.REASON_OUTPUTS_UNVERIFIED if unverified else None,
+        )
         conflict = self._commit_terminal(
             job,
             status,
@@ -3547,10 +3582,8 @@ class ComputeManager:
             event_payload={"exit_code": exit_code},
             exit_code=exit_code,
             terminal_at=_now_ms(),
-            reason=phase_err or harvest_error or "; ".join(notes) or "",
-            termination_reason=(
-                states.REASON_OUTPUTS_UNVERIFIED if unverified else None
-            ),
+            reason=reason,
+            termination_reason=termination,
             artifact_manifest=entries,
             integrity_sha256=manifest.manifest_digest(entries),
         )
@@ -3571,6 +3604,11 @@ class ComputeManager:
             "job_wall_s": rep.get("job_wall_s"),
             "left_on_remote": False,
         }
+        # As `_stored_terminal_result` has it from the next poll on.
+        if reason:
+            result["reason"] = reason
+        if status == states.TIMED_OUT and termination:
+            result["termination_reason"] = termination
         if phase_err:
             result["phase_read_error"] = phase_err
         if harvest_error:
@@ -3678,9 +3716,11 @@ class ComputeManager:
             result["remote_workdir"] = row.get("workdir") or job.get("workdir")
         if row.get("reason"):
             result["reason"] = row["reason"]
-        if row["status"] == states.CANCELLED and row.get("termination_reason"):
-            # Whoever polls it may not have been the one who stopped it.
-            result["termination_reason"] = row["termination_reason"]
+        if row["status"] in (states.CANCELLED, states.TIMED_OUT):
+            # Whoever polls it may not have been the one who stopped it, and which
+            # of two clocks did is not in the status.
+            if row.get("termination_reason"):
+                result["termination_reason"] = row["termination_reason"]
         return result
 
     def _result_ssh(self, job: dict) -> dict:
@@ -4316,7 +4356,9 @@ class ComputeManager:
                 )
         except Exception:  # noqa: BLE001
             return None
-        return _AlreadyOver(seen.get("job_exit_code")) if seen.get("ready") else None
+        if not seen.get("ready"):
+            return None
+        return _AlreadyOver(seen.get("job_exit_code"), _time_limit(seen))
 
     def _last_in_sandbox(self, job: dict) -> bool:
         """Whether what lies in the job's sandbox is certain to be this job's.
@@ -4377,33 +4419,49 @@ class ComputeManager:
         try:
             if states.is_terminal(job.get("status")):
                 return
-            if exit_code is None:
-                reason = (
-                    "the job had already ended and left no exit code (it was "
-                    "killed, or its host restarted), so its outcome is not known; "
-                    f"its files were not collected, {whereabouts}"
-                )
-                termination = states.REASON_NO_EXIT_CODE
-            else:
-                error = self._collect_ended(job, exit_code)
-                if error is None:
-                    return
-                reason = f"its files could not be collected, {whereabouts}: {error}"
-                termination = states.REASON_OUTPUTS_UNVERIFIED
+            if exit_code is not None:
+                error = self._collect_ended(job, over)
+                if error is not None:
+                    self._give_up_files(job, over, whereabouts, error)
+                return
             self._commit_terminal(
                 job,
                 states.FAILED,
                 event=states.FAILED,
-                event_payload={"exit_code": exit_code},
-                exit_code=exit_code,
+                event_payload={"exit_code": None},
                 terminal_at=_now_ms(),
-                reason=reason,
-                termination_reason=termination,
+                reason=(
+                    "the job had already ended and left no exit code (it was "
+                    "killed, or its host restarted), so its outcome is not known; "
+                    f"its files were not collected, {whereabouts}"
+                ),
+                termination_reason=states.REASON_NO_EXIT_CODE,
             )
         finally:
             lock.release()
 
-    def _collect_ended(self, job: dict, exit_code: int) -> str | None:
+    def _give_up_files(
+        self, job: dict, over: _AlreadyOver, whereabouts: str, error: str
+    ) -> None:
+        """Record the end of a job whose files did not come back."""
+        status, reason, termination = _with_time_limit(
+            over.time_limit,
+            states.FAILED,
+            f"its files could not be collected, {whereabouts}: {error}",
+            states.REASON_OUTPUTS_UNVERIFIED,
+        )
+        self._commit_terminal(
+            job,
+            status,
+            event=status,
+            event_payload={"exit_code": over.exit_code},
+            exit_code=over.exit_code,
+            terminal_at=_now_ms(),
+            reason=reason,
+            termination_reason=termination,
+        )
+
+    def _collect_ended(self, job: dict, over: _AlreadyOver) -> str | None:
         """Collect a finished job for `_settle`.
 
         Returns None once its outcome is on record, and the error when its files
@@ -4417,6 +4475,8 @@ class ComputeManager:
         except Exception as exc:  # noqa: BLE001 - whatever it was, they are not here
             error = str(exc) or type(exc).__name__
             self._note_live(job, _HARVEST_PENDING + error)
+            # The stop that gives the files up may not be able to ask again.
+            self._event(job_id, "harvest_pending", over._asdict())
         else:
             if states.is_terminal(result.get("status")):
                 if not result.get("cached"):
@@ -4431,7 +4491,7 @@ class ComputeManager:
         if failed_before:
             return error
         raise ComputeError(
-            f"job {job_id!r} had already ended (exit {exit_code}), but its files "
+            f"job {job_id!r} had already ended (exit {over.exit_code}), but its files "
             f"could not be collected: {error}. Nothing was cancelled. Poll it "
             f"again, or stop it again to give the files up",
             kind,
@@ -4492,18 +4552,21 @@ class ComputeManager:
         for job in self._live_jobs_in(pid, sandbox_id):
             row = self._recorded(job)
             if self._files_pending(row):
+                seen = self._told(job, "harvest_pending")
+                over = _AlreadyOver(seen.get("exit_code"), seen.get("time_limit") or "")
                 error = row["reason"][len(_HARVEST_PENDING) :]
-                self._commit_terminal(
-                    job,
-                    states.FAILED,
-                    event=states.FAILED,
-                    event_payload={"sandbox_id": sandbox_id},
-                    terminal_at=_now_ms(),
-                    reason="its files could not be collected, they go with its "
-                    f"sandbox: {error}",
-                    termination_reason=states.REASON_OUTPUTS_UNVERIFIED,
-                )
+                self._give_up_files(job, over, "they go with its sandbox", error)
                 collected.append(job)
+
+    def _told(self, job: dict, kind: str) -> dict:
+        """What the event of this kind says about a job, {} without one."""
+        try:
+            for event in self._store.compute_job_events(job["job_id"]):
+                if event["kind"] == kind:
+                    return dict(event["payload"] or {})
+        except Exception:  # noqa: BLE001 - the stop itself went well
+            pass
+        return {}
 
     def _lasting_reason(self, job: dict) -> str:
         """What stays true of the reason on a live job once it has been stopped.
@@ -4512,14 +4575,8 @@ class ComputeManager:
         a live job says why it may still be running, and may have taken the place
         of this one, which is therefore read from the event.
         """
-        try:
-            for event in self._store.compute_job_events(job["job_id"]):
-                if event["kind"] == "submit_indeterminate":
-                    told = event["payload"]
-                    return str(told.get("error") or told.get("reason") or "")
-        except Exception:  # noqa: BLE001 - the stop itself went well
-            pass
-        return ""
+        told = self._told(job, "submit_indeterminate")
+        return str(told.get("error") or told.get("reason") or "")
 
     def _end_jobs_in(
         self,

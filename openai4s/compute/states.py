@@ -97,6 +97,10 @@ REASON_NO_EXIT_CODE = "no_exit_code"
 #: The sandbox it shared was destroyed to stop something else in there. The job
 #: ended with that, though nobody had asked for this one to stop.
 REASON_SANDBOX_DESTROYED = "sandbox_destroyed"
+#: The lifetime of its sandbox was nearly over, so the job was stopped while its
+#: files could still be collected. Recorded on ``timed_out``, which without it
+#: means that the job reached its own ``timeout_seconds``.
+REASON_SANDBOX_DEADLINE = "sandbox_deadline"
 
 # --- the transition table -------------------------------------------------
 
@@ -214,6 +218,7 @@ __all__ = [
     "REASON_HANDLE_CLOSED",
     "REASON_NO_EXIT_CODE",
     "REASON_OUTPUTS_UNVERIFIED",
+    "REASON_SANDBOX_DEADLINE",
     "REASON_SANDBOX_DESTROYED",
     "REASON_SUBMIT_INDETERMINATE",
     "REASON_SUBMIT_REJECTED",
