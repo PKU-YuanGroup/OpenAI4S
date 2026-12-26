@@ -190,14 +190,16 @@ process has it as its own and no other job is at work in the process group with 
 number.
 
 One host name can lead to several login nodes, which share the home directory but
-not the processes. So a job notes the machine that it was started on. When nothing
-of it is found, and the machine that looked has another name and another boot id,
-that proves nothing: a poll answers `unknown`, a stop is unconfirmed, and both name
-the job's machine. Make the host name lead to that one, in `~/.ssh/config`, and ask
-again. If the machine is gone for good, delete the file that the message names, and
-stop the job again. Two containers on one machine count as two machines, because
-each has a process list of its own. A job from 1.0.4 or earlier has no such note: on
-another machine it is taken for one that is gone.
+not the processes. So a job notes the machine that it was started on, by its name and
+its boot id. When nothing of it is found, and the machine that looked has another name
+and another boot id, that proves nothing: a poll answers `unknown`, a stop is
+unconfirmed, and both name the job's machine. Make the host name lead to that one, in
+`~/.ssh/config`, and ask again. If the machine is gone for good, delete the file that
+the message names, and stop the job again. Two containers on one machine count as two
+machines, because each has a process list of its own. Under another boot id, after a
+restart or on another machine, the job's numbers no longer count: what has one of them
+there is somebody else's. A job from 1.0.4 or earlier has no such note: on another
+machine it is taken for one that is gone, and after a restart its numbers still count.
 
 The host keeps track of a job with a few files in
 `~/.openai4s-jobs/.state/<job_id>/`, for instance `rc` with the exit code. The job

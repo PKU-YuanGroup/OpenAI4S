@@ -1293,7 +1293,8 @@ _SSH_BOOT = (
 #: bash, ksh or zsh. A refresh and a stop share it, so that they cannot disagree.
 #: `_ssh_job_vars` sets its variables in front of it. It also undoes what the account's
 #: start files may have set: `set -e` would end the script at the first file that is not
-#: there, and `set -f` would hide every process.
+#: there, `set -f` would hide every process, and with another `IFS` the answer of `awk`
+#: is one word.
 #: `look` finds the job's processes, sends them the signal it was given, if any,
 #: and fails when there are none. What is easy to break:
 #:
@@ -1354,7 +1355,8 @@ _SSH_BOOT = (
 #:     wrapper writes it before the command starts, so without it any other file there
 #:     is of 1.0.4 or earlier.
 #:   * `machine` says where the job was started. After a restart a machine has another
-#:     boot id, and it can get another name, but hardly both.
+#:     boot id, and it can get another name, but hardly both. With another boot id, none
+#:     of the numbers on record is the job's any more, on either machine.
 _SSH_LOOK = r"""
 LC_ALL=C; export LC_ALL
 kept=$own/; [ -f "${kept}pgid" ] || kept=$dir/.
@@ -1404,6 +1406,11 @@ case "$words" in
     [ -z "$ask" ] || [ -z "$pid" ] || belongs "$pid" || [ -z "$at" ] || pid= ;;
   *) pid= ;;
 esac
+asked=$record
+set -- $(cat "$own/machine" 2>/dev/null)
+if [ $# -eq 2 ] && [ "$1" != - ] && [ "$1" != "${boot:-$1}" ]; then
+  pid= asked=,,
+fi
 theirs() {
   case ",$noted," in *",$1,"*) return 1 ;; esac
   refuses "$1"
@@ -1422,9 +1429,9 @@ look() {
   for one in $(sed -n "s/^groups ${boot:-[^ ]*} //p;s/^groups  //p" \
     "$own/cancel" 2>/dev/null | tr -cs "0-9" " ")
   do
-    case ",$record$noted," in *",$one,"*) ;; *) noted=$noted,$one ;; esac
+    case ",$asked$noted," in *",$one,"*) ;; *) noted=$noted,$one ;; esac
   done
-  set -- "${1:-}" $(table | awk -v me=$$ -v job="$pid" -v record="$record$noted" \
+  set -- "${1:-}" $(table | awk -v me=$$ -v job="$pid" -v record="$asked$noted" \
     -v ask="$ask" -v others="$others" -v known="$known" -v signal="${1:-}" '
     function join(g) {
       if (g + 0 < 2 || (g in ours)) return
@@ -1661,7 +1668,7 @@ def _ssh_own_dir(workdir: str) -> str:
 def _ssh_job_vars(pgid: str, pid: str, workdir: str) -> str:
     """What the record has of a job, for the scripts above."""
     return (
-        f"set +e +f +u; "
+        '[ -z "${ZSH_VERSION:-}" ] || emulate -R zsh; unset IFS; set +e +f +u; '
         f"pgid={shlex.quote(str(pgid or ''))}; pid={shlex.quote(str(pid or ''))}; "
         f"dir={workdir}; own={_ssh_own_dir(workdir)}; boot={_SSH_BOOT}; "
         f"mark={_SSH_WRAPPER_MARK}; tag={_SSH_CANCEL_TAG};"
@@ -4630,10 +4637,15 @@ class ComputeManager:
             "_o4s_bg=$!; _o4s_n=0; "
             f'while [ ! -e {own}/pgid ] && [ "$_o4s_n" -lt 10 ]; do '
             "sleep 1; _o4s_n=$(( _o4s_n + 1 )); done; "
-            # Empty, it is all that the wrapper could do. It has ended then.
-            f"if [ -e {own}/pgid ] && [ ! -s {own}/pgid ]; then "
+            # Empty, it is all that the wrapper could do. It has ended then. Without it,
+            # the wrapper is late, or could make no file, or there is no bash to run it.
+            # `stopped` keeps one from starting that is late and only seems to have ended.
+            f"if [ ! -s {own}/pgid ] && {{ [ -e {own}/pgid ] || "
+            '! kill -0 "$_o4s_bg" 2>/dev/null; }; then '
+            f"touch {own}/stopped 2>/dev/null; [ -s {own}/pgid ] || {{ "
             "echo 'openai4s: this host could not write down the numbers of the job "
-            "(its disk may be full), so the job was not started' >&2; exit 1; fi; "
+            "(its disk may be full, or it has no bash), so the job was not started' "
+            ">&2; exit 1; }; fi; "
             f"set -- $(cat {own}/pgid 2>/dev/null); "
             # On a line of its own, whatever the host printed before it.
             f'printf "\\n{_SSH_SUBMIT_TAG} %s %s\\n" "${{1:-$_o4s_bg}}" "${{2:-}}"'

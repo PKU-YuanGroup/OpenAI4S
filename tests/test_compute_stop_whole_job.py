@@ -567,6 +567,74 @@ def test_a_job_submitted_by_an_earlier_release_is_stopped_too(
     _asked_once(lab, job_id, "one", "two")
 
 
+def _ended_by_1_0_4(client, lab, frame, command):
+    job_id, _processes = _started_by_1_0_4(client, lab, frame, command)
+    lab.changes.clear()
+    _until((lab.job_dir(job_id) / ".rc").exists, "the job to end")
+    return job_id
+
+
+@pytest.mark.parametrize("stopped", [False, True], ids=["", "a stop has left a note"])
+@pytest.mark.parametrize("ask", [_refresh, _cancel], ids=["refresh", "cancel"])
+def test_a_job_of_an_earlier_release_that_has_ended_is_collected(
+    client, lab, ask, stopped
+):
+    """Its exit code is beside its results. A stop has made the place where the host
+    keeps that of a job of this release."""
+    frame = client.session()
+    job_id = _ended_by_1_0_4(client, lab, frame, "echo 42 > answer.txt; exit 3")
+    if stopped:
+        lab.own(job_id).mkdir(parents=True)
+        (lab.own(job_id) / "cancel").write_text("groups  -,99999999\n")
+
+    body = ask(client, frame, job_id)[1]
+
+    task = body if ask is _refresh else body["task"]
+    assert (task["status"], task["exit_code"]) == (states.FAILED, 3)
+    assert (task.get("termination_reason"), task.get("reason")) == (None, None)
+    results = ["answer.txt", "stderr.log", "stdout.log"]
+    assert _collected(client, frame, job_id) == results
+
+
+def test_a_deadline_of_an_earlier_release_is_told(client, lab):
+    frame = client.session()
+    job_id = _ended_by_1_0_4(client, lab, frame, "exit 124")
+    (lab.job_dir(job_id) / ".timeout").touch()
+    assert _refresh(client, frame, job_id)[1]["status"] == states.TIMED_OUT
+
+
+@pytest.mark.parametrize("lab", ["linux"], indirect=True)
+def test_a_job_of_an_earlier_release_may_write_an_exit_code_while_it_runs(
+    client, lab, worker
+):
+    """That of a job of this release is where no command writes by mistake."""
+    frame = client.session()
+    command = f"echo 0 > .rc; {worker('one')}"
+    job_id, _processes = _started_by_1_0_4(client, lab, frame, command, "one")
+    assert _says(client, frame, job_id) == (states.RUNNING, False)
+
+
+@pytest.mark.parametrize("lab", ["linux"], indirect=True)
+def test_a_job_of_an_earlier_release_that_has_ended_and_whose_number_is_anothers(
+    client, lab, worker, tmp_path
+):
+    frame = client.session()
+    job_id = _ended_by_1_0_4(client, lab, frame, "echo 42 > answer.txt")
+    with _somebody_else(lab, worker, tmp_path, "the leader") as (number, others):
+        _given_the_number(client, lab, job_id, number)
+        assert _says(client, frame, job_id) == (states.SUCCEEDED, False)
+        assert _still_there(others) == others
+
+
+def test_a_stop_leaves_its_note_on_a_job_of_an_earlier_release(client, lab, worker):
+    """There is no place for it yet."""
+    frame = client.session()
+    job_id, _processes = _started_by_1_0_4(client, lab, frame, worker("one"), "one")
+    lab.changes.append(_cut_off)
+    assert _stop(client, frame, job_id) is False
+    assert (lab.own(job_id) / "cancel").read_text().startswith("groups ")
+
+
 @needs_timeout
 @pytest.mark.parametrize(
     "shell", [*SHELLS, *(shell for shell in ("zsh", "ksh") if shutil.which(shell))]

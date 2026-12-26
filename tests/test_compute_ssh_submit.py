@@ -63,10 +63,14 @@ from tests.test_compute_host_answers import (
 from tests.test_compute_refresh_ended_job import THREE_FILES, _says_that_nobody_knows
 from tests.test_compute_stop_whole_job import (
     IN_A_SESSION,
+    LOGS_OUT_OF_SSH,
+    _given_the_number,
     _in_a_hurry,
     _killed_by_hand,
+    _logged_out,
     _manager,
     _not_listed,
+    _not_readable,
     _started,
     _started_as,
     _still_there,
@@ -210,6 +214,19 @@ LOST = pytest.mark.parametrize(
 )
 
 
+def test_a_poll_finds_a_job_whose_submit_got_no_answer(client, lab, later, worker):
+    """Its numbers are on the host alone. Without them the agent hears that nothing is
+    left of it."""
+    frame = client.session()
+    job_id = _lost(client, lab, frame, worker("one"), "breaks")
+    pid = lab.job_dir(job_id) / "one.pid"
+    _until(pid.exists, "the job to start")
+    lab.seen.add(int(pid.read_text()))
+    answer = _manager(client, frame).result({"job_id": job_id})
+    assert (answer["status"], answer.get("reason")) == (states.RUNNING, None)
+    assert _stop(client, frame, job_id) is True
+
+
 @LOST
 def test_a_job_whose_submit_got_no_answer_is_found_by_a_refresh(
     client, lab, later, lost
@@ -318,6 +335,46 @@ def test_a_job_whose_numbers_cannot_be_written_does_not_start(client, lab):
         states.REASON_SUBMIT_REJECTED,
     )
     assert _has_words(row["reason"])
+    assert not (lab.job_dir(row["job_id"]) / "started").exists()
+
+
+LATE = "sh -c '\"$@\" &' _ sh -c 'sleep 1.5; exec \"$@\"' _ bash -c "
+
+
+@pytest.mark.parametrize(
+    "wrapper, instead",
+    [
+        ("$_o4s_ss bash -c ", "no-bash-here -c "),
+        ('mv -f "$_o4s_own/pgid.tmp"', 'rm -f "$_o4s_own/pgid.tmp"; false'),
+        ("$_o4s_ss bash -c ", LATE),
+    ],
+    ids=["no bash", "no new file", "late"],
+)
+def test_a_job_whose_numbers_never_come_does_not_start(client, lab, wrapper, instead):
+    """The submit said that it runs, on a host without bash for instance, or with no room
+    for one more file. A wrapper that is only late, and whose number says that it has
+    ended, must not start the job after the submit was refused."""
+
+    def change(script):
+        assert wrapper in script
+        script = script.replace(wrapper, instead)
+        return script.replace("sleep 1; _o4s_n=", "sleep 0.05; _o4s_n=")
+
+    lab.changes.append(change)
+    frame = client.session()
+
+    with pytest.raises(ComputeError, match="or it has no bash") as refused:
+        _submit(client, frame, "touch started; sleep 600")
+
+    assert refused.value.indeterminate is False
+    [row] = client.store.list_compute_jobs()
+    assert (row["status"], row["termination_reason"]) == (
+        states.FAILED,
+        states.REASON_SUBMIT_REJECTED,
+    )
+    if instead is LATE:
+        stopped = lab.own(row["job_id"]) / "stopped"
+        _until(lambda: stopped.read_text() == "not started\n", "the wrapper to come")
     assert not (lab.job_dir(row["job_id"]) / "started").exists()
 
 
@@ -891,6 +948,45 @@ def test_a_machine_is_known_again_by_its_name_or_its_start(
     assert body["task"]["termination_reason"] == states.REASON_NO_EXIT_CODE
 
 
+@pytest.mark.parametrize("readable", [True, False], ids=["", "not readable"])
+@pytest.mark.parametrize("ask", [_refresh, _cancel], ids=["refresh", "cancel"])
+@pytest.mark.parametrize(
+    "node, started",
+    [("login1", "1a2b-02"), ("login2", "3c4d-01")],
+    ids=["restarted", "another machine"],
+)
+def test_the_numbers_of_a_job_are_others_on_another_start_of_a_machine(
+    client, lab, worker, leads_to, tmp_path, node, started, ask, readable
+):
+    """macOS does not tell whose a process is. There a cancel ended what somebody had
+    left who logged out. Linux tells, except of one that this account cannot read, and
+    then the job stayed open for as long as that one ran."""
+    frame = client.session()
+    job_id, processes = _started(client, lab, frame, worker("one"), "one")
+    _killed_by_hand(client, lab, job_id, processes)
+    session, [train] = _logged_out(lab, worker, tmp_path, LOGS_OUT_OF_SSH, "train")
+    _given_the_number(client, lab, job_id, session)
+    lab.changes.append(_in_a_hurry)
+    if not readable:
+        lab.changes.append(_not_readable(train))
+    leads_to(node, started)
+
+    status, body = ask(client, frame, job_id)
+
+    assert _still_there({train}) == {train}
+    assert not (tmp_path / "train.asked").exists()
+    task = body if ask is _refresh else body["task"]
+    if node == "login2":
+        assert (task["status"], "led to another machine" in task["reason"]) == (
+            states.RUNNING,
+            True,
+        )
+    elif ask is _refresh:
+        assert _says_that_nobody_knows(task)
+    else:
+        assert (status, task["termination_reason"]) == (409, states.REASON_NO_EXIT_CODE)
+
+
 def test_another_login_node_keeps_the_note_of_a_stop(client, lab, worker, leads_to):
     """The note has the numbers of what a stop could not end, for the next one."""
     frame = client.session()
@@ -1037,10 +1133,21 @@ def test_nobody_is_shown_the_script_that_got_no_answer(client, lab):
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("option", ["set -e", "set -u", "set -f", "set -C"])
-@pytest.mark.parametrize("shell", EVERY_SHELL)
+@pytest.mark.parametrize(
+    "shell, option",
+    [
+        *(
+            (shell, option)
+            for shell in EVERY_SHELL
+            for option in ("set -e", "set -u", "set -f", "set -C", "IFS=:")
+        ),
+        *(("zsh", "setopt err_return") for shell in EVERY_SHELL if shell == "zsh"),
+    ],
+)
 def test_the_options_of_a_login_shell_change_no_answer(client, lab, shell, option):
-    """With `set -e` the script ended at the first file that was not there."""
+    """With `set -e` the script ended at the first file that was not there. With an `IFS`
+    of the account's own, no list of processes could be read, and no stop was confirmed.
+    """
     lab.shell, lab.login = shell, f"{option}; "
     frame = client.session()
 
