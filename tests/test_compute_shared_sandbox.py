@@ -431,8 +431,8 @@ def test_a_directory_goes_with_the_first_submit_after_its_job_was_collected(
     with pytest.raises(ComputeError):
         _rent(agent)
     cloud.refuse.clear()
-    for job_id in (ours, the_pages, waits):
-        cloud.finish(0, job_id, answer_txt="42\n")
+    for exit_code, job_id in ((0, ours), (3, the_pages), (0, waits)):
+        cloud.finish(exit_code, job_id, answer_txt="42\n")
     agent.result({"job_id": ours})
     assert _directories(cloud) == {ours, the_pages, waits}
 
@@ -474,7 +474,7 @@ def test_only_the_sandbox_that_a_job_goes_to_is_cleared(agent, cloud):
     assert _cleared(cloud) == []
 
 
-def test_a_submit_does_not_fail_over_what_it_could_clear_away(
+def test_a_job_does_not_fail_over_what_is_on_record_of_the_others(
     agent, cloud, monkeypatch
 ):
     first = _rent(agent)
@@ -483,9 +483,12 @@ def test_a_submit_does_not_fail_over_what_it_could_clear_away(
     store = get_store(agent.cfg.db_path)
     monkeypatch.setattr(store, "compute_jobs_in_sandbox", _locked)
 
-    assert warm._submit(agent)["status"] == states.RUNNING
+    second = _rent(agent)
 
     assert _cleared(cloud) == []
+    cloud.finish(0, second, answer_txt="43\n")
+    assert agent.result({"job_id": second})["status"] == states.SUCCEEDED
+    assert _collected_for(agent, second) == {"answer.txt": "43\n"}
 
 
 # --------------------------------------------------------------------------
@@ -824,6 +827,18 @@ def test_a_job_that_was_never_in_there_does_not_matter(agent, cloud, before):
 
     assert [reply["status"] for reply in replies] == [states.SUCCEEDED]
     assert _collected_for(agent, job_id) == {"answer.txt": "42\n"}
+
+
+def test_a_job_from_before_has_no_directory_to_clear_away(agent, cloud):
+    first = _rent(agent)
+    cloud.finish(0, first, answer_txt="42\n")
+    agent.result({"job_id": first})
+    get_store(agent.cfg.db_path).update_compute_job(first, workdir=None)
+
+    _rent(agent)
+
+    assert cloud.running == ["sbx-1"]
+    assert _cleared(cloud) == []
 
 
 def test_a_stop_collects_only_the_last_job_from_before(agent, cloud, before):
