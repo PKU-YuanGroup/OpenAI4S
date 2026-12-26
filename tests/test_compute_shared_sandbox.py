@@ -517,8 +517,8 @@ def hangs(monkeypatch):
     return about
 
 
-#: For one question, and for all of them together.
-_ONE, _ALL = ComputeManager._CANCEL_TIMEOUT_S, 2 * ComputeManager._CANCEL_TIMEOUT_S
+#: All the time that there is, for two questions.
+_TWICE = [ComputeManager._CANCEL_TIMEOUT_S] * 2
 
 
 def _was_not_asked_about(agent, job_id) -> bool:
@@ -535,7 +535,7 @@ def test_a_provider_that_hangs_is_not_asked_about_each_job(agent, cloud, hangs):
 
     assert agent.cancel({"job_id": jobs[3]})["released"] == jobs[:3]
 
-    assert sum(hangs[None]) == _ALL
+    assert hangs[None] == _TWICE
     assert all(_was_not_asked_about(agent, job_id) for job_id in jobs)
     assert cloud.running == []
 
@@ -548,7 +548,7 @@ def test_a_job_that_is_alone_has_all_the_time_there_is_for_one(agent, hangs):
 
     assert agent.cancel({"job_id": job_id}) == {"status": "cancelled"}
 
-    assert hangs[None] == [_ONE, _ONE]
+    assert hangs[None] == _TWICE
     assert _was_not_asked_about(agent, job_id)
 
 
@@ -603,6 +603,18 @@ def test_a_job_that_gave_no_answer_is_asked_about_again(agent, cloud, then):
     assert _ends(agent, first, second) == [end] * 2
     # In the end each of them has answered.
     assert [_row(agent, job)["reason"] for job in (first, second, target)] == [""] * 3
+
+
+def test_a_job_that_never_answers_is_asked_about_twice(agent, cloud):
+    """Even if no time is lost over it. The sandbox bills, and the others wait."""
+    jobs = [_rent(agent) for _ in range(3)]
+    cloud.refuse["wait"] = "transient"
+    cloud.ops.clear()
+
+    agent.cancel({"job_id": jobs[0]})
+
+    assert cloud.ops.count("wait") == 2 * len(jobs)
+    assert all(_was_not_asked_about(agent, job_id) for job_id in jobs)
 
 
 def test_a_stop_does_not_ask_about_every_job_after_each_that_it_collects(agent, cloud):
@@ -944,6 +956,7 @@ def test_a_directory_that_does_not_go_does_not_stop_the_next_job(folders, monkey
     _wait_for(work, second)
 
     assert session.result({"job_id": second})["status"] == states.SUCCEEDED
+    (work / first / "kept").chmod(0o755)  # or pytest cannot delete it
 
 
 def test_an_upload_that_fails_leaves_nothing_behind(folders, monkeypatch):
