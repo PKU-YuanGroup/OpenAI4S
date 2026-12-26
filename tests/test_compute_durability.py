@@ -139,7 +139,9 @@ def test_a_recovered_job_can_still_be_polled(cfg, submitted, monkeypatch):
     _, job_id = submitted
     restarted = ComputeManager(cfg)
 
-    monkeypatch.setattr(subprocess, "Popen", _ssh_poll(b"0\n"), raising=True)
+    monkeypatch.setattr(
+        subprocess, "Popen", _ssh_poll(b"OPENAI4S_PROBE RC 0 -\n"), raising=True
+    )
     assert restarted.result({"job_id": job_id})["status"] == "succeeded"
 
 
@@ -164,7 +166,8 @@ def test_terminal_jobs_are_not_rehydrated(cfg, submitted, monkeypatch):
     manager, job_id = submitted
 
     def fake_run(argv, **kw):
-        return _Proc(0, b"0\n") if argv[0] == "ssh" else _Proc(0)
+        ended = b"OPENAI4S_PROBE RC 0 -\n"
+        return _Proc(0, ended) if argv[0] == "ssh" else _Proc(0)
 
     monkeypatch.setattr(subprocess, "Popen", fake_run, raising=True)
     manager.result({"job_id": job_id})
@@ -457,7 +460,8 @@ def test_the_stream_records_how_a_job_reached_its_terminal_state(
     manager, job_id = submitted
 
     def fake_run(argv, **kw):
-        return _Proc(0, b"7\n") if argv[0] == "ssh" else _Proc(0)
+        ended = b"OPENAI4S_PROBE RC 7 -\n"
+        return _Proc(0, ended) if argv[0] == "ssh" else _Proc(0)
 
     monkeypatch.setattr(subprocess, "Popen", fake_run, raising=True)
     manager.result({"job_id": job_id})

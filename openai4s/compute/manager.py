@@ -65,7 +65,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator, NamedTuple
+from typing import IO, Any, Iterator, NamedTuple
 
 from openai4s.compute import manifest, registry, states
 from openai4s.compute.safe_archive import UnsafeArchiveError, safe_extract_tar
@@ -582,7 +582,8 @@ def _ssh_harvest_script(
         else f": > {stayed}; "
     )
     return (
-        f"cd {workdir} 2>/dev/null || "
+        # Whatever the host printed before this may lack an end of line.
+        f"echo; cd {workdir} 2>/dev/null || "
         f"{{ echo 'openai4s: work directory is gone' >&2; exit 3; }}; "
         f"rm -f {_HARVEST_ARCHIVE} {_HARVEST_ARCHIVE}.tmp {listing} {skipped} "
         f"{stayed}; "
@@ -647,10 +648,10 @@ def _parse_harvest_ack(stdout: str) -> tuple[str, list[str], list[str], int | No
     """Split the harvest reply into ``(marker, oversized, stayed, archive_bytes)``.
 
     The tagged forms are checked before the bare marker because both begin
-    with it; an untagged line after a marker is still read as oversized, which
-    keeps a harvest staged by an older wrapper readable. ``archive_bytes`` is the
-    compressed archive size the ``archive`` marker now carries, or ``None`` for
-    an older wrapper that did not report it.
+    with it. A line without a tag is the host's own: a login script can print
+    before the script runs, and again when its shell ends. ``archive_bytes`` is
+    the compressed archive size the ``archive`` marker now carries, or ``None``
+    for an older wrapper that did not report it.
     """
     marker = ""
     oversized: list[str] = []
@@ -658,8 +659,6 @@ def _parse_harvest_ack(stdout: str) -> tuple[str, list[str], list[str], int | No
     archive_bytes: int | None = None
     for line in stdout.splitlines():
         text = line.strip()
-        if not text:
-            continue
         if text.startswith(f"{_HARVEST_SKIPPED_TAG} "):
             oversized.append(text[len(_HARVEST_SKIPPED_TAG) + 1 :])
             continue
@@ -671,10 +670,42 @@ def _parse_harvest_ack(stdout: str) -> tuple[str, list[str], list[str], int | No
             marker = parts[1] if len(parts) > 1 else ""
             if marker == "archive" and len(parts) > 2 and parts[2].isdigit():
                 archive_bytes = int(parts[2])
-            continue
-        if marker:
-            oversized.append(text)
     return marker, oversized, stayed, archive_bytes
+
+
+# The line between whatever the host prints of its own and the archive, with the
+# number of bytes that follow. The end needs it as much as the beginning: a shell
+# can print once more when it ends, and ssh can end well with a part missing.
+# (BSD `wc` pads the number.)
+_SSH_ARCHIVE_TAG = "OPENAI4S_ARCHIVE"
+_SSH_ARCHIVE_LINE = re.compile(rf"{_SSH_ARCHIVE_TAG} +([0-9]{{1,18}})\s*".encode())
+
+
+def _ssh_archive_script(archive: str) -> str:
+    # The size is read first, so that a missing archive fails before the line.
+    return (
+        f"_o4s_n=$(wc -c < {archive}) && "
+        f"printf '\\n{_SSH_ARCHIVE_TAG} %s\\n' \"$_o4s_n\" && cat -- {archive}"
+    )
+
+
+def _read_archive_size(stream: IO[bytes]) -> int | None:
+    """Read ``stream`` up to its archive and return how long that is.
+
+    None when the stream ends without one.
+    """
+    skipped = 0
+    while line := stream.readline(64 * 1024):
+        if found := _SSH_ARCHIVE_LINE.fullmatch(line):
+            return int(found[1])
+        skipped += len(line)
+        if skipped > _REMOTE_STDOUT_CAP:
+            raise ComputeError(
+                f"the host wrote more than {_REMOTE_STDOUT_CAP} bytes of its own "
+                f"before the archive; quieten its non-interactive shell",
+                "transient",
+            )
+    return None
 
 
 # The submit acknowledgement line. Tagged so a login banner, a `.bashrc` echo,
@@ -702,6 +733,21 @@ def _parse_ssh_submit_ack(stdout: str) -> tuple[str, str]:
                     pgid = ""
                 return pid, pgid
     return "", ""
+
+
+_SSH_PROBE_TAG = "OPENAI4S_PROBE"
+
+
+def _parse_ssh_probe(stdout: str) -> list[str]:
+    """The words of the answer to a poll, and none when the host gave no answer.
+
+    Only a whole line counts: ``RC 13`` can be what is left of ``RC 137 -``.
+    """
+    for line in reversed(stdout.split("\n")[:-1]):
+        parts = line.split()
+        if parts[:1] == [_SSH_PROBE_TAG]:
+            return parts[1:]
+    return []
 
 
 # One caller at a time collects a job's files. The lock cannot live on a manager,
@@ -757,13 +803,15 @@ def _parse_ssh_cancel_ack(stdout: str) -> _AlreadyOver | None:
     meant a confirmed stop.
     """
     for line in reversed(stdout.splitlines()):
-        parts = line.split()
-        if parts[:1] != [_SSH_CANCEL_TAG]:
+        # What the host printed before the script may stand on the same line.
+        _own, tag, found = line.rpartition(f"{_SSH_CANCEL_TAG} ")
+        if not tag:
             continue
-        if parts[1:] == ["vanished"]:
+        parts = found.split()
+        if parts == ["vanished"]:
             return _AlreadyOver(None)
-        if parts[1:2] == ["ended"] and re.fullmatch("[0-9]{1,3}", " ".join(parts[2:])):
-            return _AlreadyOver(int(parts[2]))
+        if parts[:1] == ["ended"] and re.fullmatch("[0-9]{1,3}", " ".join(parts[1:])):
+            return _AlreadyOver(int(parts[1]))
         break
     return None
 
@@ -3027,7 +3075,8 @@ class ComputeManager:
             'while [ ! -s .pgid ] && [ "$_o4s_n" -lt 10 ]; do '
             "sleep 1; _o4s_n=$(( _o4s_n + 1 )); done; "
             "set -- $(cat .pgid 2>/dev/null); "
-            f'printf "{_SSH_SUBMIT_TAG} %s %s\\n" "${{1:-$_o4s_bg}}" "${{2:-}}"'
+            # On a line of its own, whatever the host printed before it.
+            f'printf "\\n{_SSH_SUBMIT_TAG} %s %s\\n" "${{1:-$_o4s_bg}}" "${{2:-}}"'
         )
         remote = (
             f"mkdir -p {workdir} && cd {workdir} && "
@@ -3523,7 +3572,10 @@ class ComputeManager:
         # `LEFT` says that a wrapper without an exit code left something running.
         # It is not the whole job: it can be killed on its own, and a stop ends
         # it first while the rest still saves its files.
+        # The answer has a tag and a line of its own, because the account's login
+        # script may print to the same stream.
         probe = (
+            f"printf '\\n{_SSH_PROBE_TAG} '; "
             f"if kill -0 {shlex.quote(pid)} 2>/dev/null; then echo RUNNING; "
             f"elif [ -f {workdir}/.rc ]; then "
             f'printf "RC %s %s\\n" "$(cat {workdir}/.rc)" '
@@ -3550,34 +3602,34 @@ class ComputeManager:
                 f"{check.returncode}: "
                 f"{check.stderr.decode('utf-8', 'replace').strip() or 'no stderr'}",
             )
-        out = check.stdout.decode("utf-8", "replace").strip()
-        if out == "RUNNING":
+        said = check.stdout.decode("utf-8", "replace")
+        answer = _parse_ssh_probe(said)
+        if answer == ["RUNNING"]:
             self._note_no_process(job, found=True)
             return {"status": "running", "job_id": job["job_id"]}
-        if out in ("NORC", "NORC LEFT"):
+        if answer in (["NORC"], ["NORC", "LEFT"]):
             # The process is gone but left no exit code: OOM-killed, host
             # rebooted, or SIGKILLed. Reporting success here is exactly the
             # false-success this state exists to prevent.
-            self._note_no_process(job, found=out != "NORC")
+            self._note_no_process(job, found=answer != ["NORC"])
             return self._ssh_unknown(
                 job,
                 "remote process is no longer alive but wrote no exit code "
                 "(killed, evicted, or the host restarted)",
             )
-        parts = out.split()
-        if len(parts) >= 2 and parts[0] == "RC":
-            rc_text, timed_out = parts[1], (len(parts) > 2 and parts[2] == "TIMEOUT")
-        else:
-            # A job submitted before the marker existed still answers with a
-            # bare exit code. Nothing claims a deadline fired for those.
-            rc_text, timed_out = out, False
+        if answer[:1] != ["RC"]:
+            # Something else ran in the place of the probe, or nothing did. A
+            # login banner, whatever it says, tells nothing about the job.
+            return self._ssh_unknown(
+                job, f"status probe got no answer, only {said.strip()[:200]!r}"
+            )
+        rc_text = "".join(answer[1:2])
+        timed_out = answer[2:] == ["TIMEOUT"]
         try:
             exit_code = int(rc_text)
         except ValueError:
-            if parts[:1] == ["RC"]:
-                # The probe did look, and found no process. Any other text, such
-                # as a login banner, says nothing about the job.
-                self._note_no_process(job, found=False)
+            # The probe did look, and found no process.
+            self._note_no_process(job, found=False)
             return self._ssh_unknown(job, f"unparseable exit code {rc_text!r}")
 
         # Extract and hash under a host-owned staging dir, never the kernel-
@@ -3959,10 +4011,13 @@ class ComputeManager:
         and the download could still exhaust local disk. Reading the archive over
         ``ssh cat`` and stopping the moment the bytes exceed ``cap`` binds the
         limit to exactly what lands on local disk.
+
+        The size that comes with the archive is no limit either. It only says
+        where the archive ends, so that nothing the host prints after it is kept
+        and an archive that arrived in part is asked for again.
         """
-        remote = f"{workdir}/{_HARVEST_ARCHIVE}"
         proc = subprocess.Popen(
-            self._ssh_argv(alias, f"cat -- {remote}"),
+            self._ssh_argv(alias, _ssh_archive_script(f"{workdir}/{_HARVEST_ARCHIVE}")),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
@@ -4009,23 +4064,28 @@ class ComputeManager:
 
         watchdog = threading.Timer(timeout, _watchdog)
         watchdog.start()
-        written = 0
-        over = False
+        size: int | None = None
+        received = 0
+        over = ended = False
         try:
             assert proc.stdout is not None
+            size = _read_archive_size(proc.stdout)
+            ended = size is None
             with open(local, "wb") as fh:
-                while True:
+                while size is not None:
                     chunk = proc.stdout.read(256 * 1024)
                     if not chunk:
+                        ended = True
                         break
-                    written += len(chunk)
-                    if written > cap:
+                    wanted = max(0, size - received)
+                    received += len(chunk)
+                    if received > cap:
                         over = True
                         break
-                    fh.write(chunk)
+                    fh.write(chunk[:wanted])
         finally:
             watchdog.cancel()
-            if over:
+            if not ended:
                 try:
                     proc.kill()
                 except Exception:  # noqa: BLE001
@@ -4061,6 +4121,12 @@ class ComputeManager:
             raise ComputeError(
                 f"harvest transfer from {alias} failed: "
                 f"{stderr.decode('utf-8', 'replace').strip() or 'no stderr'}",
+                "transient",
+            )
+        if size is None or received < size:
+            part = "no archive" if size is None else f"{received} of {size} bytes"
+            raise ComputeError(
+                f"harvest transfer from {alias} ended early: {part} arrived",
                 "transient",
             )
 
