@@ -722,7 +722,7 @@ def test_files_left_on_this_machine_change_no_answer(
     remove = os.rmdir
 
     def in_use(path, **kw):
-        if "openai4s-byoc-stage-" in os.fspath(path):
+        if STAGE_PREFIX in os.fspath(path):
             raise OSError(66, "Directory not empty")
         remove(path, **kw)
 
@@ -732,7 +732,7 @@ def test_files_left_on_this_machine_change_no_answer(
     cloud.refuse["submit"] = "invalid_request"
     with pytest.raises(ComputeError, match="turned down"):
         _submit(agent)
-    assert len(list(tmp_path.glob("openai4s-byoc-stage-*"))) == 2
+    assert len(list(tmp_path.glob(f"{STAGE_PREFIX}*"))) == 2
     assert agent.cancel({"job_id": first["job_id"]}) == {"status": "cancelled"}
 
 

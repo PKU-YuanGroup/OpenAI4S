@@ -29,12 +29,14 @@ import pytest
 
 import openai4s_compute_provider
 from openai4s.compute import states
-from openai4s.compute.manager import ComputeError, ComputeManager
+from openai4s.compute.manager import ComputeError, ComputeManager, _exchange_dir
 from openai4s.security import byoc_confinement
+from openai4s_compute_provider import STAGE_PREFIX
 
 _HELPER_MAIN = Path(openai4s_compute_provider.__file__).with_name("__main__.py")
 _NVIDIA = Path(__file__).resolve().parents[1] / "skills" / "remote-compute-nvidia"
-_NAME = "openai4s-byoc-stage-"
+#: What a helper of 1.0.4 asks the name to begin with.
+_FORMER = "openai4s-byoc-stage-"
 
 #: The command. It hands its arguments and its input to the daemon.
 _DOCKER = """\
@@ -391,7 +393,7 @@ def helper(tmp_path):
 @pytest.fixture
 def stage(tmp_path):
     """The directory of one operation."""
-    made = tmp_path / "temporary files" / f"{_NAME}this-one"
+    made = tmp_path / "temporary files" / f"{STAGE_PREFIX}this-one"
     made.mkdir(parents=True)
     (made / "in.tar.gz").write_bytes(b"")
     return made
@@ -409,10 +411,27 @@ def test_the_helper_takes_the_directory_it_is_started_on(helper, stage, op):
     assert asked != []
 
 
+def test_a_host_from_before_is_still_served(helper, stage):
+    """After an upgrade in place it stays in memory, while the helper is read from disk
+    for every operation."""
+    before = stage.rename(stage.with_name(f"{_FORMER}this-one"))
+    reply, asked = helper("submit", before, str(before))
+    assert reply["ok"] is True, reply
+    assert asked != []
+
+
+def test_a_helper_from_before_serves_no_host_of_now():
+    """After a downgrade in place it is the other way round. That helper knows of no
+    directory for each job and runs them all in the one they shared once. The host would
+    take what the last one left there for the results of each."""
+    with _exchange_dir() as made:
+        assert not made.name.startswith(_FORMER)
+
+
 @pytest.mark.parametrize("op", _OPERATIONS)
 def test_the_helper_does_not_take_the_directory_of_another_operation(helper, stage, op):
     """It took any under ``/tmp`` that had the name."""
-    with tempfile.TemporaryDirectory(prefix=_NAME, dir="/tmp") as other:
+    with tempfile.TemporaryDirectory(prefix=STAGE_PREFIX, dir="/tmp") as other:
         reply, asked = helper(op, stage, other)
         assert os.listdir(other) == []
     assert _refused(reply), reply
@@ -461,7 +480,7 @@ def test_a_helper_started_on_another_folder_takes_none(helper, tmp_path, how):
     started_on = documents = tmp_path / "documents"
     documents.mkdir()
     if how == "link with the name":
-        started_on = tmp_path / f"{_NAME}link"
+        started_on = tmp_path / f"{STAGE_PREFIX}link"
         started_on.symlink_to(documents)
 
     reply, asked = helper("create", started_on, str(started_on))

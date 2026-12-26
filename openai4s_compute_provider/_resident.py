@@ -41,6 +41,7 @@ from ._constants import (
     CRED_KEY_RE,
     EXIT_PROTOCOL,
     EXIT_UNCONFINED,
+    FORMER_STAGE_PREFIX,
     IDLE_TIMEOUT_S,
     SANDBOX_GONE_KINDS,
     STAGE_PREFIX,
@@ -1145,7 +1146,8 @@ class ByocResident:
         # TMPDIR is set, every operation was refused.
         stage = req.get("stage")
         real = os.path.realpath(self._started_on)
-        named = os.path.basename(real).startswith(STAGE_PREFIX)
+        names = (STAGE_PREFIX, FORMER_STAGE_PREFIX)
+        named = os.path.basename(real).startswith(names)
         if stage != self._started_on or not named or not os.path.isdir(real):
             raise ByocError("invalid_request", "bad stage path")
         return real

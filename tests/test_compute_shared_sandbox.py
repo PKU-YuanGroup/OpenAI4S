@@ -32,7 +32,12 @@ from openai4s.compute import states
 from openai4s.compute.manager import ComputeError, ComputeManager
 from openai4s.compute.stage11 import harvest_artifact_receipts
 from openai4s.store import get_store
-from openai4s_compute_provider import STAGE_PREFIX, ByocError, ByocResident
+from openai4s_compute_provider import (
+    STAGE_PREFIX,
+    ByocError,
+    ByocResident,
+    _constants,
+)
 from tests import test_compute_time_limits
 from tests import test_compute_warm_sandbox as warm
 from tests.test_compute_cancel_ended_job import (
@@ -739,6 +744,7 @@ def test_a_manager_from_before_goes_on_as_it_did(folders, monkeypatch):
         return run(prov, op, request, *args, **kw)
 
     monkeypatch.setattr(session, "_run_helper", as_before)
+    monkeypatch.setattr(_constants, "STAGE_PREFIX", "openai4s-byoc-stage-")
     for word in ("first", "second"):
         job_id = _send(session, f"echo {word} > out/{word}.txt; touch {word}")
         work = _work(folders, session, job_id)
