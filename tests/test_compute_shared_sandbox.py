@@ -18,8 +18,10 @@ those. What lies there may be another job's, and then nobody is given it.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import types
@@ -515,7 +517,8 @@ def _wait_for(work: Path, *jobs: str) -> None:
     "ends", ["before the next is sent", "after the next has ended"]
 )
 def test_two_jobs_work_side_by_side(folders, ends):
-    """Each with its own input, output, log and exit code, all under the same names."""
+    """Each with its own input, output, logs and exit code, all under the same names.
+    And with its own secrets, which are hidden in what an answer quotes of its logs."""
     session = folders("ws")
     waits = "for _ in $(seq 400); do [ -e ../go ] && break; sleep 0.05; done; "
     work, jobs = None, {}
@@ -523,13 +526,17 @@ def test_two_jobs_work_side_by_side(folders, ends):
         ("older", ("" if ends.startswith("before") else waits) + "{}; exit 3"),
         ("newer", "{}"),
     ):
-        given = session._workspace / word / "input.txt"
-        given.parent.mkdir(parents=True)
-        given.write_text(f"{word}\n")
+        given = session._workspace / word
+        given.mkdir(parents=True)
+        (given / "input.txt").write_text(f"{word}\n")
+        (given / "job.env").write_text(f"HF_TOKEN=hf_of_the_{word}_job\n")
         jobs[word] = _send(
             session,
-            command.format("cat input.txt | tee out/answer.txt"),
-            inputs=[{"src": str(given), "dst_filename": "input.txt"}],
+            command.format("cat input.txt | tee out/answer.txt; echo $HF_TOKEN >&2"),
+            inputs=[
+                {"src": str(given / "input.txt"), "dst_filename": "input.txt"},
+                {"src": str(given / "job.env"), "dst_filename": ".job_env"},
+            ],
         )
         work = _work(folders, session, jobs[word])
         if word == "newer" or ends.startswith("before"):
@@ -541,11 +548,11 @@ def test_two_jobs_work_side_by_side(folders, ends):
     for word, end in (("older", (states.FAILED, 3)), ("newer", (states.SUCCEEDED, 0))):
         reply = session.result({"job_id": jobs[word]})
         assert (reply["status"], reply["exit_code"]) == end
-        assert reply["stdout_tail"] == f"{word}\n"
+        assert (reply["stdout_tail"], reply["stderr_tail"]) == (f"{word}\n", "***\n")
         assert _collected_for(session, jobs[word]) == {
             "answer.txt": f"{word}\n",
             "stdout.log": f"{word}\n",
-            "stderr.log": "",
+            "stderr.log": f"hf_of_the_{word}_job\n",
         }
 
 
@@ -615,13 +622,13 @@ def test_a_manager_from_before_goes_on_as_it_did(folders, monkeypatch):
 
     monkeypatch.setattr(session, "_run_helper", as_before)
     for word in ("first", "second"):
-        job_id = _send(session, f"echo {word} > out/{word}.txt")
+        job_id = _send(session, f"echo {word} > out/{word}.txt; touch {word}")
         work = _work(folders, session, job_id)
         _until((work / ".phase").exists, "the job to end")
         assert session.result({"job_id": job_id})["status"] == states.SUCCEEDED
         assert _collected_for(session, job_id)[f"{word}.txt"] == f"{word}\n"
         assert not (work / job_id).exists()
-    assert not (work / "out" / "first.txt").exists()
+    assert (work / "second").exists() and not (work / "first").exists()
 
 
 class _Sandbox:
@@ -666,6 +673,7 @@ def _ask_helper(sandbox, op, **request):
         "/work/-rf",
         "/work/job-1\n",
         "/etc",
+        "/home/job-1",
         "job-1",
         "",
         1,
@@ -688,20 +696,33 @@ def test_the_helper_takes_only_the_directory_of_a_job(named, asked):
     assert sandbox.done == []
 
 
+def test_the_helper_follows_the_logs_of_the_job_it_is_asked_for(tmp_path, monkeypatch):
+    """The manager does not ask for that yet."""
+    lines = os.open(tmp_path / "lines", os.O_WRONLY | os.O_CREAT)
+    monkeypatch.setattr(sys, "stdout", types.SimpleNamespace(fileno=lambda: lines))
+    sandbox = _Sandbox()
+
+    _ask_helper(sandbox, "tail", workdir="/work/job-1")
+
+    assert sorted(sandbox.done) == ["/work/job-1/stderr.log", "/work/job-1/stdout.log"]
+
+
 @pytest.mark.parametrize(
-    "fails, undone",
+    "workdir, fails, undone",
     [
-        ("upload", "rm -rf /work/job-1"),
+        ("/work/job-1", "upload", "rm -rf /work/job-1"),
         # It may be running, so its files stay. Without `run.sh` it does not look so
         # to a sandbox that ends by itself when nothing runs in it.
-        ("launch", "rm -f /work/job-1/run.sh"),
-        ("", "rm -rf /work/job-1"),
+        ("/work/job-1", "launch", "rm -f /work/job-1/run.sh"),
+        ("/work/job-1", "", "rm -rf /work/job-1"),
+        # The files of the job before it may still be in there.
+        (None, "upload", "rm -f /work/run.sh"),
     ],
-    ids=["upload", "launch", "no time left"],
+    ids=["upload", "launch", "no time left", "a manager from before"],
 )
-def test_a_job_that_was_not_started_leaves_no_files(fails, undone):
+def test_a_job_that_was_not_started_leaves_no_files(workdir, fails, undone):
     sandbox = _Sandbox(fails)
-    request = {"workdir": "/work/job-1"}
+    request = {"workdir": workdir}
     if not fails:
         request |= {"min_run_s": 30, "sandbox_deadline_epoch": int(time.time())}
     with pytest.raises(ByocError):
