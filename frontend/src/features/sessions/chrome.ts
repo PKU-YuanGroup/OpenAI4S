@@ -8,8 +8,10 @@
  */
 
 import { LANG, t } from "../../i18n";
+import { currentId } from "../../stores/session";
 import { _menu } from "../../stores/ui";
-import { ws as wsSignal } from "../../stores/stream";
+import { running, ws as wsSignal } from "../../stores/stream";
+import { forgetStopLine, recentStopLine } from "../compute/monitor";
 import { apiErrorText } from "./api";
 import { actionFailedCopy } from "./copy";
 import { $, el } from "./dom";
@@ -46,9 +48,32 @@ export function hint(text?: string | null, err?: boolean, spin?: boolean): void 
     close.title = t("common.close");
     close.setAttribute("aria-label", close.title);
     close.appendChild(iconEl("x", 12));
-    close.onclick = () => hint("");
+    close.onclick = putHintAway;
     h.appendChild(close);
   }
+}
+
+/** The reader puts the line away, so nothing repeats it. */
+function putHintAway(): void {
+  forgetStopLine();
+  hint("");
+}
+
+/**
+ * Repeat the status line at the foot of the side panel. In a window of 900 px
+ * or less the panel covers the whole page, that line too, so what a button in
+ * the panel did could not be read. CSS shows `#dock-hint` only there.
+ */
+export function watchCoveredHint(): void {
+  const line = $("#composer-hint");
+  const copy = $("#dock-hint");
+  if (!line || !copy || typeof MutationObserver === "undefined") return;
+  copy.onclick = (event) => {
+    if ((event.target as Element).closest(".hint-dismiss")) putHintAway();
+  };
+  new MutationObserver(() => {
+    copy.replaceChildren(...[...line.childNodes].map((node) => node.cloneNode(true)));
+  }).observe(line, { childList: true, characterData: true, subtree: true });
 }
 
 /**
@@ -309,7 +334,13 @@ export function hideDisconnectBanner(): void {
     b.textContent = "";
   }
   if (disconnectHintShown) {
-    hint("");
+    // The notice took the place of how a kernel stop had just ended. After a
+    // confirmed stop of this session, a turn that this page still counts as
+    // running is the stopped one, whose end is to come and puts the line back,
+    // or one just sent from here, and then the line is old.
+    const stop = recentStopLine();
+    if (running.value && stop.frameId === currentId.value && !stop.error) hint("");
+    else hint(stop.say(), stop.error);
     disconnectHintShown = false;
   }
 }

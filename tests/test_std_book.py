@@ -306,6 +306,42 @@ def test_search_finds_every_host_function_in_both_languages(site: Path) -> None:
             assert (site / (prefix + page)).is_file(), entry
 
 
+def _visible(page: str) -> str:
+    """What a reader sees of a page, on one line."""
+    shown = re.sub(r"(?s)<(script|style)\b.*?</\1>", "", page)
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", "", shown)).split())
+
+
+def test_the_collect_pages_tell_every_child_from_no_child(site: Path) -> None:
+    pages = _pages(site)
+    for name, every, none in (
+        (
+            "host/fn.collect.html",
+            "Leave it out, or pass None, to collect every direct child: host.collect().",
+            "An empty list collects none: it returns an empty result at once, "
+            "without waiting.",
+        ),
+        (
+            "zh/host/fn.collect.html",
+            "省略它或传 None 时收集全部直接子智能体，即 host.collect()。",
+            "传空列表时一个都不收集：立即返回空结果，不等待。",
+        ),
+        (
+            "tools/tool.collect_children.html",
+            "Omit child_ids to collect every direct child;",
+            "an empty list collects none and returns at once.",
+        ),
+        (
+            "zh/tools/tool.collect_children.html",
+            "省略 child_ids 时收集全部直接子智能体；",
+            "传空列表时一个都不收集，立即返回。",
+        ),
+    ):
+        text = _visible(pages[name])
+        assert every in text, name
+        assert none in text, name
+
+
 def test_a_rebuild_refuses_a_directory_it_did_not_write(tmp_path: Path) -> None:
     foreign = tmp_path / "webroot"
     foreign.mkdir()
@@ -388,6 +424,61 @@ def test_a_heading_inside_a_code_fence_is_code(
     assert script.read_examples(path)["host.a"] == [
         ("python", "## not a section\nx = 1")
     ]
+
+
+@pytest.mark.stubbed_backend
+def test_the_collect_examples_run_and_an_empty_filter_waits_for_nobody(
+    tmp_path: Path, script: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`host.collect`'s two examples, run as Cells over real delegation.
+
+    The first collects every child. The second passes on a filter that by then
+    matches none, while children it did not ask for are unfinished.
+    """
+    import openai4s.agent.loop as loop_mod
+    from openai4s.agent.delegation import DelegationRunner
+    from openai4s.config import get_config
+    from openai4s.kernel import Kernel
+    from openai4s.store import get_store
+    from tests.test_delegation_runtime import (
+        _controlled_collect_children,
+        _steered_dispatcher,
+        _submitted,
+        _WatchedFuture,
+    )
+
+    examples = script.read_examples(BOOK / "examples.md")["host.collect"]
+    assert len(examples) == 2, "one example for every child, one for a filter"
+    (_, every_child), (_, a_filter) = examples
+
+    monkeypatch.setattr(loop_mod.Agent, "run", lambda self, task: _submitted())
+    cfg = get_config()
+    parent = get_store(cfg.db_path).new_frame(kind="turn", project_id="default")
+    runner = DelegationRunner(cfg)
+    dispatcher = _steered_dispatcher(runner, cfg, parent, tmp_path)
+    others = []
+    try:
+        with Kernel(dispatcher=dispatcher, cwd=str(tmp_path)) as kernel:
+            first = kernel.execute(every_child)
+            assert first["error"] is None, first
+            assert first["stdout"].startswith("3 sub-agents · 3 completed\n")
+
+            others = _controlled_collect_children(runner, 2, _WatchedFuture)
+            others[0].status = "pending"  # still waiting for a free slot
+            second = kernel.execute(a_filter)
+            assert second["error"] is None, second
+            assert second["stdout"].startswith("0 sub-agents · 0 completed\n")
+            assert [child.future.uses for child in others] == [[], []]
+
+            # Once `results` holds those two, the same filter does name them.
+            third = kernel.execute("results = host.collect(timeout=0)\n" + a_filter)
+            assert third["error"] is None, third
+            assert third["stdout"].startswith("2 sub-agents · 0 completed")
+            assert all("result" in child.future.uses for child in others)
+    finally:
+        for child in others:
+            child.future.set_result(None)
+        runner.close()
 
 
 def test_docstring_layout_is_kept(script: ModuleType) -> None:

@@ -8,12 +8,13 @@ directories under ``$HOME``, reading ``~/.condarc`` and scanning local ports
 for a proxy -- every attempt refused by the sandbox, none by anything the
 model could read.
 
-It reads the configuration the sandbox reads and looks for the sandbox
-executable on PATH. It starts no worker, runs no self-test and opens no
-socket, so it can be composed into a system prompt on every session start.
-The measured posture of the worker that actually runs a Cell can still be
-weaker (``auto`` degrades when the self-test fails), which is why the text
-says what the sandbox does where it is in force.
+It reads the configuration the sandbox reads, looks for the sandbox
+executable on PATH, and takes the last self-test this process has seen. It
+starts no worker, runs no self-test and opens no socket, so it can be composed
+into a system prompt on every session start. The measured posture of the
+worker that actually runs a Cell can still be weaker (``auto`` degrades when
+the self-test fails), which is why the text says what the sandbox does where
+it is in force.
 """
 
 from __future__ import annotations
@@ -21,36 +22,65 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 _SANDBOX_ENV = "OPENAI4S_KERNEL_SANDBOX"
 _RAW_NETWORK_ENV = "OPENAI4S_KERNEL_ALLOW_RAW_NETWORK"
-_BACKENDS = {
-    "darwin": ("sandbox-exec", "macOS Seatbelt"),
-    "linux": ("bwrap", "bubblewrap"),
-}
+#: What the prompt calls each sandbox backend.
+_BACKEND_LABELS = {"seatbelt": "macOS Seatbelt", "bubblewrap": "bubblewrap"}
 
 
 def expected_posture(
-    *, platform: str | None = None, which: Any = shutil.which
+    *,
+    platform: str | None = None,
+    which: Callable[[str], str | None] = shutil.which,
+    isolated: bool | None = None,
 ) -> dict[str, Any]:
-    """The sandbox a new Kernel is configured to get: mode, backend, raw network."""
+    """The sandbox a new Kernel gets here, read the way the Kernel reads it.
 
-    mode = (os.environ.get(_SANDBOX_ENV) or "auto").strip().lower() or "auto"
-    raw = (os.environ.get(_RAW_NETWORK_ENV) or "").strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
+    ``mode`` (``invalid`` for settings no Kernel starts with), ``backend``,
+    ``raw_network``, ``isolated`` (a team Kernel, which never runs without its
+    sandbox; the server's team mode unless the caller knows better) and
+    ``self_test_passed``: what this process last saw the backend's self-test
+    find, ``None`` before there was one. After a failure ``backend`` is
+    ``None``, as on a machine without the tool, because the next Kernel gets no
+    sandbox either.
+    """
+
+    from openai4s.security import sandbox
+    from openai4s.security.egress_proxy import team_mode
+
+    posture: dict[str, Any] = {
+        "mode": "invalid",
+        "backend": None,
+        "raw_network": False,
+        "isolated": team_mode() if isolated is None else isolated,
+        "self_test_passed": None,
     }
-    backend = None
-    name = platform or sys.platform
-    name = "linux" if name.startswith("linux") else name
-    executable, label = _BACKENDS.get(name, (None, None))
-    if mode in {"auto", "enforce"} and executable and which(executable):
-        backend = label
-    return {"mode": mode, "backend": backend, "raw_network": raw}
+    try:
+        mode = sandbox._sandbox_mode(None)
+        raw_network = sandbox._raw_network_allowed()
+    except sandbox.SandboxConfigurationError:
+        return posture
+    posture.update(mode=mode, raw_network=raw_network)
+    if mode == "off":
+        return posture
+    backend, executable, _detail = sandbox._detect_backend(
+        platform_name=platform or sys.platform, which=which
+    )
+    if backend and executable:
+        passed = sandbox.last_self_test(
+            backend,
+            executable,
+            allow_network=raw_network,
+            isolated=posture["isolated"],
+        )
+        posture["self_test_passed"] = passed
+        if passed is not False:
+            posture["backend"] = _BACKEND_LABELS[backend]
+    return posture
 
 
 def _home_relative(path: str | os.PathLike[str] | None) -> str | None:
@@ -106,18 +136,38 @@ def _interpreters(python_env_name: str | None, r_env_name: str | None) -> list[s
     return lines
 
 
-def _cell_network(posture: dict[str, Any]) -> str:
-    """G-76: ``proxy`` / ``none`` / ``open`` for this posture (no worker)."""
+def cell_network(posture: Mapping[str, Any]) -> tuple[str, str]:
+    """G-76: the network a new Kernel's Cells are expected to have, and why.
 
-    state = posture.get("cell_network")
-    if isinstance(state, str) and state:
-        return state
+    The ``state`` and ``reason`` of ``egress_proxy.expected_cell_network``, for
+    both network passages of the system prompt.
+    """
+
     try:
         from openai4s.security.egress_proxy import expected_cell_network
 
-        return expected_cell_network(posture)["state"]
-    except Exception:  # noqa: BLE001 - an unknown posture claims no network
-        return "none"
+        answer = expected_cell_network(posture)
+        return answer["state"], answer["reason"]
+    except Exception:  # noqa: BLE001 - a prompt passage must not stop a turn
+        return "none" if posture.get("backend") else "open", ""
+
+
+#: Why no Cell is expected to run, by ``expected_cell_network``'s reason.
+_NO_CELLS_BECAUSE = {
+    "sandbox_setting_invalid": (
+        f"{_SANDBOX_ENV} or {_RAW_NETWORK_ENV} has a value the kernel does not "
+        "recognise, so it does not start"
+    ),
+    "sandbox_unavailable": (
+        "kernels must run inside an OS sandbox here, and no working one is "
+        "available, so they do not start"
+    ),
+    "allowlist_needs_sandbox": (
+        "the outbound allowlist is set to Allowlist only, and then a Cell runs "
+        "only inside an OS sandbox that is proven to block direct network"
+    ),
+    "platform_unsupported": "kernels do not run on this operating system",
+}
 
 
 def kernel_constraints_note(
@@ -129,13 +179,23 @@ def kernel_constraints_note(
     """The "Kernel environment" paragraph of the system prompt."""
 
     posture = posture if posture is not None else expected_posture()
+    native_tools = "web_search, web_fetch, web_download and science_search"
     host_tools = (
-        "web_search, web_fetch, web_download and science_search "
+        f"{native_tools} "
         "(host.web_search / host.web_fetch / host.web_download / host.science "
         "in a python cell)"
     )
     sandboxed = posture["backend"] is not None and posture["mode"] != "off"
-    if sandboxed and not posture["raw_network"] and _cell_network(posture) == "proxy":
+    state, why = cell_network(posture)
+    if state == "no_cells":
+        network = (
+            "- Network: Cells and host.bash are expected to be refused under "
+            f"this server's current settings: {_NO_CELLS_BECAUSE[why]}. If one "
+            "is refused, do not retry it or look for a way around it; tell the "
+            "user what has to change. The native tools need no Cell: "
+            f"{native_tools}."
+        )
+    elif state == "proxy":
         # G-76: raw network blocked, allowlisted HTTP(S) through the Host
         # egress proxy (Seatbelt directly, bubblewrap through its bridge;
         # single-user, not WSL, egress mode not off).
@@ -156,7 +216,7 @@ def kernel_constraints_note(
             "HTTP(S) through the proxy until the daemon restarts. The Host tools "
             f"stay the visible way to read the web: {host_tools}."
         )
-    elif sandboxed and not posture["raw_network"]:
+    elif state == "none":
         network = (
             f"- Network: Cells and host.bash run inside the OS sandbox "
             f"({posture['backend']}) with direct network blocked. requests, "
@@ -213,4 +273,4 @@ def kernel_constraints_note(
     return "\n".join(lines)
 
 
-__all__ = ["expected_posture", "kernel_constraints_note"]
+__all__ = ["cell_network", "expected_posture", "kernel_constraints_note"]

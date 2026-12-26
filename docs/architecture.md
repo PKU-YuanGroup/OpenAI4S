@@ -227,6 +227,9 @@ shows the two apart, and reviewer snapshots cite only edge-backed versions.
 Until this was ungated, the default configuration erased every Cell's observed
 reads, so provenance showed no inputs even for a plain `read_csv` → `to_csv`.
 
+For outputs, the raw and the clean `.ipynb` both list, under each Cell that
+ran, the version it left of every file bound to it (`output_versions`).
+
 #### Stage 9 Artifact workbench
 
 `OPENAI4S_STAGE9_ARTIFACT_WORKBENCH=1` turns Artifact viewing into a workbench:

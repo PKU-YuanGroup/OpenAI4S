@@ -464,12 +464,12 @@ def test_similar_tool_error_twice_trips():
     assert len(model.calls) == 2
 
 
-class DelegatingExecutor(CountingExecutor):
-    """Runs ``delegate_task`` through the real tool seam against a child result."""
+class DispatchingExecutor(CountingExecutor):
+    """Runs every native call through the real tool seam, against ``dispatch``."""
 
-    def __init__(self, child_error: str):
+    def __init__(self, dispatch):
         super().__init__()
-        self.child_error = child_error
+        self.dispatch = dispatch
 
     def execute(self, action, reply, state):
         from openai4s.tools.registry import execute_tool_call
@@ -480,13 +480,7 @@ class DelegatingExecutor(CountingExecutor):
         for call in action.calls:
             self.dispatched.append(call)
             text, ok = execute_tool_call(
-                lambda _method, _args: {
-                    "child_id": f"child-{call.id}",
-                    "task_status": "failed",
-                    "stop_reason": "error",
-                    "output": None,
-                    "error": self.child_error,
-                },
+                self.dispatch,
                 {"name": call.name, "arguments": call.arguments},
             )
             history.append(
@@ -500,6 +494,19 @@ class DelegatingExecutor(CountingExecutor):
                 }
             )
         return ExecutionOutcome(tuple(history))
+
+
+def _failed_children(child_error: str) -> DispatchingExecutor:
+    """Every ``delegate_task`` answered by a child that died on ``child_error``."""
+    return DispatchingExecutor(
+        lambda _method, _args: {
+            "child_id": "child-1",
+            "task_status": "failed",
+            "stop_reason": "error",
+            "output": None,
+            "error": child_error,
+        }
+    )
 
 
 def _distinct_delegations(count: int):
@@ -523,7 +530,7 @@ def test_children_failing_on_the_llm_transport_are_not_no_progress():
     """
     engine, model, executor = _engine(
         _distinct_delegations(4),
-        DelegatingExecutor("LLM connection or response headers failed"),
+        _failed_children("LLM connection or response headers failed"),
         max_turns=4,
     )
 
@@ -537,13 +544,120 @@ def test_children_failing_on_the_llm_transport_are_not_no_progress():
 def test_children_failing_on_their_own_error_still_trip():
     engine, model, executor = _engine(
         _distinct_delegations(4),
-        DelegatingExecutor("KeyError: 'sample_id'"),
+        _failed_children("KeyError: 'sample_id'"),
         max_turns=4,
     )
 
     result = engine.run([{"role": "user", "content": "delegate the analyses"}])
 
     assert result.stop_reason == NO_PROGRESS_STOP_REASON
+    assert result.progress_reason == PROGRESS_REASON_TOOL_ERROR
+    assert len(executor.dispatched) == 2
+
+
+def _pubmed_searches(*searches: dict):
+    return [
+        _reply(
+            tool_calls=[
+                _call(
+                    f"call_{index}",
+                    "science_search",
+                    {"database": "pubmed", "limit": 1, **search},
+                )
+            ]
+        )
+        for index, search in enumerate(searches)
+    ]
+
+
+@pytest.mark.stubbed_backend
+def test_pubmed_papers_without_details_are_not_no_progress(tmp_path, monkeypatch):
+    """PubMed matched papers and sent no details for them, search after search.
+
+    The error asks for a repeat, and the circuit ignores ids and numbers: the
+    repeat, the next page and a search for another paper all read as the same
+    error, so the second one ended the turn before the model could answer.
+    """
+    from openai4s import webtools
+    from openai4s.config import Config
+    from openai4s.host_dispatch import build_dispatcher
+
+    def web_fetch(url, **_options):
+        if "db=gds" in url:
+            raise OSError("HTTP Error 502: Bad Gateway")
+        if "esearch" in url:
+            body = {"esearchresult": {"count": "9", "idlist": ["101"]}}
+        else:
+            body = {"result": {"uids": ["101"]}}
+        return {"content": json.dumps(body)}
+
+    monkeypatch.setattr(webtools, "web_fetch", web_fetch)
+    dispatch = build_dispatcher(
+        Config(data_dir=tmp_path / "data"), workspace=tmp_path / "workspace"
+    )
+    ask = [{"role": "user", "content": "find the papers"}]
+
+    engine, _model, executor = _engine(
+        _pubmed_searches(
+            {"query": "BRCA2"},
+            {"query": "BRCA2", "cursor": "0"},
+            {"query": "BRCA2", "cursor": "1"},
+            {"query": "38999999[uid]"},
+        ),
+        DispatchingExecutor(dispatch),
+        max_turns=4,
+    )
+    result = engine.run(ask)
+    errors = _tool_results(result)
+    assert len(errors) == 4
+    assert all("sent no details for this page" in text for text in errors)
+    assert (result.stop_reason, result.progress_reason) == ("max_turns", None)
+    assert len(executor.dispatched) == 4
+
+    # Nor does it join the failures of another source on either side of it.
+    engine, _model, executor = _engine(
+        _pubmed_searches(
+            {"database": "geo", "query": "BRCA2 RNA-seq"},
+            {"query": "BRCA2"},
+            {"database": "geo", "query": "TP53 RNA-seq"},
+            {"query": "TP53"},
+        ),
+        DispatchingExecutor(dispatch),
+        max_turns=4,
+    )
+    result = engine.run(ask)
+    assert ["502" in text for text in _tool_results(result)] == [True, False] * 2
+    assert (result.stop_reason, result.progress_reason) == ("max_turns", None)
+    assert len(executor.dispatched) == 4
+
+    # The identical call over and over is still stopped.
+    engine, _model, executor = _engine(
+        _pubmed_searches(*[{"query": "BRCA2"}] * 8),
+        DispatchingExecutor(dispatch),
+        max_turns=10,
+    )
+    result = engine.run(ask)
+    assert result.progress_reason == PROGRESS_REASON_SAME_ACTION
+    assert len(executor.dispatched) == _SAME_ACTION_STOP
+
+
+@pytest.mark.stubbed_backend
+def test_another_pubmed_error_met_twice_still_ends_the_turn(tmp_path, monkeypatch):
+    from openai4s import webtools
+    from openai4s.config import Config
+    from openai4s.host_dispatch import build_dispatcher
+
+    monkeypatch.setattr(webtools, "web_fetch", lambda url, **_: {"content": "{}"})
+    dispatch = build_dispatcher(
+        Config(data_dir=tmp_path / "data"), workspace=tmp_path / "workspace"
+    )
+    engine, _model, executor = _engine(
+        _pubmed_searches(*[{"query": gene} for gene in ("BRCA2", "TP53", "EGFR")]),
+        DispatchingExecutor(dispatch),
+        max_turns=3,
+    )
+    result = engine.run([{"role": "user", "content": "find the papers"}])
+    assert "unexpected search schema" in _tool_results(result)[0]
     assert result.progress_reason == PROGRESS_REASON_TOOL_ERROR
     assert len(executor.dispatched) == 2
 

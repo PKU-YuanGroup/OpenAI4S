@@ -418,9 +418,18 @@ handles = host.delegate(
     [{"title": f"QC {s}", "task": f"Run FastQC on data/{s}.fastq.gz and report the per-base quality summary."} for s in ("S1", "S2", "S3")],
     wait=False,
 )
-results = host.collect([h["child_id"] for h in handles], timeout=1800)
-for r in results:
-    print(r["title"], r["status"], r["task_status"])
+# No child_ids: collect every direct child, waiting at most 30 minutes in total.
+results = host.collect(timeout=1800)
+print(results)  # one row per child
+summaries = [r["output"] for r in results if r.get("task_status") == "completed"]
+```
+
+```python
+# Wait up to ten more minutes, but only for the children that have not finished.
+unfinished = [r["child_id"] for r in results if r.get("status") in ("pending", "running")]
+# If all of them have finished, the list is empty. An empty list collects
+# nothing and returns at once; it does not mean "every child".
+print(host.collect(unfinished, timeout=600))
 ```
 
 ## host.children
@@ -698,19 +707,21 @@ for edge in graph["edges"]:
 ```python
 dbs = host.science.list_databases("literature")
 print([d["id"] for d in dbs["databases"]])
-res = host.science.search("openalex", "base editing off-target", limit=20, filters={"year_from": 2020})
+res = host.science.search("pubmed", "base editing off-target", limit=20, filters={"year_from": 2020})
 for rec in res["results"]:
     print(rec["id"], rec["title"])
+if res.get("note"):  # what the source left out or could not find
+    print(res["note"])
 ```
 
 ```python
 import json
 
 # Keep the provenance envelope with the saved data.
-with open("openalex_base_editing.json", "w") as fh:
+with open("pubmed_base_editing.json", "w") as fh:
     json.dump(res["results"], fh)
-host.save_artifact("openalex_base_editing.json", source=res["provenance"], description="OpenAlex hits, base editing off-target, 2020 on")
-more = host.science.search("openalex", "base editing off-target", limit=20, filters={"year_from": 2020}, cursor=res["next_cursor"])
+host.save_artifact("pubmed_base_editing.json", source=res["provenance"], description="PubMed hits, base editing off-target, 2020 on")
+more = host.science.search("pubmed", "base editing off-target", limit=20, filters={"year_from": 2020}, cursor=res["next_cursor"])
 ```
 
 ## host.compute

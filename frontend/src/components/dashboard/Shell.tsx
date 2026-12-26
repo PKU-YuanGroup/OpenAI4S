@@ -490,6 +490,8 @@ export function Shell() {
               <div id="results-list" class="files-grid" />
             </div>
           </div>
+          {/* The status line again, where the dock covers it (sessions/chrome.ts). */}
+          <div id="dock-hint" class="composer-hint dock-hint" />
         </aside>
       </div>
 

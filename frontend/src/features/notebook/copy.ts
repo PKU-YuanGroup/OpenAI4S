@@ -21,6 +21,12 @@ const COPY: CopyTable = {
     "nb.kernel.action.stop": "正在停止…",
     "nb.kernel.action.start": "正在启动…",
     "nb.kernel.restartWaits": "智能体正在使用内核，重启会在它当前的执行结束后进行。",
+    // How a Stop ended, as the server's answer says.
+    "nb.kernel.stopped": "内核已停止，取消了 {0} 项排队中的工作。",
+    "nb.kernel.stopped.one": "内核已停止，取消了 {0} 项排队中的工作。",
+    "nb.kernel.stoppedUncounted": "内核已停止，取消的排队项数未知。",
+    "nb.kernel.stopNone": "这个会话没有运行中的内核。",
+    "nb.kernel.stopUnconfirmed": "停止结果未确认，请先查看内核状态，再决定是否重新停止。",
     "nb.repl.keys": "Tab 缩进 · Shift+Tab 取消缩进 · ↑/↓ 调出之前的输入 · Shift/Ctrl/⌘+Enter 运行 · 按 Esc 后 Tab 可离开输入框",
     "nb.action.edit": "编辑为新单元",
     "nb.action.editTitle": "把这段代码放进下面的输入框，修改后作为新单元运行",
@@ -135,6 +141,11 @@ const COPY: CopyTable = {
     "nb.kernel.action.stop": "Stopping…",
     "nb.kernel.action.start": "Starting…",
     "nb.kernel.restartWaits": "The agent is using the kernel; the restart runs when its current execution ends.",
+    "nb.kernel.stopped": "Kernel stopped; {0} queued items were cancelled.",
+    "nb.kernel.stopped.one": "Kernel stopped; {0} queued item was cancelled.",
+    "nb.kernel.stoppedUncounted": "Kernel stopped; how many queued items were cancelled is not known.",
+    "nb.kernel.stopNone": "This session has no kernel running.",
+    "nb.kernel.stopUnconfirmed": "Stop not confirmed. Check the kernel's status before you stop it again.",
     "nb.repl.keys": "Tab indents · Shift+Tab dedents · ↑/↓ recall earlier input · Shift/Ctrl/⌘+Enter runs · Esc then Tab leaves the box",
     "nb.action.edit": "Edit as new cell",
     "nb.action.editTitle": "Put this code in the input below to change it and run it as a new cell",
@@ -232,11 +243,15 @@ export const nbT = copyLookup(COPY);
 /**
  * I18N-1: Notebook labels the generated zh dictionary has in English -- the
  * cell state ("Current", "Stale"), the owner chips ("Agent", "Repair",
- * "Review scratch") and the Variable Inspector. `nbLabelT` reads these from
- * here and every other key from the dictionary.
+ * "Review scratch") and the Variable Inspector -- and the question before
+ * a Stop, where the dictionary names only the variables that are lost.
+ * `nbLabelT` reads these from here and every other key from the dictionary.
  */
 export const nbLabelT = overrideLookup({
   zh: {
+    // After the question, word for word what the Compute panel's Stop says (compute.stopConfirm).
+    "nb.kernel.stopConfirm":
+      "停止内核？这会停止正在执行的智能体回合或单元，取消排队中的消息和单元（重新启动内核后也不会再执行），并清空内存中的变量。会话、Notebook 和文件都保留。",
     "nb.cell.current": "当前",
     "nb.cell.stale": "已过期",
     "nb.cell.nonReplayable": "不可重放",
@@ -252,5 +267,9 @@ export const nbLabelT = overrideLookup({
     "nb.variables.generation": "内核 {0}",
     "nb.variables.revision": "状态版本 S{0}",
     "nb.variables.state.busy": "内核正在执行，变量查看器暂不可用。",
+  },
+  en: {
+    "nb.kernel.stopConfirm":
+      "Stop the kernel? This stops the agent turn or cell that is running, cancels queued messages and cells (they will not run after a restart) and clears the variables in memory. The session, Notebook and files are kept.",
   },
 });

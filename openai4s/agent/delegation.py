@@ -2412,10 +2412,13 @@ class DelegationRunner:
                 "collect timeout must be a finite number between 0 and 3600 seconds"
             )
         deadline = None if timeout is None else time.monotonic() + timeout
+        # Only a missing `child_ids` means every child. `[]` is what a filter
+        # that matched none passes on: read as "every child", it made the
+        # caller wait for the children it had just ruled out.
         with self._tree.lock:
             targets = (
                 list(self._children.values())
-                if not child_ids
+                if child_ids is None
                 else [
                     self._children[item] for item in child_ids if item in self._children
                 ]

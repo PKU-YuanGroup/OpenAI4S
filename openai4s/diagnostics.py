@@ -317,8 +317,14 @@ _KERNEL_NETWORK_REASONS = frozenset(
         "bubblewrap_unix_socket_bridge",
         "wsl_no_bridge",
         "unsupported_backend",
+        "sandbox_setting_invalid",
+        "sandbox_unavailable",
+        "allowlist_needs_sandbox",
+        "platform_unsupported",
     }
 )
+#: Its states (`CELL_NETWORK_STATES`), and `unknown` where it could not say.
+_v_kernel_network = _v_enum(frozenset({"open", "proxy", "none", "no_cells", "unknown"}))
 
 
 #: How many of the most recent top-level turns the bundle describes.
@@ -609,8 +615,9 @@ _REPORT_SCHEMA: dict[str, Any] = {
             "egress": {"mode": _v_enum(frozenset({"allowlist", "ask", "off"}))},
             # G-76: what a new local kernel's Cells can reach.
             "kernel_network": {
-                "state": _v_enum(frozenset({"open", "proxy", "none"})),
-                "reason": _v_enum(_KERNEL_NETWORK_REASONS),
+                "state": _v_kernel_network,
+                "reason": _v_enum(_KERNEL_NETWORK_REASONS | {"unknown"}),
+                "if_self_test_fails": _v_kernel_network,
             },
             "secret_store": {
                 "mode": _v_enum(
@@ -802,31 +809,27 @@ def _resolved_sandbox(
     The mode as the kernel reads it, and the backend binary it would use
     (a `which` lookup, no child process). The self-test is the kernel's own
     and needs a child process, so it is ``not_run`` here -- "Run checks"
-    runs it -- unless this daemon already saw it fail for that backend.
+    runs it -- unless this daemon's last one for that backend failed. That is
+    the evidence `_resolved_kernel_network` goes by too.
     """
     import shutil
 
+    from openai4s.kernel.constraints import expected_posture
     from openai4s.security import sandbox
 
-    mode = (os.environ.get("OPENAI4S_KERNEL_SANDBOX") or "auto").strip().lower()
-    mode = mode or "auto"
-    if mode not in {"auto", "enforce", "off"}:
+    try:
+        mode = sandbox._sandbox_mode(None)
+    except sandbox.SandboxConfigurationError:
         return {"mode": "invalid", "backend": "none", "self_test": "not_run"}
     if mode == "off":
         return {"mode": "off", "backend": "none", "self_test": "not_run"}
-    backend, executable, _detail = sandbox._detect_backend(
-        platform_name=platform_name or sys.platform,
-        which=which or shutil.which,
+    platform_name = platform_name or sys.platform
+    which = which or shutil.which
+    backend, _executable, _detail = sandbox._detect_backend(
+        platform_name=platform_name, which=which
     )
-    self_test = "not_run"
-    if backend:
-        with sandbox._self_test_lock:
-            failed = any(
-                key[0] == backend and key[1] == executable
-                for key in sandbox._failed_self_tests
-            )
-        if failed:
-            self_test = "failed"
+    posture = expected_posture(platform=platform_name, which=which)
+    self_test = "failed" if posture["self_test_passed"] is False else "not_run"
     return {"mode": mode, "backend": backend or "none", "self_test": self_test}
 
 
@@ -838,21 +841,23 @@ def _resolved_egress() -> dict[str, str]:
 
 
 def _resolved_kernel_network() -> dict[str, str]:
-    """G-76: whether Cells get allowlisted HTTP(S) through the egress proxy.
+    """G-76: what the Cells of a kernel nobody has started yet will reach.
 
-    Configuration only, like ``_resolved_sandbox``: ``proxy`` (Seatbelt, or
-    bubblewrap through its bridge; single-user, not WSL, egress mode not
-    off), ``none`` with the reason (team mode, WSL, egress off, network
-    disabled) or ``open`` (no enforced sandbox, or raw network allowed). A
-    running kernel's
-    measured answer is its sandbox status's ``egress_proxy``.
+    Configuration and what this daemon has already seen, like
+    ``_resolved_sandbox``: ``proxy`` (Seatbelt, or bubblewrap through its
+    bridge; single-user, not WSL, egress mode not off), ``none`` (team mode,
+    WSL, egress off, network disabled), ``open`` (no enforced sandbox, or raw
+    network allowed) or ``no_cells`` (the kernel does not start, or refuses
+    every Cell), each with its reason. ``if_self_test_fails`` is the state
+    where the sandbox's self-test fails when the kernel starts. A running
+    kernel's measured answer is its sandbox status.
     """
     from openai4s.security.egress_proxy import expected_cell_network
 
     try:
         return dict(expected_cell_network())
     except Exception:  # noqa: BLE001 - a passive read never fails the page
-        return {"state": "none", "reason": "unsupported_backend"}
+        return dict.fromkeys(("state", "reason", "if_self_test_fails"), "unknown")
 
 
 def _resolved_secret_store(cfg: Any) -> dict[str, Any]:

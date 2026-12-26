@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LANG } from "../../i18n";
-import { errorPrefix, reportFailure } from "./chrome";
+import { currentId } from "../../stores/session";
+import { running } from "../../stores/stream";
+import { forgetStopLine, recentStopLine, rememberStopLine } from "../compute/monitor";
+import { errorPrefix, hideDisconnectBanner, hint, reportFailure, showDisconnectBanner, watchCoveredHint } from "./chrome";
 import { actionFailedCopy } from "./copy";
 
 describe("hint error prefix", () => {
@@ -126,6 +129,80 @@ describe("reportFailure", () => {
     expect(close.textContent).toBe("");
     close.onclick!();
     expect(hintHost.children).toEqual([]);
+  });
+});
+
+describe("the status line and how a kernel stop ended", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  class El {
+    childNodes: El[] = [];
+    className = "";
+    textContent = "";
+    style: Record<string, string> = {};
+    onclick: ((event: { target: El }) => void) | null = null;
+    setAttribute(): void {}
+    appendChild(node: El): El { this.childNodes.push(node); return node; }
+    replaceChildren(...nodes: El[]): void { this.childNodes = nodes; }
+    cloneNode(): El { return Object.assign(new El(), { className: this.className, textContent: this.textContent }); }
+    closest(selector: string): El | null { return selector === "." + this.className ? this : null; }
+    set innerHTML(_value: string) { this.childNodes = []; }
+  }
+
+  it("repeats the status line at the foot of the side panel, and its × puts both away", () => {
+    const hosts: Record<string, El> = { "#composer-hint": new El(), "#dock-hint": new El() };
+    const line = hosts["#composer-hint"]!;
+    const copy = hosts["#dock-hint"]!;
+    let changed = (): void => undefined;
+    vi.stubGlobal("MutationObserver", class {
+      constructor(callback: () => void) { changed = callback; }
+      observe(target: unknown) { expect(target).toBe(line); }
+    });
+    vi.stubGlobal("document", { querySelector: (selector: string) => hosts[selector] ?? null, createElement: () => new El() });
+    watchCoveredHint();
+
+    hint("Kernel stopped; 2 queued items were cancelled.");
+    changed();
+    expect(copy.childNodes.map((node) => node.textContent)).toEqual(["Kernel stopped; 2 queued items were cancelled."]);
+    expect(copy.childNodes[0]).not.toBe(line.childNodes[0]); // a node has one parent: moving it would empty the line
+
+    hint("Stop not confirmed.", true);
+    changed();
+    expect(copy.childNodes.map((node) => node.textContent)).toEqual([errorPrefix(LANG) + "Stop not confirmed.", ""]);
+    rememberStopLine("f-1", () => "Stop not confirmed.", true);
+    copy.onclick!({ target: copy.childNodes[0]! });
+    expect(line.childNodes).toHaveLength(2);
+    expect(recentStopLine().say()).toBe("Stop not confirmed.");
+    copy.onclick!({ target: copy.childNodes[1]! });
+    changed();
+    expect([line.childNodes, copy.childNodes]).toEqual([[], []]);
+    expect(recentStopLine().say()).toBe(""); // put away: what still comes of that stop does not bring it back
+  });
+
+  it.each<[string, { frame?: string; error?: boolean; turn?: boolean }, boolean]>([
+    ["nothing runs", {}, true],
+    ["it was not confirmed", { error: true }, true],
+    ["this page still counts a turn as running: its end, or the new turn, has the line", { turn: true }, false],
+    ["it was not confirmed, and the turn that runs may be the one to stop", { error: true, turn: true }, true],
+    ["it was another session's, and a turn runs in this one", { frame: "f-2", turn: true }, true],
+  ])("says how a stop ended again once the socket is back: %s", (_what, { frame = "f-1", error = false, turn = false }, again) => {
+    const line = new El();
+    vi.stubGlobal("document", { querySelector: (selector: string) => (selector === "#composer-hint" ? line : null), createElement: () => new El() });
+    const shown = () => line.childNodes.map((node) => node.textContent).join("");
+    const lost = () => {
+      showDisconnectBanner();
+      expect(shown()).not.toContain("stopped");
+      hideDisconnectBanner();
+      return shown();
+    };
+    currentId.value = "f-1";
+    running.value = turn;
+    rememberStopLine(frame, () => "The kernel stopped.", error);
+    expect(lost()).toBe(again ? (error ? errorPrefix(LANG) : "") + "The kernel stopped." : "");
+    forgetStopLine();
+    expect(lost()).toBe("");
+    running.value = false;
+    currentId.value = null;
   });
 });
 

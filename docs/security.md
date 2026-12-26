@@ -658,8 +658,9 @@ and single-user with raw network blocked -- Seatbelt, or bubblewrap outside
 WSL -- when the egress mode is `ask` or `allowlist` and networking is enabled.
 The status of every kernel says which
 case applies in `egress_proxy` (`on`, `off`, `unsupported`, `unavailable`) with
-the reason in `detail`; the Security panel's "Kernel networking" row and
-Diagnostics (`resolved.kernel_network`) show the same, and the system prompt's
+the reason in `detail`, and the Security panel's "Kernel networking" row shows
+that measured answer. What a kernel that has not started yet is expected to get
+is shown by Diagnostics (`resolved.kernel_network`), and the system prompt's
 networking paragraph and "Kernel environment" note say it to the model:
 
 | Posture | What a Cell can reach |
@@ -668,7 +669,21 @@ networking paragraph and "Kernel environment" note say it to the model:
 | egress `off`, or `OPENAI4S_ALLOW_NETWORK=0` | nothing (the proxy is never handed out, and a kernel that still holds a token is refused) |
 | WSL (bubblewrap with a private PID namespace and a socket filter) | nothing: `egress_proxy=unsupported` |
 | team mode (`OPENAI4S_TEAM_MODE`, or a kernel with team read isolation) | nothing: `egress_proxy=unsupported` |
-| `OPENAI4S_KERNEL_ALLOW_RAW_NETWORK=1`, sandbox `off` or degraded | anything, as before; no proxy is needed or given |
+| `OPENAI4S_KERNEL_ALLOW_RAW_NETWORK=1`, sandbox `off` or degraded; egress `ask` or `off` | anything, as before; no proxy is needed or given |
+| the same with egress `allowlist` | no Cell runs: each is refused (`egress_boundary_unavailable`) |
+| a sandbox that is required (`enforce`, team mode) and missing or failing, or a value the kernel does not recognise in `OPENAI4S_KERNEL_SANDBOX` or `OPENAI4S_KERNEL_ALLOW_RAW_NETWORK` | no Cell runs: the kernel does not start |
+
+The expected answer comes from the rules the kernel itself goes through:
+`settled_status()` and `no_egress_proxy()` in `security/sandbox.py`, and
+`cell_admission_refusal()` in `egress.py`. `tests/test_kernel_network_prediction.py`
+holds it against what a kernel does, setting by setting. Reading it runs
+nothing, so it cannot tell whether the sandbox will pass the self-test that
+each kernel runs when it starts. Until this daemon has seen one,
+`if_self_test_fails` says what a failure would come to -- in `auto` the kernel
+then runs without a sandbox, so its Cells reach anything -- and the page points
+at the measured answer. After that, the last self-test decides. It does not
+foresee a proxy that fails to start: Cells then have no network, and only the
+kernel's own status says so (`egress_proxy=unavailable`).
 
 **The sandbox side (macOS).** The profile gains exactly one rule, directly
 after `(deny network*)`: `(allow network-outbound (remote tcp

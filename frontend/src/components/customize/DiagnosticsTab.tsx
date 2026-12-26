@@ -33,7 +33,13 @@ const COPY = {
     invalid: "The diagnostics response is incomplete or invalid. Run checks again.",
     failed: "The diagnostics request failed.", timeout: "The diagnostics request timed out. Run checks again.",
     noChecks: "No check items were returned.",
-    sandbox: "Kernel sandbox", egress: "Network egress", secrets: "Credential store", knobs: "Environment variables",
+    sandbox: "Kernel sandbox", egress: "Network egress (app requests)",
+    kernelNetwork: "Networking for new local kernels (expected, not measured)",
+    secrets: "Credential store", knobs: "Environment variables",
+    unreported: "Not enough information: the server did not report this, or reported a value this page does not recognise.",
+    noReason: "The reason is not stated here.",
+    assumesSelfTest: "This assumes that the sandbox passes its self-test when the kernel starts.",
+    measured: "The Action Timeline shows what was measured.",
     // H-55: the daemon's own Python, moved here from Compute (where it read
     // as the Python sessions run).
     service: "OpenAI4S service", serviceDetail: "version {0} · its own Python {1} · {2}",
@@ -49,7 +55,13 @@ const COPY = {
     received: "本次获取时间", previous: "上次结果", stale: "配置已改变，需要重新检查。",
     invalid: "诊断响应不完整或格式错误，请重新检查。", failed: "诊断请求失败。",
     timeout: "诊断请求超时，请重新检查。", noChecks: "没有返回检查项。",
-    sandbox: "内核沙箱", egress: "网络出口", secrets: "凭证存储", knobs: "环境变量",
+    sandbox: "内核沙箱", egress: "网络出口（应用请求）",
+    kernelNetwork: "新启动的本地内核联网（预计，不是实测）",
+    secrets: "凭证存储", knobs: "环境变量",
+    unreported: "信息不足：服务没有返回这一项，或返回了本页不认识的值。",
+    noReason: "原因未说明。",
+    assumesSelfTest: "前提是内核启动时的沙箱自检通过。",
+    measured: "以行动时间线里的实测为准。",
     // H-55
     service: "OpenAI4S 服务", serviceDetail: "版本 {0} · 服务自身的 Python {1} · {2}",
   },
@@ -59,6 +71,10 @@ const COPY = {
  * SET-3: the resolved posture (`security.resolved`) in words. The row used to
  * echo the environment ("kernel_sandbox=(default) · egress=(default) …");
  * those knobs are now the secondary line.
+ *
+ * `kernelNet.<state>` and `kernelWhy.<state>.<reason>` are the answers of
+ * `expected_cell_network` (egress_proxy.py), and `kernelIf.<state>` is its
+ * `if_self_test_fails`. A code without words here is never shown raw.
  */
 const POSTURE_WORDS: Record<"en" | "zh", Record<string, string>> = {
   en: {
@@ -68,7 +84,41 @@ const POSTURE_WORDS: Record<"en" | "zh", Record<string, string>> = {
     "backend.none": "no sandbox tool found",
     "selfTest.not_run": "its self-test runs with Run checks",
     "selfTest.failed": "its self-test failed on this machine",
-    "egress.off": "Not restricted", "egress.allowlist": "Only domains on the allowlist",
+    "egress.off": "Not restricted while App networking is on.",
+    "egress.allowlist": "Only domains on the allowlist, while App networking is on.",
+    "egress.ask":
+      "While App networking is on, reading a page or downloading a file asks first when its host is not already allowed, and a download normally asks for an allowed host too; web search and the science databases do not ask.",
+    "appNetworking.off":
+      "App networking is switched off: web search, reading pages, downloads and the science databases are refused.",
+    "kernelNet.open": "Expected to connect to the internet directly.",
+    "kernelNet.proxy": "Expected to reach the allowed hosts through OpenAI4S's own proxy on this machine.",
+    "kernelNet.none": "Expected to have no network access.",
+    "kernelNet.no_cells": "Expected to run no cells, so there is no network access either.",
+    "kernelWhy.open.raw_network_or_no_sandbox":
+      "Kernels here run without a sandbox, or the server lets them connect directly.",
+    "kernelWhy.proxy.seatbelt_loopback_proxy":
+      "The macOS sandbox blocks direct connections and lets kernels reach only this proxy.",
+    "kernelWhy.proxy.bubblewrap_unix_socket_bridge":
+      "The Linux sandbox (bubblewrap) blocks direct connections and passes requests to this proxy.",
+    "kernelWhy.none.egress_off":
+      "The kernel sandbox blocks direct connections, and OpenAI4S provides no proxy while the outbound allowlist is Off.",
+    "kernelWhy.none.network_disabled":
+      "App networking is switched off, which also turns off OpenAI4S's proxy for kernels.",
+    "kernelWhy.none.team_mode":
+      "The kernel sandbox blocks direct connections, and this server runs in team mode, which gives kernels no proxy.",
+    "kernelWhy.none.wsl_no_bridge":
+      "The kernel sandbox blocks direct connections, and under WSL it cannot use OpenAI4S's proxy.",
+    "kernelWhy.none.unsupported_backend":
+      "The kernel sandbox blocks direct connections, and this type of sandbox cannot use OpenAI4S's proxy.",
+    "kernelWhy.no_cells.sandbox_setting_invalid":
+      "The server's kernel sandbox or direct-connection setting is not recognised, so kernels will not start.",
+    "kernelWhy.no_cells.sandbox_unavailable":
+      "Kernels here must run in a sandbox, and no working one is available, so they will not start.",
+    "kernelWhy.no_cells.allowlist_needs_sandbox":
+      "With the outbound allowlist set to Allowlist only, a cell runs only when a sandbox is proven to block direct connections, and kernels here have none.",
+    "kernelWhy.no_cells.platform_unsupported": "Kernels do not run on this server's operating system.",
+    "kernelIf.open": "If it fails, the kernel starts without a sandbox and connects to the internet directly.",
+    "kernelIf.no_cells": "If it fails, no cell runs.",
     "store.macos-keychain": "macOS Keychain", "store.secret-service": "system keyring (Secret Service)",
     "store.windows-dpapi": "Windows account protection", "store.env-injection": "environment variables",
     "store.plaintext-db": "the database, unencrypted", "store.memory": "memory only (not kept)",
@@ -85,7 +135,31 @@ const POSTURE_WORDS: Record<"en" | "zh", Record<string, string>> = {
     "backend.none": "没有找到沙箱工具",
     "selfTest.not_run": "自检在「运行检查」时进行",
     "selfTest.failed": "这台机器上的自检未通过",
-    "egress.off": "不限制", "egress.allowlist": "只允许白名单里的域名",
+    "egress.off": "「应用联网」开启时不限制。",
+    "egress.allowlist": "「应用联网」开启时，只允许白名单里的域名。",
+    "egress.ask":
+      "「应用联网」开启时，读取网页或下载文件遇到已放行范围之外的网站会先询问，从已放行的网站下载通常也会先询问；网页搜索和科学数据库不询问。",
+    "appNetworking.off": "「应用联网」已关闭：网页搜索、读取网页、下载和科学数据库的请求都会被拒绝。",
+    "kernelNet.open": "预计可直接联网。",
+    "kernelNet.proxy": "预计经 OpenAI4S 的本机代理访问放行范围。",
+    "kernelNet.none": "预计没有网络通道。",
+    "kernelNet.no_cells": "预计无法运行单元，因此也不会联网。",
+    "kernelWhy.open.raw_network_or_no_sandbox": "内核没有启用沙箱，或服务器允许内核直接联网。",
+    "kernelWhy.proxy.seatbelt_loopback_proxy": "macOS 沙箱阻止内核直接联网，只放行这个代理。",
+    "kernelWhy.proxy.bubblewrap_unix_socket_bridge":
+      "Linux 沙箱（bubblewrap）阻止内核直接联网，只把请求转给这个代理。",
+    "kernelWhy.none.egress_off": "内核沙箱阻止直接联网，而出网白名单设为「关闭」时，OpenAI4S 不提供代理。",
+    "kernelWhy.none.network_disabled": "「应用联网」已关闭，OpenAI4S 给内核用的代理也随之停用。",
+    "kernelWhy.none.team_mode": "内核沙箱阻止直接联网，而这台服务器处于团队模式，不为内核提供代理。",
+    "kernelWhy.none.wsl_no_bridge": "内核沙箱阻止直接联网，而 WSL 下的沙箱无法使用 OpenAI4S 的代理。",
+    "kernelWhy.none.unsupported_backend": "内核沙箱阻止直接联网，而这类沙箱无法使用 OpenAI4S 的代理。",
+    "kernelWhy.no_cells.sandbox_setting_invalid": "服务器上的内核沙箱设置或直接联网设置无法识别，内核将无法启动。",
+    "kernelWhy.no_cells.sandbox_unavailable": "这台服务器上的内核必须在沙箱里运行，而没有可用的沙箱，内核将无法启动。",
+    "kernelWhy.no_cells.allowlist_needs_sandbox":
+      "出网白名单设为「仅白名单」时，只有证实沙箱能阻止直接联网，单元才会运行，而这里的内核没有这样的沙箱。",
+    "kernelWhy.no_cells.platform_unsupported": "服务器的操作系统不支持运行内核。",
+    "kernelIf.open": "如果不通过，内核会不带沙箱启动，可以直接联网。",
+    "kernelIf.no_cells": "如果不通过，单元不会运行。",
     "store.macos-keychain": "macOS 钥匙串", "store.secret-service": "系统密钥环（Secret Service）",
     "store.windows-dpapi": "Windows 账户保护", "store.env-injection": "环境变量",
     "store.plaintext-db": "数据库（未加密）", "store.memory": "仅内存（不保留）",
@@ -102,9 +176,9 @@ type PostureRow = { key: string; name: string; desc: string };
 function resolvedRows(security: Record<string, unknown>, lang: "en" | "zh"): PostureRow[] {
   const words = POSTURE_WORDS[lang];
   const text = lang === "zh" ? COPY.zh : COPY.en;
+  // An older server has no `resolved`: the network rows below then say so.
   const resolved = security.resolved && typeof security.resolved === "object"
-    ? security.resolved as Record<string, unknown> : null;
-  if (!resolved) return [];
+    ? security.resolved as Record<string, unknown> : {};
   const part = (name: string): Record<string, unknown> => {
     const value = resolved[name];
     return value && typeof value === "object" ? value as Record<string, unknown> : {};
@@ -123,8 +197,33 @@ function resolvedRows(security: Record<string, unknown>, lang: "en" | "zh"): Pos
     }
     rows.push({ key: "kernel_sandbox", name: text.sandbox, desc: bits.join(" · ") });
   }
-  const egress = word("egress." + String(part("egress").mode));
-  if (egress) rows.push({ key: "egress", name: text.egress, desc: egress });
+  // Only text is looked up: `String(["off"])` is "off", and a malformed value
+  // must not read as a known one.
+  const known = (...codes: unknown[]) =>
+    codes.every((code) => typeof code === "string") ? word(codes.join(".")) : undefined;
+  const network = part("kernel_network");
+  // The answer names the App networking switch only as a reason for the
+  // kernel's row. Without that reason the switch may be on or off, so the
+  // words for each mode say "while it is on".
+  const switchedOff = network.reason === "network_disabled";
+  rows.push({
+    key: "egress", name: text.egress,
+    desc: (switchedOff ? word("appNetworking.off") : known("egress", part("egress").mode)) ?? text.unreported,
+  });
+  // From `kernel_network` alone: with the app mode off, a new kernel can be
+  // cut off (sandboxed, no proxy) or wide open (no sandbox).
+  const reach = known("kernelNet", network.state);
+  const answer = [reach, known("kernelWhy", network.state, network.reason) ?? text.noReason];
+  // Whether the sandbox works is known only once a kernel has tested it. Until
+  // this server has seen that, it also says what a failure would come to.
+  const otherwise = network.if_self_test_fails;
+  if (typeof otherwise === "string" && otherwise !== network.state) {
+    answer.push(text.assumesSelfTest, known("kernelIf", otherwise), text.measured);
+  }
+  rows.push({
+    key: "kernel_network", name: text.kernelNetwork,
+    desc: reach ? answer.filter(Boolean).join(lang === "zh" ? "" : " ") : text.unreported,
+  });
   const store = part("secret_store");
   const backend = word("store." + String(store.backend));
   if (backend) {

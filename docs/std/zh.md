@@ -271,9 +271,11 @@ JSON 响应会被完整解析后放在 `result["json"]` 下（响应体最多 2 
 返回值是结果字典（扇出时为字典列表），打印它会为每个子智能体显示一行紧凑摘要；按键读取字段，`.raw` 是完整结构。
 
 ## host.collect
-<!-- en: d3c6714fe1 -->
+<!-- en: ff0f4fd6cc -->
 
 等待异步子智能体，并返回它们最新的状态快照。
+
+`child_ids` 指定要收集哪些子智能体。省略它或传 `None` 时收集全部直接子智能体，即 `host.collect()`。传空列表时一个都不收集：立即返回空结果，不等待。
 
 `timeout` 是整个调用的时间预算，而不是每个子智能体的：取值为 0 到 3600 秒之间的有限数（布尔值无效）。为 0 时立即返回。为 `None` 时不设截止时间地等待，但仍会响应父级的取消。超时不会停止子智能体。
 
@@ -730,11 +732,11 @@ JSON 响应会被完整解析后放在 `result["json"]` 下（响应体最多 2 
 `domain` 取 `all`、`biology`、`chemistry`、`literature`、`ml` 或 `physics`。在设置中关闭的数据库不会列出。
 
 ## host.science.search
-<!-- en: 55a63630d3 -->
+<!-- en: 87af780a03 -->
 
 检索一个数据库，返回 `{results, next_cursor, provenance}`。
 
-`database` 是 `list_databases` 给出的 id。`limit` 取 1–50，查询最多 500 个字符，`timeout` 取 1–120 秒。把 `next_cursor` 作为 `cursor` 传回即可获取下一页。数据库不支持的过滤条件会报错，而不是被忽略。`provenance` 记录来源、请求 URL 和检索时间。
+`database` 是 `list_databases` 给出的 id。`limit` 取 1–50，查询最多 500 个字符，`timeout` 取 1–120 秒。把 `next_cursor` 作为 `cursor` 传回即可获取下一页。数据库不支持的过滤条件会报错，而不是被忽略。`provenance` 记录来源、请求 URL 和检索时间。有 `note` 时，它说明数据源漏掉了什么或没有找到什么：没有拿到详情的论文、检索时没有用上的词，或它没有记录的标识符。
 
 ## host.Segment
 <!-- en: c58268a792 -->
@@ -1218,9 +1220,9 @@ JSON 响应会被完整解析后放在 `result["json"]` 下（响应体最多 2 
 列出直接子智能体及其当前状态。
 
 ## tools.collect_children
-<!-- en: 748908cb80 -->
+<!-- en: b223a4c079 -->
 
-在一个总的等待预算内收集子智能体的结果；超时不会停止子智能体。
+在一个总的等待预算内收集子智能体的结果；超时不会停止子智能体。省略 `child_ids` 时收集全部直接子智能体；传空列表时一个都不收集，立即返回。
 
 ## tools.stop_child
 <!-- en: 4df9132450 -->

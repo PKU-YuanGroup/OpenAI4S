@@ -33,7 +33,7 @@ import hashlib
 import json
 from typing import Any, Mapping, Sequence
 
-from openai4s.compute.states import LIVE_STATES
+import openai4s.compute.states as compute_states
 
 #: How many jobs one response may carry. Remote work accumulates over a long
 #: project and the panel is a summary, not an archive.
@@ -136,10 +136,57 @@ def public_task(record: Mapping[str, Any]) -> dict[str, Any]:
     # the remote could not be reached, and the job may well be running and
     # billing. The state machine says so; a UI that guessed would say the
     # opposite of the truth in the case that costs money.
-    out["live"] = status in LIVE_STATES
-    out["terminal"] = bool(record.get("terminal_at")) and status not in LIVE_STATES
+    out["live"] = status in compute_states.LIVE_STATES
+    out["terminal"] = (
+        bool(record.get("terminal_at")) and status not in compute_states.LIVE_STATES
+    )
     out["outputs"] = _manifest_summary(record)
     return out
+
+
+def ended_task(store: Any, owner_key: str | None, job_id: str) -> dict[str, Any] | None:
+    """How one of this owner's jobs ended, for a cancel that found no handle.
+
+    A manager holds only the jobs that may still be running, and it skips a
+    row it could not load. Its "no such job" therefore covers records that
+    need different answers:
+
+      * the job has ended: its public projection, whose ``status`` is how;
+      * there is no such row, or it is another session's: ``None`` for both,
+        because telling them apart would confirm that the other job exists;
+      * the row cannot be read, or it does not say that the job ended: raises
+        `ComputeRecordsUnavailable`. The job may be running and billing, so
+        "no such job" would be the wrong thing to tell the person stopping it.
+
+    This reads one local row. It does not adopt the job, ask the remote,
+    collect files or write anything.
+    """
+    try:
+        record = store.compute_job_for_owner(owner_key, job_id)
+    except Exception as exc:  # noqa: BLE001 - unreadable is not "no such job"
+        raise ComputeRecordsUnavailable("compute task record unreadable") from exc
+    if record is None:
+        return None
+    if not compute_states.is_terminal(record.get("status")):
+        raise ComputeRecordsUnavailable("compute task record shows no end state")
+    return public_task(record)
+
+
+def already_terminal(task: dict[str, Any]) -> dict[str, Any]:
+    """What a cancel answers when the job had already ended: a 409 body.
+
+    The real terminal state rides on ``task``, not on the envelope. `status`
+    in an error envelope is the integer HTTP status everywhere but one pinned
+    legacy route; a second route declaring both types is the collision
+    `test_the_envelope_status_is_the_http_status_except_where_a_route_owns_it`
+    exists to make somebody answer for. The UI reads it from ``task``.
+    """
+    return {
+        "outcome": "already_terminal",
+        "error": "the job already reached a terminal state",
+        "code": "already_terminal",
+        "task": task,
+    }
 
 
 def _first(q: Mapping[str, Any], name: str) -> str | None:
@@ -326,6 +373,8 @@ __all__ = [
     "STATE_ALL",
     "STATE_LIVE",
     "TASK_STATES",
+    "already_terminal",
+    "ended_task",
     "owner_tasks",
     "parse_options",
     "public_task",

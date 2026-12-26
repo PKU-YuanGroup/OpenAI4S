@@ -111,6 +111,18 @@ bioRxiv/medRxiv return cursors. Other first-batch connectors are bounded
 single-page searches. PubChem uses its exact name/synonym endpoint rather than
 claiming fuzzy text-search semantics.
 
+### PubMed pages with missing details
+
+A PubMed search first asks NCBI which papers match and then for the details of
+one page of them, and the second answer can leave papers out. The page then
+holds the papers whose details came, and its `note` says how many were
+requested, returned and missing, and how to repeat the search. If no details
+came for any of them, the search fails with the same numbers instead of
+answering an empty list, which would read as "no such papers". `count` is the
+number of records in the page, and `next_cursor` moves by the papers asked for,
+so the next page neither repeats nor skips one. A page with missing details is
+not cached, and nothing is asked for again by itself.
+
 ### Crossref, Europe PMC, bioRxiv / medRxiv and GEO (H-58)
 
 These five sources are always served; each has its own switch in Settings →

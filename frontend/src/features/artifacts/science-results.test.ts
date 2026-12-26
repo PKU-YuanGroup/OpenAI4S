@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LANG, setLang } from "../../i18n/runtime";
 import { resetStoreFields } from "../../stores/signal-field";
 import { setArtifactsFetch } from "./api";
 import { filesT } from "./copy";
@@ -37,6 +38,32 @@ function envelope(overrides: Record<string, unknown> = {}): string {
       ],
     },
     ...overrides,
+  });
+}
+
+/** What `search_pubmed` writes for a page of three with one paper missing. */
+const NOTE =
+  "3 PubMed records requested for this page, 2 returned, 1 missing: the search matched it but " +
+  "PubMed sent no details for it. To check again, repeat the search with the same query, " +
+  "filters and limit, and cursor '0'";
+
+/** The file that search leaves, in the six keys the Host writes. */
+function pubmed(result: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    query: "BRCA2",
+    endpoint: "https://eutils.example.org/esearch.fcgi?db=pubmed",
+    retrieved_at: "2026-10-20T10:00:00Z",
+    source_checksum: DIGEST,
+    accessions: ["101", "103"],
+    result: {
+      database: "pubmed",
+      count: 2,
+      results: [
+        { id: "101", title: "Paper 101", type: "article" },
+        { id: "103", title: "Paper 103", type: "article" },
+      ],
+      ...result,
+    },
   });
 }
 
@@ -134,6 +161,18 @@ describe("strict saved-search envelope reader (A5)", () => {
     );
     expect(search).not.toBeNull();
     expect(search!.nextCursor).toBe("page-2");
+  });
+
+  it("reads the search's note, and keeps the view when there is none it can show", () => {
+    expect(readScienceSearchEnvelope(pubmed({ note: "  1 missing\n" }))!.note).toBe("1 missing");
+    for (const note of [undefined, null, "", " \n\t ", 3, true, ["1 missing"], { text: "1 missing" }]) {
+      const search = readScienceSearchEnvelope(pubmed({ note }));
+      expect(search, JSON.stringify(note)).not.toBeNull();
+      expect(search!.note, JSON.stringify(note)).toBe("");
+      expect(search!.records.map((record) => record.id)).toEqual(["101", "103"]);
+    }
+    // The note belongs to the result. Beside it, this is some other document.
+    expect(readScienceSearchEnvelope(JSON.stringify({ ...JSON.parse(pubmed()), note: "1 missing" }))).toBeNull();
   });
 });
 
@@ -531,6 +570,121 @@ describe("saved-search result view (A5)", () => {
     const raw = walk(root).find((node) => (node.className || "") === "renderer-source")!;
     expect(raw.textContent).toBe(body);
     expect(walk(root).filter((node) => node.tagName === "A").map((node) => node.href)).toContain(url);
+  });
+
+  /** The notices above the record list, top to bottom. */
+  const notices = (root: FakeNode): FakeNode[] =>
+    walk(root).filter((node) => node.className.includes("science-note"));
+  const noticeTexts = (root: FakeNode): string[] => notices(root).map((node) => node.textContent);
+  const saved = (count: string): string => filesT("science.records.saved", count);
+  const noted = (note: string): string => filesT("science.records.note", note);
+
+  it("says what the search noted right under the record count, and asks nothing", () => {
+    const root = mount(pubmed({ note: NOTE }));
+    expect(noticeTexts(root)).toEqual([saved("2"), noted(NOTE)]);
+    expect(texts(root)).toEqual(expect.arrayContaining(["Paper 101", "Paper 103"]));
+
+    // Ahead of every other notice about the file, and with no record to list.
+    const empty = mount(
+      JSON.stringify({
+        query: "q",
+        request_url: "https://api.example.org/canonical",
+        endpoint: "https://api.example.org/legacy",
+        result: { next_cursor: "3", note: NOTE, results: [] },
+      }),
+    );
+    expect(noticeTexts(empty)).toEqual([
+      saved("0"),
+      noted(NOTE),
+      filesT("science.conflictNote", "request_url ↔ endpoint"),
+      filesT("science.records.nextPage"),
+      filesT("science.records.empty"),
+    ]);
+    expect(fetches).toEqual([]);
+  });
+
+  it("shows a file without a note, or with one that is not text, as it always did", () => {
+    const old = texts(mount(pubmed()));
+    expect(noticeTexts(mount(pubmed()))).toEqual([saved("2")]);
+    for (const note of [null, "", " \n ", 7, ["1 missing"], { text: "1 missing" }]) {
+      expect(texts(mount(pubmed({ note }))), JSON.stringify(note)).toEqual(old);
+    }
+  });
+
+  it("cuts a long note at 500 characters and says the rest is in the raw JSON", () => {
+    const fits = "m".repeat(500);
+    expect(noticeTexts(mount(pubmed({ note: fits })))).toEqual([saved("2"), noted(fits)]);
+    expect(noticeTexts(mount(pubmed({ note: fits + "m" })))).toEqual([
+      saved("2"),
+      noted("m".repeat(499) + "…"),
+      filesT("science.records.noteCut"),
+    ]);
+
+    // The missing count comes first in the file, so the cut leaves it in.
+    const long = NOTE + "; PubMed did not recognise " + "unknownterm, ".repeat(40) + "lastterm";
+    const root = mount(pubmed({ note: long }));
+    const shown = noticeTexts(root)[1]!;
+    expect(shown.startsWith(noted(NOTE + "; PubMed did not recognise unknownterm, "))).toBe(true);
+    // A term it quotes breaks across lines instead of running off a narrow page.
+    expect(notices(root)[1]!.style.overflowWrap).toBe("anywhere");
+    expect(texts(root).join("\n")).not.toContain("lastterm");
+    withText(root, filesT("science.tab.json"))[0]!.onclick?.();
+    const raw = walk(root).find((node) => node.className === "renderer-source")!;
+    expect(raw.textContent).toContain(long);
+    expect(fetches).toEqual([]);
+  });
+
+  it("shows markup in a note as text and hides what looks like a key", () => {
+    const root = mount(
+      pubmed({
+        note:
+          "<img src=x onerror=alert(1)> sk-SECRETKEY12345678 Bearer SECRETTOKEN " +
+          "https://api.example.org/x?api_key=SECRETPARAM&x=1",
+      }),
+    );
+    const box = notices(root)[1]!;
+    expect(box.textContent).toBe(
+      noted("<img src=x onerror=alert(1)> [redacted] Bearer [redacted] https://api.example.org/x?api_key=[redacted]&x=1"),
+    );
+    expect(box.innerHTML).toBe("");
+    expect(walk(root).some((node) => node.tagName === "IMG")).toBe(false);
+    expect(texts(root).join("\n")).not.toContain("SECRET");
+  });
+
+  it("measures the note after hiding keys, so half a key never shows", () => {
+    // The cut falls inside the key.
+    const across = "m".repeat(491) + " sk-SECRETKEY12345678 " + "m".repeat(50);
+    const cut = noticeTexts(mount(pubmed({ note: across })));
+    expect(cut[1]).toBe(noted("m".repeat(491) + " [redact…"));
+    expect(cut[2]).toBe(filesT("science.records.noteCut"));
+
+    // Hiding makes one note short enough to show whole and another too long.
+    const shorter = "sk-" + "S".repeat(500);
+    expect(noticeTexts(mount(pubmed({ note: shorter })))).toEqual([saved("2"), noted("[redacted]")]);
+    const longer = Array(50).fill("Bearer a").join(" ");
+    expect(longer.length).toBeLessThan(500);
+    expect(noticeTexts(mount(pubmed({ note: longer })))[2]).toBe(filesT("science.records.noteCut"));
+  });
+
+  it.each([
+    ["zh", "检索提示：", "提示较长，这里只显示开头部分；全文见“原始 JSON”。"],
+    ["en", "Search note: ", "Only the beginning of this note is shown. Read all of it under Raw JSON."],
+  ] as const)("words the note's label and its cut in %s", async (lang, label, cut) => {
+    const before = LANG;
+    // Switching repaints the document, which the stand-in cannot.
+    vi.unstubAllGlobals();
+    await setLang(lang);
+    try {
+      vi.stubGlobal("document", { createElement: (tag: string) => new FakeNode(tag) });
+      const [, note, hint] = noticeTexts(mount(pubmed({ note: NOTE + "; " + "m".repeat(500) })));
+      expect(note!.startsWith(label + NOTE)).toBe(true);
+      expect(hint).toBe(cut);
+      // It names the tab as the tab names itself.
+      expect(cut).toContain(filesT("science.tab.json"));
+    } finally {
+      vi.unstubAllGlobals();
+      await setLang(before);
+    }
   });
 
   it("keeps two versions' record lists separate", () => {

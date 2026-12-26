@@ -48,6 +48,7 @@ import time
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -171,6 +172,12 @@ def _parse_bool(value: str | None, *, name: str, default: bool = False) -> bool:
         return False
     raise SandboxConfigurationError(
         f"{name} must be one of 1/0, true/false, yes/no, or on/off"
+    )
+
+
+def _raw_network_allowed() -> bool:
+    return _parse_bool(
+        os.environ.get(_RAW_NETWORK_ENV), name=_RAW_NETWORK_ENV, default=False
     )
 
 
@@ -1147,6 +1154,10 @@ def _default_runner(command: Sequence[str], **kwargs: Any) -> Any:
 
 
 _failed_self_tests: dict[tuple[str, str, bool], str] = {}
+#: Whether the most recent self-test of a backend passed, by backend,
+#: executable, raw network allowed and team isolation. A record for
+#: :func:`last_self_test` only: no kernel starts or refuses by it.
+_self_test_outcomes: dict[tuple[str, str, bool, bool], bool] = {}
 _self_test_lock = threading.Lock()
 _warned_details: set[str] = set()
 _warning_lock = threading.Lock()
@@ -1186,6 +1197,25 @@ def _globally_unavailable(detail: str) -> bool:
             "creating new namespace failed",
         )
     )
+
+
+def last_self_test(
+    backend: str, executable: str, *, allow_network: bool, isolated: bool
+) -> bool | None:
+    """What this process last saw that backend's self-test find.
+
+    ``None`` when none has run here, for a kernel or for one of the daemon's own
+    confined probes. It runs nothing itself, so a page load can ask. A failure
+    the process remembers holds for every later kernel; any other result is only
+    the latest one, from whichever workspace it ran in, because the next kernel
+    tests again.
+    """
+
+    key = (backend, executable, allow_network)
+    with _self_test_lock:
+        if key in _failed_self_tests:
+            return False
+        return _self_test_outcomes.get((*key, isolated))
 
 
 def _detect_backend(
@@ -2481,6 +2511,50 @@ def _run_proxy_self_test(
     )
 
 
+def no_egress_proxy(*, backend: str, isolated: bool) -> tuple[str, str, str] | None:
+    """Why a kernel with raw network blocked is not offered the egress proxy.
+
+    ``None`` when it is offered. Otherwise a code for the reason, the
+    ``egress_proxy`` state the kernel's status reports, and the words that go
+    with it. ``egress_proxy.expected_cell_network`` answers with the code for a
+    kernel nobody has started, so a rule added here reaches both.
+    """
+
+    from openai4s import egress
+
+    if egress.egress_mode() == "off":
+        return "egress_off", "off", "egress mode is off; Cells have no network"
+    if os.environ.get("OPENAI4S_ALLOW_NETWORK", "1") in ("0", "false", "no"):
+        return (
+            "network_disabled",
+            "off",
+            "networking is disabled; Cells have no network",
+        )
+    from openai4s.security.egress_proxy import team_mode
+
+    if isolated or team_mode():
+        return (
+            "team_mode",
+            "unsupported",
+            "team mode: Cells have no network (approved domains are not per "
+            "member, so the proxy is not offered)",
+        )
+    if backend == "bubblewrap" and wsl.is_wsl():
+        return (
+            "wsl_no_bridge",
+            "unsupported",
+            "WSL: the bubblewrap policy there (private PID namespace, socket "
+            "filter) has no egress bridge yet; Cells have no network",
+        )
+    if backend not in {"seatbelt", "bubblewrap"}:
+        return (
+            "unsupported_backend",
+            "unsupported",
+            f"no egress proxy path for backend {backend!r}",
+        )
+    return None
+
+
 def _egress_proxy_plan(
     *,
     requested: bool,
@@ -2498,33 +2572,76 @@ def _egress_proxy_plan(
         return "off", ""
     if allow_network:
         return "off", "raw network is allowed, so no proxy is needed"
-    from openai4s import egress
-
-    if egress.egress_mode() == "off":
-        return "off", "egress mode is off; Cells have no network"
-    if os.environ.get("OPENAI4S_ALLOW_NETWORK", "1") in ("0", "false", "no"):
-        return "off", "networking is disabled; Cells have no network"
-    from openai4s.security.egress_proxy import team_mode
-
-    if read_isolation is not None or team_mode():
-        return "unsupported", (
-            "team mode: Cells have no network (approved domains are not per "
-            "member, so the proxy is not offered)"
-        )
-    if backend == "bubblewrap" and wsl.is_wsl():
-        return "unsupported", (
-            "WSL: the bubblewrap policy there (private PID namespace, socket "
-            "filter) has no egress bridge yet; Cells have no network"
-        )
-    if backend not in {"seatbelt", "bubblewrap"}:
-        return "unsupported", f"no egress proxy path for backend {backend!r}"
-    return "candidate", ""
+    refused = no_egress_proxy(backend=backend, isolated=read_isolation is not None)
+    if refused is None:
+        return "candidate", ""
+    _reason, state, detail = refused
+    return state, detail
 
 
-def _degraded_status(
-    *, mode: str, workspace: Path, backend: str | None, detail: str
+def settled_status(
+    *,
+    mode: str,
+    isolated: bool,
+    backend: str | None,
+    self_test_passed: bool | None,
+    allow_network: bool,
+    detail: str = "",
+    workspace: str | os.PathLike[str] = "",
+    temp_dir: str | os.PathLike[str] | None = None,
+    egress_proxy: str = "off",
+    cause: BaseException | None = None,
 ) -> SandboxStatus:
+    """The boundary a kernel ends up with, or the refusal to start one.
+
+    :func:`create_kernel_sandbox` settles every outcome here, and
+    ``egress_proxy.expected_cell_network`` asks the same question with the
+    self-test result it assumes, so what Diagnostics and the prompts expect of
+    a kernel cannot follow other rules than the kernel does.
+
+    Only ``self_test_passed=True`` proves the boundary. Without a tool, without
+    a private temporary directory or after a failed self-test there is none:
+    ``auto`` goes on unsandboxed and says so, and a kernel that must have it is
+    refused.
+    """
+
+    if mode == "off":
+        if isolated:
+            raise SandboxUnavailableError(
+                "team read isolation was requested, but "
+                f"{_SANDBOX_ENV}=off disables the required OS boundary"
+            )
+        return SandboxStatus(
+            mode="off",
+            state="disabled",
+            backend=None,
+            enforced=False,
+            self_test_passed=None,
+            network_policy="not_enforced",
+            workspace=str(workspace),
+            temp_dir=None,
+            detail=f"explicitly disabled by {_SANDBOX_ENV}=off",
+        )
+    if backend and self_test_passed:
+        return SandboxStatus(
+            mode=mode,
+            state="enabled",
+            backend=backend,
+            enforced=True,
+            self_test_passed=True,
+            network_policy="raw_allowed" if allow_network else "blocked",
+            workspace=str(workspace),
+            temp_dir=str(temp_dir) if temp_dir is not None else None,
+            detail=detail,
+            egress_proxy=egress_proxy,
+        )
     warning = "OPENAI4S SECURITY WARNING: OS kernel sandbox is not enforced; " + detail
+    # A requested multi-tenant read boundary is an authorization control, not
+    # a best-effort hardening switch. `auto` may degrade for a single-user
+    # scientific kernel, but a team kernel must never run when this boundary
+    # is absent or its read-bypass self-test fails.
+    if mode == "enforce" or isolated:
+        raise SandboxUnavailableError(warning) from cause
     return SandboxStatus(
         mode=mode,
         state="unavailable",
@@ -2583,51 +2700,28 @@ def create_kernel_sandbox(
         if isolation
         else None
     )
-    # A requested multi-tenant read boundary is an authorization control, not
-    # a best-effort hardening switch. `auto` may degrade for a single-user
-    # scientific kernel, but a team kernel must never run when this boundary
-    # is absent or its read-bypass self-test fails.
-    must_enforce = requested_mode == "enforce" or normalized_isolation is not None
     if allow_raw_network is None:
-        allow_network = _parse_bool(
-            os.environ.get(_RAW_NETWORK_ENV), name=_RAW_NETWORK_ENV, default=False
-        )
+        allow_network = _raw_network_allowed()
     else:
         allow_network = bool(allow_raw_network)
+    # Raises when the kernel must have a boundary it does not get.
+    settle = partial(
+        settled_status,
+        mode=requested_mode,
+        isolated=normalized_isolation is not None,
+        allow_network=allow_network,
+        workspace=workspace_path,
+    )
 
     if requested_mode == "off":
-        if normalized_isolation is not None:
-            raise SandboxUnavailableError(
-                "team read isolation was requested, but "
-                f"{_SANDBOX_ENV}=off disables the required OS boundary"
-            )
-        return KernelSandbox(
-            status=SandboxStatus(
-                mode="off",
-                state="disabled",
-                backend=None,
-                enforced=False,
-                self_test_passed=None,
-                network_policy="not_enforced",
-                workspace=str(workspace_path),
-                temp_dir=None,
-                detail=f"explicitly disabled by {_SANDBOX_ENV}=off",
-            )
-        )
+        return KernelSandbox(status=settle(backend=None, self_test_passed=None))
 
     platform_value = platform_name or sys.platform
     backend, executable, detection_detail = _detect_backend(
         platform_name=platform_value, which=which
     )
     if not backend or not executable:
-        status = _degraded_status(
-            mode=requested_mode,
-            workspace=workspace_path,
-            backend=None,
-            detail=detection_detail,
-        )
-        if must_enforce:
-            raise SandboxUnavailableError(status.warning)
+        status = settle(backend=None, self_test_passed=None, detail=detection_detail)
         _warn_once(status.warning or status.detail)
         return KernelSandbox(status=status)
 
@@ -2636,14 +2730,9 @@ def create_kernel_sandbox(
         with _self_test_lock:
             cached_failure = _failed_self_tests.get(cache_key)
         if cached_failure:
-            status = _degraded_status(
-                mode=requested_mode,
-                workspace=workspace_path,
-                backend=backend,
-                detail=cached_failure,
+            status = settle(
+                backend=backend, self_test_passed=False, detail=cached_failure
             )
-            if must_enforce:
-                raise SandboxUnavailableError(status.warning)
             _warn_once(status.warning or status.detail)
             return KernelSandbox(status=status)
 
@@ -2675,14 +2764,9 @@ def create_kernel_sandbox(
         ).resolve()
     except OSError as exc:
         detail = f"{detection_detail}; private temp allocation failed: {exc}"
-        status = _degraded_status(
-            mode=requested_mode,
-            workspace=workspace_path,
-            backend=backend,
-            detail=detail,
+        status = settle(
+            backend=backend, self_test_passed=False, detail=detail, cause=exc
         )
-        if must_enforce:
-            raise SandboxUnavailableError(status.warning) from exc
         _warn_once(status.warning or status.detail)
         return KernelSandbox(status=status)
     if normalized_isolation is not None:
@@ -2760,6 +2844,9 @@ def create_kernel_sandbox(
         proxy_port=int(lease.port) if lease is not None else None,
         hidden_dirs=hidden_dirs,
     )
+    if runner is _default_runner:
+        with _self_test_lock:
+            _self_test_outcomes[(*cache_key, normalized_isolation is not None)] = passed
     if passed and lease is not None:
         proxy_ok, probe_detail = _run_proxy_self_test(
             backend=backend,
@@ -2800,14 +2887,7 @@ def create_kernel_sandbox(
         if runner is _default_runner and _globally_unavailable(detail):
             with _self_test_lock:
                 _failed_self_tests[cache_key] = detail
-        status = _degraded_status(
-            mode=requested_mode,
-            workspace=workspace_path,
-            backend=backend,
-            detail=detail,
-        )
-        if must_enforce:
-            raise SandboxUnavailableError(status.warning)
+        status = settle(backend=backend, self_test_passed=False, detail=detail)
         _warn_once(status.warning or status.detail)
         return KernelSandbox(status=status)
     if normalized_isolation is not None:
@@ -2817,15 +2897,10 @@ def create_kernel_sandbox(
             shutil.rmtree(temp_path, ignore_errors=True)
             raise
 
-    status = SandboxStatus(
-        mode=requested_mode,
-        state="enabled",
+    status = settle(
         backend=backend,
-        enforced=True,
         self_test_passed=True,
-        network_policy="raw_allowed" if allow_network else "blocked",
-        workspace=str(workspace_path),
-        temp_dir=str(temp_path),
+        temp_dir=temp_path,
         detail=(
             f"{detection_detail}; {self_test_detail}"
             + (
@@ -2864,6 +2939,9 @@ __all__ = [
     "create_kernel_sandbox",
     "egress_bridge_prefix",
     "egress_proxy_rule",
+    "last_self_test",
+    "no_egress_proxy",
+    "settled_status",
     "wrap_bwrap_command",
     "wrap_seatbelt_command",
 ]

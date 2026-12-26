@@ -1717,7 +1717,7 @@
     }
   },
   {
-    "description": "Collect child results within one total waiting budget; timeout does not stop children.",
+    "description": "Collect child results within one total waiting budget; timeout does not stop children. Omit child_ids to collect every direct child; an empty list collects none and returns at once.",
     "name": "collect_children",
     "parameters": {
       "properties": {

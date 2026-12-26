@@ -708,6 +708,40 @@ async function correctnessScenes(projectId) {
       await page.evaluate((lang) => lang === null ? localStorage.removeItem("os-lang") : localStorage.setItem("os-lang", lang), priorLang);
       await page.reload({ waitUntil: "networkidle" });
     }
+    // The Network page's other route: a mode chosen and saved there leaves the
+    // last result and its time in place, out of date until a check succeeds.
+    const egress = (await api("/network/settings")).egress;
+    assert.notEqual(egress.source, "env", "this scene saves an egress mode; start the daemon without OPENAI4S_EGRESS");
+    const nextMode = egress.mode === "off" ? "ask" : "off";
+    await api("/network/status", { method: "PUT", data: { enabled: true } });
+    try {
+      await page.evaluate(() => window.openCust("diagnostics"));
+      await page.locator("[data-diagnostics-run]").press("Enter");
+      await page.locator('[data-diagnostics-results="current"]').waitFor();
+      const checkedAt = await page.locator("[data-diagnostics-results] time").getAttribute("datetime");
+      await page.locator('.cust-tab[data-tab="network"]').click();
+      const modeSaved = page.waitForResponse((response) => response.url().endsWith("/api/v1/network/settings") && response.request().method() === "PUT");
+      await page.locator("[data-egress-setting] .seg-btn").nth(egress.modes.indexOf(nextMode)).click();
+      assert.ok((await modeSaved).ok());
+      await page.locator(`[data-egress-setting="${nextMode}"]`).waitFor();
+      await page.locator('.cust-tab[data-tab="diagnostics"]').click();
+      await page.locator('[data-diagnostics-results="previous"] [data-diagnostics-stale]').waitFor();
+      assert.equal(await page.locator("[data-diagnostics-results] time").getAttribute("datetime"), checkedAt);
+      assert.equal(checks, 4, "saving an egress mode does not run checks automatically");
+      // This daemon's own answers: the mode just saved, and words for whatever
+      // it expects of a new kernel here.
+      const appRow = await page.locator('[data-diagnostics-posture="egress"] .ds').innerText();
+      assert.match(appRow, nextMode === "off" ? /^Not restricted while|开启时不限制/ : /asks first when|会先询问/);
+      const kernelRow = await page.locator('[data-diagnostics-posture="kernel_network"] .ds').innerText();
+      assert.match(kernelRow, /^(Expected to |预计)/);
+      assert.doesNotMatch(kernelRow, /The reason is not stated here|原因未说明/);
+      await page.locator("[data-diagnostics-run]").press("Enter");
+      await page.locator('[data-diagnostics-results="current"]').waitFor();
+      assert.equal(await page.locator("[data-diagnostics-stale]").count(), 0);
+      assert.equal(checks, 5);
+    } finally {
+      await api("/network/settings", { method: "PUT", data: { egress_mode: egress.mode } });
+    }
   } finally {
     await page.unroute(checksUrl);
     // Close Settings only if it is still open. A reload leaves it closed, and
@@ -718,7 +752,7 @@ async function correctnessScenes(projectId) {
     if (await page.locator("#cust:not(.hidden)").count()) await page.locator("#cust-close").click();
     await api("/network/status", { method: "PUT", data: { enabled: false } });
   }
-  console.log("C5 browser: passive open, keyboard checks, remedy/settings, facts limits, safe text, retained results, config invalidation and 403 passed");
+  console.log("C5 browser: passive open, keyboard checks, remedy/settings, facts limits, safe text, retained results, config invalidation (app networking and egress mode), network rows and 403 passed");
   await executionHistoryRaceScene(fid, projectId);
 
 }
@@ -2842,6 +2876,25 @@ try {
   if (tabbarOverflow > 1) {
     throw new Error(`the tab bar scrolls horizontally at 375x812 (${tabbarOverflow}px) instead of shrinking its tabs`);
   }
+
+  // The dock covers the whole page here, the status line under the composer
+  // included, so what a button in it did is repeated at the dock's foot.
+  await page.locator("#dock-toggle").click();
+  await page.locator("#rightdock:not(.collapsed)").waitFor({ state: "visible" });
+  await page.evaluate(() => window.hint("Stop not confirmed.", true));
+  const coveredHint = page.locator("#dock-hint");
+  await coveredHint.waitFor({ state: "visible" });
+  assert.match(await coveredHint.innerText(), /^(Error: |错误：)Stop not confirmed\.$/);
+  const onTop = await coveredHint.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return box.bottom <= innerHeight && node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  });
+  assert.ok(onTop, "the repeated status line is not on top at 375x812");
+  await coveredHint.locator(".hint-dismiss").click();
+  await coveredHint.waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#composer-hint").textContent(), "");
+  await page.locator("#dock-collapse").click();
+  await page.locator("#rightdock.collapsed").waitFor({ state: "attached" });
 
   await page.locator("#sidebar-reopen").click();
   await waitUntil("mobile drawer open", async () => (await page.locator("body.sidebar-collapsed").count()) === 0);

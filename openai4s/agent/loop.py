@@ -687,15 +687,22 @@ class Agent:
         # The kernel's real limits and interpreters, so the model does not
         # find them out by probing the machine.
         try:
-            from openai4s.kernel.constraints import kernel_constraints_note
+            from openai4s.kernel.constraints import (
+                expected_posture,
+                kernel_constraints_note,
+            )
 
             env = self.env
+            # The daemon's team mode isolates the kernels it starts; this one
+            # is isolated only when it was handed a boundary.
+            posture = expected_posture(isolated=self.read_isolation is not None)
             prompt = (
                 prompt
                 + "\n\n"
                 + kernel_constraints_note(
                     python_env_name=(env.env_name if env is not None else None),
                     r_env_name=(env.r_env if env is not None else None),
+                    posture=posture,
                 )
             )
         except Exception:  # noqa: BLE001 - guidance must never block a run

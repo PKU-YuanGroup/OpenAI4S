@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import subprocess
 import tempfile
@@ -131,6 +132,19 @@ def _post_extra(
         lines.append(f"Cookie: {cookie}")
     lines.extend(extra or [])
     lines.append("Connection: close")
+    return _speak(port, ("\r\n".join(lines) + "\r\n\r\n").encode("ascii") + payload)
+
+
+def _put(port: int, path: str, body: dict, *, cookie: str):
+    payload = json.dumps(body).encode("utf-8")
+    lines = [
+        f"PUT {path} HTTP/1.1",
+        f"Host: 127.0.0.1:{port}",
+        "Content-Type: application/json",
+        f"Content-Length: {len(payload)}",
+        f"Cookie: {cookie}",
+        "Connection: close",
+    ]
     return _speak(port, ("\r\n".join(lines) + "\r\n\r\n").encode("ascii") + payload)
 
 
@@ -326,6 +340,153 @@ def test_single_user_still_requires_the_access_token(tmp_path):
         assert "security" in _json_body(raw)
     finally:
         node.close()
+
+
+def test_status_follows_the_egress_mode_and_reports_the_kernel_apart(
+    tmp_path, monkeypatch
+):
+    """The two network fields the Diagnostics page puts in words.
+
+    With no kernel sandbox a new kernel connects directly whether app requests
+    are held to a list or not, so the page cannot work one out from the other.
+    Allowlist mode is the exception: it runs no Cell outside a sandbox.
+    """
+    from openai4s import egress
+
+    monkeypatch.delenv("OPENAI4S_EGRESS", raising=False)
+    monkeypatch.setenv("OPENAI4S_KERNEL_SANDBOX", "off")
+    direct = _kernel_network("open", "raw_network_or_no_sandbox")
+    refused = _kernel_network("no_cells", "allowlist_needs_sandbox")
+    node, admin, _member = _admin_daemon(tmp_path)
+
+    def network_fields():
+        status, raw = _get(node.port, "/api/v1/diagnostics/status", cookie=admin)
+        assert status == 200, raw[:300]
+        resolved = _json_body(raw)["security"]["resolved"]
+        return resolved["egress"], resolved["kernel_network"]
+
+    try:
+        # Nothing saved yet, so this is the mode a new install runs with.
+        assert network_fields() == ({"mode": "ask"}, direct)
+        for mode in ("off", "allowlist", "ask"):
+            status, raw = _put(
+                node.port,
+                "/api/v1/network/settings",
+                {"egress_mode": mode},
+                cookie=admin,
+            )
+            assert status == 200, raw[:300]
+            expected = refused if mode == "allowlist" else direct
+            assert network_fields() == ({"mode": mode}, expected)
+    finally:
+        node.close()
+        egress.attach_settings_store(None)
+
+
+def _kernel_network(state: str, reason: str, if_self_test_fails: str = "") -> dict:
+    return {
+        "state": state,
+        "reason": reason,
+        "if_self_test_fails": if_self_test_fails or state,
+    }
+
+
+@pytest.fixture()
+def _resolved_status(tmp_path, monkeypatch):
+    """``security.resolved`` of a single-user daemon, read over its socket.
+
+    Its sandbox tool is a stand-in that is installed and fails, and no kernel
+    has run in the process yet.
+    """
+    from openai4s import egress
+    from openai4s.security import sandbox, wsl
+    from openai4s.server import local_auth
+
+    for name in (
+        "OPENAI4S_KERNEL_SANDBOX",
+        "OPENAI4S_KERNEL_ALLOW_RAW_NETWORK",
+        "OPENAI4S_EGRESS",
+        "OPENAI4S_ALLOW_NETWORK",
+        "OPENAI4S_TEAM_MODE",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(sandbox, "_failed_self_tests", {})
+    monkeypatch.setattr(sandbox, "_warned_details", set())
+    monkeypatch.setattr(wsl, "is_wsl", lambda: False)
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("sandbox-exec", "bwrap"):
+        (tools / name).write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        (tools / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
+    node = _TeamDaemon(tmp_path / "data", team_mode=False)
+    token = local_auth.load_or_mint(node.data_dir)
+
+    def read() -> dict:
+        status, raw = _get(node.port, "/api/v1/diagnostics/status", token=token)
+        assert status == 200, raw[:300]
+        return _json_body(raw)["security"]["resolved"]
+
+    yield read
+    node.close()
+    egress.attach_settings_store(None)
+
+
+@pytest.mark.parametrize(
+    "settings, reason",
+    [
+        pytest.param(
+            {"OPENAI4S_KERNEL_SANDBOX": "enforce", "PATH": "/nonexistent"},
+            "sandbox_unavailable",
+            id="a required sandbox with no tool",
+        ),
+        pytest.param(
+            {"OPENAI4S_KERNEL_SANDBOX": "strict"},
+            "sandbox_setting_invalid",
+            id="a mode it does not know",
+        ),
+        pytest.param(
+            {"OPENAI4S_KERNEL_ALLOW_RAW_NETWORK": "maybe"},
+            "sandbox_setting_invalid",
+            id="a switch it cannot read",
+        ),
+        pytest.param(
+            {"OPENAI4S_KERNEL_SANDBOX": "off", "OPENAI4S_EGRESS": "allowlist"},
+            "allowlist_needs_sandbox",
+            id="an allowlist without a sandbox",
+        ),
+    ],
+)
+def test_status_does_not_call_the_network_open_where_no_cell_would_run(
+    _resolved_status, monkeypatch, settings, reason
+):
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    assert _resolved_status()["kernel_network"] == _kernel_network("no_cells", reason)
+
+
+def test_status_says_what_a_failed_self_test_changes_until_one_has_run(
+    _resolved_status, tmp_path
+):
+    """The page called Cells confined to the proxy while they ran with no
+    sandbox. A page load may not run the self-test, so until a kernel has, the
+    answer carries what a failure would make of it."""
+    from openai4s.security.sandbox import create_kernel_sandbox
+
+    first = _resolved_status()
+    assert first["kernel_sandbox"]["self_test"] == "not_run"
+    assert first["kernel_network"]["state"] == "proxy"
+    assert first["kernel_network"]["if_self_test_fails"] == "open"
+
+    with pytest.warns(RuntimeWarning, match="not enforced"):
+        boundary = create_kernel_sandbox(tmp_path)
+    assert boundary.status.network_policy == "not_enforced"
+
+    then = _resolved_status()
+    assert then["kernel_sandbox"]["self_test"] == "failed"
+    assert then["kernel_network"] == _kernel_network(
+        "open", "raw_network_or_no_sandbox"
+    )
 
 
 # ---------------------------------------------------------------------------

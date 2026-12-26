@@ -171,6 +171,60 @@ def test_a_switched_off_source_is_not_offered_to_the_agent(page):
     assert "pubmed" in _served()
 
 
+@pytest.mark.stubbed_backend
+def test_a_switched_off_pubmed_asks_nothing_and_back_on_counts_what_is_missing(
+    page, monkeypatch
+):
+    """Counting a page's missing details changes nothing about the switch: off,
+    PubMed is refused before a request, whatever was read while it was on."""
+    import json
+
+    from openai4s import webtools
+    from openai4s.host import stage10_science
+
+    sent: list[str] = []
+
+    def web_fetch(url, **_options):
+        sent.append(url)
+        ids = ["1", "2", "3"]
+        if "esearch" in url:
+            body = {"esearchresult": {"count": "3", "idlist": ids}}
+        else:
+            body = {"result": {"1": {"title": "One"}, "3": {"title": "Three"}}}
+        return {"content": json.dumps(body)}
+
+    def switch(enabled):
+        page("PUT", "/connectors/science-sources/pubmed", {"enabled": enabled})
+
+    def ask():
+        return ScienceSearchTool().execute(
+            None, {"database": "pubmed", "query": "switch and missing", "limit": 3}
+        )
+
+    monkeypatch.setattr(webtools, "web_fetch", web_fetch)
+    with stage10_science._CACHE_LOCK:
+        stage10_science._CACHE.clear()
+
+    switch(False)
+    assert set(ask()) == {"error"}
+    assert "switched off" in ask()["error"]
+    assert sent == []
+
+    switch(True)
+    answer = ask()
+    assert [row["id"] for row in answer["results"]] == ["1", "3"]
+    assert "2 returned, 1 missing" in answer["note"]
+    assert len(sent) == 2
+
+    switch(False)
+    assert "switched off" in ask()["error"]
+    # The server's own switch refuses it too, as a source it does not have.
+    switch(True)
+    monkeypatch.setenv(SOURCES_ENV, "0")
+    assert "unknown scientific database 'pubmed'" in ask()["error"]
+    assert len(sent) == 2
+
+
 def test_a_bad_switch_is_refused(page):
     assert page("PUT", "/connectors/science-sources/nope", {"enabled": False})[
         "code"

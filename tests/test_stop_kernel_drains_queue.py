@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -122,6 +123,77 @@ def test_the_queued_work_is_reported_rather_than_silently_dropped(session):
     result, still_running = _stop_within(runner, frame_id, project_id, 30)
     assert not still_running
     assert len(result["cancelled_queued"]) == 2
+
+
+def test_the_receipt_names_exactly_the_executions_that_were_waiting(session):
+    """Both Stop controls show how many ids this lists as the number of items
+    cancelled: a chat follow-up and a Notebook Cell that waited, never the turn
+    that was running."""
+    runner, frame_id, project_id = session
+    state = runner._state(frame_id, project_id)
+    _hold_the_head(runner, state)
+    queued = [
+        runner._queue_execution(
+            state, owner=owner, owner_id=f"queued-{owner}", reason="waiting"
+        ).execution_id
+        for owner in ("agent", "user_repl")
+    ]
+
+    result, still_running = _stop_within(runner, frame_id, project_id, 30)
+    assert not still_running
+    assert result == {
+        "ok": True,
+        "state": "stopped",
+        "frame_id": frame_id,
+        "cancelled_queued": queued,
+    }
+
+
+def test_a_restart_does_not_run_what_the_stop_cancelled(session):
+    """What the question before a Stop promises: the running Cell ends, and the
+    two behind it never run. Real Cells on a real kernel: each leaves a file,
+    and the session runs one at a time in order, so a Cell that came back would
+    have run before the one submitted after the restart."""
+    runner, frame_id, project_id = session
+    workspace = Path(runner._state(frame_id, project_id).local_workspace)
+    try:
+        head = runner.submit_repl(
+            frame_id,
+            project_id,
+            "import time\nopen('ran-head', 'w').close()\ntime.sleep(120)",
+        )
+        deadline = time.monotonic() + 120
+        while not (workspace / "ran-head").exists():
+            assert time.monotonic() < deadline, "the running Cell never started"
+            time.sleep(0.02)
+        queued = [
+            runner.submit_repl(
+                frame_id, project_id, f"open('ran-queued-{index}', 'w').close()"
+            )
+            for index in range(2)
+        ]
+
+        result, still_running = _stop_within(runner, frame_id, project_id, 60)
+        assert not still_running
+        assert result["cancelled_queued"] == [job.execution_id for job in queued]
+        assert head.done.wait(30)
+        assert head.result["cell"]["status"] == "interrupted"
+        for job in queued:
+            assert job.done.wait(30)
+            assert job.result["status"] == "cancelled"
+
+        assert runner.start_kernel(frame_id, project_id)["state"] == "running"
+        later = runner.submit_repl(
+            frame_id, project_id, "open('ran-later', 'w').close()"
+        )
+        assert later.done.wait(120)
+        assert sorted(path.name for path in workspace.glob("ran-*")) == [
+            "ran-head",
+            "ran-later",
+        ]
+        assert runner.executions.snapshot(frame_id)["queue"] == []
+    finally:
+        runner.close()
 
 
 def test_the_queue_is_actually_empty_afterwards(session):

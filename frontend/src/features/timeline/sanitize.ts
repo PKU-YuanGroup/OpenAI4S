@@ -1108,11 +1108,14 @@ function optionalCount(value: unknown): number | undefined {
 function sanitizeComputeTask(raw: unknown): ComputeTask {
   const task = asRecord(raw);
   const outputs = asRecord(task.outputs);
+  // Releasing a job writes only `termination_reason`. Its `reason` is still
+  // the last one from before, such as a cancel that was not confirmed.
+  const released = task.termination_reason === "handle_closed";
   return {
     job_id: publicText(task.job_id, 120),
     provider: publicText(task.provider, 64),
     status: publicText(task.status, 32) || "unknown",
-    reason: publicText(task.reason || task.termination_reason, 500),
+    reason: publicText((!released && task.reason) || task.termination_reason, 500),
     live: !!task.live,
     terminal: !!task.terminal,
     updated_at: Number(task.updated_at) || 0,
@@ -1123,11 +1126,49 @@ function sanitizeComputeTask(raw: unknown): ComputeTask {
   };
 }
 
-export function sanitizeComputeTasks(payload: unknown): ComputeTasks {
+/** The states a remote job ends in. The service never moves a job out of one. */
+const COMPUTE_ENDED: ReadonlySet<string> = new Set([
+  "succeeded",
+  "failed",
+  "timed_out",
+  "cancelled",
+]);
+/** The states in which a job may still be running, and so still be billed. */
+const COMPUTE_IN_FLIGHT: ReadonlySet<string> = new Set([
+  "queued",
+  "staging",
+  "submitted",
+  "running",
+  "unknown",
+]);
+
+/** Whether the record says how the job ended. `unknown` does not. */
+export function computeTaskEnded(task: ComputeTask): boolean {
+  return COMPUTE_ENDED.has(task.status);
+}
+
+/**
+ * The job in the answer to a refresh or a cancel, or `null` when the answer
+ * proves nothing about `jobId`: it is about another job, or its state is
+ * missing or not one this page knows. A caller with `null` must not change
+ * the row or say how the job is doing.
+ */
+export function computeTaskAnswer(raw: unknown, jobId: string): ComputeTask | null {
+  const source = asRecord(raw);
+  const status = typeof source.status === "string" ? source.status : "";
+  const ended = COMPUTE_ENDED.has(status);
+  if (!jobId || source.job_id !== jobId || !(ended || COMPUTE_IN_FLIGHT.has(status))) return null;
+  return { ...sanitizeComputeTask(source), live: !ended, terminal: ended };
+}
+
+/** The listing inside an answer; a wrapping service puts it under `payload`. */
+function computeTasksSource(payload: unknown): Record<string, unknown> {
   const wrapped = asRecord(payload);
-  const source = asRecord(
-    wrapped.tasks ? payload : wrapped.payload || payload || {},
-  );
+  return asRecord(wrapped.tasks ? payload : wrapped.payload || payload || {});
+}
+
+export function sanitizeComputeTasks(payload: unknown): ComputeTasks {
+  const source = computeTasksSource(payload);
   const tasks = Array.isArray(source.tasks) ? source.tasks : [];
   const cursor =
     typeof source.next_cursor === "string" && COMPUTE_CURSOR.test(source.next_cursor)
@@ -1144,15 +1185,75 @@ export function sanitizeComputeTasks(payload: unknown): ComputeTasks {
 }
 
 /**
+ * One page of the listing, or `null` when the answer holds no list. That is a
+ * failed read: shown as an empty list, it would hide a job that is being
+ * billed. `whole` means the service said that nothing follows this page; a
+ * service without paging fields never says so.
+ */
+export function readComputeTaskPage(
+  payload: unknown,
+): { page: ComputeTasks; whole: boolean } | null {
+  const source = computeTasksSource(payload);
+  if (!Array.isArray(source.tasks)) return null;
+  return {
+    page: sanitizeComputeTasks(payload),
+    whole: source.has_more === false && !source.next_cursor,
+  };
+}
+
+/**
+ * Which of two copies of one job to show. The copy asked for later is newer,
+ * unless something was written while it was on its way (`overlapped`). Then a
+ * job that has ended stays ended, whatever the slower answer says; otherwise
+ * the record's own update time decides, and a tie keeps what is shown.
+ */
+function newerComputeTask(
+  held: ComputeTask,
+  next: ComputeTask,
+  overlapped: boolean,
+): ComputeTask {
+  if (!overlapped) return next;
+  const ended = computeTaskEnded(held);
+  if (ended !== computeTaskEnded(next)) return ended ? held : next;
+  return next.updated_at <= held.updated_at ? held : next;
+}
+
+function liveComputeTasks(tasks: ComputeTask[]): number {
+  return tasks.filter((task) => task.live).length;
+}
+
+/**
+ * Put one answered job into the pages already loaded, on whichever page its
+ * row is. The loaded rows are counted again; the session's total stays the
+ * service's own number. Nothing changes (the same object comes back) when the
+ * job is not loaded or its row already shows something newer.
+ */
+export function updateComputeTask(
+  held: ComputeTasks,
+  task: ComputeTask,
+  overlapped: boolean,
+): ComputeTasks {
+  const at = held.tasks.findIndex((row) => row.job_id === task.job_id);
+  const row = held.tasks[at];
+  const next = row && newerComputeTask(row, task, overlapped);
+  if (!next || next === row) return held;
+  const tasks = held.tasks.slice();
+  tasks[at] = next;
+  return { ...held, live_count: liveComputeTasks(tasks), tasks };
+}
+
+/**
  * Append a next page to the page already held. The later page is the newer
- * observation of a repeated job, so it replaces the earlier copy in place.
- * The page-scoped `live_count` is recomputed over what is loaded, while the
- * same-owner total and the cursor come from the newest response (falling back
- * to the held total only when the newer page omitted it).
+ * observation of a repeated job, so it replaces the earlier copy in place,
+ * except as `newerComputeTask` says. The page-scoped `live_count` is
+ * recomputed over what is loaded, while the same-owner total and the cursor
+ * come from the newest response (falling back to the held total only when the
+ * newer page omitted it).
  */
 export function mergeComputeTaskPages(
   previous: ComputeTasks | null,
   next: ComputeTasks,
+  overlapped = false,
 ): ComputeTasks {
   const tasks: ComputeTask[] = previous ? previous.tasks.slice() : [];
   const index = new Map<string, number>();
@@ -1163,16 +1264,17 @@ export function mergeComputeTaskPages(
   });
   for (const task of next.tasks) {
     const at = task.job_id ? index.get(task.job_id) : undefined;
-    if (at == null) {
+    const held = at == null ? undefined : tasks[at];
+    if (at == null || !held) {
       if (task.job_id) index.set(task.job_id, tasks.length);
       tasks.push(task);
     } else {
-      tasks[at] = task;
+      tasks[at] = newerComputeTask(held, task, overlapped);
     }
   }
   return {
     polled: next.polled,
-    live_count: tasks.filter((task) => task.live).length,
+    live_count: liveComputeTasks(tasks),
     total_live_count:
       next.total_live_count !== undefined
         ? next.total_live_count
@@ -1189,19 +1291,29 @@ export function mergeComputeTaskPages(
  * recorded since); the older appended rows follow in their held order. The
  * position stays the deepest one already reached, so the next "load more"
  * continues after the last row shown rather than repeating page two.
+ *
+ * With `onePage` there are no pages below to keep: only the new rows stay,
+ * and the position is the new page's own.
  */
 export function refreshFirstComputeTaskPage(
   held: ComputeTasks,
   first: ComputeTasks,
+  { onePage = false, overlapped = false } = {},
 ): ComputeTasks {
-  const seen = new Set(first.tasks.map((task) => task.job_id).filter(Boolean));
+  const shown = new Map(held.tasks.map((task) => [task.job_id, task]));
+  const rows = first.tasks.map((task) => {
+    const before = task.job_id ? shown.get(task.job_id) : undefined;
+    return before ? newerComputeTask(before, task, overlapped) : task;
+  });
+  if (onePage) return { ...first, live_count: liveComputeTasks(rows), tasks: rows };
+  const seen = new Set(rows.map((task) => task.job_id).filter(Boolean));
   const tasks = [
-    ...first.tasks,
+    ...rows,
     ...held.tasks.filter((task) => !task.job_id || !seen.has(task.job_id)),
   ];
   return {
     polled: first.polled,
-    live_count: tasks.filter((task) => task.live).length,
+    live_count: liveComputeTasks(tasks),
     total_live_count:
       first.total_live_count !== undefined
         ? first.total_live_count

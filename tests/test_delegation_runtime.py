@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import threading
 import time
+from concurrent.futures import Future
+from contextlib import contextmanager
+from functools import partialmethod
 
 import pytest
 
@@ -1184,6 +1187,78 @@ def _controlled_collect_children(runner, count, future_factory):
     return children
 
 
+class _WatchedFuture(Future):
+    """An unfinished child's Future that notes each use and never blocks.
+
+    Waiting on it raises instead of hanging the suite. `collect` catches what
+    a Future raises, so a test asserts on `uses`, not on the exception.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.uses = []
+
+    def _use(self, name, *args, **kwargs):
+        self.uses.append(name)
+        if name in ("result", "exception") and not Future.done(self):
+            raise AssertionError("waited for an unfinished child")
+        return getattr(Future, name)(self, *args, **kwargs)
+
+    done = partialmethod(_use, "done")
+    running = partialmethod(_use, "running")
+    cancelled = partialmethod(_use, "cancelled")
+    result = partialmethod(_use, "result")
+    exception = partialmethod(_use, "exception")
+    cancel = partialmethod(_use, "cancel")
+    add_done_callback = partialmethod(_use, "add_done_callback")
+
+
+@contextmanager
+def _collect_door(entry, runner, workspace):
+    """`collect` as a model reaches it: a native tool call, or a Cell.
+
+    Both go through the real dispatcher into `runner`. Yields a function from
+    the call's arguments to `(rows, error)`, one of which is None.
+    """
+    cfg = get_config()
+    parent = get_store(cfg.db_path).new_frame(kind="turn", project_id="default")
+    dispatcher = _steered_dispatcher(runner, cfg, parent, workspace)
+
+    def native(**arguments):
+        text, ok = execute_tool_call(
+            dispatcher, {"name": "collect_children", "arguments": arguments}
+        )
+        if not ok:
+            return None, text
+        label, _, body = text.partition("\n")
+        assert label == "[Tool: collect_children]"
+        return json.loads(body), None
+
+    def python(**arguments):
+        call = ", ".join(f"{name}={value!r}" for name, value in arguments.items())
+        cell = kernel.execute(
+            "import json\n"
+            "from math import inf, nan\n"
+            "try:\n"
+            f"    answer = [host.collect({call}), None]\n"
+            "except RuntimeError as error:\n"
+            "    answer = [None, str(error)]\n"
+            "print(json.dumps(answer))\n"
+        )
+        assert cell["error"] is None, cell
+        return tuple(json.loads(cell["stdout"]))
+
+    if entry == "native":
+        yield native
+        return
+    with Kernel(dispatcher=dispatcher, cwd=str(workspace)) as kernel:
+        yield python
+
+
+def _ids(rows):
+    return [row["child_id"] for row in rows]
+
+
 @pytest.mark.parametrize("count", [3, 10])
 def test_collect_uses_one_deadline_for_all_unfinished_futures(monkeypatch, count):
     from concurrent.futures import Future
@@ -1266,15 +1341,16 @@ def test_collect_none_observes_parent_cancel_without_waiting_for_futures():
         runner.close()
 
 
+@pytest.mark.parametrize("targets", [{}, {"child_ids": []}], ids=["all", "empty"])
 @pytest.mark.parametrize(
     "value",
     [True, False, -0.01, 3601, float("inf"), float("-inf"), float("nan"), "1", {}, []],
 )
-def test_collect_rejects_invalid_timeout_before_waiting(value):
+def test_collect_rejects_invalid_timeout_before_waiting(value, targets):
     runner = DelegationRunner(get_config())
     try:
         with pytest.raises(ValueError, match="timeout"):
-            runner.collect({"timeout": value})
+            runner.collect({**targets, "timeout": value})
     finally:
         runner.close()
 
@@ -1297,6 +1373,170 @@ def test_collect_zero_is_nonblocking_snapshot_with_all_result_identities():
             assert item["attempt_id"] == f"attempt-{index}"
             assert item["artifact_refs"] == children[index].artifact_refs
             assert not children[index].stop_event.is_set()
+    finally:
+        for child in children:
+            child.future.set_result(None)
+        runner.close()
+
+
+@pytest.mark.parametrize("entry", ["native", "python"])
+@pytest.mark.stubbed_backend
+def test_collect_of_an_empty_list_answers_at_once_and_leaves_children_alone(
+    entry, tmp_path
+):
+    """A filter that matched no child used to be read as "every child".
+
+    Without a timeout the call then waited for the very children its caller
+    had ruled out, for as long as they ran.
+    """
+    runner = DelegationRunner(get_config())
+    children = _controlled_collect_children(runner, 2, _WatchedFuture)
+    try:
+        with _collect_door(entry, runner, tmp_path) as collect:
+            assert collect(child_ids=[]) == ([], None)
+            assert collect(child_ids=[], timeout=0) == ([], None)
+            assert collect(child_ids=[], timeout=3600) == ([], None)
+        assert [child.future.uses for child in children] == [[], []]
+        assert [child.snapshot()["status"] for child in children] == ["running"] * 2
+        assert not any(child.stop_event.is_set() for child in children)
+    finally:
+        for child in children:
+            child.future.set_result(None)
+        runner.close()
+
+
+@pytest.mark.parametrize("entry", ["native", "python"])
+@pytest.mark.stubbed_backend
+def test_collect_of_an_empty_list_does_not_pass_on_a_parent_cancel(entry, tmp_path):
+    runner = DelegationRunner(get_config(), cancelled=lambda: True)
+    children = _controlled_collect_children(runner, 2, _WatchedFuture)
+    try:
+        with _collect_door(entry, runner, tmp_path) as collect:
+            assert collect(child_ids=[]) == ([], None)
+            assert not any(child.stop_event.is_set() for child in children)
+            assert [child.future.uses for child in children] == [[], []]
+            # The same cancelled parent, collecting its children, stops them.
+            rows, error = collect()
+        assert error is None
+        assert [row["stop_reason"] for row in rows] == ["stopped"] * 2
+        assert all(child.stop_event.is_set() for child in children)
+    finally:
+        for child in children:
+            child.future.set_result(None)
+        runner.close()
+
+
+@pytest.mark.parametrize("entry", ["native", "python"])
+@pytest.mark.stubbed_backend
+def test_collect_of_an_empty_list_leaves_a_failure_for_the_next_collect(
+    entry, tmp_path
+):
+    runner = DelegationRunner(get_config())
+    children = _controlled_collect_children(runner, 3, _WatchedFuture)
+    stopped, failed, running = children
+    try:
+        runner.stop_child(stopped.child_id)
+        failed.future.set_exception(ValueError("child failed"))
+        for child in children:
+            child.future.uses.clear()
+        with _collect_door(entry, runner, tmp_path) as collect:
+            assert collect(child_ids=[]) == ([], None)
+            assert [child.future.uses for child in children] == [[], [], []]
+            rows, error = collect(timeout=0)
+        assert error is None
+        assert _ids(rows) == [child.child_id for child in children]
+        assert rows[0]["stop_reason"] == "stopped"
+        assert (rows[1]["task_status"], rows[1]["error"]) == ("failed", "child failed")
+        assert rows[2]["status"] == "running"
+        assert not running.stop_event.is_set()
+    finally:
+        for child in (stopped, running):
+            child.future.set_result(None)
+        runner.close()
+
+
+@pytest.mark.parametrize("entry", ["native", "python"])
+@pytest.mark.stubbed_backend
+def test_collect_of_an_empty_list_still_refuses_an_invalid_timeout(entry, tmp_path):
+    runner = DelegationRunner(get_config())
+    children = _controlled_collect_children(runner, 1, _WatchedFuture)
+    try:
+        with _collect_door(entry, runner, tmp_path) as collect:
+            for value in (True, False, -1, 3601, float("inf"), float("nan"), "1"):
+                rows, error = collect(child_ids=[], timeout=value)
+                assert rows is None, value
+                assert "timeout" in error, value
+        assert children[0].future.uses == []
+    finally:
+        children[0].future.set_result(None)
+        runner.close()
+
+
+@pytest.mark.parametrize("entry", ["native", "python"])
+@pytest.mark.stubbed_backend
+def test_collect_without_child_ids_still_covers_every_direct_child(entry, tmp_path):
+    runner = DelegationRunner(get_config())
+    children = _controlled_collect_children(runner, 2, _WatchedFuture)
+    try:
+        with _collect_door(entry, runner, tmp_path) as collect:
+            rows, error = collect(timeout=0)
+        assert error is None
+        assert _ids(rows) == [child.child_id for child in children]
+        assert [row["status"] for row in rows] == ["running"] * 2
+        assert all("result" not in child.future.uses for child in children)
+    finally:
+        for child in children:
+            child.future.set_result(None)
+        runner.close()
+
+
+@pytest.mark.stubbed_backend
+def test_collect_reads_none_as_every_child_in_a_cell_and_refuses_it_natively(tmp_path):
+    """`None` is Python's way to leave an argument out; JSON callers omit it."""
+    runner = DelegationRunner(get_config())
+    children = _controlled_collect_children(runner, 2, _WatchedFuture)
+    try:
+        with _collect_door("native", runner, tmp_path) as collect:
+            assert collect(child_ids=None, timeout=0) == (
+                None,
+                "[Tool error] collect_children: invalid arguments: "
+                "$.child_ids: expected array, got null",
+            )
+        assert [child.future.uses for child in children] == [[], []]
+        with _collect_door("python", runner, tmp_path) as collect:
+            rows, error = collect(child_ids=None, timeout=0)
+        assert error is None
+        assert _ids(rows) == [child.child_id for child in children]
+    finally:
+        for child in children:
+            child.future.set_result(None)
+        runner.close()
+
+
+@pytest.mark.parametrize("entry", ["native", "python"])
+@pytest.mark.stubbed_backend
+def test_collect_of_named_children_keeps_order_and_repeats_and_skips_unknown(
+    entry, tmp_path
+):
+    runner = DelegationRunner(get_config())
+    children = _controlled_collect_children(runner, 3, _WatchedFuture)
+    first, second, third = (child.child_id for child in children)
+    try:
+        with _collect_door(entry, runner, tmp_path) as collect:
+            assert _ids(collect(child_ids=[second], timeout=0)[0]) == [second]
+            # Naming one child does not look at the others.
+            assert children[0].future.uses == children[2].future.uses == []
+            for named, expected in (
+                ([third, first], [third, first]),
+                ([first, second, first], [first, second, first]),
+                ([third, "no-such-child", first], [third, first]),
+            ):
+                rows, error = collect(child_ids=named, timeout=0)
+                assert error is None
+                assert _ids(rows) == expected
+            # No timeout: ids that name nobody leave nothing to wait for.
+            assert collect(child_ids=["no-such-child"]) == ([], None)
+        assert not any(child.stop_event.is_set() for child in children)
     finally:
         for child in children:
             child.future.set_result(None)
