@@ -428,6 +428,40 @@ def test_a_helper_from_before_serves_no_host_of_now():
         assert not made.name.startswith(_FORMER)
 
 
+def test_a_service_that_was_set_back_under_it_keeps_its_own_name(tmp_path):
+    """An installation of 1.0.4 has taken the place of its files, and the service that
+    was running did not have to look the name up until then. With the former one the
+    helper of 1.0.4 would serve it, and each submit would delete what the jobs before
+    it had left."""
+    root = Path(openai4s_compute_provider.__file__).parents[1]
+    installed = tmp_path / "installed"
+    for package in ("openai4s", "openai4s_compute_provider"):
+        shutil.copytree(
+            root / package,
+            installed / package,
+            ignore=shutil.ignore_patterns("__pycache__", "webui"),
+        )
+    script = f"""
+import pathlib, sys
+sys.dont_write_bytecode = True
+from openai4s.compute import manager
+assert manager.__file__.startswith({str(installed)!r}), manager.__file__
+names = pathlib.Path({str(installed)!r}, "openai4s_compute_provider", "_constants.py")
+names.write_text('WORK = "/work"\\nSTAGE_PREFIX = "{_FORMER}"\\n')
+with manager._exchange_dir() as stage:
+    print(stage.name)
+"""
+    env = {**os.environ, "PYTHONPATH": str(installed), "TMPDIR": str(tmp_path)}
+    ran = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert ran.stdout.startswith(STAGE_PREFIX), ran.stderr
+
+
 @pytest.mark.parametrize("op", _OPERATIONS)
 def test_the_helper_does_not_take_the_directory_of_another_operation(helper, stage, op):
     """It took any under ``/tmp`` that had the name."""

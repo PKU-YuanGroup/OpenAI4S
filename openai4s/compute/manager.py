@@ -76,6 +76,13 @@ from typing import IO, Any, Callable, Collection, Iterator, NamedTuple
 from openai4s.compute import manifest, registry, states
 from openai4s.compute.safe_archive import UnsafeArchiveError, safe_extract_tar
 
+# What the functions below take from there has to be of the same version as this module.
+# So it is loaded now, before an update can replace the files under a running daemon.
+try:
+    import openai4s_compute_provider._constants  # noqa: F401
+except ImportError:  # it imports `resource`, which Windows does not have
+    pass
+
 # Repo-root openai4s_compute_provider (the confined helper package).
 _HELPER_MAIN = str(
     Path(__file__).resolve().parent.parent.parent
@@ -336,8 +343,6 @@ def _exchange_dir() -> Iterator[Path]:
     The path has no links in it: the OS boundary lets the helper into the
     directory itself, and not into a link in the home folder that leads there.
     """
-    # Not at the top of this module: the package imports `resource`, which
-    # Windows does not have.
     from openai4s_compute_provider._constants import STAGE_PREFIX
 
     try:
