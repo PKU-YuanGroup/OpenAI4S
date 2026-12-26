@@ -81,7 +81,7 @@
       "tests": "tests/test_compute_task_centre.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "243bde07f49ade67ba56579e7ec590600d119c85e3b5d2de81b9ee366901d50e"
+      "evidence_digest": "ffeadd0a693028d227919f8bf070add226371b71539d9f902f4cb18162259d5b"
     },
     {
       "source": "R1",
@@ -149,7 +149,7 @@
       "tests": "tests/test_compute_owner_and_harvest.py,tests/test_compute_harvest_safety.py,tests/test_compute_lifecycle.py,tests/test_compute_trust_boundary.py,tests/test_artifact_scope_closure.py,tests/test_materialisation_atomicity.py,tests/test_stage11_remote_compute.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "48899f2db5b2ca6b0a4affd25bdbdfd889a2b151bbd300dda56f36febde8d87b"
+      "evidence_digest": "f04b6f212f7e83a787792c2e0d8ca522ca3f10d89d7d8d16a710957b8f0ceac7"
     },
     {
       "source": "R2",
@@ -314,7 +314,7 @@
       "tests": "tests/test_compute_owner_and_harvest.py,tests/test_compute_task_centre.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "76dfb42e04294601ef7d9ff74b313a539d8dedb4ea920c5ff7d75662eb1b49d3"
+      "evidence_digest": "e1fe4b040540174e87a71a6681bf7c707a51d98e2034addccc879a3cce893770"
     },
     {
       "source": "R3",
@@ -453,7 +453,7 @@
       "tests": "tests/test_compute_task_centre.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "243bde07f49ade67ba56579e7ec590600d119c85e3b5d2de81b9ee366901d50e"
+      "evidence_digest": "ffeadd0a693028d227919f8bf070add226371b71539d9f902f4cb18162259d5b"
     },
     {
       "source": "R5",
@@ -481,7 +481,7 @@
       "tests": "tests/test_compute_alias_registration.py,tests/test_compute_trust_boundary.py,tests/test_compute_durability.py,tests/test_sdk_compute.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "a071098892f48b88944f750fe9fe1177f1b5bcbf1a7c3b10bc3dbb4be817593c"
+      "evidence_digest": "8d747b932da818a888f84c42b54cc9eb2303e9125f822139d35f5eab3d291b14"
     },
     {
       "source": "R5",
@@ -564,7 +564,7 @@
       "tests": "tests/test_compute_task_centre.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "243bde07f49ade67ba56579e7ec590600d119c85e3b5d2de81b9ee366901d50e"
+      "evidence_digest": "ffeadd0a693028d227919f8bf070add226371b71539d9f902f4cb18162259d5b"
     },
     {
       "source": "R6",
