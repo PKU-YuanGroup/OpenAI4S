@@ -3938,17 +3938,21 @@ async function refreshComputeTask(jobId: string, button: HTMLButtonElement): Pro
   try {
     let task: ComputeTask | null = null;
     let error: unknown = null;
+    // Without an answer from the job's host, the service sends the record as it was.
+    let polled = true;
     try {
-      const answer = await api(`/frames/${id}/compute/tasks/${encodeURIComponent(jobId)}/refresh`, {
+      const answer = (await api(`/frames/${id}/compute/tasks/${encodeURIComponent(jobId)}/refresh`, {
         method: "POST",
         body: "{}",
-      });
+      })) as { polled?: unknown } | null;
       task = computeTaskAnswer(answer, jobId);
+      polled = answer?.polled !== false;
     } catch (caught) {
       error = caught;
     }
     await settleComputeTask(jobId, from, task, error, (ended, news) => {
-      if (!ended) return task ? "" : computeFailureText(error, jobId, "compute.refreshUnconfirmed");
+      if (!ended && !task) return computeFailureText(error, jobId, "compute.refreshUnconfirmed");
+      if (!ended) return polled ? "" : computeRecordsT("compute.notAsked", shortRuntime(jobId));
       // Under "In flight" the row goes, so say why.
       return news ? computeRecordsT("compute.ended", shortRuntime(jobId), computeStatusText(ended)) : "";
     });

@@ -630,6 +630,10 @@ const isListing = (call: Call) => call.method === "GET" && LISTING.test(call.pat
 const refreshed = (service: Service, jobId: string, change: Partial<Job>): Reply => ({
   body: { ...service.write(jobId, change), polled: true },
 });
+/** A refresh that the job's host did not answer: the record, and nothing newer. */
+const unanswered = (service: Service, jobId: string, change: Partial<Job> = {}): Reply => ({
+  body: { ...service.write(jobId, change), polled: false },
+});
 const cancelled = (service: Service, jobId: string): Reply => ({
   body: {
     outcome: "cancel_confirmed",
@@ -1384,6 +1388,70 @@ describe("a refresh or a cancel updates the row it was for", () => {
     expect(messages("job-2")).toEqual([
       "沙箱报告这个任务已经结束，但读不到退出码：结局未知，文件也没有收回。沙箱可能仍在计费。取消得到确认之前，它会一直显示为运行中。取消会销毁沙箱：这个任务的文件会丢失，沙箱里的其他任务也会结束。",
     ]);
+  });
+
+  // What the service writes on a job whose host did not answer the last poll.
+  const NOT_ASKED =
+    "the host gave no usable answer when this job was last polled, so its state here is an older one and the job " +
+    "may have ended since; on the computer that runs OpenAI4S, check in a terminal that this command prints ok " +
+    "without asking for a password, then poll the job again: ssh lab echo ok";
+  const NO_ANSWER = {
+    en: {
+      line: "Job job-1 could not be checked this time: its host gave no usable answer. The state shown here is still the earlier one. Make sure that ssh to the host works, then refresh again.",
+      note: 'When this job was last checked, its host gave no usable answer, so the state shown here is an older one: the job may still be running and billing, or it may have ended. On the computer that runs OpenAI4S, run "ssh lab echo ok" in a terminal: it should print ok without asking for a password. Then refresh.',
+    },
+    zh: {
+      line: "这次没有问到远程任务 job-1 的情况：主机没有给出可用的回答，这里显示的仍是之前的状态。请先确认能用 ssh 登录那台主机，再刷新。",
+      note: "上次查询时，主机没有给出可用的回答，所以这里显示的是更早的状态：任务可能仍在运行并计费，也可能已经结束。请在运行 OpenAI4S 的电脑上打开终端执行「ssh lab echo ok」，它应当不问密码就打印 ok，然后再刷新。",
+    },
+  };
+  const messagesOf = (id: string) =>
+    every(rowOf(id)!, (node) => node.classList.contains("compute-task-message")).map((node) => node.text);
+
+  for (const lang of ["en", "zh"] as const) {
+    it(`a refresh that the host did not answer says so and leaves the state alone, in ${lang}`, async () => {
+      const service = fakeService({ f: jobs(["job-1", "job-2"]) });
+      await open("live");
+      await speak(lang);
+      service.act = (_verb, jobId) => unanswered(service, jobId, { reason: NOT_ASKED });
+      for (const times of [1, 2]) {
+        click(buttonOf("refresh", "job-1"));
+        await settle();
+        expect(hints).toEqual(Array(times).fill({ text: NO_ANSWER[lang].line, warning: true }));
+        expect(shown()).toEqual(["job-1 running on on", "job-2 running on on"]);
+        expect(messagesOf("job-1")).toEqual([NO_ANSWER[lang].note]);
+      }
+      // As soon as the host answers, neither is true any more.
+      service.act = (_verb, jobId) => refreshed(service, jobId, { reason: "" });
+      click(buttonOf("refresh", "job-1"));
+      await settle();
+      expect(statusLine!.textContent).toBe("");
+      expect(messagesOf("job-1")).toEqual([]);
+      expect(shown()).toEqual(["job-1 running on on", "job-2 running on on"]);
+    });
+  }
+
+  it("says that the host did not answer also where the row keeps another note", async () => {
+    const service = fakeService({ f: jobs(["job-1", "job-2"]) });
+    service.write("job-1", { reason: "harvest pending: scp: connection reset" });
+    await open("live");
+    const before = messagesOf("job-1");
+    expect(before[0]).toContain("The job has ended on the remote");
+    service.act = (_verb, jobId) => unanswered(service, jobId);
+    click(buttonOf("refresh", "job-1"));
+    await settle();
+    expect(hints).toEqual([{ text: NO_ANSWER.en.line, warning: true }]);
+    expect(messagesOf("job-1")).toEqual(before);
+  });
+
+  it("reports how a job ended although nobody had to ask its host again", async () => {
+    // The answer for a job that is over comes from its record, which is final.
+    const service = fakeService({ f: jobs(["job-1", "job-2"]) });
+    await open("live");
+    service.act = (_verb, jobId) => unanswered(service, jobId, { status: "succeeded" });
+    click(buttonOf("refresh", "job-1"));
+    await settle();
+    expect(hints).toEqual([{ text: "Job job-1 has ended: completed.", warning: false }]);
   });
 
   it("adds the service's own words to a refusal it has no sentence for, without credentials", async () => {

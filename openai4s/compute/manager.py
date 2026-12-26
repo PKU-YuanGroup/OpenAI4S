@@ -447,13 +447,23 @@ _HARVEST_PENDING = "harvest pending: "
 # What a live row says once a poll has found the job over and nothing shows how
 # it went. The row stays live, because the job may have done all its work; this
 # is why it still says `running`, and what a person can do. The first one ends
-# with the job's directory. The page looks both up by their text, to say them in
-# the reader's language (`SERVICE_REASONS` in the timeline's `copy.ts`).
+# with the job's directory. The page looks these notes up by their text, to say
+# them in the reader's language (`SERVICE_REASONS` in the timeline's `copy.ts`).
 _NO_PROCESS = (
     "no process of this job was found on the host, and no exit code that can be "
     "read (it may have been killed, or its host restarted), so its outcome is not "
     "known; its record says running until a cancel is confirmed; before submitting "
     "it again, look at what it left on the host in: "
+)
+# A poll that got no usable answer out of the host leaves the state as it was, and
+# the row must not look as if the job had just been seen running. This one ends
+# with the command that shows what is wrong. ssh's own words are not in it: they
+# can name users, hosts and local paths, so only whoever polled gets them.
+_NOT_ASKED = (
+    "the host gave no usable answer when this job was last polled, so its state "
+    "here is an older one and the job may have ended since; on the computer that "
+    "runs OpenAI4S, check in a terminal that this command prints ok without asking "
+    "for a password, then poll the job again: "
 )
 _NO_CODE_IN_SANDBOX = (
     "the sandbox reports this job as over, but no exit code can be read, so its "
@@ -1833,11 +1843,27 @@ class ComputeManager:
         One host name can stand for several login nodes, and each poll reaches
         one of them. So the process can be missing today and there tomorrow,
         which is one more reason why a poll must not call the job failed.
+
+        The host has answered either way, so a note that it did not goes too.
         """
         if not found:
             self._note_live(job, f"{_NO_PROCESS}{job['workdir']}")
-        elif str(self._recorded(job).get("reason") or "").startswith(_NO_PROCESS):
+        elif str(self._recorded(job).get("reason") or "").startswith(
+            (_NO_PROCESS, _NOT_ASKED)
+        ):
             self._note_live(job, "")
+
+    def _not_asked(self, job: dict, reason: str) -> dict:
+        """The answer to a poll that the host did not answer.
+
+        The live row says so as well, unless it says something already. Any other
+        note tells more, and still holds: what an earlier poll found out, or that
+        a stop was not confirmed.
+        """
+        noted = str(self._recorded(job).get("reason") or "")
+        if not noted or noted.startswith(_NOT_ASKED):
+            self._note_live(job, f"{_NOT_ASKED}ssh {job['alias']} echo ok")
+        return {**self._ssh_unknown(job, reason), "host_answered": False}
 
     @staticmethod
     def _files_pending(row: dict) -> bool:
@@ -3591,12 +3617,12 @@ class ComputeManager:
         try:
             check = _run_capped(self._ssh_argv(alias, probe), timeout=30)
         except (subprocess.TimeoutExpired, OSError) as e:
-            return self._ssh_unknown(job, f"status probe failed to run: {e}")
+            return self._not_asked(job, f"status probe failed to run: {e}")
         if check.returncode != 0:
             # We never reached the host (network, auth, host down). The job's
             # real state is untouched by our inability to observe it, so this
             # is explicitly not a terminal answer.
-            return self._ssh_unknown(
+            return self._not_asked(
                 job,
                 "status probe exited "
                 f"{check.returncode}: "
@@ -3620,7 +3646,7 @@ class ComputeManager:
         if answer[:1] != ["RC"]:
             # Something else ran in the place of the probe, or nothing did. A
             # login banner, whatever it says, tells nothing about the job.
-            return self._ssh_unknown(
+            return self._not_asked(
                 job, f"status probe got no answer, only {said.strip()[:200]!r}"
             )
         rc_text = "".join(answer[1:2])
@@ -3631,6 +3657,9 @@ class ComputeManager:
             # The probe did look, and found no process.
             self._note_no_process(job, found=False)
             return self._ssh_unknown(job, f"unparseable exit code {rc_text!r}")
+        # The files can take minutes to arrive, and what a poll could not find
+        # out before is known now.
+        self._note_no_process(job, found=True)
 
         # Extract and hash under a host-owned staging dir, never the kernel-
         # writable workspace: a cell could otherwise plant `hpc/<job_id>/<file>`
@@ -4568,6 +4597,8 @@ class ComputeManager:
             try:
                 if job_fam == "ssh":
                     over = self._terminate_ssh_job(job)
+                    # The host has answered, and a closed job keeps its reason.
+                    self._note_no_process(job, found=True)
                     if over is not None:
                         self._settle(job, over)
                 else:

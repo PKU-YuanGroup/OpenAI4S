@@ -338,7 +338,7 @@ def test_an_answer_that_cannot_be_read_says_nothing_about_the_process(client, la
     lab.answer = _says_to_a_probe(b"Welcome to lab\nRUNNING\n")
     status, task = _refresh(client, frame, job_id)
     assert (status, task["live"]) == (200, True)
-    assert "reason" not in task
+    assert "no process" not in task["reason"]
     assert lab.count(_is_probe) == 1
 
 
