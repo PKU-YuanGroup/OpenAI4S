@@ -906,6 +906,14 @@ def test_a_failed_upload_does_not_say_that_the_sandbox_has_ended(failure, answer
     assert _submit_op(_Failing("upload", failure, *answer)).kind == "invalid_request"
 
 
+@pytest.mark.parametrize("failure", [1, 2])
+def test_a_failed_upload_says_what_to_do_about_a_full_disk(failure):
+    """What a job left stays in the sandbox until somebody has it. If that fills the disk,
+    every later upload fails, and all that this said was what else could be wrong."""
+    said = _submit_op(_Failing("upload", failure)).msg
+    assert "no room" in said and "c.close()" in said
+
+
 @pytest.mark.parametrize("failure", [1, "invalid_request", *GONE])
 @pytest.mark.parametrize(
     "state",
