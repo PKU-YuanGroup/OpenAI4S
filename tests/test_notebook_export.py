@@ -3,11 +3,17 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import itertools
 import json
 import zipfile
+from collections import Counter
+from functools import partial
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from openai4s.artifact_restore import snapshot_file_name
 from openai4s.server.notebook_export import NotebookExportService
 
 
@@ -976,3 +982,576 @@ def test_the_route_serves_the_clean_notebook_under_the_session_title(tmp_path):
         assert 'filename="Cohort QC.ipynb"' in extra["Content-Disposition"]
     finally:
         runner.close()
+
+
+# --------------------------------------------------------------------------
+# the output list: which version of which file each Cell left behind
+# --------------------------------------------------------------------------
+#
+# Through the real Store wherever the join is what is tested, for the reason
+# given at the Inputs section: a stub's rows are the ones its author chose.
+
+
+def _saved(config, store, frame, cell, name, payload, **fields):
+    """A file a Cell wrote, recorded and frozen; returns the row to expect."""
+    checksum = hashlib.sha256(payload).hexdigest()
+    # Named after the file, as every capture names its copy.
+    frozen = config.data_dir / "frozen" / snapshot_file_name(checksum[:12], name)
+    frozen.parent.mkdir(exist_ok=True)
+    frozen.write_bytes(payload)
+    saved = store.record_cell_artifact(
+        path=str(config.data_dir / "work" / name),
+        filename=name,
+        content_type=None,
+        size_bytes=len(payload),
+        checksum=checksum,
+        producing_cell_id=cell,
+        frame_id=frame,
+        snapshot_path=str(frozen),
+        **fields,
+    )
+    return {key: saved[key] for key in ("filename", "artifact_id", "version_id")}
+
+
+def _ran(store, root, cell, index, *, language="python", **fields):
+    result = {"id": cell, "stdout": "", "stderr": "", "error": None}
+    result.update(fields.pop("result", {}))
+    store.log_cell(
+        frame_id=root,
+        root_frame_id=root,
+        code=f"step_{index}()",
+        result=result,
+        cell_index=index,
+        kernel_id=language,
+        language=language,
+        **fields,
+    )
+
+
+def _listed(document):
+    """Cell id -> its output list, for the Cells of a notebook that ran."""
+    ran = [
+        cell["metadata"]["openai4s"]
+        for cell in document["cells"]
+        if "producing_cell_id" in cell["metadata"].get("openai4s", {})
+    ]
+    return {cell["producing_cell_id"]: cell["output_versions"] for cell in ran}
+
+
+def _logged(store, frame):
+    """The same, as the execution log the Workbench shows has it."""
+    from openai4s.server.execution_views import ExecutionViewService
+
+    view = ExecutionViewService(store=store, format_timestamp=str)
+    return {
+        entry["producing_cell_id"]: [
+            {key: row[key] for key in ("filename", "artifact_id", "version_id")}
+            for row in entry["output_artifacts"]
+        ]
+        for entry in view.execution_log(frame)["entries"]
+    }
+
+
+def _domain(config, store):
+    from openai4s.server.session_domain import SessionDomainService
+
+    def workspace(_root, branch):
+        path = config.data_dir / "workspaces" / branch
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    return SessionDomainService(store, data_dir=config.data_dir, workspace=workspace)
+
+
+def _downloads(domain, root, language="python"):
+    """The raw and the clean notebook, as the export route serves them."""
+    return [
+        json.loads(
+            domain.notebook_export(root, language=language, variant=variant)["data"]
+        )
+        for variant in (None, "clean")
+    ]
+
+
+def test_both_exports_list_the_versions_each_cell_left_behind(tmp_path):
+    """Two Cells that wrote one file name each list their own version, and a
+    Cell that wrote it twice lists the file it left behind. The raw and the
+    clean notebook agree with each other and with the execution log."""
+    config, store = _real_store(tmp_path)
+    root = store.new_frame(kind="turn", project_id="default")
+    save = partial(_saved, config, store, root)
+    first = save("py-1", "table.csv", b"dose\n1\n")
+    figure = save("py-1", "figures/dose.png", _PNG)
+    second = save("py-2", "table.csv", b"dose\n2\n")
+    draft = save("py-3", "fit.csv", b"draft\n")
+    final = save("py-3", "fit.csv", b"final\n")
+    # The same bytes again: no new version, but this Cell wrote the file too.
+    again = save("py-4", "fit.csv", b"final\n", reuse_matching_head=True)
+    from_r = save("r-1", "counts.csv", b"gene\nTP53\n")
+    for index, cell in enumerate(("py-1", "r-1", "py-2", "py-3", "py-4", "py-5"), 1):
+        _ran(store, root, cell, index, language="r" if cell == "r-1" else "python")
+
+    # One Artifact each time, so the file name alone cannot tell them apart.
+    assert first["artifact_id"] == second["artifact_id"]
+    assert first["version_id"] != second["version_id"]
+    assert draft["artifact_id"] == final["artifact_id"]
+    assert draft["version_id"] != final["version_id"]
+    assert again == final
+
+    python = {
+        "py-1": [figure, first],
+        "py-2": [second],
+        "py-3": [final],
+        "py-4": [final],
+        "py-5": [],
+    }
+    r = {"r-1": [from_r]}
+    service = NotebookExportService(store)
+    for language, expected in (("python", python), ("r", r)):
+        assert _listed(service.notebook(root, language)) == expected
+        assert _listed(service.clean_notebook(root, language)) == expected
+    assert _logged(store, root) == {**python, **r}
+
+
+def test_the_output_list_does_not_shrink_the_input_record(tmp_path):
+    """A Cell wrote a draft from one file and the final from another. It left
+    one version behind and read two."""
+    config, store = _real_store(tmp_path)
+    root = store.new_frame(kind="turn", project_id="default")
+    save = partial(_saved, config, store, root)
+    dose = save("py-1", "dose.csv", b"dose\n1\n")
+    fit = save("py-1", "fit.json", b"{}")
+    save("py-2", "report.csv", b"draft\n", input_version_ids=[dose["version_id"]])
+    final = save(
+        "py-2", "report.csv", b"final\n", input_version_ids=[fit["version_id"]]
+    )
+    _ran(store, root, "py-1", 1)
+    _ran(store, root, "py-2", 2, files_read=["dose.csv", "fit.json", "notes.txt"])
+
+    cell = NotebookExportService(store).notebook(root, "python")["cells"][1]
+    metadata = cell["metadata"]["openai4s"]
+
+    assert metadata["output_versions"] == [final]
+    assert sorted(metadata["read_versions"], key=lambda row: row["filename"]) == [
+        {"filename": "dose.csv", "version_id": dose["version_id"]},
+        {"filename": "fit.json", "version_id": fit["version_id"]},
+    ]
+    assert metadata["unlinked_reads"] == ["notes.txt"]
+
+
+def test_what_the_clean_notebook_cannot_embed_is_still_in_the_list(tmp_path):
+    """An over-limit figure and a table appear by name only, and the name does
+    not say which version it was."""
+    from openai4s.server import notebook_export
+
+    config, store = _real_store(tmp_path)
+    root = store.new_frame(kind="turn", project_id="default")
+    save = partial(_saved, config, store, root)
+    payloads = {
+        "small.png": _PNG,
+        "big.png": _PNG + b"\0" * notebook_export._MAX_EMBED_BYTES,
+        "table.csv": b"dose\n1\n",
+    }
+    rows = {name: save("py-1", name, data) for name, data in payloads.items()}
+    frozen = {rows[name]["version_id"]: data for name, data in payloads.items()}
+    _ran(store, root, "py-1", 1)
+
+    service = NotebookExportService(store, read_version_bytes=frozen.get)
+    document = service.clean_notebook(root)
+    [cell] = [c for c in document["cells"] if c["cell_type"] == "code"]
+
+    figure, names = cell["outputs"]
+    assert figure["metadata"]["openai4s"]["version_id"] == (
+        rows["small.png"]["version_id"]
+    )
+    assert names["text"] == ["[OpenAI4S artifacts] big.png, table.csv"]
+    listed = {"py-1": [rows["big.png"], rows["small.png"], rows["table.csv"]]}
+    assert _listed(document) == listed
+    assert _listed(service.notebook(root, "python")) == listed
+
+
+def test_a_version_whose_bytes_are_gone_is_still_listed(tmp_path):
+    """The list says which version a Cell left behind, not that the bytes can
+    still be read."""
+    config, store = _real_store(tmp_path)
+    root = store.new_frame(kind="turn", project_id="default")
+    figure = _saved(config, store, root, "py-1", "dose.png", _PNG)
+    _ran(store, root, "py-1", 1)
+    domain = _domain(config, store)
+
+    raw, clean = _downloads(domain, root)
+    assert _listed(raw) == _listed(clean) == {"py-1": [figure]}
+    [shown] = clean["cells"][-1]["outputs"]
+    assert shown["output_type"] == "display_data"
+
+    Path(store.version_meta(figure["version_id"])["snapshot_path"]).unlink()
+
+    raw, clean = _downloads(domain, root)
+    assert _listed(raw) == _listed(clean) == {"py-1": [figure]}
+    [named] = clean["cells"][-1]["outputs"]
+    assert named["text"] == ["[OpenAI4S artifacts] dose.png"]
+
+
+def test_switching_branch_lists_only_the_cells_of_the_open_branch(tmp_path):
+    """Three Cells wrote one file name: before the fork, on the root after it,
+    and on the fork. Each download lists the shared Cell and its own."""
+    config, store = _real_store(tmp_path)
+    root = store.new_frame(kind="turn", project_id="default", status="ready")
+    domain = _domain(config, store)
+    save = partial(_saved, config, store, root)
+    shared = save("py-shared", "table.csv", b"dose\n1\n")
+    _ran(store, root, "py-shared", 1)
+    base = domain.create_checkpoint(root, reason="fork base")["checkpoint_id"]
+    fork = domain.fork_branch(root, from_checkpoint_id=base)["branch_id"]
+    on_root = save("py-root", "table.csv", b"dose\n2\n")
+    _ran(store, root, "py-root", 2)
+    on_fork = save("py-fork", "table.csv", b"dose\n3\n")
+    _ran(store, root, "py-fork", 3)
+    turn = store.append_action_group(
+        root_frame_id=root, branch_id=fork, turn_id="turn-fork", kind="code"
+    )
+    store.allocate_execution_attempt(
+        group_id=turn["group_id"], producing_cell_id="py-fork"
+    )
+
+    for document in _downloads(domain, root):
+        assert document["metadata"]["openai4s"]["branch_id"] == root
+        assert _listed(document) == {"py-shared": [shared], "py-root": [on_root]}
+
+    domain.publish_activation(
+        root, branch_id=fork, checkpoint_id=base, expected_current_branch_id=root
+    )
+    for document in _downloads(domain, root):
+        assert document["metadata"]["openai4s"]["branch_id"] == fork
+        assert _listed(document) == {"py-shared": [shared], "py-fork": [on_fork]}
+
+
+def test_a_sub_agents_notebook_lists_what_its_own_cells_wrote(tmp_path):
+    """The Cell that delegated registers a sub-agent's files, so their versions
+    name that Cell. The sub-agent's notebook lists each under the Cell that
+    wrote it last, as the Notebook view does, or under none if that Cell is one
+    the notebook leaves out."""
+    from openai4s.agent.cell_record import DelegatedCellRecorder
+
+    config, store = _real_store(tmp_path)
+    root = store.new_frame(kind="turn", project_id="default")
+    kid = store.new_frame(parent_id=root, kind="delegate", name="kid", depth=1)
+    _ran(store, root, "py-1", 1)
+    for cell, language, error, written in (
+        ("kid-1", "python", None, ["dose.png", "fit.csv", "counts.csv"]),
+        ("kid-2", "python", "ValueError: bad dose\n", ["fit.csv", "draft.csv"]),
+        ("kid-3", "r", None, ["counts.csv"]),
+        ("kid-4", "python", None, ["draft.csv"]),
+    ):
+        DelegatedCellRecorder(store, kid).after(
+            SimpleNamespace(language=language, code=f"step('{cell}')"),
+            None,
+            {"id": cell, "stdout": "", "error": error, "files_written": written},
+        )
+    save = partial(_saved, config, store, kid, root_frame_id=root)
+    # kid-2 saved this one itself. What kid-4 wrote over it is not saved yet,
+    # so nothing says which version kid-4 left.
+    draft = save("kid-2", "draft.csv", b"draft\n")
+    figure = save("py-1", "dose.png", _PNG)
+    fit = save("py-1", "fit.csv", b"fit\n")
+    counts = save("py-1", "counts.csv", b"gene\nTP53\n")
+
+    service = NotebookExportService(
+        store, read_version_bytes={figure["version_id"]: _PNG}.get
+    )
+    raw = {"kid-1": [figure], "kid-2": [draft, fit], "kid-4": []}
+    clean = service.clean_notebook(kid, "python")
+    assert _logged(store, kid) == {**raw, "kid-3": [counts]}
+    assert _listed(service.notebook(kid, "python")) == raw
+    assert _listed(clean) == {"kid-1": [figure], "kid-4": []}
+    assert _listed(service.notebook(kid, "r")) == {"kid-3": [counts]}
+    assert _listed(service.clean_notebook(kid, "r")) == {"kid-3": [counts]}
+    # So the clean notebook shows the sub-agent's figure, as a session's does.
+    [cell] = [c for c in clean["cells"] if c.get("execution_count") == 1]
+    assert [o["output_type"] for o in cell["outputs"]] == ["display_data"]
+    # The Cell that delegated still lists them all.
+    assert _listed(service.notebook(root, "python")) == {"py-1": [counts, figure, fit]}
+
+    # Renamed since, one of them to the name another Cell wrote: the lists show
+    # the names of today, each under the Cell that wrote the file.
+    figure = {**figure, "filename": "old.png"}
+    counts = {**counts, "filename": "dose.png"}
+    for row in (figure, counts):
+        old = store.version_meta(row["version_id"])["path"]
+        store.move_artifact(
+            row["artifact_id"],
+            row["filename"],
+            old_path=old,
+            new_path=str(Path(old).with_name(row["filename"])),
+        )
+    clean = service.clean_notebook(kid, "python")
+    assert _logged(store, kid) == {**raw, "kid-1": [figure], "kid-3": [counts]}
+    assert _listed(clean) == {"kid-1": [figure], "kid-4": []}
+    assert _listed(service.clean_notebook(kid, "r")) == {"kid-3": [counts]}
+    [cell] = [c for c in clean["cells"] if c.get("execution_count") == 1]
+    assert [o["output_type"] for o in cell["outputs"]] == ["display_data"]
+
+
+@pytest.mark.parametrize("variant", [None, "clean"])
+def test_the_same_record_exports_to_the_same_zip(tmp_path, variant):
+    """Byte for byte, also after a restart, and with checksums that match."""
+    from openai4s.store import Store
+
+    config, store = _real_store(tmp_path)
+    root = store.new_frame(kind="turn", project_id="default")
+    save = partial(_saved, config, store, root)
+    # Saved in an order that is not the order they are listed in.
+    later = save("py-1", "z.csv", b"z\n")
+    first = save("py-1", "a.csv", b"a\n")
+    from_r = save("r-1", "counts.csv", b"gene\nTP53\n")
+    _ran(store, root, "py-1", 1)
+    _ran(store, root, "r-1", 2, language="r")
+
+    exported = NotebookExportService(store).export(root, variant=variant)
+    assert exported["data"] == (
+        NotebookExportService(store).export(root, variant=variant)["data"]
+    )
+    store.close()
+    reopened = Store(config.db_path)
+    assert exported["data"] == (
+        NotebookExportService(reopened).export(root, variant=variant)["data"]
+    )
+    reopened.close()
+
+    listed = {}
+    with zipfile.ZipFile(io.BytesIO(exported["data"])) as archive:
+        for item in json.loads(archive.read("manifest.json"))["files"]:
+            data = archive.read(item["name"])
+            assert item["size"] == len(data)
+            assert item["sha256"] == hashlib.sha256(data).hexdigest()
+            listed.update(_listed(json.loads(data)))
+    assert listed == {"py-1": [first, later], "r-1": [from_r]}
+
+
+def test_a_failed_cell_keeps_its_error_and_lists_what_it_had_written(tmp_path):
+    config, store = _real_store(tmp_path)
+    root = store.new_frame(kind="turn", project_id="default")
+    written = _saved(config, store, root, "py-1", "partial.csv", b"dose\n1\n")
+    error = "Traceback (most recent call last):\nValueError: bad dose\n"
+    _ran(store, root, "py-1", 1, result={"stdout": "row 1\n", "error": error})
+
+    service = NotebookExportService(store)
+    [cell] = service.notebook(root, "python")["cells"]
+
+    assert cell["metadata"]["openai4s"]["status"] == "error"
+    assert cell["metadata"]["openai4s"]["output_versions"] == [written]
+    assert cell["outputs"] == [
+        {"name": "stdout", "output_type": "stream", "text": ["row 1\n"]},
+        {
+            "ename": "OpenAI4SCellError",
+            "evalue": "Traceback (most recent call last):",
+            "output_type": "error",
+            "traceback": [
+                "Traceback (most recent call last):\n",
+                "ValueError: bad dose\n",
+            ],
+        },
+    ]
+    # The clean form still leaves the Cell out, and says so.
+    clean = service.clean_notebook(root)
+    assert _listed(clean) == {}
+    assert clean["metadata"]["openai4s"]["left_out"]["failed_cells"] == 1
+
+
+def test_a_cell_with_no_confirmed_version_lists_none():
+    """``plot.png`` is a name the Cell reported. A store that cannot say which
+    version that was, and a Cell old enough to have no id, confirm nothing."""
+    for document in (
+        NotebookExportService(_Store()).notebook("root-1", "python"),
+        NotebookExportService(_Store()).clean_notebook("root-1", "python"),
+    ):
+        assert _listed(document) == {"cell-python": []}
+        assert "plot.png" in json.dumps(document["cells"])
+
+    store = _CleanStore()
+    store.cells = [{"cell_index": 3, "code": "y = 2\n", "created_at": 900}]
+    service = NotebookExportService(store)
+    assert _listed(service.notebook("root-1", "python")) == {"export-3": []}
+    assert _listed(service.clean_notebook("root-1", "python")) == {"clean-1": []}
+
+
+def test_only_the_cells_that_ran_carry_an_output_list():
+    document = NotebookExportService(_CleanStore()).clean_notebook("root-1", "python")
+
+    header, stub, plan, plot, fetch, final = document["cells"]
+    assert stub["metadata"] == {"openai4s": {"stub": "host"}}
+    assert header["metadata"] == plan["metadata"] == final["metadata"] == {}
+    assert plot["metadata"]["openai4s"]["output_versions"] == [
+        {"filename": "plot.png", "artifact_id": "a1", "version_id": "v-plot"}
+    ]
+    assert fetch["metadata"]["openai4s"]["output_versions"] == []
+
+
+def test_the_output_list_has_one_order_and_no_repeats():
+    from openai4s.server.notebook_export import _output_versions
+
+    expected = [
+        {"filename": "a.csv", "artifact_id": "a-1", "version_id": "v-3"},
+        {"filename": "a.csv", "artifact_id": "a-2", "version_id": "v-1"},
+        {"filename": "a.csv", "artifact_id": "a-2", "version_id": "v-2"},
+        {"filename": "b.csv", "artifact_id": "a-1", "version_id": "v-1"},
+    ]
+    rows = [{**row, "url": f"/versions/{row['version_id']}"} for row in expected]
+    for shuffled in itertools.permutations([*rows, dict(rows[0])]):
+        assert _output_versions(shuffled) == expected
+
+
+@pytest.mark.parametrize("variant", [None, "clean"])
+@pytest.mark.parametrize(
+    "reader",
+    [
+        "get_frame",
+        "list_artifacts",
+        "list_versions",
+        "list_artifact_capture_observations",
+    ],
+)
+def test_an_export_that_cannot_read_the_outputs_fails(reader, variant):
+    """An empty list says no version is confirmed. A read that failed has not
+    said that, so it must not turn into one."""
+    store = _CleanStore()
+
+    def broken(*_args, **_kwargs):
+        raise OSError("disk I/O error")
+
+    setattr(store, reader, broken)
+    with pytest.raises(OSError, match="disk I/O error"):
+        NotebookExportService(store).export(
+            "root-1", language="python", variant=variant
+        )
+
+
+class _CountedStore(_CleanStore):
+    """Counts how often an export reads the Artifact records."""
+
+    def __init__(self, extra_cells):
+        super().__init__()
+        self.reads = Counter()
+        self.cells += [
+            {
+                "producing_cell_id": f"c-extra-{index}",
+                "cell_index": 20 + index,
+                "code": f"y{index} = {index}\n",
+                "created_at": 6000 + index,
+                "language": "python",
+            }
+            for index in range(extra_cells)
+        ]
+
+    def list_artifacts(self, query):
+        self.reads["list_artifacts"] += 1
+        return super().list_artifacts(query)
+
+    def list_versions(self, artifact_id):
+        self.reads["list_versions"] += 1
+        return super().list_versions(artifact_id)
+
+    def list_artifact_capture_observations(self, *, artifact_id):
+        self.reads["list_artifact_capture_observations"] += 1
+        return []
+
+    def lineage_inputs(self, version_id, *, producing_cell_id=None):
+        self.reads["lineage_inputs"] += 1
+        return []
+
+
+@pytest.mark.parametrize("extra_cells", [0, 100])
+def test_the_raw_notebook_asks_for_the_output_list_once(monkeypatch, extra_cells):
+    """One batch however many Cells there are. The input record keeps a read of
+    its own: it needs every version a Cell wrote, not only the last."""
+    from openai4s.server import execution_sources
+
+    asked = []
+    real = execution_sources.output_artifact_bindings
+
+    def recorded(*args, **kwargs):
+        asked.append("last versions" if kwargs.get("newest_only") else "all versions")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(execution_sources, "output_artifact_bindings", recorded)
+    store = _CountedStore(extra_cells)
+    document = NotebookExportService(store).notebook("root-1", "python")
+
+    assert sorted(asked) == ["all versions", "last versions"]
+    assert store.reads == {
+        "list_artifacts": 2,
+        "list_versions": 2,
+        "list_artifact_capture_observations": 2,
+        "lineage_inputs": 1,
+    }
+    assert len(_listed(document)) == 6 + extra_cells
+
+
+@pytest.mark.parametrize("extra_cells", [0, 100])
+def test_the_clean_notebook_reads_the_outputs_once(extra_cells):
+    """It shares the raw notebook's document metadata, and must not build that
+    notebook's Cells, with their own reads, only to throw them away."""
+    store = _CountedStore(extra_cells)
+    document = NotebookExportService(store).clean_notebook("root-1", "python")
+
+    assert store.reads == {
+        "list_artifacts": 1,
+        "list_versions": 1,
+        "list_artifact_capture_observations": 1,
+    }
+    assert len(_listed(document)) == 2 + extra_cells
+
+
+def test_both_exports_describe_the_document_the_same_way():
+    """The clean notebook says what the raw one says, plus three keys."""
+    service = NotebookExportService(_CleanStore())
+    specs = {
+        "python": (
+            {
+                "display_name": "Python (OpenAI4S export)",
+                "language": "python",
+                "name": "python3",
+            },
+            {
+                "file_extension": ".py",
+                "mimetype": "text/x-python",
+                "name": "python",
+            },
+        ),
+        "r": (
+            {"display_name": "R (OpenAI4S export)", "language": "R", "name": "ir"},
+            {"file_extension": ".r", "mimetype": "text/x-r-source", "name": "R"},
+        ),
+    }
+    left_out = {
+        "python": {"failed_cells": 1, "diagnostic_cells": 2},
+        "r": {"failed_cells": 0, "diagnostic_cells": 0},
+    }
+    for language, (kernelspec, language_info) in specs.items():
+        about = {
+            "root_frame_id": "root-1",
+            "branch_id": "root-1",
+            "language": language,
+            "history_is_read_only": True,
+            "completion_contract": "host.submit_output from Python scientific cells",
+        }
+        clean_about = {
+            **about,
+            "variant": "clean",
+            "left_out": left_out[language],
+            "raw_export": "language=bundle (the execution log, every cell)",
+        }
+        for document, expected in (
+            (service.notebook("root-1", language), about),
+            (service.clean_notebook("root-1", language), clean_about),
+        ):
+            assert document.pop("cells")
+            assert document == {
+                "metadata": {
+                    "kernelspec": kernelspec,
+                    "language_info": language_info,
+                    "openai4s": expected,
+                },
+                "nbformat": 4,
+                "nbformat_minor": 5,
+            }

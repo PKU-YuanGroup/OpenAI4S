@@ -13,7 +13,12 @@ import {
   RECOVERY_ACTION_IDS,
   sanitizeActionTimeline,
   sanitizeBranches,
+  computeTaskAnswer,
+  computeTaskEnded,
   mergeComputeTaskPages,
+  readComputeTaskPage,
+  refreshFirstComputeTaskPage,
+  updateComputeTask,
   sanitizeComputeTasks,
   sanitizeContext,
   sanitizeArtifactEvidence,
@@ -929,5 +934,173 @@ describe("C2 contract: a payload captured from the merged C1 route", () => {
     expect(merged.next_cursor).toBeNull();
     expect(merged.total_live_count).toBe(1);
     expect(merged.live_count).toBe(1);
+  });
+});
+
+const ENDED = ["succeeded", "failed", "timed_out", "cancelled"];
+
+// The answer to a refresh or a cancel may update a row only when it is about
+// that job and names a state this page knows.
+describe("computeTaskAnswer", () => {
+  const IN_FLIGHT = ["queued", "staging", "submitted", "running", "unknown"];
+
+  it("takes the job it was asked about, with its flags read from the state", () => {
+    for (const status of [...ENDED, ...IN_FLIGHT]) {
+      const ended = ENDED.includes(status);
+      // Flags that contradict the state do not decide what is offered.
+      const task = computeTaskAnswer({ job_id: "j1", status, live: ended, terminal: !ended }, "j1")!;
+      expect(task).toMatchObject({ job_id: "j1", status, live: !ended, terminal: ended });
+      expect(computeTaskEnded(task)).toBe(ended);
+    }
+  });
+
+  it("refuses an answer that proves nothing about the job", () => {
+    const task = { job_id: "j1", status: "cancelled", live: false, terminal: true };
+    for (const raw of [
+      { ...task, job_id: "j2" },
+      { ...task, job_id: undefined },
+      { ...task, job_id: ["j1"] },
+      { ...task, status: undefined },
+      { ...task, status: "" },
+      { ...task, status: "stopped" },
+      { ...task, status: "CANCELLED" },
+      { ...task, status: ["cancelled"] },
+      [task],
+      "j1",
+      null,
+      undefined,
+    ])
+      expect(computeTaskAnswer(raw, "j1"), JSON.stringify(raw)).toBeNull();
+    expect(computeTaskAnswer({ ...task, job_id: "" }, "")).toBeNull();
+  });
+
+  it("cleans the text of the answer as the listing does", () => {
+    const task = computeTaskAnswer(
+      { job_id: "j1", status: "failed", reason: "401 for Bearer abc123def", updated_at: 7 },
+      "j1",
+    )!;
+    expect(task.reason).toBe("401 for Bearer [redacted]");
+    expect(task.updated_at).toBe(7);
+    expect(task.outputs).toEqual({ file_count: 0, total_bytes: 0 });
+  });
+});
+
+describe("readComputeTaskPage", () => {
+  const tasks = [{ job_id: "a", status: "running", live: true }];
+
+  it("is no page when the answer holds no list", () => {
+    for (const payload of [
+      null,
+      undefined,
+      "",
+      "<html>",
+      [],
+      {},
+      { tasks: null },
+      { tasks: {} },
+      { tasks: "a" },
+      { tasks: 1, has_more: false, next_cursor: null },
+      { payload: { live_count: 0 } },
+      { payload: null },
+    ])
+      expect(readComputeTaskPage(payload), JSON.stringify(payload)).toBeNull();
+  });
+
+  it("reads a list as sent or wrapped in a payload, empty ones included", () => {
+    expect(readComputeTaskPage({ tasks: [] })?.page.tasks).toEqual([]);
+    expect(readComputeTaskPage({ tasks })?.page.tasks[0]?.job_id).toBe("a");
+    expect(readComputeTaskPage({ payload: { tasks } })?.page.tasks[0]?.job_id).toBe("a");
+  });
+
+  it("is the whole list only when the service says that nothing follows", () => {
+    const whole = (fields: object) => readComputeTaskPage({ tasks, ...fields })?.whole;
+    expect(whole({ has_more: false, next_cursor: null })).toBe(true);
+    expect(whole({ has_more: false })).toBe(true);
+    expect(whole({ has_more: true, next_cursor: "c1" })).toBe(false);
+    expect(whole({ has_more: false, next_cursor: "c1" })).toBe(false);
+    // A cursor this page would refuse still says that something follows.
+    expect(whole({ has_more: false, next_cursor: "a b" })).toBe(false);
+    // An older service has no paging fields: it says nothing either way.
+    expect(whole({})).toBe(false);
+    expect(whole({ next_cursor: null })).toBe(false);
+    expect(whole({ has_more: "false", next_cursor: null })).toBe(false);
+    expect(readComputeTaskPage({ payload: { tasks, has_more: false } })?.whole).toBe(true);
+  });
+});
+
+describe("which copy of a remote job is shown", () => {
+  const row = (job_id: string, status: string, updated_at = 10) =>
+    sanitizeComputeTasks({
+      tasks: [{ job_id, status, updated_at, live: !ENDED.includes(status) }],
+    }).tasks[0]!;
+  const pageOf = (tasks: ReturnType<typeof row>[], extra: object = {}) => ({
+    ...sanitizeComputeTasks({ total_live_count: 9, has_more: true, next_cursor: "c5", ...extra }),
+    live_count: tasks.filter((task) => task.live).length,
+    tasks,
+  });
+  const states = (page: { tasks: { job_id: string; status: string }[] }) =>
+    page.tasks.map((task) => task.job_id + " " + task.status);
+
+  // [held, asked for later, crossed on the way, shown]
+  const COPIES: [ReturnType<typeof row>, ReturnType<typeof row>, boolean, string][] = [
+    // Crossed on the way: an end is final, whatever the times say.
+    [row("b", "cancelled", 10), row("b", "running", 99), true, "cancelled"],
+    [row("b", "timed_out", 10), row("b", "unknown", 99), true, "timed_out"],
+    [row("b", "running", 99), row("b", "succeeded", 10), true, "succeeded"],
+    // Neither or both have ended: the record's own time, and a tie changes nothing.
+    [row("b", "running", 20), row("b", "unknown", 10), true, "running"],
+    [row("b", "running", 20), row("b", "unknown", 20), true, "running"],
+    [row("b", "running", 20), row("b", "unknown", 21), true, "unknown"],
+    [row("b", "failed", 20), row("b", "succeeded", 10), true, "failed"],
+    // Asked for after the held copy had arrived: newer, whatever the clock says.
+    [row("b", "running", 20), row("b", "unknown", 10), false, "unknown"],
+    [row("b", "running", 99), row("b", "succeeded", 10), false, "succeeded"],
+  ];
+
+  for (const [held, next, overlapped, status] of COPIES) {
+    const name = `${held.status}@${held.updated_at} then ${next.status}@${next.updated_at}${overlapped ? ", crossed" : ""}: ${status}`;
+    it(name, () => {
+      const shown = pageOf([row("a", "running"), held, row("c", "running")]);
+      const live = row("b", status).live ? 3 : 2;
+
+      const appended = mergeComputeTaskPages(shown, pageOf([next, row("d", "queued")]), overlapped);
+      expect(states(appended)).toEqual(["a running", "b " + status, "c running", "d queued"]);
+      expect(appended.live_count).toBe(live + 1);
+
+      const reread = refreshFirstComputeTaskPage(shown, pageOf([row("n", "queued"), next]), { overlapped });
+      expect(states(reread)).toEqual(["n queued", "b " + status, "a running", "c running"]);
+      expect(reread.live_count).toBe(live + 1);
+
+      const alone = refreshFirstComputeTaskPage(shown, pageOf([next]), { onePage: true, overlapped });
+      expect(states(alone)).toEqual(["b " + status]);
+      expect(alone.live_count).toBe(live - 2);
+
+      const answered = updateComputeTask(shown, next, overlapped);
+      expect(states(answered)).toEqual(["a running", "b " + status, "c running"]);
+      expect(answered.live_count).toBe(live);
+    });
+  }
+
+  it("leaves the session's total and the position alone when one job is answered", () => {
+    const shown = pageOf([row("a", "running"), row("b", "running")]);
+    const answered = updateComputeTask(shown, row("b", "cancelled", 11), false);
+    expect(answered).toMatchObject({ total_live_count: 9, has_more: true, next_cursor: "c5" });
+    // Nothing to change: the same object, so nothing is painted again.
+    expect(updateComputeTask(shown, row("z", "cancelled"), false)).toBe(shown);
+    expect(updateComputeTask(answered, row("b", "running", 99), true)).toBe(answered);
+    expect(states(shown)).toEqual(["a running", "b running"]);
+  });
+
+  it("keeps the deepest position on a reread, and the new page's own when it stands alone", () => {
+    const shown = pageOf([row("a", "running"), row("b", "running")]);
+    const first = pageOf([row("a", "running")], { total_live_count: 4, has_more: false, next_cursor: null });
+    expect(refreshFirstComputeTaskPage(shown, first)).toMatchObject({
+      total_live_count: 4,
+      has_more: true,
+      next_cursor: "c5",
+    });
+    const alone = refreshFirstComputeTaskPage(shown, first, { onePage: true });
+    expect(alone).toMatchObject({ total_live_count: 4, has_more: false, next_cursor: null });
+    expect(states(alone)).toEqual(["a running"]);
   });
 });

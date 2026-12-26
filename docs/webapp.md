@@ -315,9 +315,12 @@ branch/revision placeholders, owner/queue, and states such as
 corresponding projections are available.
 
 Stopping/restarting a kernel preserves messages, Cell history, workspace files,
-and Artifact versions, but not arbitrary in-memory objects. A daemon restart
-must not be described as namespace recovery unless the verified recovery
-pipeline actually rebuilds and validates that state.
+and Artifact versions, but not arbitrary in-memory objects. Stop, in the
+Notebook and in the Compute panel, also cancels the messages and Cells waiting
+in the session's queue; they do not run after a new start. The question before
+it says so, and the message after it gives the number the server cancelled. A
+daemon restart must not be described as namespace recovery unless the verified
+recovery pipeline actually rebuilds and validates that state.
 
 ## Session-domain feature status
 

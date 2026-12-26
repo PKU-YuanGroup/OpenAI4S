@@ -604,6 +604,9 @@ class _Science:
         ``next_cursor`` back as ``cursor`` for the next page. A filter the
         database does not support is an error, not ignored. ``provenance``
         records the source, the request URL and when it was retrieved.
+        ``note``, when there is one, says what the source left out or could
+        not find: papers whose details did not come, a term searched without,
+        an identifier it has no record of.
         """
         return self._call(
             "science_search",
@@ -1191,6 +1194,10 @@ class _Host:
         self, child_ids: list[str] | str | None = None, *, timeout: float | None = None
     ) -> Any:
         """Wait for async children and return their latest status snapshots.
+
+        ``child_ids`` names the children to collect. Leave it out, or pass
+        None, to collect every direct child: ``host.collect()``. An empty list
+        collects none: it returns an empty result at once, without waiting.
 
         ``timeout`` is the budget for this entire call, not for each child:
         a finite number from 0 through 3600 seconds (booleans are invalid).

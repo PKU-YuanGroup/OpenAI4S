@@ -79,8 +79,10 @@ function isDiagnosticsConfigWrite(path: string, method: string): boolean {
   if (verb === "PATCH") return /^\/model-profiles\/[^/]+$/.test(route)
     || route === "/experimental/judgment";
   // `/models/default` activates the chosen profile (or rewrites `llm_model`);
-  // `/connectors/<id>` is the connector editor's save.
+  // `/connectors/<id>` is the connector editor's save. `/network/settings` is
+  // the Network page's: egress mode and categories, proxy and mirrors, email.
   if (verb === "PUT") return route === "/network/status"
+    || route === "/network/settings"
     || route === "/ollama-web/config"
     || route === "/experimental/judgment"
     || route === "/models/default"

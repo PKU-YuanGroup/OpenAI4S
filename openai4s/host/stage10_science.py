@@ -351,10 +351,9 @@ def search_pubmed(
 
     # R1-LIT-5: name the terms NCBI searched without. A noted answer is not
     # cached, so a repeat of the search says it again.
-    cacheable = not ncbi_term_notes(service, result, bool(ids), "PubMed")
     if not ids:
         normalized = ([], "", search_url)
-        if cacheable:
+        if not ncbi_term_notes(service, result, False, "PubMed"):
             _store_cached_search(
                 cache_key, normalized, _cache_observations(service, before)
             )
@@ -367,7 +366,10 @@ def search_pubmed(
     records = []
     for pmid in ids:
         row = payload.get(pmid)
-        if not isinstance(row, dict):
+        # No details came for this hit: no row, an empty one, or one carrying
+        # an `error`. A row that only lacks a title, a journal or a DOI is
+        # still the record.
+        if not isinstance(row, dict) or not row or _string(row.get("error")):
             continue
         title = _string(row.get("title") or pmid)
         # R1-LIT-7: the DOI is an article id; older records carry it only
@@ -394,9 +396,35 @@ def search_pubmed(
                 },
             )
         )
+    missing = len(ids) - len(records)
+    repeat = (
+        "repeat the search with the same query, filters and limit, and cursor "
+        f"'{start}'"
+    )
+    if not records:
+        # Later papers stay within reach of a caller that pages through a
+        # search: an error carries no `next_cursor`.
+        onward = start + len(ids)
+        raise ScienceConnectorError(
+            f"PubMed matched papers but sent no details for this page ({len(ids)} "
+            f"record{'' if len(ids) == 1 else 's'} requested, 0 returned); this is "
+            f"not an empty result -- to check again, {repeat}"
+            + (f"; the next page starts at cursor '{onward}'" if onward < count else "")
+        )
+    if missing:
+        # Ahead of the term notes and with the counts first: a view that keeps
+        # only the beginning of a long note still says how many are missing.
+        them = "it" if missing == 1 else "them"
+        service.note(
+            f"{len(ids)} PubMed records requested for this page, {len(records)} "
+            f"returned, {missing} missing: the search matched {them} but PubMed "
+            f"sent no details for {them}. To check again, {repeat}"
+        )
+    noted = ncbi_term_notes(service, result, True, "PubMed")
     next_cursor = str(start + len(ids)) if start + len(ids) < count else ""
     normalized = (records[:limit], next_cursor, search_url)
-    if cacheable:
+    # An incomplete page is not cached either, so a repeat asks NCBI again.
+    if not missing and not noted:
         _store_cached_search(
             cache_key, normalized, _cache_observations(service, before)
         )

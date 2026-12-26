@@ -468,6 +468,8 @@ body.sidebar-collapsed #sidebar{width:0;min-width:0;padding:0;overflow:hidden;bo
 .dock-tab.active .t-close{opacity:.7}.dock-tab .t-close:hover{opacity:1;color:var(--text-000)}
 .dock-head-actions{display:flex;align-items:center;gap:1px;flex:none}
 .dock-body{flex:1;overflow:auto;min-height:0}
+/* The status line again, for a window where the dock covers the first one. */
+.dock-hint{display:none}
 .dock-pane{padding:14px 14px 22px}
 #dock-viewer{padding:0;display:flex;flex-direction:column;height:100%}
 .dock-empty{color:var(--text-400);font-size:12.5px;text-align:center;padding:26px 10px}
@@ -1844,7 +1846,9 @@ html:not([data-theme-instant]) .modal-box,html:not([data-theme-instant]) .nb-car
 @media (max-width:900px){
   .nb-icon{width:40px;height:40px;min-width:40px;min-height:40px}
   .composer-wrap{padding-bottom:max(12px,env(safe-area-inset-bottom))}
-  .workspace,#main{height:100dvh}
+  .workspace,#main,.rightdock{height:100dvh}
+  .rightdock .dock-hint:not(:empty){display:block;flex:none;max-width:none;margin:0;
+    padding:6px 14px max(8px,env(safe-area-inset-bottom));border-top:.5px solid var(--border)}
   #sidebar{height:100dvh}
   /* prevent iOS zoom on focus: inputs >= 16px */
   #composer,input,textarea,select{font-size:16px}

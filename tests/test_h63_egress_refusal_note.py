@@ -319,11 +319,11 @@ def test_the_network_passages_send_papers_to_science_search_first():
 def test_the_kernel_note_agrees(monkeypatch):
     from openai4s.kernel.constraints import kernel_constraints_note
 
+    monkeypatch.setenv("OPENAI4S_EGRESS", "ask")
     posture = {
         "mode": "enforce",
         "backend": "seatbelt",
         "raw_network": False,
-        "cell_network": "proxy",
     }
     note = kernel_constraints_note(posture=posture)
     assert "approval card" in note

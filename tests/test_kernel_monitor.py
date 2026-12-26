@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -353,6 +354,58 @@ def test_stop_goes_through_the_session_stop_even_with_manual_cells_off(live):
     )
     code, body = _call(handler, "GET", "/kernels/monitor")
     assert body["kernels"] == []
+
+
+@pytest.mark.parametrize("route", ["monitor", "notebook"])
+def test_both_stop_routes_answer_with_the_queue_they_cancelled(live, route):
+    """The two Stop controls read one receipt: these four fields, with the ids
+    of the executions that were waiting and not of the one that was running."""
+    runner, handler, frame_id, kernel, _lease = live
+    if route == "notebook":
+        code, _body = _call(
+            handler, "PUT", "/notebook/settings", body={"repl_enabled": True}
+        )
+        assert code == 200
+        path, body = f"/frames/{frame_id}/kernel/stop", {}
+    else:
+        path, body = "/kernels/monitor/stop", {"frame_id": frame_id}
+
+    state = runner._state(frame_id, "default")
+    running, *waiting = [
+        runner._queue_execution(state, owner="agent", owner_id=name, reason=name)
+        for name in ("running", "waiting-1", "waiting-2")
+    ]
+    started = threading.Event()
+
+    def hold():
+        with runner.executions.admitted(running, cancel_event=state.cancel):
+            started.set()
+            state.cancel.wait(60)
+
+    threading.Thread(target=hold, daemon=True).start()
+    assert started.wait(10)
+
+    # On its own thread: a stop that waits behind the queue must fail this
+    # test, not hang it.
+    replies: list[tuple] = []
+    stop = threading.Thread(
+        target=lambda: replies.append(_call(handler, "POST", path, body=body)),
+        daemon=True,
+    )
+    stop.start()
+    stop.join(30)
+    assert replies == [
+        (
+            200,
+            {
+                "ok": True,
+                "state": "stopped",
+                "frame_id": frame_id,
+                "cancelled_queued": [ticket.execution_id for ticket in waiting],
+            },
+        )
+    ]
+    assert kernel.shut_down is True
 
 
 def test_stop_refuses_a_bad_or_unknown_session(live):

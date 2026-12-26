@@ -254,6 +254,12 @@ _PROVIDER_TRANSIENT_MARKERS = (
     "llm connection or response headers failed",
 )
 
+#: PubMed matched papers and sent no details for any of them
+#: (``host/stage10_science.py``). The message asks for a repeat, and a
+#: different search can meet the same gap right after it, so it is no sign
+#: of a model that is stuck.
+_PUBMED_SENT_NO_DETAILS = "pubmed matched papers but sent no details"
+
 
 class _CallLike(Protocol):
     name: str
@@ -797,7 +803,7 @@ class ProgressCircuit:
             return
         if any(is_provider_transient_error(item) for item in fingerprints):
             return
-        if len(set(fingerprints)) != 1:
+        if len(set(fingerprints)) != 1 or _PUBMED_SENT_NO_DETAILS in fingerprints[0]:
             self._reset_error()
             return
         fingerprint = fingerprints[0]

@@ -115,8 +115,10 @@ def snapshot_file_name(prefix: str, filename: str | None) -> str:
     longer one keeps ``prefix``, 16 hex of the whole sanitized name's SHA-256
     (two long paths with the same ending stay apart) and as much of its tail
     -- the file's own name and extension -- as fits, cut on a UTF-8 boundary.
-    Nothing parses these names back: every reader takes the path recorded in
-    the version row.
+    No reader finds a version by such a name: each takes the path recorded in
+    the version row. But ``execution_sources`` compares what follows the
+    prefix with a file's name, to tell which file a version was made from, so
+    the same file name must go on giving the same one.
     """
     safe = _SNAPSHOT_NAME_UNSAFE.sub("_", filename or "artifact")
     name = f"{prefix}__{safe}"

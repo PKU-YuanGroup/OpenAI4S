@@ -156,6 +156,119 @@ def test_string_invalid_score_returns_a_bounded_tool_error(monkeypatch):
     json.dumps(result, allow_nan=False)
 
 
+def _read_pubmed_page(tmp_path, monkeypatch, *, recording, missing):
+    """One three-paper PubMed page through the real dispatcher.
+
+    Returns what the model reads, whether the call succeeded, and the search
+    Artifact files it left in the workspace. ``missing`` names the papers whose
+    details NCBI leaves out.
+    """
+    from openai4s import webtools
+    from openai4s.config import Config, RoadmapFeatureFlags
+    from openai4s.host import stage10_science
+    from openai4s.host_dispatch import build_dispatcher
+    from openai4s.tools.registry import execute_tool_call
+
+    ids = ["101", "102", "103"]
+
+    def web_fetch(url, **_options):
+        if "esearch" in url:
+            body = {"esearchresult": {"count": "9", "idlist": ids}}
+        else:
+            rows = {i: {"title": f"Paper {i}"} for i in ids if i not in missing}
+            body = {"result": {"uids": ids, **rows}}
+        return {"content": json.dumps(body)}
+
+    monkeypatch.setattr(webtools, "web_fetch", web_fetch)
+    with stage10_science._CACHE_LOCK:
+        stage10_science._CACHE.clear()
+    workspace = tmp_path / "workspace"
+    dispatcher = build_dispatcher(
+        Config(
+            data_dir=tmp_path / "data",
+            roadmap_features=RoadmapFeatureFlags(
+                stage10_scientific_connectors=recording
+            ),
+        ),
+        workspace=workspace,
+    )
+    with dispatcher.bind_artifact_receipt_scope():
+        text, ok = execute_tool_call(
+            dispatcher,
+            {
+                "name": "science_search",
+                "arguments": {"database": "pubmed", "query": "BRCA2", "limit": 3},
+            },
+        )
+    return text, ok, sorted(workspace.glob("science-*.json"))
+
+
+_recorded_or_not = pytest.mark.parametrize(
+    "recording", [False, True], ids=["not recorded", "recorded as an Artifact"]
+)
+
+
+@pytest.mark.stubbed_backend
+@_recorded_or_not
+def test_the_model_reads_how_many_pubmed_papers_are_missing(
+    tmp_path, monkeypatch, recording
+):
+    """The count reaches the model whether or not the search is kept, and a
+    kept search holds the same sentence for whoever opens it later."""
+    text, ok, files = _read_pubmed_page(
+        tmp_path, monkeypatch, recording=recording, missing={"102"}
+    )
+
+    assert ok is True
+    heading, receipt_line, results_line = text.splitlines()[:3]
+    assert heading == "[Tool: science_search]"
+    receipt = json.loads(receipt_line)
+    assert receipt["note"] == (
+        "3 PubMed records requested for this page, 2 returned, 1 missing: the "
+        "search matched it but PubMed sent no details for it. To check again, "
+        "repeat the search with the same query, filters and limit, and cursor '0'"
+    )
+    assert (receipt["count"], receipt["next_cursor"]) == (2, "3")
+    # Read before the records, not after them.
+    assert results_line == "results (2):"
+    assert "Paper 101" in text and "Paper 103" in text
+
+    assert len(files) == (1 if recording else 0)
+    for file in files:
+        saved = json.loads(file.read_text(encoding="utf-8"))
+        assert saved["result"]["note"] == receipt["note"]
+        assert saved["accessions"] == ["101", "103"]
+        assert set(saved) == {
+            "query",
+            "endpoint",
+            "retrieved_at",
+            "source_checksum",
+            "accessions",
+            "result",
+        }
+
+
+@pytest.mark.stubbed_backend
+@_recorded_or_not
+def test_the_model_reads_an_error_when_no_pubmed_details_came_back(
+    tmp_path, monkeypatch, recording
+):
+    text, ok, files = _read_pubmed_page(
+        tmp_path, monkeypatch, recording=recording, missing={"101", "102", "103"}
+    )
+
+    assert ok is False
+    assert text == (
+        "[Tool: science_search]\n"
+        "error: PubMed matched papers but sent no details for this page (3 "
+        "records requested, 0 returned); this is not an empty result -- to "
+        "check again, repeat the search with the same query, filters and limit, "
+        "and cursor '0'; the next page starts at cursor '3'"
+    )
+    # Nothing is kept that could be opened later as an empty search.
+    assert files == []
+
+
 def test_host_science_sdk_encodes_only_top_level_wire_fields():
     calls = []
 

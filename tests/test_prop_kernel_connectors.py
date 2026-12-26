@@ -185,7 +185,8 @@ class _Eutils:
     def _json(self, url, timeout):
         if "esearch.fcgi" in url:
             return {"esearchresult": dict(self._esearch)}
-        return {"result": {}}
+        # A row for every hit: a PubMed page that comes with none is an error.
+        return {"result": {uid: {"uid": uid} for uid in self._esearch["idlist"]}}
 
 
 @pytest.mark.stubbed_backend

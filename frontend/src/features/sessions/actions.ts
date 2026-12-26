@@ -43,7 +43,6 @@ import { openShareDialog, shareNeedsSetup } from "./share";
 import { isPinned, pinsT, setPinned } from "./pins";
 import { subagentPageShown } from "./subagent";
 import {
-  byteSize,
   downloadSessionArtifacts,
   exportSessionPackage as exportPackageBytes,
   flash,
@@ -53,8 +52,8 @@ import {
 import {
   buildSessionMarkdown,
   embedImages,
-  imageType,
-  type MarkdownCell,
+  executionCells,
+  listedArtifacts,
   type MarkdownMessage,
 } from "./markdown-export";
 import type { SessionLike } from "./paging";
@@ -692,31 +691,22 @@ export async function exportSession(fid: string): Promise<void> {
   const frame = (sessions.value as SessionLike[]).find((x) => x.id === fid);
   const title = frame?.name || frame?.task_summary || t("conv.title.default");
   try {
-    const [d, arts, log] = await Promise.all([
+    const [d, arts, cells] = await Promise.all([
       fetchAllMessages(fid),
       api(`/frames/${encodeURIComponent(fid)}/artifacts`).then((value) => validateSessionArtifacts(value, fid)),
-      api(`/frames/${encodeURIComponent(fid)}/execution-log`),
+      api(`/frames/${encodeURIComponent(fid)}/execution-log`).then(executionCells),
     ]);
     // TEAM-12: one section per turn, the code and output that ran, and the
     // figures embedded -- a file that reads the same outside the app.
-    const entries = log && typeof log === "object" ? (log as { entries?: unknown }).entries : null;
-    const images = await embedImages(
-      arts,
-      async (id) => {
-        const response = await fetch(`${API}/artifacts/${encodeURIComponent(id)}`);
-        return response.ok ? response.arrayBuffer() : null;
-      },
-      byteSize,
-    );
+    const messages = (d.messages || []) as MarkdownMessage[];
+    const images = await embedImages({ messages, cells, artifacts: arts });
     const md = buildSessionMarkdown({
       title,
       truncatedNote: d.complete === false ? t("conv.exportTruncated") : null,
-      messages: (d.messages || []) as MarkdownMessage[],
-      cells: (Array.isArray(entries) ? entries : []) as MarkdownCell[],
+      messages,
+      cells,
       images,
-      otherArtifacts: arts
-        .filter((a) => a.filename && !imageType(String(a.filename), a.content_type))
-        .map((a) => ({ filename: String(a.filename), content_type: a.content_type })),
+      otherArtifacts: listedArtifacts(arts, images),
     });
     const blob = new Blob([md], { type: "text/markdown" });
     const url = URL.createObjectURL(blob);

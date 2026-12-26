@@ -233,7 +233,11 @@ class ListChildrenTool(Tool):
 class CollectChildrenTool(Tool):
     name = "collect_children"
     host_method = "collect"
-    description = "Collect child results within one total waiting budget; timeout does not stop children."
+    description = (
+        "Collect child results within one total waiting budget; timeout does "
+        "not stop children. Omit child_ids to collect every direct child; an "
+        "empty list collects none and returns at once."
+    )
     parameters = {
         "properties": {
             "child_ids": {

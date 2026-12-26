@@ -20,6 +20,7 @@ import {
   stream as liveStream,
 } from "../../stores/stream";
 import { loadArtifacts } from "../artifacts/load";
+import { recentStopLine } from "../compute/monitor";
 import { syncPendingApproval } from "../messages/approval";
 import { settleRunningCards } from "../messages/cardState";
 import { $ } from "../messages/dom";
@@ -162,7 +163,9 @@ export function turnDone(status: string, detail?: unknown): void {
   stopCarry = "";
   const shown = status === "failed" && !!st && !!st.wrap.querySelector(".msg-failure-meta");
   const failedLine = status === "failed" ? failureHint(detail, shown) : "";
-  hint(status === "failed" ? failedLine : note, status === "failed" && !!failedLine);
+  // How a kernel stop ended outlives the turn it ended.
+  const stop = recentStopLine();
+  hint(failedLine || note || stop.say(), !!failedLine || (!note && stop.error));
   if (status === "failed" && st) restoreUnansweredQuestion(st.wrap, detail);
   // A turn that ended took its approval wait with it (an open card left over
   // is answered by `reconcilePermissionCards`); the title and row follow.

@@ -1492,7 +1492,7 @@ def team_mode() -> bool:
 
 
 #: Every ``state`` and ``reason`` :func:`expected_cell_network` can answer.
-CELL_NETWORK_STATES = frozenset({"open", "proxy", "none"})
+CELL_NETWORK_STATES = frozenset({"open", "proxy", "none", "no_cells"})
 CELL_NETWORK_REASONS = frozenset(
     {
         "raw_network_or_no_sandbox",
@@ -1503,55 +1503,90 @@ CELL_NETWORK_REASONS = frozenset(
         "bubblewrap_unix_socket_bridge",
         "wsl_no_bridge",
         "unsupported_backend",
+        "sandbox_setting_invalid",
+        "sandbox_unavailable",
+        "allowlist_needs_sandbox",
+        "platform_unsupported",
     }
 )
+#: How a sandbox lets a Cell reach the proxy, by the backend's name.
+_PROXY_REASONS = {
+    "seatbelt": "seatbelt_loopback_proxy",
+    "bubblewrap": "bubblewrap_unix_socket_bridge",
+}
 
 
 def expected_cell_network(posture: Mapping[str, Any] | None = None) -> dict[str, str]:
-    """What a new local kernel's Cells can reach here, from configuration.
+    """What a new local kernel's Cells can reach here, before one has started.
 
-    ``posture`` is :func:`openai4s.kernel.constraints.expected_posture`'s
-    ``mode`` / ``backend`` / ``raw_network``. Starts nothing and opens no
-    socket. ``state`` is one of:
+    ``posture`` is :func:`openai4s.kernel.constraints.expected_posture`'s.
+    Starts nothing and opens no socket: it puts that posture through the rules
+    a kernel's start and a Cell's admission go through. ``state`` is one of:
 
     ``open``
         no enforced sandbox, or raw network allowed: Cells may dial anything;
     ``proxy``
         raw network blocked, allowlisted HTTP(S) through this proxy;
     ``none``
-        raw network blocked and no proxy; ``reason`` says why.
+        raw network blocked and no proxy;
+    ``no_cells``
+        no Cell runs: the kernel does not start, or every Cell is refused.
+
+    ``reason`` says why. ``if_self_test_fails`` is the ``state`` where the
+    sandbox does not prove itself when the kernel starts. It is the same as
+    ``state`` when nothing hangs on that, or when this process has already seen
+    the self-test; where it differs, the answer is only what is configured, and
+    a running kernel's sandbox status is the one that was measured.
     """
 
     if posture is None:
         from openai4s.kernel.constraints import expected_posture
 
         posture = expected_posture()
-    backend = posture.get("backend")
-    sandboxed = backend is not None and str(posture.get("mode") or "") != "off"
-    if not sandboxed or posture.get("raw_network"):
-        return {"state": "open", "reason": "raw_network_or_no_sandbox"}
-    from openai4s import egress
+    seen = posture.get("self_test_passed")
+    state, reason = _cell_network_given(posture, self_test_passed=seen is not False)
+    if seen is None:
+        otherwise, _reason = _cell_network_given(posture, self_test_passed=False)
+    else:
+        otherwise = state
+    return {"state": state, "reason": reason, "if_self_test_fails": otherwise}
 
-    if egress.egress_mode() == "off":
-        return {"state": "none", "reason": "egress_off"}
-    if _network_disabled():
-        return {"state": "none", "reason": "network_disabled"}
-    if team_mode():
-        return {"state": "none", "reason": "team_mode"}
-    label = str(backend).lower()
-    if "seatbelt" in label:
-        return {"state": "proxy", "reason": "seatbelt_loopback_proxy"}
-    if "bubblewrap" in label:
-        try:
-            from openai4s.security.wsl import is_wsl
 
-            wsl_host = bool(is_wsl())
-        except Exception:  # noqa: BLE001 - unknown is treated as WSL (no proxy)
-            wsl_host = True
-        if wsl_host:
-            return {"state": "none", "reason": "wsl_no_bridge"}
-        return {"state": "proxy", "reason": "bubblewrap_unix_socket_bridge"}
-    return {"state": "none", "reason": "unsupported_backend"}
+def _cell_network_given(
+    posture: Mapping[str, Any], *, self_test_passed: bool
+) -> tuple[str, str]:
+    """The state and its reason, for a self-test that ends this way."""
+
+    from openai4s import egress, platform_support
+    from openai4s.security import sandbox
+
+    label = str(posture.get("backend") or "").lower()
+    backend = next((name for name in _PROXY_REASONS if name in label), label)
+    isolated = posture.get("isolated")
+    if isolated is None:
+        isolated = team_mode()
+    try:
+        status = sandbox.settled_status(
+            mode=sandbox._sandbox_mode(str(posture.get("mode") or "")),
+            isolated=bool(isolated),
+            backend=backend or None,
+            self_test_passed=self_test_passed,
+            allow_network=bool(posture.get("raw_network")),
+        )
+    except sandbox.SandboxConfigurationError:
+        return "no_cells", "sandbox_setting_invalid"
+    except sandbox.SandboxUnavailableError:
+        return "no_cells", "sandbox_unavailable"
+    if not platform_support.is_supported():
+        return "no_cells", "platform_unsupported"
+    if egress.cell_admission_refusal(status) is not None:
+        return "no_cells", "allowlist_needs_sandbox"
+    if status.network_policy != "blocked":
+        return "open", "raw_network_or_no_sandbox"
+    refused = sandbox.no_egress_proxy(backend=backend, isolated=bool(isolated))
+    if refused is not None:
+        return "none", refused[0]
+    return "proxy", _PROXY_REASONS[backend]
 
 
 __all__ = [

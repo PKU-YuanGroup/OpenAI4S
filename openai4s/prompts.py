@@ -496,6 +496,20 @@ WEB_NETWORK_HOST_ONLY = (
 )
 
 
+#: The kernel does not start with these settings, or refuses every Cell. The
+#: "Kernel environment" note further down the prompt says which setting it is.
+WEB_NETWORK_NO_CELLS = (
+    "Environment:\n"
+    "- Network: Cells and `host.bash` are expected to be refused under this "
+    "server's current settings, so code reaches no network either (Kernel "
+    "environment, below, says why). If one is refused, do not retry it: tell the "
+    "user what has to change. The native tools need no Cell: `science_search` first "
+    "for papers and structured databases, `web_search` to fill gaps, `web_fetch` "
+    "to READ a page or an HTTP/JSON record, and `web_download` for data files. "
+    "Never present a result as computed when no Cell has run."
+)
+
+
 #: G-76: how many approved domains the proxy paragraph names before "and N more".
 _PROXY_GRANTS_NAMED = 10
 
@@ -578,34 +592,20 @@ def web_networking_paragraph(posture: Mapping[str, Any] | None = None) -> str:
     Seatbelt or bubblewrap, single-user, not WSL, egress mode not ``off``) the
     paragraph says which hosts a Cell can reach through it; everywhere else
     with raw network blocked -- team mode, WSL, ``off`` -- it keeps saying
-    Cells have no network.
+    Cells have no network. Where no Cell runs at all, it says that instead of
+    calling the network open.
     """
 
-    if posture is None:
-        from openai4s.kernel.constraints import expected_posture
+    from openai4s.kernel.constraints import cell_network, expected_posture
 
-        posture = expected_posture()
-    sandboxed = (
-        posture.get("backend") is not None
-        and str(posture.get("mode") or "").strip().lower() != "off"
-    )
-    if sandboxed and not posture.get("raw_network"):
-        if _cell_network_state(posture) == "proxy":
-            return web_network_proxy_paragraph()
-        return WEB_NETWORK_HOST_ONLY
-    return WEB_NETWORK_OPEN
-
-
-def _cell_network_state(posture: Mapping[str, Any]) -> str:
-    state = posture.get("cell_network")
-    if isinstance(state, str) and state:
-        return state
-    try:
-        from openai4s.security.egress_proxy import expected_cell_network
-
-        return expected_cell_network(posture)["state"]
-    except Exception:  # noqa: BLE001 - an unknown posture claims no network
-        return "none"
+    state, _why = cell_network(posture if posture is not None else expected_posture())
+    if state == "proxy":
+        return web_network_proxy_paragraph()
+    if state == "open":
+        return WEB_NETWORK_OPEN
+    if state == "no_cells":
+        return WEB_NETWORK_NO_CELLS
+    return WEB_NETWORK_HOST_ONLY
 
 
 # --- G-123: skills that may fit a request ------------------------------------

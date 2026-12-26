@@ -15,6 +15,7 @@ import { _messagesFollow, activeTab } from "../../stores/ui";
 import { flushScrollNow, unbindMessageScroll } from "./scroll";
 import { adoptCreatedFrame } from "../chrome/upload";
 import { loadExecutionLog } from "../notebook/cells";
+import { recentStopLine, rememberStopLine } from "../compute/monitor";
 
 const paint = vi.hoisted(() => ({ empty: vi.fn(), batches: vi.fn(), pageRows: vi.fn() }));
 const chrome = vi.hoisted(() => ({ hint: vi.fn() }));
@@ -752,10 +753,22 @@ describe("a session whose last turn failed", () => {
   it("is still announced when this page was watching the turn and missed its end", async () => {
     server(failed); await openConversation("f");
     stream.value = { text: "unfinished" }; running.value = true;
+    rememberStopLine("f", () => "Kernel stopped; 2 queued items were cancelled.");
     chrome.hint.mockClear();
     expect(await recoverConversation("f")).toMatchObject({ runStateLoaded: true });
-    expect(chrome.hint).toHaveBeenCalledWith(expect.stringContaining("req-old"), true);
+    expect(chrome.hint).toHaveBeenLastCalledWith(expect.stringContaining("req-old"), true);
   });
+});
+
+it("does not repeat how a kernel stop ended once another session was opened", async () => {
+  server(); await openConversation("f");
+  rememberStopLine("f", () => "Kernel stopped; 2 queued items were cancelled.");
+  await openConversation("f"); // read again: the same view
+  expect(chrome.hint).toHaveBeenLastCalledWith("Kernel stopped; 2 queued items were cancelled.", false);
+  await openConversation("g");
+  await openConversation("f"); // a kernel may have started meanwhile, unseen from here
+  expect(chrome.hint).toHaveBeenLastCalledWith("", false);
+  expect(recentStopLine().say()).toBe("");
 });
 
 it.each([

@@ -450,6 +450,9 @@ def isolated_openai4s_home(tmp_path, monkeypatch):
     # would create them in the developer's real data dir.
     from openai4s.security import sandbox as sandbox_mod
 
+    # What one test's kernel found out about a sandbox tool, real or made up,
+    # is what Diagnostics and the prompts would say in the next one.
+    monkeypatch.setattr(sandbox_mod, "_self_test_outcomes", {})
     hold_credential_folders = sandbox_mod._hold_credential_folders
 
     def hold_off_the_real_data_dir(data_dir):

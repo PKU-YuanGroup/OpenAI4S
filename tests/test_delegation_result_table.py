@@ -12,6 +12,8 @@ import copy
 import json
 import pickle
 
+import pytest
+
 from openai4s.sdk.delegation import DelegationResult, DelegationResults, table
 from openai4s.sdk.host import build_host
 
@@ -116,6 +118,35 @@ def test_a_single_child_and_collect_print_compactly():
     collected = host.collect(["child-pos", "child-neg"], timeout=0)
     assert calls[0][0] == "collect"
     assert len(str(collected).splitlines()) == 6
+
+
+def test_an_empty_collect_is_still_the_printable_list():
+    host, _calls = _host_answering([])
+    collected = host.collect([])
+    assert isinstance(collected, DelegationResults)
+    assert collected == [] and collected.raw == []
+    assert json.dumps(collected) == "[]"
+    assert str(collected).splitlines()[0] == "0 sub-agents · 0 completed"
+    assert repr(collected) == str(collected)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "sent"),
+    [
+        ((), {}),
+        ((None,), {}),
+        (([],), {"childIds": []}),
+        (("child-pos",), {"childIds": ["child-pos"]}),
+        ((["child-pos", "child-neg"],), {"childIds": ["child-pos", "child-neg"]}),
+    ],
+    ids=["omitted", "none", "empty", "one", "several"],
+)
+def test_collect_sends_an_empty_list_and_leaves_out_none(arguments, sent):
+    """The Host reads a missing `child_ids` as every child and `[]` as none,
+    so the SDK must not drop an empty list the way it drops a None."""
+    host, calls = _host_answering([])
+    host.collect(*arguments, timeout=0)
+    assert calls == [("collect", [{**sent, "timeout": 0}])]
 
 
 def test_other_answers_pass_through_and_odd_rows_do_not_break_the_table():
