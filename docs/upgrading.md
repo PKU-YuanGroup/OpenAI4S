@@ -119,6 +119,12 @@ What else changes:
   writing. And when a Cell that was running at the time ended, 1.0.4 listed the
   job's files again, as that Cell's own. Now a Cell lists them only if it wrote
   to them itself. Files that a cancel brings back are treated in the same way.
+- **Where a fold or a score was computed.** When a Cell has called
+  `host.fold` or `host.score_mutations`, Provenance names the machine and the
+  engine for the files that the Cell wrote. In 1.0.4, refreshing a remote job
+  before that Cell ended put this on the job's files instead, and the Cell's
+  own files had none. Now neither a refresh nor a cancel takes it. What 1.0.4
+  already recorded is not corrected.
 - **Stopping a kernel.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
