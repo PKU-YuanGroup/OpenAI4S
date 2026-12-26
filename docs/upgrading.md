@@ -70,6 +70,13 @@ One change can need an edit in your own scripts:
 
 What else changes:
 
+- **The daemon no longer stops answering.** In 1.0.4 and earlier, uploading a
+  file could stop it for good when, at the same moment, a session was created,
+  deleted, or used for the first time since the daemon had started, or a project
+  was deleted. Restoring an earlier version of a file could do the same, and so
+  could copying a file from another session (`host.materialise_artifact`). From
+  then on, every request that needed the database waited until the daemon was
+  restarted.
 - **A session exported as Markdown.** Under each Cell stands the image that
   this Cell saved, with the version and the name the file has now. 1.0.4 used
   the file's newest version, and only under the first Cell that wrote a file of

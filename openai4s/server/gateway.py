@@ -4295,8 +4295,12 @@ class SessionRunner:
         )
 
     def _existing_state(self, root_frame_id: str) -> SessionState | None:
-        with self._lock:
-            return self._sessions.get(root_frame_id)
+        # Without `self._lock`, because an Artifact publication asks from inside
+        # the database lock. `self._lock` may be held while waiting for the
+        # database, so nothing that holds the database may wait for it: opening a
+        # session next to an upload stopped both, and then every other request.
+        # One dict read needs no lock.
+        return self._sessions.get(root_frame_id)
 
     def _pending_permissions(self, root_frame_id: str) -> list[dict]:
         try:
