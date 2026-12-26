@@ -305,6 +305,9 @@ if args[0] == "run":
     owner = next(a for a in args if a.startswith("openai4s-install-id="))
     name, starts = args[args.index("--name") + 1], not (root / "exits-at-once").exists()
     (root / name).write_text(json.dumps([starts, owner.partition("=")[2]]))
+    labels = [args[i + 1].split("=", 1) for i, a in enumerate(args) if a == "--label"]
+    (root / "labels").mkdir(exist_ok=True)
+    (root / "labels" / name).write_text(json.dumps(dict(labels)))
     if (root / "start-fails").exists():
         refuse((root / "start-fails").read_text())
     print(name)
@@ -314,8 +317,11 @@ elif args[0] != "version":
         running, owner = json.loads((root / at).read_text())
     except FileNotFoundError:
         refuse("Error response from daemon: No such container: " + at)
-    if args[0] == "inspect":
-        print(json.dumps(running) if "Running" in args[2] else owner)
+    if args[0] == "inspect" and "Labels" in args[2]:
+        labels = json.loads((root / "labels" / at).read_text())
+        print(labels.get(args[2].split('"')[1], ""))
+    elif args[0] == "inspect":
+        print(json.dumps(running))
     elif args[0] == "rm":
         (root / at).unlink()
     elif not running:
@@ -354,6 +360,78 @@ def docker_jobs(tmp_path, monkeypatch):
         workspace=tmp_path / "ws",
     )
     return manager, containers
+
+
+@pytest.mark.parametrize(
+    "params, url",
+    [
+        ({}, "https://integrate.api.nvidia.com"),
+        ({"mode": "hosted"}, "https://integrate.api.nvidia.com"),
+        ({"mode": "self_hosted", "image": "nim:1"}, "http://localhost:8000"),
+        ({"mode": "self-hosted", "image": "nim:1"}, "http://localhost:8000"),
+    ],
+    ids=["by default", "hosted", "self_hosted", "self-hosted"],
+)
+def test_a_job_is_told_the_endpoint_of_its_own_container(
+    docker_jobs, monkeypatch, params, url
+):
+    """The process that launches the job is not the one that made the container. It
+    took every one for the hosted form, so a job beside a NIM server of its own went
+    to NVIDIA's gateway, with the user's key for that."""
+    manager, containers = docker_jobs
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-notARealKey0123456789")
+    job = {"provider": "byoc:nvidia", "command": "true"}
+    job["provider_params"] = {"nvidia": params}
+    for _which in ("the first", "one in the same container"):
+        manager.submit(job)
+
+    calls = map(json.loads, (containers / "calls.log").read_text().splitlines())
+    launched = [c for c in calls if c[0] == "exec" and "_openai4s_wrapper" in c[-1]]
+    assert len(launched) == 2
+    for call in launched:
+        assert f"OPENAI4S_NIM_URL={url}" in call
+        told_the_key = any(arg.startswith("NVIDIA_API_KEY=") for arg in call)
+        assert told_the_key is url.startswith("https")
+
+
+def test_a_container_from_before_the_label_is_taken_for_hosted(docker_jobs):
+    """It cannot be told, and that is what every one of them was taken for."""
+    manager, containers = docker_jobs
+    job = {"provider": "byoc:nvidia", "command": "true"}
+    job["provider_params"] = {"nvidia": {"mode": "self_hosted", "image": "nim:1"}}
+    first = manager.submit(job)["job_id"]
+    labels = containers / "labels" / manager._jobs[first]["sandbox_id"]
+    kept = json.loads(labels.read_text())
+    del kept["openai4s-nvidia-mode"]
+    labels.write_text(json.dumps(kept))
+
+    assert manager.submit(job)["status"] == "running"
+
+    last = (containers / "calls.log").read_text().splitlines()[-1]
+    assert "OPENAI4S_NIM_URL=https://integrate.api.nvidia.com" in last
+
+
+def test_the_form_belongs_to_the_container_until_that_is_closed(docker_jobs):
+    """As the guide says, or a job that was meant to stay here goes to NVIDIA."""
+    manager, containers = docker_jobs
+
+    def endpoint(**params):
+        manager.submit(
+            {
+                "provider": "byoc:nvidia",
+                "command": "true",
+                "provider_params": {"nvidia": params},
+            }
+        )
+        last = json.loads((containers / "calls.log").read_text().splitlines()[-1])
+        [url] = [arg for arg in last if arg.startswith("OPENAI4S_NIM_URL=")]
+        return url.partition("=")[2]
+
+    local = {"mode": "self_hosted", "image": "nim:1"}
+    assert endpoint(mode="hosted") == "https://integrate.api.nvidia.com"
+    assert endpoint(**local) == "https://integrate.api.nvidia.com"
+    manager.close({"provider": "byoc:nvidia"})
+    assert endpoint(**local) == "http://localhost:8000"
 
 
 @pytest.mark.parametrize("how", ["removed", "stopped"])

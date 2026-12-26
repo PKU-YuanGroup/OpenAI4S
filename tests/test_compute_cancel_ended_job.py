@@ -758,6 +758,61 @@ def test_a_second_failure_records_the_outcome_without_the_files(client, lab, fir
     assert _ends_recorded(client, job_id) == [states.FAILED]
 
 
+@pytest.mark.parametrize("first", ["cancel", "refresh"])
+def test_an_exit_code_that_was_read_outlives_the_files(client, lab, first):
+    """The files did not come, and the person copied them by hand and tidied up on the
+    host. The record then said that the job had left no exit code, that how it ended was
+    not known, and that its files were still there."""
+    frame = client.session()
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt; exit 5")
+    lab.answer = _broken_transfer
+    if first == "cancel":
+        assert _cancel(client, frame, job_id)[0] == 202
+    else:
+        assert _refresh(client, frame, job_id)[0] == 200
+    shutil.rmtree(lab.job_dir(job_id))
+    lab.answer = lambda script, run: None
+
+    status, body = _cancel(client, frame, job_id)
+
+    assert status == 409, body
+    assert (body["task"]["status"], body["task"]["exit_code"]) == (states.FAILED, 5)
+    assert body["task"]["termination_reason"] == states.REASON_OUTPUTS_UNVERIFIED
+    why = body["task"]["reason"]
+    assert "not found any more" in why and "connection reset" in why
+    assert _has_words(why)
+    assert _ends_recorded(client, job_id) == [states.FAILED]
+
+
+@pytest.mark.parametrize("then", ["the host is back", "its directory is gone", "again"])
+def test_an_exit_code_that_a_stop_has_read_is_kept_if_the_host_falls_silent(
+    client, lab, then
+):
+    """Right after that, before the files are asked for. The page said that the job may
+    still be running, and with the directory gone, that it had left no exit code."""
+    frame = client.session()
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt; exit 5")
+    lab.answer = lambda script, run: _Failed(255) if _is_probe(script) else None
+
+    status, body = _cancel(client, frame, job_id)
+
+    assert (status, body["reason"]) == (202, "remote_unreachable"), body
+    assert body["task"]["live"] is True
+    assert body["task"]["reason"].startswith("harvest pending: ")
+    assert _has_words(body["task"]["reason"])
+
+    if then != "again":
+        lab.answer = lambda script, run: None
+    if then == "its directory is gone":
+        shutil.rmtree(lab.job_dir(job_id))
+    status, body = _cancel(client, frame, job_id)
+    assert status == 409, body
+    assert (body["task"]["status"], body["task"]["exit_code"]) == (states.FAILED, 5)
+    why = body["task"].get("reason", "")
+    assert _has_words(why) if why else then == "the host is back"
+    assert ("answer.txt" in _collected(client, frame, job_id)) is (not why)
+
+
 def test_a_workspace_that_refuses_the_files_does_not_hold_the_job_open(client, lab):
     """The refusal is on this side, and it repeats. It must not turn into a job
     that can be neither read nor cancelled."""

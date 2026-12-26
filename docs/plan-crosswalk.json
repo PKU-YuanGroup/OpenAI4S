@@ -149,7 +149,7 @@
       "tests": "tests/test_compute_owner_and_harvest.py,tests/test_compute_harvest_safety.py,tests/test_compute_lifecycle.py,tests/test_compute_trust_boundary.py,tests/test_artifact_scope_closure.py,tests/test_materialisation_atomicity.py,tests/test_stage11_remote_compute.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "53c8dbaaee6668dedf5c951f8e65ccd60fef358adaa341c5bf199fd48c271af7"
+      "evidence_digest": "a657efcc02c94010c8e1edf2cf2aa1ee1c891caed07bd51f3ebc068fb7f939f2"
     },
     {
       "source": "R2",
@@ -481,7 +481,7 @@
       "tests": "tests/test_compute_alias_registration.py,tests/test_compute_trust_boundary.py,tests/test_compute_durability.py,tests/test_sdk_compute.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "8d747b932da818a888f84c42b54cc9eb2303e9125f822139d35f5eab3d291b14"
+      "evidence_digest": "b75e88dcc1911d572b7d66bcbdde81e2253c98528c74b1201772535f2805118e"
     },
     {
       "source": "R5",

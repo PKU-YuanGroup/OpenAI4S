@@ -157,11 +157,11 @@ class _PrefixedStream:
         self._prefix = prefix
         self._stream = stream
 
-    def read(self, size=-1):
+    def read1(self, size=-1):
         if self._prefix:
             chunk, self._prefix = self._prefix, b""
             return chunk
-        return self._stream.read(size) if self._stream is not None else b""
+        return self._stream.read1(size) if self._stream is not None else b""
 
 
 class _BannerProc:
@@ -896,9 +896,9 @@ class TestAgainstRealBash:
             if argv[0] != "ssh":
                 return proc
             # Prepended lazily rather than by draining the process here: the
-            # submit writes `run.sh` to the remote's stdin *after* the process
-            # starts, so reading stdout to completion first would deadlock
-            # against a `cat` still waiting for its input.
+            # submit writes `run.sh` to the remote's stdin once the remote has
+            # said that it is ready, so reading stdout to completion first would
+            # deadlock against a `cat` still waiting for its input.
             return _BannerProc(proc, b"Welcome to lab01\n1 1\n")
 
         monkeypatch.setattr(subprocess, "Popen", noisy, raising=True)

@@ -1,0 +1,710 @@
+"""A sandbox provider that runs in Docker finds it from behind the macOS boundary.
+
+The boundary hides the home folder, and Docker Desktop keeps what its command needs
+in there: often the command itself, and always the configuration that says where the
+daemon listens. So with the shipped settings the nvidia provider said that Docker is
+not installed, or that nothing answers at the address where Docker Desktop is not.
+Where both were found, the image could not be pulled: a command that sees no
+configuration asks the keychain for a password, and that is closed in there as well.
+
+The manager, the helper, the provider and the boundary are the shipped ones here.
+Docker is a stand-in that takes its settings the way the real command does. Where
+the real one is installed, it is asked too.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from openai4s.compute import docker_cli, states
+from openai4s.compute.manager import ComputeError
+from openai4s.security import byoc_confinement
+from tests.test_compute_exchange_dir import (  # noqa: F401  (fixture reuse)
+    _Docker,
+    _submit,
+    _wait_for_the_end,
+    agent,
+    confinement,
+    home,
+)
+
+macos_only = pytest.mark.skipif(
+    sys.platform != "darwin" or not byoc_confinement.available()[0],
+    reason="needs the macOS boundary",
+)
+
+#: The command, in what matters here: where it finds the daemon, and whom it asks for
+#: a password before it pulls an image. What it says is what Docker's says.
+_COMMAND = """\
+#!{python}
+import hashlib, json, os, shutil, socket, subprocess, sys
+from pathlib import Path
+
+args, folder = sys.argv[1:], Path(os.environ.get("DOCKER_CONFIG") or Path.home() / ".docker")
+try:
+    config = json.loads((folder / "config.json").read_text())
+except OSError as error:
+    config = {{}}
+    if not isinstance(error, FileNotFoundError):
+        print("WARNING: Error loading config file:", error, file=sys.stderr)
+
+address = os.environ.get("DOCKER_HOST")
+context = os.environ.get("DOCKER_CONTEXT") or config.get("currentContext")
+if not address and context:
+    meta = folder / "contexts/meta" / hashlib.sha256(context.encode()).hexdigest() / "meta.json"
+    try:
+        address = json.loads(meta.read_text())["Endpoints"]["docker"]["Host"]
+    except OSError as error:
+        sys.exit(f"Failed to initialize: unable to resolve docker endpoint: {{error}}")
+address = address or {default!r}
+if not address.startswith("tcp://"):
+    sys.exit(f"failed to connect to the docker API at {{address}}")
+
+store = config.get("credsStore")
+if not (store or config.get("auths") or config.get("credHelpers")):
+    store = "osxkeychain"
+if args[0] == "run" and shutil.which(f"docker-credential-{{store}}"):
+    asked = subprocess.run([f"docker-credential-{{store}}", "get"], capture_output=True)
+    if asked.stdout != b"credentials not found in native keychain\\n":
+        sys.exit(f"docker: error getting credentials - err: exit status 1, out: {{asked.stdout}}")
+
+sent = sys.stdin.buffer.read() if "tar -x" in args[-1] else b""
+host, _, port = address.removeprefix("tcp://").partition(":")
+with socket.create_connection((host, int(port))) as daemon:
+    daemon.sendall(json.dumps(args).encode() + b"\\n" + sent)
+    daemon.shutdown(socket.SHUT_WR)
+    answer = daemon.makefile("rb")
+    code, says = json.loads(answer.readline())
+    sys.stdout.buffer.write(answer.read())
+sys.stderr.write(says)
+sys.exit(code)
+"""
+
+#: The keychain. It is in the home folder, and it knows no password.
+_KEYCHAIN = """\
+#!/bin/sh
+if [ -r "$HOME/Library/Keychains/login.keychain-db" ]; then
+  echo "credentials not found in native keychain"
+else
+  echo "One or more parameters passed to the function were not valid. (-50)"
+fi
+exit 1
+"""
+
+
+def _add_context(folder: Path, name: str, content: str) -> None:
+    """The way the command stores one: in a folder that is named by a hash."""
+    kept = folder / "contexts" / "meta" / hashlib.sha256(name.encode()).hexdigest()
+    kept.mkdir(parents=True)
+    (kept / "meta.json").write_text(content, encoding="utf-8")
+
+
+def _add_tls(folder: Path, name: str, files: dict[str, str]) -> None:
+    kept = folder / "contexts" / "tls" / hashlib.sha256(name.encode()).hexdigest()
+    (kept / "docker").mkdir(parents=True)
+    for file, content in files.items():
+        (kept / "docker" / file).write_text(content)
+
+
+def _context(name: str, address: str) -> str:
+    docker = {"Host": address, "SkipTLSVerify": False}
+    metadata = {"Description": "Docker Desktop", "GODEBUG": "x509negativeserial=1"}
+    return json.dumps(
+        {"Name": name, "Metadata": metadata, "Endpoints": {"docker": docker}}
+    )
+
+
+# --------------------------------------------------------------------------
+# a job
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def installed():
+    """How Docker Desktop is installed."""
+    return "for the user"
+
+
+@pytest.fixture
+def docker(tmp_path, home, installed, monkeypatch):  # noqa: F811
+    """Docker Desktop, with the daemon started."""
+    with _Docker(tmp_path) as daemon:
+        serving = threading.Thread(target=daemon.serve_forever)
+        serving.start()
+        address = f"tcp://127.0.0.1:{daemon.server_address[1]}"
+        default = None
+        found_in = home / ".docker" / "bin"
+        if installed == "for everyone":
+            # With a password, it also puts a link to the socket where every client
+            # looks for one.
+            found_in, default = tmp_path / "usr" / "local" / "bin", address
+        found_in.mkdir(parents=True)
+        application = tmp_path / "Docker.app" / "Contents" / "Resources" / "bin"
+        application.mkdir(parents=True)
+        command = _COMMAND.format(
+            python=sys.executable, default=default or "unix:///var/run/docker.sock"
+        )
+        for name, script in {
+            "docker": command,
+            "docker-credential-desktop": _KEYCHAIN,
+            "docker-credential-osxkeychain": _KEYCHAIN,
+        }.items():
+            (application / name).write_text(script, encoding="utf-8")
+            (application / name).chmod(0o755)
+            (found_in / name).symlink_to(application / name)
+        keychain = home / "Library" / "Keychains" / "login.keychain-db"
+        keychain.parent.mkdir(parents=True)
+        keychain.touch()
+        settings = home / ".docker"
+        settings.mkdir(exist_ok=True)
+        (settings / "config.json").write_text(
+            '{"auths": {}, "credsStore": "desktop", "currentContext": "desktop-linux"}'
+        )
+        _add_context(settings, "desktop-linux", _context("desktop-linux", address))
+        # And nothing after it: whoever does not find this one must not find a real one.
+        monkeypatch.setenv("PATH", f"{found_in}:/usr/bin:/bin")
+        for name in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"):
+            monkeypatch.delenv(name, raising=False)
+        yield daemon
+        daemon.shutdown()
+        serving.join()
+
+
+@pytest.mark.parametrize(
+    "installed, confinement",
+    [
+        ("for the user", "off"),
+        pytest.param("for the user", "enforce", marks=macos_only),
+        pytest.param("for everyone", "enforce", marks=macos_only),
+    ],
+)
+def test_a_job_runs_in_docker_desktop(agent, docker):  # noqa: F811
+    job = _submit(agent, "echo 42 > out/answer.txt")
+    _wait_for_the_end(docker, job)
+    result = agent.result({"job_id": job})
+    assert result["status"] == states.SUCCEEDED
+    [answer] = [p for p in result["output_files"] if p.endswith("answer.txt")]
+    assert Path(answer).read_text() == "42\n"
+
+    runs = "for i in $(seq 600); do [ -e run.sh ] && sleep 0.1; done"
+    assert agent.cancel({"job_id": _submit(agent, runs)}) == {"status": "cancelled"}
+    assert list(docker.containers.iterdir()) == []
+
+
+# --------------------------------------------------------------------------
+# what the helper is told
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def stage(tmp_path):
+    """The directory of one operation."""
+    made = tmp_path / "stage"
+    made.mkdir()
+    return made
+
+
+def _write(folder: Path, config: str | None, contexts: dict[str, str]) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    if config is not None:
+        (folder / "config.json").write_text(config, encoding="utf-8")
+    for name, content in contexts.items():
+        _add_context(folder, name, content)
+
+
+def _files(folder: Path) -> dict[str, str]:
+    return {
+        str(path.relative_to(folder)): path.read_text("utf-8")
+        for path in folder.rglob("*")
+        if path.is_file()
+    }
+
+
+def test_the_helper_learns_of_the_context_in_use_and_of_no_secret(
+    home,  # noqa: F811
+    stage,
+):
+    settings = home / ".docker"
+    in_use = _context("desktop-linux", "unix:///Users/me/.docker/run/docker.sock")
+    config = {
+        "auths": {"nvcr.io": {"auth": "SECRET-auth"}},
+        "credHelpers": {"ghcr.io": "SECRET-helper"},
+        "credsStore": "desktop",
+        "currentContext": "desktop-linux",
+        "HttpHeaders": {"X-Meta-Token": "SECRET-header"},
+        "proxies": {"default": {"httpProxy": "http://me:SECRET-proxy@proxy.invalid"}},
+    }
+    other = _context("cluster", "ssh://SECRET-user@cluster.invalid")
+    _write(settings, json.dumps(config), {"desktop-linux": in_use, "cluster": other})
+    named = hashlib.sha256(b"desktop-linux").hexdigest()
+    _add_tls(
+        settings,
+        "desktop-linux",
+        {"ca.pem": "an authority", "cert.pem": "SECRET-name", "key.pem": "SECRET-key"},
+    )
+
+    told = docker_cli.confined_settings({"PATH": "/usr/bin"}, stage)
+
+    assert set(told) == {"DOCKER_CONFIG"}
+    assert Path(told["DOCKER_CONFIG"]).parent == stage
+    files = _files(Path(told["DOCKER_CONFIG"]))
+    made = json.loads(files.pop("config.json"))
+    assert files == {
+        f"contexts/meta/{named}/meta.json": in_use,
+        f"contexts/tls/{named}/docker/ca.pem": "an authority",
+    }
+    assert made.pop("currentContext") == "desktop-linux"
+    # Any address in here keeps the command from the keychain. This one is nobody's.
+    assert made == {"auths": {"none.invalid": {}}}
+
+
+#: What can be in a configuration, and in the environment beside it.
+_LINUX, _OTHER = "tcp://127.0.0.1:1", "tcp://127.0.0.1:2"
+_TWO = {
+    "desktop-linux": _context("desktop-linux", _LINUX),
+    "other": _context("other", _OTHER),
+}
+_CURRENT = '{"currentContext": "desktop-linux"}'
+_CONFIGURATIONS = {
+    "the current context": (_CURRENT, _TWO, {}),
+    "another by its name": (_CURRENT, _TWO, {"DOCKER_CONTEXT": "other"}),
+    "an address": (_CURRENT, _TWO, {"DOCKER_HOST": "tcp://127.0.0.1:3"}),
+    "both": (
+        _CURRENT,
+        _TWO,
+        {"DOCKER_HOST": "tcp://127.0.0.1:3", "DOCKER_CONTEXT": "other"},
+    ),
+    "both, but empty": (_CURRENT, _TWO, {"DOCKER_HOST": "", "DOCKER_CONTEXT": ""}),
+    "the default by its name": (_CURRENT, _TWO, {"DOCKER_CONTEXT": "default"}),
+    "no current one": ("{}", _TWO, {}),
+    "no configuration": (None, {}, {}),
+    "no configuration, but a name": (None, _TWO, {"DOCKER_CONTEXT": "other"}),
+    "a name that is not in ASCII": (
+        '{"currentContext": "本机"}',
+        {"本机": _context("本机", _OTHER)},
+        {},
+    ),
+    "a current one that is gone": ('{"currentContext": "gone"}', _TWO, {}),
+    "the name of one that is gone": (_CURRENT, _TWO, {"DOCKER_CONTEXT": "gone"}),
+    "a broken configuration": ("{", _TWO, {}),
+    "a configuration that is a list": ("[]", _TWO, {}),
+    "a current one that is a number": ('{"currentContext": 5}', _TWO, {}),
+    "a broken context": ('{"currentContext": "b"}', {"b": "{"}, {}),
+    "a context without an address": ('{"currentContext": "e"}', {"e": "{}"}, {}),
+}
+
+
+@pytest.fixture(scope="module")
+def real_docker():
+    """The command, where it is installed. No test here needs its daemon."""
+    found = shutil.which("docker")
+    asked = [found, "--version"] if found else ["echo"]
+    says = subprocess.run(asked, capture_output=True, text=True).stdout
+    if not says.startswith("Docker version"):  # podman has one of this name too
+        pytest.skip("needs the docker command")
+    return found
+
+
+@pytest.mark.parametrize("which", _CONFIGURATIONS)
+def test_the_real_command_takes_the_same_daemon_as_in_a_terminal(
+    real_docker,
+    home,  # noqa: F811
+    stage,
+    which,
+):
+    config, contexts, variables = _CONFIGURATIONS[which]
+    _write(home / ".docker", config, contexts)
+    terminal = {"PATH": os.environ["PATH"], "HOME": str(home), **variables}
+
+    def takes(env: dict[str, str]) -> tuple[int, str, str]:
+        done = subprocess.run(
+            [real_docker, "context", "inspect", "--format"]
+            + ["{{.Name}} {{.Endpoints.docker.Host}}"],
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        # One that refuses names the context, and a file in its configuration.
+        folder = env.get("DOCKER_CONFIG") or str(home / ".docker")
+        refusal = done.stderr.replace(folder, "") if done.returncode else ""
+        return done.returncode, done.stdout, refusal
+
+    helper = {**terminal, **docker_cli.confined_settings(terminal, stage)}
+    # A home folder that cannot be read has nothing to say.
+    shutil.rmtree(home / ".docker")
+    (home / ".docker").mkdir()
+    before = takes(helper)
+    shutil.rmtree(home / ".docker")
+    _write(home / ".docker", config, contexts)
+    assert before == takes(terminal)
+
+
+@pytest.mark.parametrize(
+    "files, begins",
+    [
+        (["ca.pem", "cert.pem", "key.pem"], b"\x16\x03"),
+        (["cert.pem", "key.pem"], b"\x16\x03"),
+        (None, b"HE"),  # of `HEAD /_ping`
+    ],
+    ids=["with an authority", "without one", "no TLS"],
+)
+@pytest.mark.parametrize("who", ["the user", "the helper"])
+def test_the_real_command_keeps_to_tls(
+    real_docker,
+    home,  # noqa: F811
+    stage,
+    tmp_path,
+    files,
+    begins,
+    who,
+):
+    """The key stays in the home folder, so the daemon may refuse. But the command must
+    not go on without TLS: anybody on the way could then take the daemon's place."""
+    if (openssl := shutil.which("openssl")) is None:
+        pytest.skip("needs openssl for a certificate")
+    with socket.create_server(("127.0.0.1", 0)) as daemon:
+        daemon.settimeout(20)
+        address = f"tcp://127.0.0.1:{daemon.getsockname()[1]}"
+        contexts = {"cluster": _context("cluster", address)}
+        _write(home / ".docker", '{"currentContext": "cluster"}', contexts)
+        if files is not None:
+            subprocess.run(
+                [openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes"]
+                + ["-subj", "/CN=127.0.0.1", "-keyout", "key.pem", "-out", "cert.pem"],
+                cwd=tmp_path,
+                check=True,
+                capture_output=True,
+            )
+            shutil.copy(tmp_path / "cert.pem", tmp_path / "ca.pem")
+            _add_tls(
+                home / ".docker",
+                "cluster",
+                {name: (tmp_path / name).read_text() for name in files},
+            )
+        env = {"PATH": os.environ["PATH"], "HOME": str(home)}
+        if who == "the helper":
+            env |= docker_cli.confined_settings(env, stage)
+        nowhere = subprocess.DEVNULL
+        command = subprocess.Popen(
+            [real_docker, "version"], env=env, stdout=nowhere, stderr=nowhere
+        )
+        try:
+            connection, _ = daemon.accept()
+            with connection:
+                assert connection.recv(2) == begins
+        finally:
+            command.kill()
+            command.wait()
+
+
+@pytest.mark.parametrize("hides", [True, False])
+def test_the_real_command_asks_no_keychain(
+    real_docker,
+    home,  # noqa: F811
+    stage,
+    tmp_path,
+    hides,
+):
+    """`docker logout` needs no daemon, and asks where a password would be kept."""
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    for store in ("osxkeychain", "secretservice", "pass"):
+        program = programs / f"docker-credential-{store}"
+        program.write_text(f'#!/bin/sh\necho "$1" >> "{tmp_path}/asked"\n')
+        program.chmod(0o755)
+    env = {"PATH": f"{programs}:/usr/bin:/bin", "HOME": str(home)}
+    if hides:
+        env |= docker_cli.confined_settings(env, stage)
+
+    subprocess.run([real_docker, "logout", "nvcr.io"], env=env, capture_output=True)
+
+    assert (tmp_path / "asked").exists() is not hides
+
+
+def test_tls_files_that_cannot_be_read_are_not_taken_for_none(
+    home,  # noqa: F811
+    stage,
+):
+    """A context that was made with `sudo`, say. In plain text the command would trust
+    whoever answers. With the folder there and nothing in it, it trusts nobody."""
+    settings = home / ".docker"
+    _write(settings, _CURRENT, _TWO)
+    _add_tls(settings, "desktop-linux", {"ca.pem": "an authority"})
+    [kept] = (settings / "contexts" / "tls").iterdir()
+    kept.chmod(0)
+    try:
+        told = docker_cli.confined_settings({}, stage)
+    finally:
+        kept.chmod(0o700)
+    own = Path(told["DOCKER_CONFIG"])
+    assert (own / "contexts" / "tls" / kept.name / "docker").is_dir()
+
+
+def test_a_configuration_that_can_be_read_is_left_alone(
+    home,  # noqa: F811
+    stage,
+    tmp_path,
+):
+    """Somebody has put it outside of the home folder, with the passwords and keys
+    that a provider is meant to have."""
+    _write(tmp_path / "elsewhere", _CURRENT, _TWO)
+    env = {"PATH": "/usr/bin", "DOCKER_CONFIG": str(tmp_path / "elsewhere")}
+    assert docker_cli.confined_settings(env, stage) == {}
+    assert list(stage.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "where", ["in the home folder", "by a link", "by a link in it"]
+)
+def test_a_configuration_kept_somewhere_else(
+    home,  # noqa: F811
+    stage,
+    tmp_path,
+    where,
+):
+    folder = named = home / "settings"
+    if where == "by a link":
+        named = tmp_path / "link"
+        named.symlink_to(folder)
+    elif where == "by a link in it":
+        folder = tmp_path / "elsewhere"
+        named.symlink_to(folder)
+    _write(folder, _CURRENT, _TWO)
+
+    told = docker_cli.confined_settings({"DOCKER_CONFIG": str(named)}, stage)
+
+    made = json.loads((Path(told["DOCKER_CONFIG"]) / "config.json").read_text())
+    assert made["currentContext"] == "desktop-linux"
+
+
+def test_the_next_operation_starts_afresh(home, stage):  # noqa: F811
+    """It can have the same directory. What a `docker login` of the one before has
+    left there is not used, and what the user has changed since is seen."""
+    _write(home / ".docker", _CURRENT, _TWO)
+    before = Path(docker_cli.confined_settings({}, stage)["DOCKER_CONFIG"])
+    (before / "config.json").write_text('{"auths": {"nvcr.io": {"auth": "SECRET"}}}')
+    (home / ".docker" / "config.json").write_text('{"currentContext": "other"}')
+
+    made = Path(docker_cli.confined_settings({}, stage)["DOCKER_CONFIG"])
+
+    files = _files(made)
+    assert "SECRET" not in files["config.json"]
+    assert json.loads(files.pop("config.json"))["currentContext"] == "other"
+    assert list(files.values()) == [_TWO["other"]]
+
+
+def test_no_link_of_an_earlier_helper_is_followed(
+    home,  # noqa: F811
+    stage,
+    monkeypatch,
+):
+    """What it has left running can write in the directory of the operation as well.
+    Here it is as quick as can be: every folder has its links from the start."""
+    _write(home / ".docker", _CURRENT, _TWO)
+    _add_tls(home / ".docker", "desktop-linux", {"ca.pem": "an authority"})
+    mine = home / "mine"
+    mine.write_text("of the user")
+    make = os.mkdir
+
+    def make_with_links(path, *args, **kwargs):
+        make(path, *args, **kwargs)
+        if Path(path).is_relative_to(stage):
+            for name in ("config.json", "meta.json", "ca.pem"):
+                Path(path, name).symlink_to(mine)
+
+    monkeypatch.setattr(os, "mkdir", make_with_links)
+    told = docker_cli.confined_settings({}, stage)
+
+    assert mine.read_text() == "of the user"
+    assert len(_files(Path(told["DOCKER_CONFIG"]))) == 3
+    assert list(stage.parent.glob("docker-*")) == []
+
+
+# --------------------------------------------------------------------------
+# where the command is
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "links, then",
+    [
+        # Docker Desktop for one user, OrbStack and Rancher Desktop.
+        (["home/.docker/bin/docker", "app/docker"], ["app"]),
+        (["home/bin/docker", "home/.docker/bin/docker", "app/docker"], ["app"]),
+        (["bin/docker", "home/.docker/bin/docker", "app/docker"], ["app"]),
+        # It is found without help.
+        (["bin/docker", "app/docker"], []),
+        (["bin/docker"], []),
+        # Nothing helps: the file itself is hidden, or it has another name.
+        (["home/bin/docker"], []),
+        (["home/bin/docker", "home/app/docker"], []),
+        (["home/bin/docker", "app/podman"], []),
+    ],
+    ids=" to ".join,
+)
+def test_the_folder_that_the_command_is_really_in(
+    home,  # noqa: F811
+    stage,
+    tmp_path,
+    links,
+    then,
+):
+    """Each is a link to the next one, and the last one is the command."""
+    for name in links:
+        (tmp_path / name).parent.mkdir(parents=True)
+    for name, to in zip(links, links[1:]):
+        (tmp_path / name).symlink_to(tmp_path / to)
+    command = tmp_path / links[-1]
+    command.write_text("#!/bin/sh\n")
+    command.chmod(0o755)
+    for folder in ("first", "last"):
+        (tmp_path / folder).mkdir()
+    (tmp_path / "last" / "docker").symlink_to(command)  # not the one that is run
+    before = [str(tmp_path / "first"), "", str((tmp_path / links[0]).parent)]
+    after = [str(tmp_path / "last")]
+    path = os.pathsep.join(before + after)
+
+    told = docker_cli.confined_settings({"PATH": path}, stage)
+
+    expected = before + [str(tmp_path / folder) for folder in then] + after
+    assert told.get("PATH", path).split(os.pathsep) == expected
+
+
+def test_a_script_in_the_home_folder_does_not_hide_docker_desktop(
+    home,  # noqa: F811
+    stage,
+    tmp_path,
+):
+    """The helper cannot start the script, and goes on along `PATH`."""
+    for command in (home / "bin" / "docker", tmp_path / "app" / "docker"):
+        command.parent.mkdir()
+        command.write_text("#!/bin/sh\n")
+        command.chmod(0o755)
+    (home / ".docker" / "bin").mkdir(parents=True)
+    (home / ".docker" / "bin" / "docker").symlink_to(command)
+    path = f"{home}/bin:{home}/.docker/bin"
+
+    told = docker_cli.confined_settings({"PATH": f"{path}:/usr/bin"}, stage)
+
+    assert told["PATH"] == f"{path}:{tmp_path}/app:/usr/bin"
+
+
+@pytest.mark.parametrize("env", [{}, {"PATH": ""}, {"PATH": "/nonexistent"}])
+def test_no_command_no_change(home, stage, env):  # noqa: F811
+    assert set(docker_cli.confined_settings(env, stage)) == {"DOCKER_CONFIG"}
+
+
+def test_the_application_looks_where_docker_desktop_puts_it(
+    home,  # noqa: F811
+    tmp_path,
+):
+    """The Finder starts it with a bare `PATH`. This is its launcher, with a
+    stand-in for the Python in the bundle, which says what `PATH` it was given."""
+    build = Path(__file__).resolve().parents[1] / "scripts" / "build_macos_dmg.sh"
+    text = build.read_text("utf-8").split("<<'LAUNCHER'\n")[1].split("\nLAUNCHER\n")[0]
+    contents = tmp_path / "OpenAI4S.app" / "Contents"
+    python = contents / "Resources" / "runtime" / "bin" / "python3"
+    launcher = contents / "MacOS" / "OpenAI4S"
+    for file, script in {
+        launcher: text,
+        # The first question is whether it is already running.
+        python: '#!/bin/sh\n[ "$1" = - ] && exit 1\necho "$PATH"\n',
+    }.items():
+        file.parent.mkdir(parents=True)
+        file.write_text(script, encoding="utf-8")
+        file.chmod(0o755)
+    data = tmp_path / "data"
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "OPENAI4S_DATA_DIR": str(data)}
+
+    subprocess.run([launcher], env=env, check=True, timeout=30)
+
+    folders = (data / "logs" / "app.out").read_text().strip().split(":")
+    assert folders[0] == str(python.parent)
+    found = folders.index(str(home / ".docker" / "bin"))
+    assert folders.index("/usr/local/bin") < folders.index("/opt/homebrew/bin") < found
+
+
+# --------------------------------------------------------------------------
+# which helper is told
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "platform, provider, confinement, outcomes, told",
+    [
+        ("darwin", "nvidia", "auto", [0], [True]),
+        ("darwin", "nvidia", "enforce", [0], [True]),
+        # It reads the user's own configuration.
+        ("darwin", "nvidia", "off", [0], [False]),
+        # So does one that is started again because the boundary did not hold.
+        ("darwin", "nvidia", "auto", [71, 0], [True, False]),
+        # No Docker, nothing to know about the user's.
+        ("darwin", "modal", "auto", [0], [False]),
+        # Here the boundary hides the daemon on purpose.
+        ("linux", "nvidia", "auto", [0], [False]),
+    ],
+)
+def test_which_helper_is_told(
+    agent,  # noqa: F811
+    docker,
+    home,  # noqa: F811
+    stage,
+    monkeypatch,
+    platform,
+    provider,
+    outcomes,
+    told,
+):
+    skills = Path(__file__).resolve().parents[1] / "skills"
+    folder = skills / f"remote-compute-{provider}"
+    meta = json.loads((folder / "provider.json").read_text("utf-8"))
+    started, left = [], list(outcomes)
+
+    def spawn(argv, creds, env, deadline, op, stage):
+        started.append(env)
+        (stage / "reply.json").write_text('{"ok": true}')
+        return SimpleNamespace(returncode=left.pop(0))
+
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(byoc_confinement, "wrap", lambda argv, stage, **kw: argv)
+    monkeypatch.setattr(agent, "_spawn_helper", spawn)
+    prov = {"provider_py": str(folder / "provider.py"), "meta": meta}
+    assert agent._run_helper(prov, "probe", {}, {}, stage) == {"ok": True}
+
+    application = str(Path(shutil.which("docker")).resolve().parent)
+    for env, was_told in zip(started, told, strict=True):
+        assert ("DOCKER_CONFIG" in env) is was_told
+        assert (application in env["PATH"].split(os.pathsep)) is was_told
+        if not was_told:
+            assert env["PATH"] == os.environ["PATH"]
+
+
+def test_no_room_for_the_configuration_no_job(agent, docker, monkeypatch):  # noqa: F811
+    """Nothing has begun yet, so there is nothing that could be running."""
+
+    def full(env, stage):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(byoc_confinement, "wrap", lambda argv, stage, **kw: argv)
+    monkeypatch.setattr(docker_cli, "confined_settings", full)
+
+    with pytest.raises(ComputeError, match="could not be started.*No space") as refused:
+        _submit(agent, "true")
+
+    assert refused.value.indeterminate is False
+    assert docker.asked == []
+    [row] = agent._store.compute_jobs_for_owner(agent._owner_key)
+    assert row["status"] == states.FAILED
+    assert agent.status({})["live"] == 0

@@ -45,6 +45,9 @@ the provider isn't discoverable in this install — confirm
 
 `self_hosted` keeps weights and traffic on your machine and needs no per-request
 egress; `hosted` needs no GPU but every job request leaves for NVIDIA's gateway.
+The form belongs to the container, and all handles share that one. **Call `close()`
+before you switch**: as long as a `hosted` container runs, the jobs of a handle
+that asks for `self_hosted` still go into it, and their requests to NVIDIA.
 Set the key in the environment before you submit — the host forwards only the
 declared vars (`NGC_API_KEY`, `NVIDIA_API_KEY`) to the confined helper, never
 the whole environment, and both are scrubbed from every log tail that leaves the

@@ -262,7 +262,8 @@ class _Machine(_Lab):
         for file in self.home.glob(".openai4s-jobs/*/.pgid"):
             self.seen.update(int(number) for number in file.read_text().split())
         for pid in _still_there(self.seen):
-            os.kill(pid, signal.SIGKILL)
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
 
 
 #: Which of the two machines a test runs on. The list of the second is ps(1)'s.
@@ -386,6 +387,13 @@ def _killed_by_hand(client, lab, job_id, processes) -> None:
             os.kill(pid, signal.SIGKILL)
     _until(lambda: not _still_there(processes), "the killed job to go")
     assert not (lab.job_dir(job_id) / ".rc").exists()
+
+
+def _exit_code_arrives(lab, job_id, code) -> None:
+    """The last that a wrapper does. The name comes first and vouches for the code."""
+    with (lab.job_dir(job_id) / ".wrapper").open("a") as wrapper:
+        wrapper.write(f"{job_id}\n")
+    (lab.job_dir(job_id) / ".rc").write_text(str(code))
 
 
 def _in_a_hurry(script: str) -> str:
@@ -528,8 +536,9 @@ def _started_by_1_0_4(client, lab, frame, command, *names, **spec):
         if "cat > run.sh" not in script:
             return script
         parts = WITH_A_DEADLINE if spec else WITHOUT_ONE
-        directory = re.match(r"mkdir -p (\S+) &&", script)[1]
-        return SUBMITTED_BY_1_0_4.format(dir=directory, **parts)
+        # That release did not wait for a word of the host before it sent the job.
+        ready, directory = re.match(r"(echo; .*?)mkdir -p (\S+) &&", script).groups()
+        return ready + SUBMITTED_BY_1_0_4.format(dir=directory, **parts)
 
     lab.changes.insert(0, as_1_0_4)
     job_id, processes = _started(client, lab, frame, command, *names, **spec)
@@ -1095,7 +1104,7 @@ def _started_as(file):
 
     def change(script):
         script, places = re.subn(r"boot=\$\([^)]*\)", f"boot=$(cat {file})", script)
-        assert places in (0, 2)
+        assert places in ((1,) if "cat > run.sh" in script else (0, 2))
         return script
 
     return change
@@ -1153,7 +1162,8 @@ def test_a_stop_leaves_no_number_that_may_be_somebody_elses(
     elif ended == "with the machine":
         assert re.search(rf"\b{free}\b", (here / ".cancel").read_text())
         for pid in _still_there(processes):
-            os.kill(pid, signal.SIGKILL)
+            with contextlib.suppress(ProcessLookupError):  # it was on its way out
+                os.kill(pid, signal.SIGKILL)
         machine.write_text("1a2b-02\n")
     _until(lambda: not _still_there(processes), "the job to go")
 
@@ -1418,7 +1428,8 @@ def _only_one_left(client, lab, frame, command) -> str:
     job_id, processes = _started(client, lab, frame, f"{command}; true", "one")
     one = int((lab.job_dir(job_id) / "one.pid").read_text())
     for pid in processes - {one}:
-        os.kill(pid, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
     _until(lambda: _still_there(processes) == {one}, "the rest of the job to go")
     return job_id
 
@@ -1496,7 +1507,7 @@ def test_every_login_shell_tells_how_a_job_is_doing(client, lab, worker, shell):
     assert _says(client, frame, job_id) == (states.RUNNING, True)
 
     # A shared home directory can show it a while after it was written.
-    (lab.job_dir(job_id) / ".rc").write_text("0")
+    _exit_code_arrives(lab, job_id, 0)
     assert _says(client, frame, job_id) == (states.SUCCEEDED, False)
 
 
@@ -1570,11 +1581,25 @@ def test_a_killed_job_is_called_lost_whoever_has_its_number(
         assert _still_there(others) == others
 
 
-@pytest.mark.parametrize("lab", ["linux"], indirect=True)
+def _nameless(script: str) -> str:
+    """The wrapper of 1.0.4 and earlier does not say which job it is of."""
+    return re.sub(r"_o4s_pg=job-\w+; ", "", script)
+
+
+#: How to tell whose a wrapper is: by the name in its command line, or else by the
+#: directory that it works in. macOS does not show that.
+TOLD_APART = pytest.mark.parametrize(
+    "lab, named",
+    [("linux", True), ("linux", False), pytest.param("mac", True, marks=MAC.marks)],
+    indirect=["lab"],
+)
+
+
+@TOLD_APART
 def test_a_finished_job_is_not_taken_for_another_that_has_its_number(
-    client, lab, worker
+    client, lab, worker, named
 ):
-    """All wrappers begin alike. The directory that one works in tells whose it is."""
+    lab.changes += [] if named else [_nameless]
     frame = client.session()
     over = _ended(client, lab, frame, "echo 42 > answer.txt")
     other, _processes = _started(client, lab, frame, worker("one"), "one")
@@ -1582,6 +1607,67 @@ def test_a_finished_job_is_not_taken_for_another_that_has_its_number(
     _given_the_number(client, lab, over, number)
     assert _says(client, frame, over) == (states.SUCCEEDED, False)
     assert _says(client, frame, other) == (states.RUNNING, False)
+
+
+@pytest.mark.parametrize("how", ["cancel", "close"])
+@with_and_without_a_deadline
+@TOLD_APART
+def test_a_stop_leaves_the_job_alone_that_has_the_number_now(
+    client, lab, worker, named, spec, how
+):
+    """It was stopped in the place of one that was gone already."""
+    lab.changes += [] if named else [_nameless]
+    frame = client.session()
+    gone, processes = _started(client, lab, frame, worker("one"), "one", **spec)
+    _killed_by_hand(client, lab, gone, processes)
+    other, others = _started(client, lab, frame, worker("two"), "two", **spec)
+    _given_the_number(client, lab, gone, client.store.get_compute_job(other)["pid"])
+
+    assert _says(client, frame, gone) == (states.RUNNING, True)
+    if how == "cancel":
+        assert _cancel(client, frame, gone)[0] == 409
+    else:
+        spec = {"provider": "ssh:lab", "job_ids": [gone]}
+        [ended] = _manager(client, frame).close(spec)["already_terminal"]
+        assert ended["job_id"] == gone
+    assert client.store.get_compute_job(gone)["termination_reason"] == "no_exit_code"
+
+    assert _still_there(others) == others
+    assert not (lab.job_dir(other) / "two.asked").exists()
+    assert _says(client, frame, other) == (states.RUNNING, False)
+
+
+@pytest.mark.parametrize("named", [True, False])
+@pytest.mark.parametrize("lab", ["linux"], indirect=True)
+def test_a_wrapper_that_nobody_may_read_is_still_the_jobs(client, lab, worker, named):
+    """Not to know whose it is does not make it somebody else's."""
+    lab.changes += [] if named else [_nameless]
+    frame = client.session()
+    job_id, processes = _started(client, lab, frame, worker("one"), "one")
+    wrapper = client.store.get_compute_job(job_id)["pid"]
+    # Its work is out of sight, so that nothing else vouches for the job.
+    one = (lab.job_dir(job_id) / "one.pid").read_text()
+    lab.changes += [_not_readable(wrapper), _not_listed(one)]
+    assert _says(client, frame, job_id) == (states.RUNNING, False)
+    assert _stop(client, frame, job_id) is True
+    assert _still_there(processes) == set()
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_a_number_that_a_wrapper_of_another_account_has_now(client, lab, worker, named):
+    """Its command begins like that of this job, and where it works cannot be read.
+    But no signal would reach it, and the wrapper of the job was of this account."""
+    lab.changes += [] if named else [_nameless]
+    frame = client.session()
+    job_id, processes = _started(client, lab, frame, worker("one"), "one")
+    _killed_by_hand(client, lab, job_id, processes)
+    other, theirs = _started(client, lab, frame, worker("one"), "one")
+    number = client.store.get_compute_job(other)["pid"]
+    _given_the_number(client, lab, job_id, number)
+    lab.changes += [_in_a_hurry, _another_accounts(*theirs)]
+    assert _says(client, frame, job_id) == (states.RUNNING, True)
+    assert _cancel(client, frame, job_id)[0] == 409
+    assert _still_there(theirs) == theirs
 
 
 @pytest.mark.parametrize("lab", [MAC], indirect=True)
@@ -1852,7 +1938,7 @@ def test_a_number_that_a_hidden_group_has_now(
                 os.kill(pid, signal.SIGKILL)
             os.waitpid(number, 0)
         else:
-            (lab.job_dir(job_id) / ".rc").write_text(str(exit_code))
+            _exit_code_arrives(lab, job_id, exit_code)
 
         status, body = _cancel(client, frame, job_id)
 

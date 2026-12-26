@@ -1040,6 +1040,50 @@ def test_a_submit_at_the_same_time_has_not_ended_a_job(agent, cloud, vanishes, a
     assert _row(agent, beside)["status"] == states.RUNNING
 
 
+def _collecting_failed(agent, cloud, exit_code, **limit) -> str:
+    """A job that is over, whose files a cancel could not bring back."""
+    job_id = _rent(agent)
+    cloud.finish(exit_code, job_id, answer_txt="42\n")
+    cloud.markers.update(limit)
+    cloud.fail["wait"] = "stream reset"
+    with pytest.raises(ComputeError):
+        agent.cancel({"job_id": job_id})
+    cloud.fail.clear()
+    return job_id
+
+
+@ANYONE
+@pytest.mark.parametrize("what", ["processes", "directory", "sandbox"])
+@pytest.mark.parametrize(
+    "exit_code, limit, ended_as",
+    [
+        (0, {}, states.FAILED),
+        (3, {}, states.FAILED),
+        (124, {"job_timeout_fired": True}, states.TIMED_OUT),
+    ],
+)
+def test_an_exit_code_that_was_read_outlives_the_files(
+    agent, cloud, vanishes, who, what, exit_code, limit, ended_as
+):
+    """The next look found nothing any more, and the job went on record as one that had
+    left no exit code and of which nobody knows how it ended."""
+    job_id = _collecting_failed(agent, cloud, exit_code, **limit)
+    cloud.sandboxes["sbx-1"][f"/work/{job_id}"].clear()
+    vanishes[job_id] = what
+
+    reply = _by(agent, who).result({"job_id": job_id})
+
+    row = _row(agent, job_id)
+    for told in (reply, row):
+        assert (told["status"], told["exit_code"]) == (ended_as, exit_code)
+        assert "not found any more: stream reset" in told["reason"]
+    assert row["termination_reason"] == states.REASON_OUTPUTS_UNVERIFIED
+    assert _has_words(row["reason"])
+    again = agent.result({"job_id": job_id})
+    assert again["reason"] == row["reason"]
+    assert "hint" not in again, "its files are not in the sandbox any more"
+
+
 @pytest.mark.parametrize(
     "who, left, usable",
     [("the agent", 3000, True), ("the agent", 0, False), ("the page", 3000, False)],

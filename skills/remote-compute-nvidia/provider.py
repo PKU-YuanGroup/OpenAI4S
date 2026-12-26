@@ -43,6 +43,9 @@ SESSION_LABEL = "openai4s-session"
 JOB_LABEL = "openai4s-job"
 # Marks every container we manage, so list_owned can filter cheaply.
 MANAGED_LABEL = "openai4s-managed=nvidia"
+# Which form a container is. Each op runs in a process of its own, so the one that
+# launches a job has not seen the create and has to ask the container.
+MODE_LABEL = "openai4s-nvidia-mode"
 
 # Managed endpoints (both forms). The self-hosted server always listens here
 # inside its own container; the hosted API is NVIDIA's fully-managed gateway.
@@ -69,7 +72,7 @@ class NvidiaProvider:
     def __init__(self, *, repl: bool = False):
         self._repl = repl
         self._creds: dict[str, str] = {}
-        self._mode = "hosted"
+        self._mode = ""  # not asked yet, see `exec`
 
     # ── auth + import ─────────────────────────────────────────────────────
     def apply_auth(self, creds: dict[str, str]) -> None:
@@ -131,6 +134,7 @@ class NvidiaProvider:
         labels = self._label_args(
             {
                 **{k: v for k, v in (tags or {}).items() if k != OWNER_LABEL},
+                MODE_LABEL: mode,
                 # owner stamped LAST so an incoming tag can never override it.
                 OWNER_LABEL: install_id,
             }
@@ -220,6 +224,8 @@ class NvidiaProvider:
         endpoint URL and the hosted API key are injected as env so the job's
         run.sh is provider-agnostic: it curls ``$OPENAI4S_NIM_URL`` with
         ``$NVIDIA_API_KEY`` and never hard-codes hosted vs self-hosted."""
+        # A container from before the label says nothing, and is taken for hosted.
+        self._mode = self._mode or self._label(sandbox_id, MODE_LABEL) or "hosted"
         cmd = ["exec", "-i"]
         # Inject the endpoint + key the job script reads.
         exec_env = {
@@ -279,21 +285,19 @@ class NvidiaProvider:
         return sandboxes
 
     def read_owner(self, sandbox_id: str) -> str | None:
+        return self._label(sandbox_id, OWNER_LABEL)
+
+    def _label(self, sandbox_id: str, name: str) -> str | None:
+        """One label of a container, or None if it has none or is gone."""
         try:
             out = self._docker(
-                [
-                    "inspect",
-                    "-f",
-                    '{{index .Config.Labels "' + OWNER_LABEL + '"}}',
-                    sandbox_id,
-                ]
+                ["inspect", "-f", '{{index .Config.Labels "' + name + '"}}', sandbox_id]
             )
         except ByocError as e:
             if e.kind == "not_found":
                 return None
             raise
-        owner = out.strip()
-        return owner or None
+        return out.strip() or None
 
     def terminate(self, sandbox_id: str) -> None:
         try:

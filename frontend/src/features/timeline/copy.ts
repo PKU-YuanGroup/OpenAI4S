@@ -88,6 +88,33 @@ const COPY: CopyTable = {
       "Its files could not be collected; they are still in its directory on the host. ({0})",
     "compute.reason.filesInSandbox":
       "Its files could not be collected and go with its sandbox. ({0})",
+    "compute.reason.filesGone":
+      "Its files could not be collected, and what the job had left was not found any more. ({0})",
+    "compute.reason.filesNotCollected": "Its files could not be collected. ({0})",
+    "compute.reason.outputsMissing": "Files that were declared as outputs did not arrive: {0}",
+    "compute.reason.outputsNotAmongThem":
+      "Files that were declared as outputs are not among those that were collected. Look for them on the host in {0}",
+    "compute.reason.filesUnreadable":
+      "Files that were collected cannot be read, so they could not be verified: {0}",
+    "compute.reason.submitRejected": "The host refused this job, so it was not started.",
+    "compute.reason.submitNotConfirmed":
+      "The host did not confirm that this job was started. It may be running and billing.",
+    "compute.reason.submitUnanswered":
+      "The host did not confirm that this job was started. Refresh to look for it there. ({0})",
+    "compute.reason.noAnswerToSubmit": "the submit got no answer within 60 seconds",
+    "compute.reason.connectionLost": "the connection was lost during the submit",
+    "compute.reason.stillSending":
+      "the job is still being submitted, so there is nothing to stop yet; try again in a minute",
+    "compute.reason.neverSeen":
+      "Nothing on the host shows that this job was ever started, but its submit may still arrive there. Cancel it before you submit it again: that keeps it from starting.",
+    "compute.reason.notSent":
+      'This job was not started: its host was not reached or did not answer. On the computer that runs OpenAI4S, run "{0}" in a terminal: it should print ok without asking for a password. Then submit the job again.',
+    "compute.reason.otherMachine":
+      "The ssh name of the host led to another machine than the one this job was started on, where it may still be running and billing. Make the name lead to that machine, in ~/.ssh/config, then refresh or cancel the job again. If that machine is gone for good, first delete this file on the host: {0}",
+    "compute.reason.hostSilent":
+      'the host gave no usable answer; to see why, run "{0}" in a terminal on the computer that runs OpenAI4S',
+    "compute.reason.removedOnHost":
+      "Neither a process nor the directory of this job was found on the host. How it ended is not known, and its exit code and files are gone.",
     "compute.cancel": "Cancel remote job",
     "compute.cancelConfirm":
       "Cancel this remote job? If the remote does not confirm, it may still be running and billing.",
@@ -96,6 +123,10 @@ const COPY: CopyTable = {
     "compute.cancelled": "The remote confirmed that job {0} is no longer running. It is recorded as cancelled.",
     "compute.alreadyCancelled": "Job {0} had already been cancelled earlier.",
     "compute.alreadyEnded": "Job {0} had already ended ({1}), so it was not cancelled.",
+    "compute.sandboxUnconfirmed":
+      "Job {0} had already ended ({1}), but it was not confirmed that its sandbox is gone. The sandbox may still be billing. If another job of the same provider is under In flight, cancel that one. Otherwise, stop the sandbox in the provider's own console.",
+    "compute.filesPending":
+      "Job {0} has ended on the remote, but its files could not be fetched, so nothing was cancelled. Refresh it to try again, or cancel it again to give the files up. ({1})",
     "compute.ended": "Job {0} has ended: {1}.",
     "compute.unconfirmed.remote_unreachable":
       "The remote could not be reached, so the cancellation of job {0} was not confirmed. The job may still be running and billing. Refresh it later, or stop it on the remote itself.",
@@ -191,6 +222,28 @@ const COPY: CopyTable = {
       "任务在远端已经结束，但文件还没有收回。刷新会重试；取消会再试一次，仍收不回就放弃这些文件。（{0}）",
     "compute.reason.filesOnHost": "文件没能收回，仍在那台主机的任务目录里。（{0}）",
     "compute.reason.filesInSandbox": "文件没能收回，会随沙箱一起销毁。（{0}）",
+    "compute.reason.filesGone": "文件没能收回，任务留下的东西后来也找不到了。（{0}）",
+    "compute.reason.filesNotCollected": "文件没能收回。（{0}）",
+    "compute.reason.outputsMissing": "声明为输出的文件没有收到：{0}",
+    "compute.reason.outputsNotAmongThem": "声明为输出的文件不在收回的文件里，请到那台主机上找：{0}",
+    "compute.reason.filesUnreadable": "收回的文件无法读取，因此没能核实：{0}",
+    "compute.reason.submitRejected": "主机拒绝了这个任务，所以它没有启动。",
+    "compute.reason.submitNotConfirmed": "主机没有确认这个任务已经启动，它可能正在运行并计费。",
+    "compute.reason.submitUnanswered":
+      "主机没有确认这个任务已经启动。刷新会去那里查找它。（{0}）",
+    "compute.reason.noAnswerToSubmit": "提交后 60 秒内没有得到回答",
+    "compute.reason.connectionLost": "提交途中连接断开",
+    "compute.reason.stillSending": "任务还在提交，暂时没有可以停止的进程，请一分钟后再试",
+    "compute.reason.neverSeen":
+      "主机上没有任何迹象表明这个任务启动过，但它的提交可能稍后才到达。重新提交之前请先取消它，这样它就不会再启动。",
+    "compute.reason.notSent":
+      "这个任务没有启动：主机连接不上，或没有回答。请在运行 OpenAI4S 的电脑上打开终端执行「{0}」，它应当不问密码就打印 ok，然后重新提交。",
+    "compute.reason.otherMachine":
+      "这次 ssh 主机名连到的不是启动这个任务的那台机器，任务可能仍在那台机器上运行并计费。请在 ~/.ssh/config 里让这个名字连到那台机器，再刷新或取消。如果那台机器已经永久停用，请先在主机上删除这个文件：{0}",
+    "compute.reason.hostSilent":
+      "主机没有给出可用的回答，要知道原因，请在运行 OpenAI4S 的电脑上打开终端执行「{0}」",
+    "compute.reason.removedOnHost":
+      "在主机上既没有找到这个任务的进程，也没有找到它的目录：结局未知，退出码和文件已经丢失。",
     "compute.cancel": "取消远程任务",
     "compute.cancelConfirm": "要取消这个远程任务吗？如果远端没有确认，任务可能仍在运行并计费。",
     "compute.cancelSandboxConfirm":
@@ -198,6 +251,10 @@ const COPY: CopyTable = {
     "compute.cancelled": "远端已确认远程任务 {0} 不再运行，记录为已取消。",
     "compute.alreadyCancelled": "远程任务 {0} 此前已经取消。",
     "compute.alreadyEnded": "远程任务 {0} 此前已结束（{1}），所以没有被取消。",
+    "compute.sandboxUnconfirmed":
+      "远程任务 {0} 此前已结束（{1}），但没有确认它的沙箱已经销毁，沙箱可能仍在计费。如果「进行中」里还有同一个计算服务的其他任务，请取消那个任务；没有的话，请到该计算服务自己的控制台停止这个沙箱。",
+    "compute.filesPending":
+      "远程任务 {0} 在远端已经结束，但文件没能收回，所以没有取消。刷新会重试；再取消一次则放弃这些文件。（{1}）",
     "compute.ended": "远程任务 {0} 已结束：{1}。",
     "compute.unconfirmed.remote_unreachable":
       "联系不上远端，远程任务 {0} 的取消未获确认，任务可能仍在运行并计费。请稍后刷新，或直接在远端停止它。",
@@ -235,6 +292,22 @@ const SERVICE_REASONS: ReadonlyMap<string, string> = new Map([
     "compute.reason.unconfirmed",
   ],
   ["user_cancelled", "compute.reason.requested"],
+  ["ssh submit rejected", "compute.reason.submitRejected"],
+  ["ssh submit produced no job acknowledgement", "compute.reason.submitNotConfirmed"],
+  ["the submit got no answer within 60 seconds", "compute.reason.noAnswerToSubmit"],
+  ["the connection was lost during the submit", "compute.reason.connectionLost"],
+  [
+    "the job is still being submitted, so there is nothing to stop yet; stop it again in a minute",
+    "compute.reason.stillSending",
+  ],
+  [
+    "nothing on the host shows that this job was ever started, but its submit may still arrive there; cancel it, which keeps it from starting, before you submit it again",
+    "compute.reason.neverSeen",
+  ],
+  [
+    "neither a process nor the directory of this job was found on the host, so its exit code and its files are gone and its outcome is not known",
+    "compute.reason.removedOnHost",
+  ],
   ["handle_closed", "compute.reason.released"],
   ["sandbox_destroyed", "compute.reason.sandboxDestroyed"],
   [
@@ -295,6 +368,22 @@ const SERVICE_REASON_STARTS: readonly (readonly [string, string])[] = [
   ],
   ["close could not confirm: ", "compute.reason.closeUnconfirmed"],
   [
+    "the host gave no usable answer; on the computer that runs OpenAI4S, this command shows why: ",
+    "compute.reason.hostSilent",
+  ],
+  [
+    "the host did not confirm that this job was started, so it may be running there: ",
+    "compute.reason.submitUnanswered",
+  ],
+  [
+    "its host was not reached or did not answer, so this job was not started; on the computer that runs OpenAI4S, check in a terminal that this command prints ok without asking for a password, then submit the job again: ",
+    "compute.reason.notSent",
+  ],
+  [
+    "the ssh name of its host led to another machine than the one on which this job was started, so it may still be running there; make the name lead to that machine, in ~/.ssh/config, and poll or cancel the job again; if that machine is gone for good, delete this file on the host first: ",
+    "compute.reason.otherMachine",
+  ],
+  [
     "its sandbox had no time left for this job once its files were uploaded, so the job was not started; submit it again, and it gets a new sandbox: ",
     "compute.reason.noTimeLeft",
   ],
@@ -317,6 +406,17 @@ const SERVICE_REASON_STARTS: readonly (readonly [string, string])[] = [
   ],
   ["its files could not be collected, they go with its sandbox: ", "compute.reason.filesInSandbox"],
   [
+    "its files could not be collected, and what it had left was not found any more: ",
+    "compute.reason.filesGone",
+  ],
+  ["its files could not be collected: ", "compute.reason.filesNotCollected"],
+  ["declared outputs never arrived: ", "compute.reason.outputsMissing"],
+  [
+    "declared outputs are not among the files that were collected, look for them on the host in: ",
+    "compute.reason.outputsNotAmongThem",
+  ],
+  ["harvested but unreadable, so unverifiable: ", "compute.reason.filesUnreadable"],
+  [
     "its sandbox was near the end of its lifetime (provider_params timeout), so the job was stopped while its files could still be collected; the command did not fail; ",
     "compute.reason.sandboxDeadlineAnd",
   ],
@@ -332,22 +432,34 @@ export function computeReasonText(reason: string): string {
   return reason;
 }
 
+/** The job had ended, but nobody confirmed that its sandbox is gone: it may still cost money. */
+export const sandboxMayBill = (outcome: unknown, reason: unknown): boolean =>
+  outcome === "cancel_indeterminate" && reason === "sandbox_unconfirmed";
+
 /**
  * What to tell the person who cancelled `job`. `ended` is the end state a
  * record proves, or "": without one, nothing here may read as "stopped". A
  * job that ended by itself, or was cancelled before, is not this cancel's doing.
+ * `note` is what its record says. A job that waits for its files is over, so
+ * nothing here may say that it still runs, although the cancel did not go through.
  */
 export function computeCancelText(
   job: string,
   ended: string,
   outcome: unknown,
   reason: unknown,
+  note: unknown = "",
 ): string {
   if (!ended) {
+    const waits = "harvest pending: ";
+    if (outcome === "cancel_indeterminate" && String(note ?? "").startsWith(waits))
+      return computeRecordsT("compute.filesPending", job, String(note).slice(waits.length));
     const key = "compute.unconfirmed." + (outcome === "cancel_indeterminate" ? reason : "");
     const text = computeRecordsT(key, job);
     return text === key ? computeRecordsT("compute.cancelUnconfirmed", job) : text;
   }
+  if (sandboxMayBill(outcome, reason))
+    return computeRecordsT("compute.sandboxUnconfirmed", job, computeStatusText(ended));
   if (ended === "cancelled" && outcome === "cancel_confirmed")
     return computeRecordsT("compute.cancelled", job);
   if (ended === "cancelled" && outcome === "already_terminal")

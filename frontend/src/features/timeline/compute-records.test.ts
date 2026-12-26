@@ -1132,6 +1132,39 @@ describe("a refresh or a cancel updates the row it was for", () => {
       en: "Job job-1 has ended: completed.",
       zh: "远程任务 job-1 已结束：已完成。",
     },
+    ...(["succeeded", "cancelled"] as const).map((status) => ({
+      // The row has no buttons any more, so this is the only place that says it.
+      name: `202, ${status} before, and its sandbox may still bill`,
+      verb: "cancel" as const,
+      reply: (service: Service) => ({
+        status: 202,
+        body: {
+          outcome: "cancel_indeterminate",
+          reason: "sandbox_unconfirmed",
+          hint: "its sandbox may still be billing",
+          task: service.write("job-1", { status }),
+        },
+      }),
+      warning: true,
+      en: `Job job-1 had already ended (${status === "succeeded" ? "completed" : "cancelled"}), but it was not confirmed that its sandbox is gone. The sandbox may still be billing. If another job of the same provider is under In flight, cancel that one. Otherwise, stop the sandbox in the provider's own console.`,
+      zh: `远程任务 job-1 此前已结束（${status === "succeeded" ? "已完成" : "已取消"}），但没有确认它的沙箱已经销毁，沙箱可能仍在计费。如果「进行中」里还有同一个计算服务的其他任务，请取消那个任务；没有的话，请到该计算服务自己的控制台停止这个沙箱。`,
+    })),
+    {
+      name: "202, the job is over and its files did not come",
+      verb: "cancel",
+      reply: (service) => ({
+        status: 202,
+        body: {
+          outcome: "cancel_indeterminate",
+          reason: "remote_unreachable",
+          hint: CANCEL_NOTE,
+          task: service.write("job-1", { reason: "harvest pending: scp: connection reset" }),
+        },
+      }),
+      warning: true,
+      en: "Job job-1 has ended on the remote, but its files could not be fetched, so nothing was cancelled. Refresh it to try again, or cancel it again to give the files up. (scp: connection reset)",
+      zh: "远程任务 job-1 在远端已经结束，但文件没能收回，所以没有取消。刷新会重试；再取消一次则放弃这些文件。（scp: connection reset）",
+    },
     {
       name: "409, completed",
       verb: "cancel",
@@ -1392,7 +1425,7 @@ describe("a refresh or a cancel updates the row it was for", () => {
       "Its sandbox was near the end of its lifetime, so the job was stopped while its files could still be collected. The command did not fail.";
     expect(notes()).toEqual([
       [inEnglish],
-      [`${inEnglish} Also: declared outputs never arrived: model.pt`],
+      [`${inEnglish} Also: Files that were declared as outputs did not arrive: model.pt`],
       [`${inEnglish} Also: Its files could not be collected and go with its sandbox. (stream reset)`],
       [],
     ]);
@@ -1400,7 +1433,7 @@ describe("a refresh or a cancel updates the row it was for", () => {
     const inChinese = "沙箱快到期了，任务被提前停止，以便收回文件。命令本身没有出错。";
     expect(notes()).toEqual([
       [inChinese],
-      [`${inChinese}另外：declared outputs never arrived: model.pt`],
+      [`${inChinese}另外：声明为输出的文件没有收到：model.pt`],
       [`${inChinese}另外：文件没能收回，会随沙箱一起销毁。（stream reset）`],
       [],
     ]);
@@ -1444,6 +1477,98 @@ describe("a refresh or a cancel updates the row it was for", () => {
       "文件没能收回，仍在那台主机的任务目录里。（scp: connection reset）",
       "文件没能收回，会随沙箱一起销毁。（stream reset）",
       "停止未获确认，任务可能仍在运行并计费。（ssh: no route to host）",
+    ]);
+  });
+
+  it("words why the files of a job cannot be trusted, or are not here", async () => {
+    const reasons = [
+      "its files could not be collected, and what it had left was not found any more: scp: connection reset",
+      "its files could not be collected: harvest archive rejected: harvest exceeds the 100-file limit",
+      "declared outputs never arrived: model.pt, log.txt",
+      "declared outputs are not among the files that were collected, look for them on the host in: " +
+        "lab:~/.openai4s-jobs/job-4 (model.pt)",
+      "harvested but unreadable, so unverifiable: hpc/job-5/model.pt",
+      "ssh submit rejected",
+      "ssh submit produced no job acknowledgement",
+    ];
+    const ids = reasons.map((_, i) => `job-${i + 1}`);
+    const service = fakeService({ f: jobs(ids) }, 20);
+    reasons.forEach((reason, i) => service.write(ids[i]!, { status: "failed", reason }));
+    await open("all");
+    const notes = () =>
+      ids.map((id) => every(rowOf(id)!, (node) => node.classList.contains("compute-task-message"))[0]!.text);
+    expect(notes()).toEqual([
+      "Its files could not be collected, and what the job had left was not found any more. (scp: connection reset)",
+      "Its files could not be collected. (harvest archive rejected: harvest exceeds the 100-file limit)",
+      "Files that were declared as outputs did not arrive: model.pt, log.txt",
+      "Files that were declared as outputs are not among those that were collected. Look for them on the host in lab:~/.openai4s-jobs/job-4 (model.pt)",
+      "Files that were collected cannot be read, so they could not be verified: hpc/job-5/model.pt",
+      "The host refused this job, so it was not started.",
+      "The host did not confirm that this job was started. It may be running and billing.",
+    ]);
+    await speak("zh");
+    expect(notes()).toEqual([
+      "文件没能收回，任务留下的东西后来也找不到了。（scp: connection reset）",
+      "文件没能收回。（harvest archive rejected: harvest exceeds the 100-file limit）",
+      "声明为输出的文件没有收到：model.pt, log.txt",
+      "声明为输出的文件不在收回的文件里，请到那台主机上找：lab:~/.openai4s-jobs/job-4 (model.pt)",
+      "收回的文件无法读取，因此没能核实：hpc/job-5/model.pt",
+      "主机拒绝了这个任务，所以它没有启动。",
+      "主机没有确认这个任务已经启动，它可能正在运行并计费。",
+    ]);
+  });
+
+  it("words what became of a job whose submit broke off, and where it may be", async () => {
+    const reasons = [
+      "the host did not confirm that this job was started, so it may be running there: the submit got no answer within " +
+        "60 seconds",
+      "the host did not confirm that this job was started, so it may be running there: the connection was lost during " +
+        "the submit",
+      "nothing on the host shows that this job was ever started, but its submit may still arrive there; cancel it, " +
+        "which keeps it from starting, before you submit it again",
+      "close could not confirm: the job is still being submitted, so there is nothing to stop yet; stop it again in a " +
+        "minute",
+      "the ssh name of its host led to another machine than the one on which this job was started, so it may still be " +
+        "running there; make the name lead to that machine, in ~/.ssh/config, and poll or cancel the job again; if " +
+        "that machine is gone for good, delete this file on the host first: ~/.openai4s-jobs/job-5/.wrapper (login1)",
+    ];
+    const over = [
+      "its host was not reached or did not answer, so this job was not started; on the computer that runs OpenAI4S, " +
+        "check in a terminal that this command prints ok without asking for a password, then submit the job again: " +
+        "ssh lab echo ok",
+      "neither a process nor the directory of this job was found on the host, so its exit code and its files are gone " +
+        "and its outcome is not known",
+      "its files could not be collected, they are still in its directory on the host: the host gave no usable answer; " +
+        "on the computer that runs OpenAI4S, this command shows why: ssh lab echo ok",
+    ];
+    const ids = [...reasons, ...over].map((_, i) => `job-${i + 1}`);
+    const service = fakeService({ f: jobs(ids) }, 20);
+    reasons.forEach((reason, i) => service.write(ids[i]!, { status: "unknown", reason }));
+    over.forEach((reason, i) => service.write(ids[reasons.length + i]!, { status: "failed", reason }));
+    await open("all");
+    // Above it, a job in an unknown state says that it may still be running and billing.
+    const notes = () =>
+      ids.map((id) => every(rowOf(id)!, (node) => node.classList.contains("compute-task-message")).at(-1)!.text);
+    expect(notes()).toEqual([
+      "The host did not confirm that this job was started. Refresh to look for it there. (the submit got no answer within 60 seconds)",
+      "The host did not confirm that this job was started. Refresh to look for it there. (the connection was lost during the submit)",
+      "Nothing on the host shows that this job was ever started, but its submit may still arrive there. Cancel it before you submit it again: that keeps it from starting.",
+      "The stop was not confirmed; the job may still be running and billing. (the job is still being submitted, so there is nothing to stop yet; try again in a minute)",
+      "The ssh name of the host led to another machine than the one this job was started on, where it may still be running and billing. Make the name lead to that machine, in ~/.ssh/config, then refresh or cancel the job again. If that machine is gone for good, first delete this file on the host: ~/.openai4s-jobs/job-5/.wrapper (login1)",
+      'This job was not started: its host was not reached or did not answer. On the computer that runs OpenAI4S, run "ssh lab echo ok" in a terminal: it should print ok without asking for a password. Then submit the job again.',
+      "Neither a process nor the directory of this job was found on the host. How it ended is not known, and its exit code and files are gone.",
+      'Its files could not be collected; they are still in its directory on the host. (the host gave no usable answer; to see why, run "ssh lab echo ok" in a terminal on the computer that runs OpenAI4S)',
+    ]);
+    await speak("zh");
+    expect(notes()).toEqual([
+      "主机没有确认这个任务已经启动。刷新会去那里查找它。（提交后 60 秒内没有得到回答）",
+      "主机没有确认这个任务已经启动。刷新会去那里查找它。（提交途中连接断开）",
+      "主机上没有任何迹象表明这个任务启动过，但它的提交可能稍后才到达。重新提交之前请先取消它，这样它就不会再启动。",
+      "停止未获确认，任务可能仍在运行并计费。（任务还在提交，暂时没有可以停止的进程，请一分钟后再试）",
+      "这次 ssh 主机名连到的不是启动这个任务的那台机器，任务可能仍在那台机器上运行并计费。请在 ~/.ssh/config 里让这个名字连到那台机器，再刷新或取消。如果那台机器已经永久停用，请先在主机上删除这个文件：~/.openai4s-jobs/job-5/.wrapper (login1)",
+      "这个任务没有启动：主机连接不上，或没有回答。请在运行 OpenAI4S 的电脑上打开终端执行「ssh lab echo ok」，它应当不问密码就打印 ok，然后重新提交。",
+      "在主机上既没有找到这个任务的进程，也没有找到它的目录：结局未知，退出码和文件已经丢失。",
+      "文件没能收回，仍在那台主机的任务目录里。（主机没有给出可用的回答，要知道原因，请在运行 OpenAI4S 的电脑上打开终端执行「ssh lab echo ok」）",
     ]);
   });
 
@@ -2205,6 +2330,31 @@ describe("a refresh or a cancel updates the row it was for", () => {
       ]);
     });
   }
+
+  it("a sandbox that may still bill is reported in another session too", async () => {
+    // "The result is not confirmed here" would hide it, and the row there has no buttons.
+    const service = fakeService({ f: jobs(ORIGINAL), g: [] });
+    await open("all");
+    service.act = (_verb, jobId) => ({
+      status: 202,
+      body: {
+        outcome: "cancel_indeterminate",
+        reason: "sandbox_unconfirmed",
+        task: service.write(jobId, { status: "succeeded" }),
+      },
+    });
+    const late = service.hold(isPost);
+    click(buttonOf("cancel", "job-1"));
+    await settle();
+    resetComputeTasks();
+    S.currentId = "g";
+    await open("all");
+    late();
+    await settle();
+    expect(hints).toHaveLength(1);
+    expect(hints[0]!.warning).toBe(true);
+    expect(hints[0]!.text).toMatch(/^In the session you left: Job job-1 had already ended \(completed\), but/);
+  });
 
   it("the same session opened again is a new view for an answer that was on its way", async () => {
     const service = fakeService({ f: jobs(ORIGINAL) });

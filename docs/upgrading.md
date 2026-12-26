@@ -133,12 +133,13 @@ What else changes:
   comes back from it passes through the daemon's temporary folder, so `TMPDIR`
   decides which disk needs the room. If that folder cannot be used, the submit
   fails before a sandbox is created. On macOS the helper of the NVIDIA provider
-  cannot look into your home folder, where Docker Desktop may keep its `docker`
-  command and its socket. If a submit says that the `docker` CLI is not
-  available, start the daemon with
-  `/Applications/Docker.app/Contents/Resources/bin` in its `PATH`. If Docker is
-  running and a submit says that it cannot connect to `/var/run/docker.sock`,
-  start the daemon with `DOCKER_HOST=unix://$HOME/.docker/run/docker.sock`.
+  cannot look into your home folder, where Docker Desktop and programs like it
+  keep their settings and often the `docker` command. The daemon tells it where
+  the command is and which Docker context is in use, so a job goes to the Docker
+  that you use in a terminal. No password or key goes with that: images are
+  pulled without a login, and a Docker that is reached over ssh, or that asks for
+  a client certificate, cannot be used. The app now also finds a Docker Desktop
+  that was installed for one user only.
 - **Remote jobs when the data directory is reached through a link.** A session
   finds its jobs by the path of its workspace, and 1.0.4 compared paths as text.
   When the path of the data directory passes through a symbolic link, because
@@ -155,16 +156,18 @@ What else changes:
   running until you refresh it, even when the job finished an hour ago. 1.0.4
   recorded a cancel of such a job as cancelled, with no exit code, and left its
   results on the other machine. A cancel now asks the remote first. If the job
-  had ended, the page says so, with how it ended, and its files are brought
-  back and listed as after a refresh. A job that is gone and left no exit code,
+  had ended, the page says so, with how it ended, and its files are brought back
+  and listed as after a refresh. A job that is gone and left no exit code,
   because it was killed or its host restarted, is recorded as failed with an
   unknown outcome; its files stay on the host. If the files cannot be fetched,
   the cancel is not confirmed and the job stays open; a second cancel tries once
-  more, and then records the outcome without them. `cancel()` and `close()` in a
-  Cell do the same. It also holds for sandbox providers: the sandbox is asked
-  before it is destroyed, and files that are given up go with it. Jobs that
-  1.0.4 recorded as cancelled are not looked at again. If one of them had in
-  fact finished, its results are still on the host, in
+  more, and then records the outcome without them, even if the host does not
+  answer any more. `cancel()` and `close()` in a Cell do the same. It also holds
+  for sandbox providers: the sandbox is asked before it is destroyed, and files
+  that are given up go with it. If the provider does not confirm that the
+  sandbox is gone, the page says that it may still be billing, with how the job
+  ended. Jobs that 1.0.4 recorded as cancelled are not looked at again. If one
+  of them had in fact finished, its results are still on the host, in
   `~/.openai4s-jobs/<job_id>/`.
 - **Cancelling a remote job that has a time limit.** 1.0.4 recorded a job
   submitted over SSH with `timeout_seconds` as cancelled while its work went on
@@ -224,6 +227,24 @@ What else changes:
   for a part of the answer, so a job on such a host said running for good and
   its files never came back. Refresh a job that is still listed as running
   there: if it has ended, its files are brought back now.
+- **Submitting a job over SSH.** When the connection broke just after a job had
+  started, 1.0.4 recorded that the host had refused it, and submitting it again
+  ran the work twice. When no answer came within a minute, or OpenAI4S was closed
+  in the middle of a submit, the job could be neither refreshed nor cancelled and
+  held a slot for good. Now a job is sent only once its host has answered. If the
+  host does not answer, nothing was started: the page says so, and names the
+  `ssh` command to try in a terminal. If the connection is lost after that, the
+  job says that it may be running there. A refresh looks for it on the host. A
+  cancel ends it or, if it has not arrived there yet, keeps it from starting.
+  Refresh or cancel such jobs that 1.0.4 has left as well.
+- **SSH names that lead to several machines.** On many clusters, one host name
+  leads to one login node today and to another tomorrow. They share the home
+  directory, but each has its own processes. When a cancel reached another node
+  than the job's, 1.0.4 recorded the job as cancelled while it went on. Now a job
+  notes the machine that it was started on. On another one, a refresh and a
+  cancel say so and name the job's machine, and the job stays open. Make the name
+  lead to that machine, in `~/.ssh/config`, and cancel again. A job that 1.0.4
+  submitted has no such note: cancel it only while the name leads to its node.
 - **New jobs after a sandbox is gone.** The jobs of a sandbox provider
   (`byoc:*`) share one sandbox, and cancelling a job destroys it. In 1.0.4 the
   agent could not submit to that provider afterwards. Each attempt was refused
@@ -241,11 +262,15 @@ What else changes:
   before it cancels a job. A submit with an input that cannot be read is
   refused before a sandbox is created for it. One that cannot reach the
   provider, for instance because Docker is not running, is recorded as failed
-  and holds no slot; in 1.0.4 it held one.
+  and holds no slot; in 1.0.4 it held one. While the sandbox is being stopped,
+  or another job is being sent to it, a submit now waits. After 45 seconds it is
+  refused. Nothing is on record then, so submit again.
 - **Sub-agents and sandboxes.** In 1.0.4 a sub-agent that closed its handle on a
   sandbox provider also destroyed the sandboxes in which its parent and other
   sub-agents had jobs there, and so ended these. Now it releases the one that it
   rented, and the one of a job that it attached to if no other job is in there.
+  Its parent, for its part, no longer destroys the sandbox of a sub-agent that is
+  still at work.
 - **Jobs that share a sandbox.** In 1.0.4 every submit to a sandbox provider
   cleared what the job before it had left there. A refresh or a `.result()` of
   the earlier job then took the exit code and the files of the later one for its
@@ -285,6 +310,12 @@ What else changes:
   or `docker` leads to another Docker, and then the sandbox may still be running
   there. In both cases the jobs stay open until you cancel one of them twice:
   the first time only tells you which case it is.
+- **NVIDIA jobs beside a server of their own.** With `mode: self_hosted`, a job
+  runs beside a NIM server on your GPU. 1.0.4 started that server, but gave the
+  job the address of NVIDIA's hosted service and your key for it, so the job sent
+  its data there. `OPENAI4S_NIM_URL` is now `http://localhost:8000` in such a
+  job, and it gets no key. In a container that 1.0.4 started it is still the
+  hosted address, so cancel the jobs in there and submit them again.
 - **Stopping a kernel.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
@@ -344,8 +375,10 @@ What else changes:
   the remote knew that the job had ended; 1.0.4 answered 200 `cancel_confirmed`.
   The files are fetched before that answer, so it can take as long as a refresh.
   And it is 409 when the job ends while a cancel is on its way that the remote
-  then does not confirm; 1.0.4 answered 202. A job of another session, or one
-  that does not exist, is still 404.
+  then does not confirm; 1.0.4 answered 202. It is 202 with the new reason
+  `sandbox_unconfirmed` when the job had ended but the provider did not confirm
+  that its sandbox is gone; `task` says how the job ended. A job of another
+  session, or one that does not exist, is still 404.
   `POST /frames/{fid}/compute/tasks/{job_id}/refresh` answers `polled: false`
   when the job's host gave no usable answer; 1.0.4 answered `true` there as
   well. In `GET /diagnostics/status`,

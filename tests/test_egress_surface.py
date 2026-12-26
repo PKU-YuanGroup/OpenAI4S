@@ -359,10 +359,10 @@ _SKILLS = Path(__file__).resolve().parent.parent / "skills"
 #: one more line near the top of that file and of the `provider.py` beside it, and
 #: the seven sites below moved down by it. Nothing entered or left.
 #: Re-pinned when that `SKILL.md` said what to do about a container that was stopped
-#: or that `docker` does not know: its last `curl` mention moved from 232 to 240.
+#: or that `docker` does not know: its last `curl` mention moved from 235 to 243.
 #: Nothing else changed.
 _PINNED_SKILL_EGRESS_FINGERPRINT = (
-    "883c6fe9423f22dfd9a8a00edd23badade44f6991f56790ae8b6c51f9c0ff8ba"
+    "93befb0ff02390f6ed8024a59240ee65fe0cec88fc99d8218f4b88c8228d0faa"
 )
 
 _SKILL_EGRESS_PATTERNS = (

@@ -15,8 +15,8 @@ Who destroyed it makes no difference to the next job:
 
 The other half is what else was in the sandbox: a second job on record there ends
 with it, and one that had finished is collected first. Its files are registered
-before the sandbox is destroyed, which can take the provider minutes, and a
-sub-agent that closes its handle leaves alone what others rented.
+before the sandbox is destroyed, which can take the provider minutes. An agent that
+closes its handle leaves alone what others have rented that are still at work.
 """
 
 from __future__ import annotations
@@ -160,6 +160,9 @@ class _Web:
         return self.dispatcher._m_compute_submit(
             {"provider": "byoc:nvidia", "command": "train.py", "intent": "train"}
         )
+
+    def close(self) -> dict:
+        return self.dispatcher._m_compute_close({"provider": "byoc:nvidia"})
 
     def press_cancel(self, job_id):
         return _cancel(self.client, self.frame, job_id)
@@ -1722,6 +1725,48 @@ def test_the_page_lists_the_files_of_the_other_job(tmp_path, monkeypatch, confir
     assert len(client.store.list_versions(saved["artifact_id"])) == 1
 
 
+@pytest.mark.parametrize("why", ["no answer", "the files of another job"])
+def test_a_sandbox_that_may_still_bill_is_told_though_its_job_had_ended(
+    web, cloud, why
+):
+    """The page said that the job "had already ended", and nothing else. Its row has no
+    buttons any more, so nobody would have heard of the sandbox again."""
+    job_id, other = web.submit()["job_id"], web.submit()["job_id"]
+    cloud.finish(0, job_id, answer_txt="42\n")
+    if why == "no answer":
+        cloud.fail["terminate"] = "the provider did not answer"
+    else:
+        cloud.finish(0, other, answer_txt="43\n")
+        cloud.fail[f"wait {other}"] = "stream reset"
+
+    status, body = web.press_cancel(job_id)
+
+    assert (status, body["outcome"]) == (202, "cancel_indeterminate")
+    assert body["reason"] == states.REASON_SANDBOX_UNCONFIRMED
+    assert "sandbox may still be billing" in body["hint"]
+    assert body["task"]["status"] == states.SUCCEEDED
+    assert cloud.running == ["sbx-1"]
+    # The other job names the sandbox too, and a cancel of that one ends it.
+    cloud.fail.clear()
+    assert web.press_cancel(other)[1]["task"]["terminal"] is True
+    assert cloud.running == []
+
+
+def test_a_sandbox_that_somebody_else_destroyed_is_no_loose_end(web, cloud):
+    """The agent closes its handle while the page cancels the job. The page's request
+    comes second, and the provider refuses it."""
+    job_id = web.submit()["job_id"]
+    cloud.finish(0, answer_txt="42\n")
+    close = {"provider": "byoc:nvidia", "job_ids": [job_id]}
+    cloud.before["terminate"] = lambda: web.dispatcher._m_compute_close(close)
+
+    status, body = web.press_cancel(job_id)
+
+    assert cloud.running == []
+    assert (status, body["code"]) == (409, "already_terminal")
+    assert body["task"]["status"] == states.SUCCEEDED
+
+
 def _in_the_background(web, before):
     web.client.runner.artifacts.capture_background(
         web.state, "exec-1", before, _nothing
@@ -1895,6 +1940,164 @@ def test_an_end_on_record_is_told_though_the_job_is_still_locked(
     assert asked[0]["error_kind"] == "harvest_pending"
     assert asked[1]["left_on_remote"] is False
     assert asked[1]["job_id"] == job_id
+
+
+@pytest.fixture
+def arrival(monkeypatch):
+    """What somebody does right before or after a job's files arrive in the workspace."""
+    publish = ComputeManager._publish_harvest
+    does: dict[str, object] = {}
+
+    def arrive(self, staging, dest):
+        does.pop("before", lambda: None)()
+        publish(self, staging, dest)
+        does.pop("after", lambda: None)()
+
+    monkeypatch.setattr(ComputeManager, "_publish_harvest", arrive)
+    return does
+
+
+def _refresh_it(web, job_id):
+    _refresh(web.client, web.frame, job_id)
+
+
+@pytest.mark.parametrize(
+    "ask, end_the_run",
+    [
+        *WHILE_IT_IS_DESTROYED.args[1],
+        (_refresh_it, _in_a_cell),
+        (_refresh_it, _in_the_background),
+    ],
+)
+@pytest.mark.parametrize(
+    "wrote", [False, True], ids=["it read them", "it wrote to one"]
+)
+def test_a_run_that_ends_as_the_files_arrive_leaves_them_alone(
+    either_web, cloud, arrival, ask, end_the_run, wrote
+):
+    """They can only be registered once they are there. A run that ended just then listed
+    all of them as its own, though it had written to none. With Stage 11 on, they are
+    refused as soon as one was written to, and then nobody would list the others."""
+    web = either_web
+    job_id = web.submit()["job_id"]
+    cloud.finish(0, answer_txt="42\n", log_txt="done\n")
+    answer, log = (f"hpc/{job_id}/{name}" for name in ("answer.txt", "log.txt"))
+    before = web.client.runner.artifacts.snapshot(web.state.workspace)
+
+    def end():
+        if wrote:
+            (web.state.workspace / answer).write_text("normalised by the run\n")
+        end_the_run(web, before)
+
+    arrival["after"] = end
+    ask(web, job_id)
+
+    assert web.client.store.get_compute_job(job_id)["status"] == states.SUCCEEDED
+    ran = "cell-1" if end_the_run is _in_a_cell else "exec-1"
+    of = {
+        name: [
+            version["producing_cell_id"]
+            for version in _history(web.client, web.frame, name)
+        ]
+        for name in (answer, log)
+    }
+    assert of[log] == [None]
+    assert ran in of[answer] if wrote else of[answer] == [None]
+
+
+EITHER_REQUEST = pytest.mark.parametrize(
+    "ask", [_refresh, _cancel], ids=["refresh", "cancel"]
+)
+
+
+@EITHER_REQUEST
+def test_files_that_arrive_after_a_change_of_the_branch_are_listed(
+    either_web, cloud, arrival, ask
+):
+    """They are in the workspace of the branch that the person has left. A cancel looked
+    for them in the other one, and nothing ever listed them."""
+    web = either_web
+    post, base = web.client.post, f"/frames/{web.frame}/branches"
+    (web.state.workspace / "first.txt").write_text("1")
+    checkpoint = post(f"{base}/checkpoints", {"reason": "before"})[1]["checkpoint_id"]
+    fork = {"from_checkpoint_id": checkpoint, "name": "other"}
+    other = post(f"{base}/fork", fork)[1]["branch_id"]
+    job_id = web.submit()["job_id"]
+    cloud.finish(0, answer_txt="42\n")
+    switched = []
+    arrival["before"] = lambda: switched.append(post(f"{base}/{other}/activate")[0])
+
+    ask(web.client, web.frame, job_id)
+
+    assert switched == [200]
+    assert _registered(web.client, web.frame) == {f"hpc/{job_id}/answer.txt": 1}
+
+
+@EITHER_REQUEST
+def test_files_that_arrive_for_a_deleted_session_are_deleted_too(
+    web, cloud, arrival, ask
+):
+    """The page of its project showed them, with no session behind them, and they
+    stayed on the disk for good."""
+    job_id = web.submit()["job_id"]
+    cloud.finish(0, answer_txt="42\n")
+    arrived = []
+    cloud.after["wait"] = lambda: web.client._call(
+        "DELETE", f"/frames/{web.frame}", None
+    )
+    arrival["after"] = lambda: arrived.extend(web.state.workspace.rglob("answer.txt"))
+
+    ask(web.client, web.frame, job_id)
+
+    assert web.client.store.get_frame(web.frame) is None
+    assert len(arrived) == 1 and not web.state.workspace.exists()
+    assert web.client.store.list_artifacts() == []
+    assert web.frame not in web.client.runner._sessions
+
+
+@EITHER_REQUEST
+def test_only_what_has_arrived_is_deleted_with_a_session(web, cloud, arrival, ask):
+    """Whatever else is in its folder by then belongs to somebody."""
+    job_id = web.submit()["job_id"]
+    cloud.finish(0, answer_txt="42\n")
+    home = web.state.workspace
+
+    def also():
+        (home / "hpc" / "mine").mkdir(parents=True)
+        (home / "notes.txt").write_text("mine")
+
+    cloud.after["wait"] = lambda: web.client._call(
+        "DELETE", f"/frames/{web.frame}", None
+    )
+    arrival["after"] = also
+
+    ask(web.client, web.frame, job_id)
+
+    left = {path.relative_to(home).as_posix() for path in home.rglob("*")}
+    assert left == {"hpc", "hpc/mine", "notes.txt"}
+
+
+@EITHER_REQUEST
+def test_more_files_than_their_origins_can_be_kept_of_are_listed_too(
+    tmp_path, cloud, monkeypatch, ask
+):
+    """With Stage 11 on, up to 512 files get their origin on record. One more, and none
+    of them was listed."""
+    monkeypatch.setenv(STAGE_11, "1")
+    monkeypatch.setattr("openai4s.server.artifacts._MAX_ARTIFACT_RECEIPTS", 1)
+    web = _Web(tmp_path)
+    job_id = web.submit()["job_id"]
+    cloud.finish(0, answer_txt="42\n", log_txt="done\n")
+
+    status, body = ask(web.client, web.frame, job_id)
+
+    names = [f"hpc/{job_id}/{name}" for name in ("answer.txt", "log.txt")]
+    assert _registered(web.client, web.frame) == dict.fromkeys(names, 1)
+    # The refresh still says that it could not tell where they came from.
+    without = (502, "harvest_provenance_invalid")
+    assert (status, body["code"]) == (
+        without if ask is _refresh else (409, "already_terminal")
+    )
 
 
 def test_a_refresh_that_brought_nothing_takes_nothing(either_web, cloud):
@@ -2205,6 +2408,91 @@ def test_the_sessions_own_agent_still_closes_what_was_there_before(agent, cloud)
     assert cloud.running == []
 
 
+def _first_use(agent) -> ComputeManager:
+    """The manager of the session's own agent. It is built when that one first uses
+    remote compute, and then finds on record what its sub-agents have sent."""
+    return ComputeManager(agent.cfg, workspace=agent._workspace)
+
+
+@pytest.mark.parametrize("submits", [True, False])
+def test_the_sessions_own_agent_leaves_a_sub_agent_at_work_alone(agent, cloud, submits):
+    """To close its own handle ended whatever its sub-agents had running."""
+    child = _sub_agent(agent)
+    theirs = _rent(child)
+    agent = _first_use(agent)
+    mine = [_rent(agent)] if submits else []
+
+    reply = _close(agent, *mine)
+
+    assert (reply["sandbox_released"], reply["released"]) == (True, mine)
+    assert cloud.running == ["sbx-1"]
+    assert _row(agent, theirs)["status"] == states.RUNNING
+    assert child.result({"job_id": theirs})["status"] == states.RUNNING
+
+    # Once that one has ended, what it has left there is over.
+    child.retire()
+    assert _close(agent)["released"] == [theirs]
+    assert cloud.running == []
+
+
+def test_a_sub_agent_keeps_its_sandbox_between_two_jobs(agent, cloud):
+    child = _sub_agent(agent)
+    first = _rent(child)
+    agent = _first_use(agent)
+    cloud.finish(0)
+    assert child.result({"job_id": first})["status"] == states.SUCCEEDED
+
+    _close(agent)
+
+    assert _row(agent, _rent(child))["sandbox_id"] == "sbx-1"
+    assert cloud.ops.count("create") == 1
+
+
+def test_a_sandbox_that_a_sub_agent_has_lost_is_left_to_it_as_well(agent, cloud):
+    """The provider has nothing to destroy there, and the answer to that would say
+    that the session's own agent had not released everything."""
+    child = _sub_agent(agent)
+    _rent(child)
+    cloud.expire()
+    _rent(child)
+    cloud.ops.clear()
+
+    assert _close(_first_use(agent))["sandbox_released"] is True
+
+    assert (cloud.ops, cloud.running) == ([], ["sbx-2"])
+
+
+@pytest.mark.parametrize("names", ["the only one", "one of two"])
+def test_the_sessions_own_agent_can_close_the_job_of_a_sub_agent(agent, cloud, names):
+    """By the rule for a sub-agent that names the job of another."""
+    child = _sub_agent(agent)
+    jobs = [_rent(child) for _ in range(1 + (names == "one of two"))]
+    agent = _first_use(agent)
+
+    reply = _close(agent, jobs[0])
+
+    if names == "the only one":
+        assert (reply["sandbox_released"], reply["released"]) == (True, jobs)
+        assert cloud.running == []
+    else:
+        assert (reply["sandbox_released"], reply["released"]) == (False, [])
+        assert "another job" in reply["hint"]
+        assert cloud.running == ["sbx-1"]
+
+
+def test_a_sub_agent_of_another_session_is_none_of_its_business(agent, cloud, tmp_path):
+    """Its sandbox had the same name, and it has not been told that it is gone."""
+    others = ComputeManager(agent.cfg, workspace=tmp_path, delegated=lambda: True)
+    _rent(others)
+    cloud.sandboxes.clear()
+    _rent(agent)
+    assert cloud.running == ["sbx-1"]
+
+    assert _close(_first_use(agent))["sandbox_released"] is True
+
+    assert cloud.running == []
+
+
 @pytest.fixture
 def session(tmp_path, monkeypatch):
     """A session whose sub-agents run for real, each with a kernel of its own. The
@@ -2212,7 +2500,10 @@ def session(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENAI4S_COMPUTE_CONFINEMENT", "off")
     cloud = _Provider()
 
+    managers = []
+
     def helper(self, argv, *_args):
+        managers.append(self)  # so none is gone before this session is
         cloud(argv).wait()
         return types.SimpleNamespace(returncode=0)
 
@@ -2220,6 +2511,7 @@ def session(tmp_path, monkeypatch):
     monkeypatch.setattr(ComputeManager, "_spawn_helper", helper)
     web = _Web(tmp_path)
     web.cloud = cloud
+    web.managers = managers
     # What a person says who presses "always allow" when the first job is sent.
     web.client.store.set_permission_rule(
         scope="global",
@@ -2284,6 +2576,36 @@ def test_a_real_sub_agent_leaves_the_job_of_its_parent_alone(session, work):
     assert session.cloud.running == ["sbx-1"]
     row = session.client.store.get_compute_job(parents)
     assert row["status"] == states.RUNNING
+
+
+def test_a_real_sub_agent_keeps_its_job_while_the_session_closes_a_handle(session):
+    """The session's own agent uses remote compute for the first time then."""
+    seen = []
+    session.cloud.before["wait"] = lambda: seen.append(
+        (session.close()["released"], session.cloud.running)
+    )
+
+    session.sub_agent(
+        'with host.compute.create("byoc:nvidia") as c:\n'
+        '    job = c.submit_job(command="fold.py", intent="fold one sequence")\n'
+        "    print(job.result())"
+    )
+
+    assert seen == [([], ["sbx-1"])]
+    assert session.cloud.running == [], "it has closed that one itself"
+
+
+def test_the_session_closes_what_a_real_sub_agent_has_left(session):
+    """It ended and did not close its handle. The sandbox bills until somebody does."""
+    session.sub_agent(
+        'c = host.compute.create("byoc:nvidia")\n'
+        'print(c.submit_job(command="fold.py", intent="fold one sequence").status)'
+    )
+    assert session.cloud.running == ["sbx-1"]
+
+    assert session.close()["sandbox_released"] is True
+
+    assert session.cloud.running == []
 
 
 def test_a_real_sub_agent_releases_the_sandbox_of_a_job_that_it_waited_for(session):
