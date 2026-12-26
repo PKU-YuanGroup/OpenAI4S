@@ -129,11 +129,11 @@ What else changes:
   finds its jobs by the path of its workspace, and 1.0.4 compared paths as text.
   When the path of the data directory passes through a symbolic link, because
   `OPENAI4S_DATA_DIR` names one or because the home directory is one, as on many
-  clusters, Remote compute listed none of the session's jobs, and a job in an
-  unknown state was missing from Needs attention. Both show them now, those
-  submitted with 1.0.4 included, and you have nothing to do. If the data
-  directory moves, leave a link to the new place at the old one,
-  `ln -s <new> <old>`, and the jobs from before the move stay with their
+  clusters, Remote compute in the Action Timeline listed none of the session's
+  jobs, and a job in an unknown state was missing from Needs attention. Both
+  show them now, those submitted with 1.0.4 included, and you have nothing to
+  do. If the data directory moves, leave a link to the new place at the old
+  one, `ln -s <new> <old>`, and the jobs from before the move stay with their
   sessions. If only a link on the path was pointed to a new place, `<old>` is
   the directory that it led to before. Without such a link those jobs are not
   listed; their records are kept.
