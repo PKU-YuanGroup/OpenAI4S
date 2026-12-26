@@ -1,4 +1,4 @@
-import { delimiterFor, parseDelimited, parseTable, tableShape } from "../csv/csv";
+import { delimiterFor, firstFilledRecord, parseDelimited, parseTable, tableShape } from "../csv/csv";
 import { columnType, excerpt, tableSummary, type ColumnType } from "../messages/answerFiles";
 import { renderMd } from "../md/render";
 import { historyT } from "../messages/copy";
@@ -190,11 +190,11 @@ function thumbRead<T>(
   return promise;
 }
 
-/** The first line's cells, for a data tile that only has a prefix. */
+/** The header's cells, for a data tile that only has a prefix. */
 function partialColumns(text: string, a: ArtifactRow): string[] {
-  const firstLine = text.replace(/\r/g, "").split("\n", 1)[0] || "";
-  const separator = delimiterFor(a.filename, a.content_type, firstLine);
-  const row = parseDelimited(firstLine, separator)[0] || [];
+  const header = firstFilledRecord(text.replace(/\r/g, ""));
+  const separator = delimiterFor(a.filename, a.content_type, header);
+  const row = parseDelimited(header, separator)[0] || [];
   return row.map((cell) => cell.trim()).filter(Boolean);
 }
 

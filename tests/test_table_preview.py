@@ -151,6 +151,25 @@ def test_delimiter_follows_the_name_then_a_sniff(tmp_path):
     assert preview_table(single, filename="ids.csv")["total_rows"] == 2
 
 
+def test_a_line_break_in_a_header_cell_hides_no_delimiter(tmp_path):
+    """The delimiter is looked for in the first record, not in its first line."""
+
+    table = b'"dose\n(mg)"\tresponse\n5\t0.1\n10\t0.4\n'
+    for name, data, dose in [
+        ("dose.txt", table, "dose\n(mg)"),
+        ("blank_first.txt", b"\r\n" + table, "dose\n(mg)"),
+        ("dose.txt.gz", gzip.compress(table), "dose\n(mg)"),
+        ("vt.txt", table.replace(b'"dose\n(mg)"', b"dose\x0b(mg)"), "dose\x0b(mg)"),
+    ]:
+        result = preview_table(_write(tmp_path / name, data), filename=name)
+        assert result["delimiter"] == "\t", name
+        assert result["columns"] == [dose, "response"], name
+        assert result["rows"] == [["5", "0.1"], ["10", "0.4"]], name
+
+    unclosed = _write(tmp_path / "said.txt", b'"one\ntwo\tthree\n')
+    assert _refusal(unclosed).code == "not_tabular"
+
+
 def test_empty_and_header_only_tables(tmp_path):
     empty = preview_table(_write(tmp_path / "empty.csv", b""), filename="empty.csv")
     assert empty["columns"] == [] and empty["rows"] == [] and empty["total_rows"] == 0

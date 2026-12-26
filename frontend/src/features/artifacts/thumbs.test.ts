@@ -266,6 +266,22 @@ describe("thumbnail read budget, concurrency and consumers (A1)", () => {
     expect(texts(tile).some((text) => / row|rows/.test(text))).toBe(false);
   });
 
+  it("names every column of a truncated table whose header cell holds a line break", async () => {
+    const body = '"dose\n(mg)","response"\n' + "5,0.1\n".repeat(60000);
+    setArtifactsFetch(async () => new Response(body));
+    const tile = tileThumb({
+      id: "dose",
+      filename: "dose.csv",
+      content_type: "text/csv",
+      version_id: "v1",
+    });
+    await vi.waitFor(() => expect(texts(tile)).toContain(filesT("files.thumb.partial")), {
+      timeout: 2000,
+    });
+    expect(texts(tile)).toContain("dose\n(mg)");
+    expect(texts(tile)).toContain("response");
+  });
+
   it("marks a truncated molecule tile as a partial preview", async () => {
     const atoms = Array.from({ length: 12000 }, (_, i) =>
       `ATOM  ${String(i).padStart(5)}  CA  ALA A${String(i).padStart(4)}      ${(i * 0.1).toFixed(3)}   1.000   2.000  1.00  0.00           C`,

@@ -302,13 +302,6 @@ def _binary(sample: str) -> bool:
     return bad / len(window) > 0.12
 
 
-def _first_filled_line(sample: str) -> str:
-    for line in sample.splitlines():
-        if line.strip():
-            return line
-    return ""
-
-
 def _delimiter(name: str, content_type: str, sample: str) -> str | None:
     """The client's ``delimiterFor`` rule: the name, the type, then a sniff."""
 
@@ -321,11 +314,16 @@ def _delimiter(name: str, content_type: str, sample: str) -> str | None:
         return "\t"
     if "csv" in declared:
         return ","
-    line = _first_filled_line(sample)
+    # Sniff the first record that holds anything, not its first line: a header
+    # cell can hold a line break (``"dose\n(mg)"\tresponse``), and cut there
+    # the line hid every delimiter behind it. The lines end where the reader
+    # in ``_preview_delimited`` ends them.
+    lines = list(io.StringIO(sample, newline=""))
+    start = next((at for at, line in enumerate(lines) if line.strip()), len(lines))
     best: str | None = None
     width = 1
     for candidate in _SNIFFED_DELIMITERS:
-        fields = len(next(csv.reader([line], delimiter=candidate), []))
+        fields = len(next(csv.reader(lines[start:], delimiter=candidate), []))
         if fields > width:
             best, width = candidate, fields
     return best

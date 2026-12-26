@@ -157,7 +157,7 @@ function readsAsJson(text: string, a: ArtifactRef): boolean {
  * delimiter behind it. Behind a quote that never closes all the text is one
  * row, so no table by any delimiter, and the first line is enough.
  */
-function firstFilledRecord(raw: string): string {
+export function firstFilledRecord(raw: string): string {
   for (let start = 0; start < raw.length; ) {
     let quoted = false;
     let end = start;
