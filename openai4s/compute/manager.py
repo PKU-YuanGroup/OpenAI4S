@@ -29,9 +29,11 @@ while a pattern it declared in ``outputs`` matched nothing is ``failed`` with
 for failure, it must never be resolved to success by default, and it counts as
 live — something may be running out there, and forgetting it is how a sandbox
 bills unnoticed. Every path that cannot produce an exit code lands there
-deliberately, but for one: a cancel or a ``close`` that finds the job gone
-without one records ``failed`` with ``termination_reason: no_exit_code``. The
-caller asked to be rid of the job, and there is nothing left to wait for.
+deliberately, but for two, which record ``failed`` with
+``termination_reason: no_exit_code``. A cancel or a ``close`` finds the job gone
+without one: the caller asked to be rid of the job, and there is nothing left to
+wait for. Or a poll finds that a later job was sent to the same sandbox, which
+cleared the exit code and the files of this one: nobody can ever read them.
 
 Jobs are durable. A remote job outlives this process — an ssh job keeps running
 under ``nohup``, a byoc sandbox keeps billing — so every job is recorded in
@@ -444,6 +446,20 @@ HARVEST_RETRY_WINDOW_S = 900
 # are missing. A stop reads it back, to tell a first failure from a second.
 _HARVEST_PENDING = "harvest pending: "
 
+# What the record of a sandbox job says when its results are not to be had, because
+# the jobs of a provider share a sandbox. The first one ends with the later job, and
+# ends this one. The page looks both up by their text, to say them in the reader's
+# language (`SERVICE_REASONS` in the timeline's `copy.ts`).
+_CLEARED_BY = (
+    "a later job in the same sandbox cleared this one's exit code and files, so its "
+    "outcome is not known: "
+)
+_WHOSE_RESULTS = (
+    "the exit code and files in its sandbox may be those of another job, because it "
+    "is not known which of them got in there last, so nothing was collected; a "
+    "cancel destroys that sandbox and ends every job in it"
+)
+
 # How much of a remote command's stderr is ever kept. Only a tail is reported,
 # and the transfer runs for as long as its timeout allows, so a remote that
 # writes stderr continuously would otherwise grow the daemon's heap without
@@ -706,8 +722,8 @@ _AT_WORK: dict[object, tuple[str, str, str]] = {}
 _AT_WORK_LOCK = threading.Lock()
 
 # The sandbox that this process last sent each job to, "" before it did. A job's
-# record names it only once the submit is through, and a stop from another request
-# has to know earlier whose files are in there.
+# record names it only once the submit is through, and a stop or a poll from another
+# request has to know earlier whose files are in there.
 _SENT_TO: dict[str, str] = {}
 
 
@@ -1689,6 +1705,7 @@ class ComputeManager:
             "receipt": record.get("receipt"),
             "termination_reason": record.get("termination_reason"),
             "reason": record.get("reason"),
+            "submitted_at": record.get("submitted_at"),
             "recovered": True,
         }
         for key in ("alias", "workdir", "pid", "pgid", "sandbox_id"):
@@ -1856,7 +1873,7 @@ class ComputeManager:
         reconcilable exactly as :meth:`_fail_submit` does for an indeterminate
         submit — never report a clean ``running`` the ledger never recorded.
         """
-        fields: dict[str, Any] = {"reason": reason}
+        fields: dict[str, Any] = {"reason": reason, "submitted_at": _now_ms()}
         receipt = sandbox_id or pid
         if sandbox_id:
             fields["sandbox_id"] = sandbox_id
@@ -1887,6 +1904,7 @@ class ComputeManager:
             receipt=receipt,
             termination_reason=states.REASON_SUBMIT_INDETERMINATE,
             reason=reason,
+            submitted_at=fields["submitted_at"],
         )
         self._event(
             job_id,
@@ -3440,6 +3458,11 @@ class ComputeManager:
         cached = self._stored_terminal_result(job, left_on_remote=False)
         if cached is not None:
             return cached
+        # The same holds for a job that nobody had polled before the next one was
+        # sent there. What lies in `/work` now is the next one's.
+        withheld = self._without_results(job)
+        if withheld is not None:
+            return withheld
         prov = self._byoc(job["provider"].split(":", 1)[1])
         creds = self._provider_creds(prov)
         with tempfile.TemporaryDirectory(prefix="openai4s-byoc-stage-") as td:
@@ -3451,6 +3474,10 @@ class ComputeManager:
                 creds,
                 stage,
             )
+            # Asked again: a job may have been sent there while this was read.
+            withheld = self._without_results(job)
+            if withheld is not None:
+                return withheld
             if not rep.get("ready"):
                 return {
                     "status": "running",
@@ -3596,6 +3623,149 @@ class ComputeManager:
                 ),
             }
         return result
+
+    def _without_results(self, job: dict) -> dict | None:
+        """What a poll answers when the sandbox does not hold this job's results, or
+        may hold another one's. None if what lies there is certain to be its own.
+
+        A job whose results a later one has cleared ends here. Nobody can ever read
+        them, and left live it would hold its slot for good.
+        """
+        if not job.get("sandbox_id"):
+            # This manager may have been built before the submit was through.
+            job["sandbox_id"] = self._recorded(job).get("sandbox_id")
+        if not job["sandbox_id"]:
+            return {
+                "status": states.UNKNOWN,
+                "job_id": job["job_id"],
+                "exit_code": None,
+                "error_kind": "unknown_state",
+                "reason": (
+                    "no sandbox is on record for this job: it is still being sent, "
+                    "or its submit was never answered"
+                ),
+                "hint": (
+                    "it may be running and billing; if this does not change, look "
+                    "for it at the provider"
+                ),
+            }
+        doubt = self._doubt(job)
+        if doubt is None:
+            return None
+        why, other = doubt
+        if why == "cleared":
+            reason = _CLEARED_BY + other
+            conflict = self._commit_terminal(
+                job,
+                states.FAILED,
+                event=states.FAILED,
+                event_payload={"exit_code": None, "cleared_by": other},
+                terminal_at=_now_ms(),
+                reason=reason,
+                termination_reason=states.REASON_NO_EXIT_CODE,
+            )
+            if conflict is not None:
+                return self._terminal_conflict_result(job, states.FAILED, conflict, [])
+            return {
+                "status": states.FAILED,
+                "exit_code": None,
+                "output_files": [],
+                "featured_files": [],
+                "reason": reason,
+                "left_on_remote": False,
+                "hint": "submit it again if its results are still wanted",
+            }
+        if why == "coming":
+            reason = f"another job, {other}, is being sent to its sandbox right now"
+            hint = "call .result() again in a moment"
+        else:
+            reason = _WHOSE_RESULTS
+            hint = (
+                "it holds its slot until you cancel it, which ends the other jobs in "
+                "that sandbox too"
+            )
+            if self._recorded(job)["status"] != states.UNKNOWN:
+                # The page shows the record. After a submit without an answer that
+                # says `unknown` already, and why.
+                self._note_live(job, reason)
+        return {
+            "status": states.UNKNOWN,
+            "job_id": job["job_id"],
+            "exit_code": None,
+            "error_kind": "unknown_state",
+            "reason": reason,
+            "left_on_remote": False,
+            "hint": hint,
+        }
+
+    def _doubt(self, job: dict) -> tuple[str, str] | None:
+        """Why the exit code and the files in a job's sandbox may not be its own.
+
+        None if they certainly are. A warm sandbox is reused, and every submit wipes
+        ``/work``, so they belong to the last job that got in. With the job that
+        raises it, the doubt is one of these:
+
+        * ``cleared``: a later job certainly got in;
+        * ``coming``: a later job is on its way in, so this is about to show;
+        * ``unsure``: nobody knows whether a later job got in. Or whether this one
+          did, and there was a job before it.
+
+        Raises if the record cannot be read.
+        """
+        job_id, sandbox_id = job["job_id"], job["sandbox_id"]
+        # Read before the record: whoever is in here was put on record first.
+        sent = dict(_SENT_TO)
+        if self._store is None:
+            with self._lock:
+                there = [
+                    other
+                    for other in self._jobs.values()
+                    if (other["provider"], other.get("sandbox_id"))
+                    == (job["provider"], sandbox_id)
+                ]
+        else:
+            there = self._store.compute_jobs_in_sandbox(
+                self._owner_key, job["provider"], sandbox_id
+            )
+        on_record = {other["job_id"]: other for other in there}
+        later: set[str] = set()
+        for in_order in (list(on_record), list(sent)):
+            if job_id in in_order:
+                later.update(in_order[in_order.index(job_id) + 1 :])
+        # If it got in, its own submit wiped what an earlier job had left there.
+        got_in = self._got_in(job) or self._got_in(on_record.get(job_id, job))
+        doubt: tuple[str, str] | None = None
+        for other_id, other in on_record.items():
+            if other_id == job_id or (got_in and other_id not in later):
+                continue
+            if other.get("termination_reason") == states.REASON_SUBMIT_REJECTED:
+                continue
+            where = other.get("sandbox_id") or sent.get(other_id)
+            if where not in (None, sandbox_id):
+                continue
+            if other_id in later and self._got_in(other):
+                return "cleared", other_id
+            if where and other["status"] == states.STAGING:
+                doubt = ("coming", other_id)
+            # Without a destination: a restart cut its submit short.
+            doubt = doubt or ("unsure", other_id)
+        for other_id in later - on_record.keys():
+            # One that could not be put on record went there all the same.
+            if sent.get(other_id) == sandbox_id and (
+                self._store is None or self._store.get_compute_job(other_id) is None
+            ):
+                doubt = doubt or ("unsure", other_id)
+        return doubt
+
+    @staticmethod
+    def _got_in(job: dict) -> bool:
+        """Whether a sandbox job certainly got into its sandbox: the submit was
+        answered, or an exit code has been read there since."""
+        return bool(
+            job.get("status") == states.RUNNING
+            or job.get("submitted_at")
+            or job.get("exit_code") is not None
+        )
 
     def _harvest(self, job_id: str, stage: Path) -> tuple[list[dict], Path | None]:
         """Unpack the remote's out.tar.gz and record it.
@@ -4319,33 +4489,11 @@ class ComputeManager:
         return _AlreadyOver(seen.get("job_exit_code")) if seen.get("ready") else None
 
     def _last_in_sandbox(self, job: dict) -> bool:
-        """Whether what lies in the job's sandbox is certain to be this job's.
-
-        A warm sandbox is reused, and every submit wipes ``/work``. After a later
-        submit, or one of its own whose fate is unknown, the exit code and the
-        files in there can belong to another job.
-        """
-        if job.get("termination_reason") == states.REASON_SUBMIT_INDETERMINATE:
+        """Whether what lies in the job's sandbox is certain to be this job's."""
+        try:
+            return self._doubt(job) is None
+        except Exception:  # noqa: BLE001 - nobody can tell
             return False
-        with self._lock:
-            newest_first = list(self._jobs.values())[::-1]
-        if self._store is not None:
-            try:
-                newest_first = self._store.compute_jobs_for_owner(self._owner_key)
-            except Exception:  # noqa: BLE001
-                return False
-        for other in newest_first:
-            if other["job_id"] == job["job_id"]:
-                return True
-            if other.get("provider") != job["provider"]:
-                continue
-            sandbox_id = other.get("sandbox_id") or _SENT_TO.get(other["job_id"])
-            # Nobody knows where a job was going whose submit a restart cut short.
-            if sandbox_id == job["sandbox_id"] or (
-                sandbox_id is None and other.get("status") == states.STAGING
-            ):
-                return False
-        return False
 
     def _settle(self, job: dict, over: _AlreadyOver) -> None:
         """Record how a job ended that a stop found already over.
