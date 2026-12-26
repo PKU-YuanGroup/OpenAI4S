@@ -295,7 +295,9 @@ class _Daemon:
 
     def start(self) -> None:
         # A free port may be taken before the daemon binds it. The daemon then
-        # exits, and the next one tries another port.
+        # exits, and the next one tries another port. One that is only slow gets all
+        # the time: the next one would be as slow.
+        deadline = time.monotonic() + 300
         for _ in range(5):
             with socket.socket() as probe:
                 probe.bind(("127.0.0.1", 0))
@@ -307,13 +309,18 @@ class _Daemon:
                     stdout=out,
                     stderr=subprocess.STDOUT,
                 )
-            if self._answers():
+            if self._answers(deadline):
                 return
+            exit_code = self.process.poll()
             self.close()
-        raise AssertionError("no daemon came up: " + self.log.read_text("utf-8"))
+            if exit_code is None:
+                break
+        ended = "was still starting" if exit_code is None else f"exited: {exit_code}"
+        raise AssertionError(
+            f"no daemon came up, the last one {ended}\n" + self.log.read_text("utf-8")
+        )
 
-    def _answers(self) -> bool:
-        deadline = time.monotonic() + 60
+    def _answers(self, deadline: float) -> bool:
         while self.process.poll() is None and time.monotonic() < deadline:
             try:
                 with self.client(timeout=2) as api:
