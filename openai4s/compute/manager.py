@@ -2442,13 +2442,7 @@ class ComputeManager:
             if sandbox_id:
                 # A container that stopped is still there. `close` removes the
                 # ones that this manager's jobs name.
-                self._track_live(
-                    job_id,
-                    provider,
-                    states.FAILED,
-                    sandbox_id=sandbox_id,
-                    workdir=workdir,
-                )
+                self._track_live(job_id, provider, states.FAILED, sandbox_id=sandbox_id)
         else:
             self._persist(
                 job_id,
