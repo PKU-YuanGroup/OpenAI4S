@@ -194,6 +194,8 @@ def collected_files(
     before: Mapping[str, Any],
     after: Mapping[str, Any],
     outcome: Mapping[str, Any] | None,
+    *,
+    published: bool = True,
 ) -> list[str]:
     """What one poll of a job brought into the job's own folder.
 
@@ -201,11 +203,12 @@ def collected_files(
     with its identity. A Cell can write in there too, so when the poll says what
     it collected, nothing else counts, and a poll that collected nothing has no
     files. One that failed (``outcome`` is None) says nothing. Whatever arrived
-    before it failed is taken then, or no list a person sees would have it.
+    before it failed is taken then, or no list a person sees would have it. If it
+    failed before it had ``published`` anything, what is new there is a Cell's.
     """
     arrived = [path for path, identity in after.items() if before.get(path) != identity]
     if outcome is None:
-        return arrived
+        return arrived if published else []
     if outcome.get("cached") or not compute_states.is_terminal(outcome.get("status")):
         return []
     if outcome.get("output_files") is None:

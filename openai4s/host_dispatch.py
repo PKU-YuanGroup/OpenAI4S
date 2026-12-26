@@ -4518,8 +4518,8 @@ class HostDispatcher:
 
         A stop collects a job only when that turns out to have ended before it.
         Unlike a harvest it is never refused for want of a capture scope. Without
-        one, the gateway registers what the agent's own call collected, and what
-        a background Cell collected is registered when that Cell ends.
+        one, the gateway has registered what the agent's own call collected, and
+        what a background Cell collected is registered when that Cell ends.
         """
         if not self._artifact_capture_bound():
             return result

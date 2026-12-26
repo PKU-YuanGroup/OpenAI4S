@@ -19,6 +19,7 @@ with it, and one that had finished is collected first.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -33,18 +34,32 @@ import pytest
 
 import openai4s_compute_provider
 from openai4s.compute import states
-from openai4s.compute.manager import ComputeError, ComputeManager
+from openai4s.compute.manager import (
+    ComputeError,
+    ComputeManager,
+    hold_collected_jobs,
+)
 from openai4s.config import Config
 from openai4s.kernel.background import BackgroundExecutor
 from openai4s.rl import ResourceAdmission, ResourceCapacity
 from openai4s.store import get_store
 from openai4s_compute_provider import STAGE_PREFIX, ByocError, ByocResident
 from tests.test_compute_cancel_ended_job import (
+    STAGE_11,
     _Cloud,
     _has_words,
+    _refresh,
     _rent,
     _row,
+    _stop_call,
     _until,
+)
+from tests.test_compute_refresh_ended_job import (
+    _call_tool,
+    _end_cell,
+    _history,
+    _nothing,
+    _registered,
 )
 from tests.test_compute_task_centre import _cancel, _Client
 
@@ -151,6 +166,14 @@ class _Web:
 
 @pytest.fixture
 def web(tmp_path, cloud):
+    return _Web(tmp_path)
+
+
+@pytest.fixture(params=[None, STAGE_11], ids=["default", "stage 11"])
+def either_web(request, tmp_path, cloud, monkeypatch):
+    """With Stage 11 off and on, which register collected files differently."""
+    if request.param:
+        monkeypatch.setenv(request.param, "1")
     return _Web(tmp_path)
 
 
@@ -1702,6 +1725,173 @@ def test_the_page_lists_the_files_of_the_other_job(tmp_path, monkeypatch, confir
     )
     assert saved is not None
     assert len(client.store.list_versions(saved["artifact_id"])) == 1
+
+
+def _in_the_background(web, before):
+    web.client.runner.artifacts.capture_background(
+        web.state, "exec-1", before, _nothing
+    )
+
+
+def _in_a_cell(web, before):
+    _end_cell(web.client, web.state, before)
+
+
+def _on_the_page(web, job_id):
+    web.press_cancel(job_id)
+
+
+def _with_the_tool(name):
+    def stop(web, job_id):
+        call = _stop_call(name, job_id, "byoc:nvidia")
+        assert _call_tool(web.client, web.state, call)[1] is True
+
+    return stop
+
+
+#: Who stops, and which kind of run can be under way meanwhile. While the agent
+#: calls a tool, none of its Cells runs but those in the background.
+WHILE_IT_IS_DESTROYED = pytest.mark.parametrize(
+    "stop, end_the_run",
+    [
+        (_on_the_page, _in_a_cell),
+        (_on_the_page, _in_the_background),
+        (_with_the_tool("compute_cancel"), _in_the_background),
+        (_with_the_tool("compute_close"), _in_the_background),
+    ],
+    ids=["page, Cell", "page, background", "cancel, background", "close, background"],
+)
+
+
+@WHILE_IT_IS_DESTROYED
+@pytest.mark.parametrize("named", ["itself", "another"])
+def test_a_run_that_ends_while_the_sandbox_is_destroyed_leaves_the_files_alone(
+    either_web, cloud, stop, end_the_run, named
+):
+    """The provider may need minutes for it. The files are in the workspace by
+    then, and whatever run ended in that time took them for its own."""
+    web = either_web
+    older, finished = web.submit()["job_id"], web.submit()["job_id"]
+    cloud.finish(0, answer_txt="42\n")
+    answer = f"hpc/{finished}/answer.txt"
+    before = web.client.runner.artifacts.snapshot(web.state.workspace)
+    seen = []
+
+    def meanwhile():
+        seen.append((web.state.workspace / answer).read_text())
+        end_the_run(web, before)
+
+    cloud.before["terminate"] = meanwhile
+    stop(web, finished if named == "itself" else older)
+
+    assert seen == ["42\n"], "the files were there before the sandbox went"
+    assert web.client.store.get_compute_job(finished)["status"] == states.SUCCEEDED
+    assert _registered(web.client, web.frame) == {answer: 1}
+    assert _history(web.client, web.frame, answer)[0]["producing_cell_id"] is None
+
+
+@WHILE_IT_IS_DESTROYED
+def test_a_run_that_changes_a_file_meanwhile_gets_a_version_of_its_own(
+    either_web, cloud, stop, end_the_run
+):
+    """Both were lost: what the job had written, and that the run wrote to it."""
+    web = either_web
+    job_id = web.submit()["job_id"]
+    cloud.finish(0, answer_txt="42\n")
+    answer = f"hpc/{job_id}/answer.txt"
+    before = web.client.runner.artifacts.snapshot(web.state.workspace)
+    cloud.before["terminate"] = lambda: (web.state.workspace / answer).write_text(
+        "normalised by the run\n"
+    )
+
+    stop(web, job_id)
+    end_the_run(web, before)
+
+    ours, the_jobs = _history(web.client, web.frame, answer)
+    assert the_jobs["producing_cell_id"] is None
+    assert the_jobs["checksum"] == hashlib.sha256(b"42\n").hexdigest()
+    assert ours["producing_cell_id"] == (
+        "cell-1" if end_the_run is _in_a_cell else "exec-1"
+    )
+    assert ours["checksum"] == hashlib.sha256(b"normalised by the run\n").hexdigest()
+
+
+@pytest.mark.parametrize("named", ["itself", "another"])
+def test_a_job_on_record_is_not_waited_for_while_its_sandbox_goes(web, cloud, named):
+    """A Cell that asked for it hung for as long as the provider took."""
+    older, finished = web.submit()["job_id"], web.submit()["job_id"]
+    cloud.finish(0, answer_txt="42\n")
+    said: list[dict] = []
+    in_time = []
+
+    def ask():
+        said.append(web.dispatcher._m_compute_result({"job_id": finished}))
+
+    def meanwhile():
+        asking = threading.Thread(target=ask, daemon=True)
+        asking.start()
+        asking.join(10)
+        in_time.append(not asking.is_alive())
+
+    cloud.before["terminate"] = meanwhile
+    web.press_cancel(finished if named == "itself" else older)
+
+    assert in_time == [True]
+    assert said[0]["status"] == states.SUCCEEDED
+
+
+def test_an_end_on_record_is_told_though_the_job_is_still_locked(
+    agent, cloud, monkeypatch
+):
+    """Whoever collected it registers its files next, and there may be many. Only
+    a job that is not on record yet is one that nobody can say anything about."""
+    monkeypatch.setattr(ComputeManager, "_HELPER_TIMEOUT_S", 0.2)
+    job_id = _rent(agent)
+    asked = []
+
+    def ask():
+        asked.append(agent.result({"job_id": job_id}))
+
+    def from_elsewhere():
+        asking = threading.Thread(target=ask, daemon=True)
+        asking.start()
+        asking.join(60)
+
+    with hold_collected_jobs():
+        assert agent.result({"job_id": job_id})["status"] == states.RUNNING
+        from_elsewhere()
+        cloud.finish(0, answer_txt="42\n")
+        assert agent.result({"job_id": job_id})["status"] == states.SUCCEEDED
+        from_elsewhere()
+
+    assert [told["status"] for told in asked] == [states.UNKNOWN, states.SUCCEEDED]
+    assert asked[0]["error_kind"] == "harvest_pending"
+    assert asked[1]["left_on_remote"] is False
+    assert asked[1]["job_id"] == job_id
+
+
+def test_a_refresh_that_brought_nothing_takes_nothing(either_web, cloud):
+    """The provider cannot be reached, and meanwhile a Cell writes into the folder
+    of the job. The file went to the job, and was missing from what the Cell did."""
+    web = either_web
+    job_id = web.submit()["job_id"]
+    notes = f"hpc/{job_id}/notes.txt"
+    before = web.client.runner.artifacts.snapshot(web.state.workspace)
+
+    def write():
+        (web.state.workspace / notes).parent.mkdir(parents=True)
+        (web.state.workspace / notes).write_text("what the Cell knows about it")
+
+    cloud.before["wait"] = write
+    cloud.fail["wait"] = "the provider did not answer"
+
+    status, body = _refresh(web.client, web.frame, job_id)
+
+    assert (status, body["code"]) == (502, "refresh_failed")
+    assert _registered(web.client, web.frame) == {}
+    _end_cell(web.client, web.state, before)
+    assert _registered(web.client, web.frame) == {notes: 1}
+    assert _history(web.client, web.frame, notes)[0]["producing_cell_id"] == "cell-1"
 
 
 # --------------------------------------------------------------------------

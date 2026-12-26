@@ -815,6 +815,37 @@ def test_a_run_that_ends_while_they_are_being_registered_leaves_them_alone(
     assert _registered(client, frame) == _results_of(job_id)
 
 
+def test_a_run_that_ends_between_two_collected_jobs_leaves_both_alone(client, lab):
+    """A close collects one job after another, and the files of the first one were
+    not registered before it was through with all of them."""
+    frame = client.session()
+    state = client.runner._state(frame, "default")
+    client.runner._ensure_runtime(state)
+    artifacts = client.runner.artifacts
+    spec = {"provider": "ssh:lab", "command": "echo 42 > answer.txt"}
+    jobs = [state.dispatcher.compute.submit(spec)["job_id"] for _ in range(2)]
+    for job_id in jobs:
+        _until((lab.job_dir(job_id) / ".rc").exists, "the job to end")
+    before = artifacts.snapshot(state.workspace)
+    took = []
+
+    def between(script, run):
+        if _is_transfer(script) and len(list(state.workspace.glob("hpc/*/*.txt"))) == 1:
+            took.append(artifacts.capture_background(state, "exec-1", before, _nothing))
+        return None
+
+    lab.answer = between
+    call = _stop_call("compute_close", "")
+    call["arguments"]["job_ids"] = jobs
+    assert _call_tool(client, state, call)[1] is True
+
+    assert took == [[]]
+    assert _registered(client, frame) == {
+        **_results_of(jobs[0]),
+        **_results_of(jobs[1]),
+    }
+
+
 def _collect_under_a_poll(client, lab, monkeypatch, state, ask, run, broken=False):
     """``ask`` collects a job for which ``run`` is waiting, and ``run`` ends at once.
 

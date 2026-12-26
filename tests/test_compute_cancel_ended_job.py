@@ -828,12 +828,12 @@ def test_the_registered_files_name_the_remote_job_when_stage_11_is_on(
     assert source["provider"] == "ssh:lab"
 
 
-def _stop_call(name: str, job_id: str) -> dict:
+def _stop_call(name: str, job_id: str, provider: str = "ssh:lab") -> dict:
     which = {"job_id": job_id} if name == "compute_cancel" else {"job_ids": [job_id]}
     return {
         "id": f"call-{job_id}",
         "name": name,
-        "arguments": {"provider": "ssh:lab", **which},
+        "arguments": {"provider": provider, **which},
     }
 
 
@@ -888,13 +888,14 @@ def test_the_agents_own_stop_while_a_cell_runs_in_the_background(
 
 
 def test_the_agents_own_stop_registers_no_other_stops_files(client, lab):
-    """A background Cell uses the same manager, and its files are registered when
-    it ends. Registered here as well, they would get a second version."""
+    """A Cell uses the same manager, in the background or later in this thread,
+    and its files are registered when it ends. Registered here as well, they would
+    get a second version."""
     frame = client.session()
     state = client.runner._state(frame, "default")
     dispatcher = client.runner._ensure_runtime(state)
-    of_the_cell, of_the_agent = (
-        _ended(client, lab, frame, "echo 42 > answer.txt") for _ in range(2)
+    of_the_cell, of_the_agent, of_a_later_cell = (
+        _ended(client, lab, frame, "echo 42 > answer.txt") for _ in range(3)
     )
     [answer] = _at_once(
         lambda: execute_tool_call(dispatcher, _stop_call("compute_cancel", of_the_cell))
@@ -908,6 +909,8 @@ def test_the_agents_own_stop_registers_no_other_stops_files(client, lab):
 
     assert _versions(client, frame, f"hpc/{of_the_agent}/answer.txt") == 1
     assert _versions(client, frame, f"hpc/{of_the_cell}/answer.txt") == 0
+    execute_tool_call(dispatcher, _stop_call("compute_cancel", of_a_later_cell))
+    assert _versions(client, frame, f"hpc/{of_a_later_cell}/answer.txt") == 0
 
 
 @pytest.mark.parametrize("stage11", [False, True], ids=["default", "stage 11"])

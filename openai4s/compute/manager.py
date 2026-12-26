@@ -714,6 +714,7 @@ def _parse_ssh_submit_ack(stdout: str) -> tuple[str, str]:
 _COLLECT_LOCKS_GUARD = threading.Lock()
 _COLLECT_LOCKS: dict[str, threading.RLock] = {}
 _HOLDING = threading.local()
+_REGISTERING = threading.local()
 
 
 def _collect_lock(job_id: str) -> threading.RLock:
@@ -738,6 +739,24 @@ def hold_collected_jobs() -> Iterator[None]:
         _HOLDING.locks = outer
         for lock in locks:
             lock.release()
+
+
+@contextmanager
+def register_collected_jobs(register: Callable[[dict], None]) -> Iterator[None]:
+    """Have each job that a stop collects in this thread registered at once.
+
+    ``register`` is given what the stop collected, while the job is still locked.
+    It must not raise. The stop goes on after that, for minutes if a provider has
+    to destroy the sandbox. A run that ends in that time would take files that
+    are not registered yet for its own, and one that writes to them would have
+    its own bytes registered as the job's.
+    """
+    outer = getattr(_REGISTERING, "register", None)
+    _REGISTERING.register = register
+    try:
+        yield
+    finally:
+        _REGISTERING.register = outer
 
 
 # Sandboxes a provider confirmed it destroyed: (installation, provider, sandbox).
@@ -1515,6 +1534,8 @@ class ComputeManager:
         # files as Artifacts takes it. Per thread, because one manager serves the
         # agent and its background Cells, and each registers its own.
         self._stopped = threading.local()
+        # Whether this manager ever began to put a job's files into the workspace.
+        self.has_published = False
         # Harvest into the *session workspace*, which is what both the docs
         # ("harvests out.tar.gz back into the workspace under hpc/<job_id>/")
         # and the bundled skills describe. It used to land under the global
@@ -1809,6 +1830,7 @@ class ComputeManager:
         re-resolves the `hpc` pathname, so the parent cannot be substituted after
         the check to redirect a removal or write outside the opened directory.
         """
+        self.has_published = True
         try:
             root_fd = os.open(
                 self._hpc_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -3623,9 +3645,13 @@ class ComputeManager:
             raise ComputeError(f"no such job {job_id!r}", "not_found")
         lock = _collect_lock(job_id)
         if not lock.acquire(timeout=self._HELPER_TIMEOUT_S):
+            # Whoever has it may be done with the job, and busy with its files.
+            ssh = self._split(job["provider"])[0] == "ssh"
+            recorded = self._stored_terminal_result(job, left_on_remote=ssh)
             return self._with_job_facts(
                 job,
-                {
+                recorded
+                or {
                     "status": "unknown",
                     "exit_code": None,
                     "error_kind": "harvest_pending",
@@ -4651,7 +4677,12 @@ class ComputeManager:
         else:
             if states.is_terminal(result.get("status")):
                 if not result.get("cached"):
-                    self._stopped.harvests.append(self._with_job_facts(job, result))
+                    harvest = self._with_job_facts(job, result)
+                    register = getattr(_REGISTERING, "register", None)
+                    if register is not None:
+                        register(harvest)
+                    else:
+                        self._stopped.harvests.append(harvest)
                 return None
             error = str(result.get("reason") or "the job is reported as running")
             if result.get("error_kind") == "harvest_pending":
@@ -4670,7 +4701,10 @@ class ComputeManager:
         )
 
     def take_stop_harvests(self) -> list[dict]:
-        """What this thread's last cancel or close collected, handed out once."""
+        """What this thread's last cancel or close collected, handed out once.
+
+        Nothing under `register_collected_jobs`, which was given it already.
+        """
         harvests: list[dict] = self._stopped.__dict__.pop("harvests", [])
         return harvests
 
