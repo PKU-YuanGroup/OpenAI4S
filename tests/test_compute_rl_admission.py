@@ -6,7 +6,7 @@ import types
 import pytest
 
 from openai4s.compute import registry, states
-from openai4s.compute.manager import ComputeError, ComputeManager
+from openai4s.compute.manager import CappedTimeout, ComputeError, ComputeManager
 from openai4s.config import Config
 from openai4s.rl import ResourceAdmission, ResourceCapacity, ResourceRequest
 from openai4s.store import get_store
@@ -150,10 +150,12 @@ def test_indeterminate_submit_keeps_resource_reserved(cfg, monkeypatch):
     admission = ResourceAdmission(ResourceCapacity(1, 0, 0), clock_ms=lambda: 100)
     manager = ComputeManager(cfg, resource_admission=admission)
 
-    def fail(*args, **kwargs):
-        raise TimeoutError("provider did not answer")
+    def got_the_job_and_never_answered(argv, **kwargs):
+        raise CappedTimeout(argv, kwargs["timeout"])
 
-    monkeypatch.setattr("openai4s.compute.manager.subprocess.Popen", fail)
+    monkeypatch.setattr(
+        "openai4s.compute.manager._run_capped", got_the_job_and_never_answered
+    )
     with pytest.raises(ComputeError) as error:
         manager.submit(
             {
@@ -166,6 +168,28 @@ def test_indeterminate_submit_keeps_resource_reserved(cfg, monkeypatch):
     rows = get_store(cfg.db_path).list_compute_jobs()
     record = admission.get(rows[0]["job_id"])
     assert record is not None and record.state == "reserved"
+
+
+def test_a_job_that_was_never_sent_releases_its_resource(cfg, monkeypatch):
+    admission = ResourceAdmission(ResourceCapacity(1, 0, 0), clock_ms=lambda: 100)
+    manager = ComputeManager(cfg, resource_admission=admission)
+
+    def no_ssh(*args, **kwargs):
+        raise FileNotFoundError("ssh")
+
+    monkeypatch.setattr("openai4s.compute.manager.subprocess.Popen", no_ssh)
+    with pytest.raises(ComputeError) as error:
+        manager.submit(
+            {
+                "provider": "ssh:lab",
+                "command": "sleep 1",
+                "resource_request": {"cpu_cores": 1},
+            }
+        )
+    assert error.value.indeterminate is False
+    rows = get_store(cfg.db_path).list_compute_jobs()
+    record = admission.get(rows[0]["job_id"])
+    assert record is not None and record.state == "released"
 
 
 def test_restart_reconciles_terminal_compute_rows_before_new_submits(cfg):
