@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
@@ -51,6 +51,7 @@ from openai4s.host.remote_capabilities import (
     normalize_remote_capability_probe as _normalize_remote_capability_probe,
 )
 from openai4s.host.remote_science import RemoteScienceService
+from openai4s.host.run_evidence import RunEvidence, RunEvidenceScope
 from openai4s.host.session import SessionControlService
 from openai4s.host.skills import SkillService
 from openai4s.llm import chat
@@ -1712,6 +1713,7 @@ class HostDispatcher:
         # scope and therefore cannot leave receipts for a later Cell to drain.
         self._native_artifact_local = threading.local()
         self._artifact_receipt_local = threading.local()
+        self._run_evidence = RunEvidenceScope()
         self._download_cancellation_local = threading.local()
         self._bash_authorization = BashAuthorizationService(
             workspace=lambda: self._files.workspace(),
@@ -1781,6 +1783,7 @@ class HostDispatcher:
         self._remote_science_service = RemoteScienceService(
             registry_factory=self._compute_registry,
             provenance_recorder=lambda *args: self._record_remote_prov(*args),
+            current_run=self._run_evidence.current,
         )
         # App tiles rendered this session, most recent last.
         #
@@ -2047,6 +2050,7 @@ class HostDispatcher:
         had bound), and it starts no background work: nobody reads what it
         returns, and a Stop that made its reader leave has already stopped
         what its turn had launched, so a launch made now would outlive it.
+        What it leaves for its files is not the next Cell's either.
         """
 
         local = getattr(self, "_cell_origin_local", None)
@@ -2055,7 +2059,7 @@ class HostDispatcher:
         previous = getattr(local, "reader_left", False)
         local.reader_left = True
         try:
-            with self.bind_cell_origin(origin):
+            with self.bind_cell_origin(origin), self.bind_run_evidence():
                 yield
         finally:
             local.reader_left = previous
@@ -2397,6 +2401,11 @@ class HostDispatcher:
                     pass
             else:
                 self._artifact_receipt_local.receipts = previous
+
+    def bind_run_evidence(self) -> AbstractContextManager[RunEvidence]:
+        """Collect what this thread's Host calls leave for one run's files."""
+
+        return self._run_evidence.bind()
 
     def _serving_agent_cell(self) -> bool:
         """G-98: a foreground Agent Cell is making the Host call being served.
@@ -3390,6 +3399,8 @@ class HostDispatcher:
                 ),
             ):
                 result = handler(*args)
+            if control_tool is not None and control_tool.writes_files:
+                self._run_evidence.note_written(result)
             if method in NATIVE_ARTIFACT_RECEIPT_METHODS:
                 result = self._commit_or_queue_artifact_receipt(result)
             if (

@@ -200,6 +200,7 @@ from openai4s.server.artifacts import (
     PromotionTarget,
     WorkspaceSnapshot,
     artifact_receipt_map,
+    keep_run_evidence,
 )
 from openai4s.server.auto_budget import (
     AutoBudgetAdmission,
@@ -10394,12 +10395,21 @@ class SessionRunner:
 
         try:
             binder = getattr(st.dispatcher, "bind_native_artifact_committer", None)
+            evidence_binder = getattr(st.dispatcher, "bind_run_evidence", None)
             with (
-                binder(commit_artifacts)
-                if tool_name in HostDispatcher.NATIVE_ARTIFACT_RECEIPT_METHODS
-                and callable(binder)
-                else nullcontext()
+                (
+                    binder(commit_artifacts)
+                    if tool_name in HostDispatcher.NATIVE_ARTIFACT_RECEIPT_METHODS
+                    and callable(binder)
+                    else nullcontext()
+                ),
+                (
+                    evidence_binder() if callable(evidence_binder) else nullcontext()
+                ) as evidence,
             ):
+                # Which file the tool wrote, before the capture that may be part
+                # of the call: a background Cell may have written it, too.
+                keep_run_evidence(before, evidence)
                 result = invoke()
             if commit_failure:
                 failure = RuntimeError(
@@ -14363,6 +14373,8 @@ class SessionRunner:
             # SEC-8: who submitted this Cell, bound host-side for its Host
             # calls, so `host.exec_background` cannot claim another origin.
             origin_binder = getattr(st.dispatcher, "bind_cell_origin", None)
+            # What the Cell's Host calls leave for its files, and for no others.
+            evidence_binder = getattr(st.dispatcher, "bind_run_evidence", None)
             # NB-9: the session's cell number, so the kernel names this cell's
             # code `<cell N>` in tracebacks -- the number the chat card and the
             # Notebook show. Only for kernels whose execute takes it.
@@ -14372,6 +14384,9 @@ class SessionRunner:
                     receipt_binder() if callable(receipt_binder) else nullcontext([])
                 ) as artifact_receipts,
                 origin_binder(origin) if callable(origin_binder) else nullcontext(),
+                (
+                    evidence_binder() if callable(evidence_binder) else nullcontext()
+                ) as evidence,
             ):
                 if callable(binder):
                     with binder(action_context):
@@ -14392,6 +14407,8 @@ class SessionRunner:
                     )
             if artifact_receipts:
                 result["_openai4s_artifact_receipts"] = list(artifact_receipts)
+            if evidence is not None:
+                evidence.accompany(result)
             return result
 
         try:

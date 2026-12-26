@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 import uuid
 import weakref
 from collections.abc import Container, Iterable, Mapping
@@ -38,6 +39,7 @@ from openai4s.artifact_restore import (
     trusted_snapshot_roots,
 )
 from openai4s.execution import CaptureResult
+from openai4s.host.run_evidence import RUN_EVIDENCE, RunEvidence, run_evidence
 from openai4s.security.fsprobe import (
     lstat_is_symlink,
     open_file_nofollow,
@@ -345,20 +347,72 @@ WorkspaceFileState = tuple[int, int, int, int, int, str | None]
 WorkspaceSnapshot = dict[str, WorkspaceFileState]
 
 
+#: Where results were computed: one entry for each call to another machine.
+_Remote = list[dict[str, Any]]
+
+
 class _Baseline(dict[str, WorkspaceFileState]):
     """A snapshot that a run is compared with when it is over.
 
     ``collected`` is what the run must not take for its own work: files of a
     remote job that a refresh or a cancel brought in meanwhile and registers
     itself, each with the identity it had then.
+
+    Whatever else changed may be the work of another run that was under way in the
+    same workspace. ``alone`` says that there was none. ``left`` has the files that
+    another one surely wrote before it ended: the identity of a file then, and where
+    that run had its results computed.
+
+    ``evidence`` is what is known of this run, and ``wrote`` has the files that it
+    surely wrote, once it is ``over``.
     """
 
-    __slots__ = ("__weakref__", "collected", "workspace")
+    __slots__ = (
+        "__weakref__",
+        "alone",
+        "collected",
+        "evidence",
+        "left",
+        "over",
+        "started",
+        "workspace",
+        "wrote",
+    )
 
     def __init__(self, workspace: str) -> None:
         super().__init__()
         self.workspace = workspace
         self.collected: WorkspaceSnapshot = {}
+        self.started = time.time()
+        self.alone = True
+        self.over = False
+        self.left: dict[str, dict[WorkspaceFileState, _Remote]] = {}
+        self.evidence: RunEvidence | None = None
+        self.wrote: set[str] = set()
+
+    @property
+    def remote(self) -> _Remote:
+        """What the run had computed on other machines by now."""
+        return list(self.evidence.remote) if self.evidence is not None else []
+
+
+def keep_run_evidence(before: WorkspaceSnapshot, evidence: RunEvidence | None) -> None:
+    """Keep what is known of a run with its baseline, for the capture of its files."""
+    if isinstance(before, _Baseline):
+        before.evidence = evidence
+
+
+def take_run_evidence(before: WorkspaceSnapshot, result: object) -> None:
+    """Do so when the evidence came with the run's result, and take it off that."""
+    keep_run_evidence(before, run_evidence(result))
+    if isinstance(result, dict):
+        result.pop(RUN_EVIDENCE, None)
+
+
+def give_up_on_run(before: WorkspaceSnapshot) -> None:
+    """Say that a run is over whose files nobody is going to look for."""
+    if isinstance(before, _Baseline):
+        before.over = True
 
 
 @dataclass(frozen=True)
@@ -843,6 +897,7 @@ class DelegatedCellCaptureHooks:
         producing_cell_id = None
         if isinstance(result, dict) and result.get("id"):
             producing_cell_id = str(result["id"])
+        take_run_evidence(token.before, result)
         artifact_receipts = self._validated_receipts_or_claim(token, result)
         self._capture(
             token,
@@ -3758,6 +3813,7 @@ class ArtifactManager:
         exec_id: str,
         before: WorkspaceSnapshot,
         emit: EventSink,
+        kernel: Mapping[str, Any] | None = None,
     ) -> list[dict]:
         """Register what one finished background cell wrote (ART-5).
 
@@ -3767,24 +3823,50 @@ class ArtifactManager:
         and the Artifact list did not. The job's lifetime snapshots at launch
         and calls this when it ends. Bytes a foreground Cell already captured
         (same name, same checksum as the head) are not versioned again.
+
+        Unless the list is wrong about where they were computed. It says nothing
+        when the job saved the file itself, or when a run that ended first found
+        it. And it can name the wrong machine when two runs wrote the file.
+
+        A job can take hours, and the workspace is not its own: the agent goes on,
+        and people do. So a file names a machine only if it is known who wrote it.
+        ``kernel`` tells which one the job ran in.
         """
-        after = self.snapshot(session.workspace)
+        after = self._file_identities(session.workspace)
+        changed = self._changed_since(before, after)
+        self._settle_run(session, before, after, changed)
+        own = before.remote if isinstance(before, _Baseline) else []
+        environments: dict[str, str | None] = {}
+
+        def environment(remote: _Remote) -> str | None:
+            """What is known of the job's kernel is true of its own files only."""
+            key = json.dumps([remote is own, remote], default=str)
+            if key not in environments:
+                environments[key] = self._background_environment(
+                    kernel if remote is own else None, remote
+                )
+            return environments[key]
+
         records: list[dict] = []
-        for raw in sorted(self._changed_since(before, after)):
+        for raw in sorted(changed):
             path = Path(raw)
             try:
-                relative = str(path.relative_to(session.workspace))
-                existing = self.store.artifact_by_filename(
-                    relative, session.root_frame_id, strict=True
-                )
-                head = (
-                    self.store.version_meta(existing["latest_version_id"])
-                    if existing and existing.get("latest_version_id")
-                    else None
-                )
-                if head and head.get("checksum") == self.checksum(path):
+                listed = self._listed_version(session, path)
+                remote = self._computed_where(session, before, raw, after[raw], own)
+                if listed is not None and (
+                    remote is None
+                    or bool(remote) == self._names_a_machine(listed)
+                    or not self._is_new(before, listed)
+                ):
                     continue
-                record = self.register_file(session, path, exec_id, emit)
+                record = self.register_file(
+                    session,
+                    path,
+                    exec_id,
+                    emit,
+                    env_snapshot_id=environment(remote) if remote else None,
+                    reuse_matching_head=remote is None,
+                )
             except Exception as error:  # noqa: BLE001 — one file never blocks the rest
                 record_diagnostic(error, surface="artifacts:capture:background")
                 continue
@@ -3793,6 +3875,18 @@ class ArtifactManager:
         return records
 
     def snapshot(self, workspace: Path) -> WorkspaceSnapshot:
+        """Take stock of the workspace before a run, which others get to know of."""
+        baseline = _Baseline(self._claim_workspace_key(workspace))
+        with self._baseline_lock:
+            for run in self._open_baselines.values():
+                if run.workspace == baseline.workspace and not run.over:
+                    run.alone = baseline.alone = False
+            # Before the walk: files can arrive in a part that it has passed.
+            self._open_baselines[id(baseline)] = baseline
+        baseline.update(self._file_identities(workspace))
+        return baseline
+
+    def _file_identities(self, workspace: Path) -> WorkspaceSnapshot:
         """Return kernel-owned file identities for deliverable change detection.
 
         An mtime alone is caller-controlled: ``os.utime`` and ``copy2`` can
@@ -3804,10 +3898,7 @@ class ArtifactManager:
         rather than to workspace bytes. Multi-gigabyte scientific inputs retain
         the constant-I/O metadata path everywhere.
         """
-        result = _Baseline(self._claim_workspace_key(workspace))
-        with self._baseline_lock:
-            # Before the walk: files can arrive in a part that it has passed.
-            self._open_baselines[id(result)] = result
+        result: WorkspaceSnapshot = {}
         try:
             repo_roots = {git_dir.parent for git_dir in workspace.rglob(".git")}
         except OSError:
@@ -3821,6 +3912,120 @@ class ArtifactManager:
             if fingerprint is not None:
                 result[str(path)] = fingerprint
         return result
+
+    def _settle_run(
+        self,
+        session: ArtifactSession,
+        before: WorkspaceSnapshot,
+        after: WorkspaceSnapshot,
+        changed: list[str],
+        produced: Iterable[str] = (),
+    ) -> None:
+        """Note which files a run that is over surely wrote, and tell the others.
+
+        ``produced`` are files that the caller knows to be the run's, besides its
+        evidence. The others get to know the identity that a file has now: once it
+        has another one, it is no longer this run's work.
+        """
+        if not isinstance(before, _Baseline):
+            return
+        names = {*produced, *(before.evidence.written if before.evidence else ())}
+        wrote = {str(session.workspace / os.path.normpath(name)) for name in names}
+        with self._baseline_lock:
+            before.wrote = wrote.intersection(changed)
+            before.over = True
+            for run in self._open_baselines.values():
+                if run is before or run.workspace != before.workspace:
+                    continue
+                for path in before.wrote:
+                    left = run.left.setdefault(path, {})
+                    left[after[path]] = [] if after[path] in left else before.remote
+
+    def _computed_where(
+        self,
+        session: ArtifactSession,
+        before: WorkspaceSnapshot,
+        path: str,
+        identity: WorkspaceFileState,
+        own: _Remote,
+    ) -> _Remote | None:
+        """Where a changed file was computed, or ``None`` if nobody can tell.
+
+        Comparing the workspace with what it was does not tell who changed it:
+        whatever ran meanwhile did so, too. A file is the work of the run that
+        surely wrote it, for as long as it is as that run left it. If two did,
+        a sub-agent's Cell being one as well, nobody knows who came last, and it
+        names no machine.
+
+        ``identity`` is what the file was when the run was over, and ``own`` where
+        that had its results computed. Another one may have written to the file
+        since, so ask right before it is registered.
+        """
+        by_sub_agent = self._remote_of_sub_agent(session, Path(path))
+        if not isinstance(before, _Baseline):
+            return by_sub_agent
+        now = self._live_fingerprint(Path(path))
+        with self._baseline_lock:
+            by_other = before.left.get(path, {}).get(now) if now is not None else None
+        by_itself = own if now == identity and path in before.wrote else None
+        known = [one for one in (by_itself, by_other, by_sub_agent) if one is not None]
+        if len(known) > 1:
+            return []
+        return known[0] if known else None
+
+    def _sub_agent_at_work(self, session: ArtifactSession, since: float) -> bool:
+        """Whether a sub-agent could have written files here since that time."""
+        ran_since = self._ask_sub_agents(session, "ran_since")
+        return ran_since is not None and bool(ran_since(since))
+
+    def _remote_of_sub_agent(
+        self, session: ArtifactSession, path: Path
+    ) -> _Remote | None:
+        """What the sub-agent's Cell that wrote the file had computed elsewhere.
+
+        ``None`` when none did, or when the file has changed since.
+        """
+        remote_for = self._ask_sub_agents(session, "remote_for")
+        return remote_for(path) if remote_for is not None else None
+
+    def _ask_sub_agents(self, session: ArtifactSession, question: str) -> Any:
+        """A question to the session's sub-agents, if they are to be asked.
+
+        With trusted delivery each of their Cells is a run with a baseline of its
+        own, which registers its own files.
+        """
+        runner = getattr(session, "delegation_runner", None)
+        ask = getattr(runner, question, None)
+        return ask if callable(ask) and not self.trusted_delivery else None
+
+    def _listed_version(
+        self, session: ArtifactSession, path: Path
+    ) -> dict[str, Any] | None:
+        """The current version of a file, if the file still has its bytes."""
+        artifact = self.store.artifact_by_filename(
+            str(path.relative_to(session.workspace)), session.root_frame_id, strict=True
+        )
+        version_id = artifact.get("latest_version_id") if artifact else None
+        head = self.store.version_meta(version_id) if version_id else None
+        return head if head and head.get("checksum") == self.checksum(path) else None
+
+    def _names_a_machine(self, version: Mapping[str, Any]) -> bool:
+        """Whether a version says that it was computed on another machine."""
+        snapshot_id = version.get("env_snapshot_id")
+        snapshot = self.store.get_env_snapshot(snapshot_id) if snapshot_id else None
+        return bool(snapshot and snapshot.get("remote"))
+
+    def _is_new(self, before: WorkspaceSnapshot, version: Mapping[str, Any]) -> bool:
+        """Whether a version has other bytes than the file had before a run.
+
+        A run did not compute the bytes that were there already. It only opened
+        the file, or set its time.
+        """
+        began = before.started * 1000 if isinstance(before, _Baseline) else 0.0
+        for earlier in self.store.list_versions(version["artifact_id"]):
+            if earlier["created_at"] < began:
+                return earlier["checksum"] != version["checksum"]
+        return True
 
     def files_in(self, workspace: Path, folder: str) -> WorkspaceSnapshot:
         """The identity of every file in one folder of the workspace.
@@ -4057,7 +4262,8 @@ class ArtifactManager:
         size/mtime/ctime fingerprint changes and the stale claim is discarded.
         """
 
-        for raw_path in self._changed_since(before, self.snapshot(workspace)):
+        after = self._file_identities(workspace)
+        for raw_path in self._changed_since(before, after):
             self._put_delegated_claim(
                 Path(raw_path), workspace=workspace, failed=failed
             )
@@ -4160,8 +4366,14 @@ class ArtifactManager:
         input_version_ids: list[str] | tuple[str, ...] | None = None,
         expected_checksum: str | None = None,
         frozen_snapshot: FrozenCaptureSnapshot | None = None,
+        reuse_matching_head: bool = True,
     ) -> dict | None:
-        """Persist one produced file as a versioned artifact and notify the UI."""
+        """Persist one produced file as a versioned artifact and notify the UI.
+
+        Trusted delivery reuses the current version when the bytes are the same.
+        A version keeps the provenance it has, so a caller that has some to add
+        turns off ``reuse_matching_head``.
+        """
         relative = str(path.relative_to(session.workspace))
         frozen = frozen_snapshot
         if frozen is not None:
@@ -4211,7 +4423,7 @@ class ArtifactManager:
         if frozen is not None:
             record_fields.update(
                 snapshot_path=str(frozen.path),
-                reuse_matching_head=True,
+                reuse_matching_head=reuse_matching_head,
             )
         try:
             record = self.store.record_cell_artifact(**record_fields)
@@ -4484,6 +4696,10 @@ class ArtifactManager:
         child frame whose own kernel wrote it; that file is registered under
         the child frame with the child's environment, every other file under
         ``producer_frame_id`` as before.
+
+        What the Cell had computed on another machine is on ``before`` (see
+        :func:`keep_run_evidence`), and only its own files say so.
+        ``drain_remote_provenance`` gives what no run asked for.
         """
         receipt_map = (
             artifact_receipt_map(artifact_receipts.values())
@@ -4515,12 +4731,12 @@ class ArtifactManager:
                         )
             except Exception:  # noqa: BLE001 — capture is best-effort
                 figures = []
-        after = self.snapshot(session.workspace)
-        changed = [
-            Path(path)
-            for path in self._changed_since(before, after)
-            if only is None or path in only
-        ]
+        after = self._file_identities(session.workspace)
+        changed_paths = self._changed_since(before, after)
+        self._settle_run(
+            session, before, after, changed_paths, (*figures, *receipt_map)
+        )
+        changed = [Path(path) for path in changed_paths if only is None or path in only]
         if honor_delegated_claims:
             workspace_key = self._claim_workspace_key(session.workspace)
             with self._delegated_claim_lock:
@@ -4590,50 +4806,41 @@ class ArtifactManager:
         # `language` and the session's frame id were already in scope here and
         # simply were not passed on, which is why every artifact was stamped
         # with the daemon's Python environment regardless of what ran.
-        # Drained on EVERY cell, not only on cells that wrote files. The
-        # buffer's own docstring says "drained per cell", and it was not: a
-        # cell that ran a remote GPU job and produced no local output left its
-        # entry sitting there, and the next cell that happened to write a file
-        # was stamped with it. A fold in cell 3 became the provenance of a
-        # figure from cell 7 — provenance that is wrong rather than absent,
-        # which is the failure this subsystem exists to prevent.
         #
-        # `capture_environment` is what performs the drain, so it is called
-        # either way; its result is only *kept* when there is an artifact to
-        # attach it to. A remote run whose cell produced nothing has no
-        # artifact to describe, and discarding it is the honest outcome.
-        # Two different concerns, separated because they want opposite answers
-        # on a cell that wrote nothing.
-        #
-        # The DRAIN must happen every cell. The buffer's own docstring says
-        # "drained per cell" and it was not: the whole block was gated on the
-        # cell having written files, so a cell that ran a remote GPU job and
-        # produced no local output left its entry sitting there, and the next
-        # cell that happened to write something was stamped with it. A fold in
-        # cell 3 became the provenance of a figure from cell 7 — provenance
-        # that is wrong rather than absent.
+        # What a run had computed on another machine comes with that run. The
+        # rest is DRAINED on every cell, also on one that wrote no file: an entry
+        # left sitting there is stamped on whatever the next cell writes. A fold
+        # in cell 3 became the provenance of a figure from cell 7 — provenance
+        # that is wrong rather than absent, which is the failure this subsystem
+        # exists to prevent.
         #
         # The environment FREEZE should not happen on such a cell: it lists
         # packages, and there is no artifact for it to describe. Skipping it
         # was the sound half of the old behaviour and is kept.
         try:
-            remote_entries = (
-                drain_remote_provenance()
-                if drain_remote_provenance is not None
-                else None
+            unasked = list(
+                drain_remote_provenance() or () if drain_remote_provenance else ()
             )
-            env_snapshot_id = (
-                self.capture_environment(
-                    lambda: remote_entries,
-                    root_frame_id=(
-                        producer_frame_id or getattr(session, "root_frame_id", None)
-                    ),
-                    language=language,
+            own: _Remote = []
+            alone = False
+            if isinstance(before, _Baseline):
+                own = before.remote
+                alone = before.alone and not self._sub_agent_at_work(
+                    session, before.started
                 )
-                if changed
-                else None
-            )
-            child_env_snapshots: dict[str, str | None] = {}
+            environments: dict[str, str | None] = {}
+
+            def environment(
+                frame_id: str | None, runtime: str, remote: _Remote
+            ) -> str | None:
+                """One snapshot for all the files of which the same is known."""
+                key = json.dumps([frame_id, runtime, remote], default=str)
+                if key not in environments:
+                    environments[key] = self.capture_environment(
+                        lambda: remote, root_frame_id=frame_id, language=runtime
+                    )
+                return environments[key]
+
             for path in sorted(
                 changed,
                 key=lambda item: (
@@ -4641,8 +4848,27 @@ class ArtifactManager:
                     str(item),
                 ),
             ):
+                raw = str(path)
                 relative = str(path.relative_to(session.workspace))
                 receipt = receipt_map.get(relative) or {}
+                # The bytes of a receipt were checked against it.
+                remote = (
+                    own
+                    if receipt
+                    else self._computed_where(session, before, raw, after[raw], own)
+                )
+                if remote is None and alone:
+                    # Whatever changed is taken for the work of the one Cell.
+                    remote = own
+                elif (
+                    remote
+                    and remote is not own
+                    and self._remote_of_sub_agent(session, path) is None
+                    and self._listed_version(session, path) is not None
+                ):
+                    # The run that wrote it has listed it, with its own code and
+                    # its own kernel.
+                    continue
                 # Passing the snapshot transfers cleanup/DB ownership to
                 # register_file.  Pop first so an emitter failure after the DB
                 # commit cannot make this outer cleanup unlink a referenced
@@ -4653,7 +4879,6 @@ class ArtifactManager:
                     else None
                 )
                 producer = producer_frame_id
-                file_env_snapshot_id = env_snapshot_id
                 child = None
                 if producer_for_path is not None and relative not in receipt_map:
                     try:
@@ -4661,21 +4886,22 @@ class ArtifactManager:
                     except Exception:  # noqa: BLE001 - attribution is best-effort
                         child = None
                 if child:
+                    # The child's own Python kernel wrote it (the write audit
+                    # is Python-only).
                     producer = child
-                    if child not in child_env_snapshots:
-                        # The child's own Python kernel wrote it (the write
-                        # audit is Python-only); the parent Cell's remote
-                        # entries are not known to be the child's.
-                        child_env_snapshots[child] = self.capture_environment(
-                            None, root_frame_id=child, language="python"
-                        )
-                    file_env_snapshot_id = child_env_snapshots[child]
+                    env_snapshot_id = environment(child, "python", remote or [])
+                else:
+                    env_snapshot_id = environment(
+                        producer_frame_id or getattr(session, "root_frame_id", None),
+                        language,
+                        remote or unasked,
+                    )
                 metadata = self.register_file(
                     session,
                     path,
                     cell_id,
                     emit,
-                    env_snapshot_id=file_env_snapshot_id,
+                    env_snapshot_id=env_snapshot_id,
                     producer_frame_id=producer,
                     source=receipt.get("source"),
                     input_version_ids=receipt_lineage.get(relative),
@@ -4739,9 +4965,9 @@ class ArtifactManager:
         files all the while, and may still be. That Cell in turn will find these
         files when it ends, and must not register them again as its own.
 
-        Nor can it drain the buffered remote provenance. Only ``host.fold`` and
-        ``host.score_mutations`` put anything there, for the Cell that called
-        them. Where a job's files came from is in ``artifact_receipts``.
+        Nor can it drain the remote provenance that the session holds, which is
+        never about a job. Where a job's files came from is in
+        ``artifact_receipts``.
         """
         home = os.path.realpath(session.workspace)
         collected = {
@@ -4810,6 +5036,28 @@ class ArtifactManager:
                 remote = drain_remote_provenance()
                 if remote:
                     snapshot["remote"] = remote
+            return self.store.upsert_env_snapshot(snapshot)
+        except Exception:  # noqa: BLE001 — provenance cannot break artifact saving
+            return None
+
+    def _background_environment(
+        self, kernel: Mapping[str, Any] | None, remote: _Remote
+    ) -> str | None:
+        """Record where a file that a background Cell registers was computed.
+
+        ``kernel`` is the one that was started for this Cell and ended with it. No
+        generation of the session's describes it. ``None``: another run wrote the
+        file, and which kernel that had is not known here.
+        """
+        try:
+            described = {"environment": {"runtime": "python", **(kernel or {})}}
+            snapshot = self._snapshot_for(described, "python")
+            snapshot["provenance"] = (
+                "read when the background Cell's own kernel ended"
+                if kernel is not None
+                else "not known: another run wrote the file, in a kernel of its own"
+            )
+            snapshot["remote"] = remote
             return self.store.upsert_env_snapshot(snapshot)
         except Exception:  # noqa: BLE001 — provenance cannot break artifact saving
             return None
@@ -5046,8 +5294,13 @@ class BackgroundCaptureLifetime:
         records: list[dict] = []
         try:
             if self._before is not None:
+                take_run_evidence(self._before, self._outcome)
                 records = self._manager.capture_background(
-                    self._session, self._exec_id, self._before, self._emit
+                    self._session,
+                    self._exec_id,
+                    self._before,
+                    self._emit,
+                    kernel=(self._outcome or {}).get("kernel"),
                 )
         except Exception as error:  # noqa: BLE001 — the job's outcome stands
             record_diagnostic(error, surface="artifacts:capture:background")

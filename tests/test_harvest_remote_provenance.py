@@ -1,12 +1,13 @@
 """Which capture takes the note of where a remote result was computed.
 
 `host.fold` and `host.score_mutations` run on another machine. Where they ran
-(host, engine, remote directory) waits in a buffer of the session until the Cell
-that called them is over, and `ArtifactManager.capture` then drains the buffer
-into the environment it records for the files of that Cell. An entry that stayed
-behind would be attached to whatever cell wrote a file next: the fold in cell 3
-becoming the provenance of a figure from cell 7, which the comment inside
-`capture` describes as a fixed bug.
+(host, engine, remote directory) goes with the Cell that called them; see
+`test_remote_provenance_per_run.py`. Only a call that no Cell made still waits in
+a buffer of the session, and `ArtifactManager.capture` drains that buffer into
+the environment it records for the files of a Cell. An entry that stayed behind
+would be attached to whatever cell wrote a file next: the fold in cell 3 becoming
+the provenance of a figure from cell 7, which the comment inside `capture`
+describes as a fixed bug.
 
 This file also used to require that the refresh of a remote job drains the
 buffer. It must not. A job puts nothing there, since its origin is in its Stage
