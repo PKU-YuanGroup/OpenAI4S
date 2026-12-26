@@ -78,6 +78,9 @@ What else changes:
   `OPENAI4S_SECRET_STORE=plaintext`, changing the API key of a model profile
   could do it too, when another request read a key at that moment. From then on,
   every request that needed the database waited until the daemon was restarted.
+  Also, a message with a very long word in it, such as a DNA sequence of 100,000
+  letters, no longer keeps every other request waiting for minutes while its
+  turn begins.
 - **A session exported as Markdown.** Under each Cell stands the image that
   this Cell saved, with the version and the name the file has now. 1.0.4 used
   the file's newest version, and only under the first Cell that wrote a file of
