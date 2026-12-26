@@ -1105,13 +1105,20 @@ function optionalCount(value: unknown): number | undefined {
   return Math.max(0, Math.floor(value));
 }
 
+/** What a stop writes on a job that it ended with its sandbox, because it is still worth knowing. */
+const BY_THE_STOP = [
+  "the provider did not answer whether this job had already ended",
+  "uploading its files used up the lifetime of the sandbox",
+];
+
 function sanitizeComputeTask(raw: unknown): ComputeTask {
   const task = asRecord(raw);
   const outputs = asRecord(task.outputs);
   // What ended these is in `termination_reason`. A `reason` beside it is from
-  // before, such as a submit that got no answer.
+  // before, such as a submit that got no answer, or the stop itself has written it.
   const released =
-    task.termination_reason === "handle_closed" || task.termination_reason === "sandbox_destroyed";
+    (task.termination_reason === "handle_closed" || task.termination_reason === "sandbox_destroyed") &&
+    !BY_THE_STOP.some((start) => String(task.reason ?? "").startsWith(start));
   return {
     job_id: publicText(task.job_id, 120),
     provider: publicText(task.provider, 64),

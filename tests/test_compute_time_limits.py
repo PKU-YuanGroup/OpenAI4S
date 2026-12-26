@@ -36,7 +36,13 @@ from openai4s.compute.manager import ComputeError, ComputeManager
 from openai4s.config import Config
 from openai4s_compute_provider import STAGE_PREFIX, ByocError, ByocResident
 from tests import test_compute_warm_sandbox
-from tests.test_compute_cancel_ended_job import _has_words, _rent, _row, _until
+from tests.test_compute_cancel_ended_job import (
+    _has_words,
+    _rent,
+    _row,
+    _shown_beside_a_stop,
+    _until,
+)
 from tests.test_compute_warm_sandbox import _close, _page, _rows, _submit
 
 # The provider is a stand-in, so what the routes answer here is not evidence for
@@ -818,7 +824,7 @@ def test_it_stays_on_record_until_the_provider_confirms(agent, cloud, stop):
         assert agent.close({"provider": "byoc:fake"})["sandbox_released"] is True
         why = _row(agent, row["job_id"])["reason"]
         assert "sandbox has been destroyed" in why and "did not confirm" not in why
-        assert _has_words(why)
+        assert _has_words(why) and _shown_beside_a_stop(why)
     assert cloud.running == []
     assert _submit(agent, **params)["status"] == states.RUNNING
 

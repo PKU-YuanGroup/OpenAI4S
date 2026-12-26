@@ -3969,7 +3969,7 @@ async function refreshComputeTask(jobId: string, button: HTMLButtonElement): Pro
   }
 }
 
-type ComputeCancelAnswer = { outcome?: unknown; reason?: unknown; task?: unknown };
+type ComputeCancelAnswer = { outcome?: unknown; reason?: unknown; hint?: unknown; task?: unknown };
 
 async function cancelComputeTask(asked: ComputeTask, button: HTMLButtonElement): Promise<void> {
   const id = S.currentId;
@@ -4004,7 +4004,7 @@ async function cancelComputeTask(asked: ComputeTask, button: HTMLButtonElement):
       if (body && body.outcome === "already_terminal") answer = body;
       else error = caught;
     }
-    const { outcome, reason, task } = answer || {};
+    const { outcome, reason, hint, task } = answer || {};
     const told = computeTaskAnswer(task, jobId);
     await settleComputeTask(
       jobId,
@@ -4014,7 +4014,7 @@ async function cancelComputeTask(asked: ComputeTask, button: HTMLButtonElement):
       (ended) =>
         error && !ended
           ? computeFailureText(error, jobId, "compute.cancelUnconfirmed")
-          : computeCancelText(shortRuntime(jobId), ended, outcome, reason, told?.reason),
+          : computeCancelText(shortRuntime(jobId), ended, outcome, reason, told?.reason, hint),
       sandboxMayBill(outcome, reason),
     );
   } finally {

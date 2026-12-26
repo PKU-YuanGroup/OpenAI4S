@@ -27,6 +27,7 @@ import os
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import threading
 import time
@@ -1275,9 +1276,40 @@ def test_so_does_a_poll_before_the_stop_has_written_down_what_it_ended(
 
     assert agent.cancel({"job_id": cancelled})["status"] == states.CANCELLED
 
-    assert seen == [states.RUNNING] * 3, "both of them, and the second one again"
+    assert seen == [states.UNKNOWN] * 3, "both of them, and the second one again"
     assert _ends(agent, cancelled, beside) == [(states.CANCELLED, None)] * 2
     assert not any(_row(agent, job_id)["reason"] for job_id in (cancelled, beside))
+
+
+@pytest.mark.parametrize("stop", ["cancel", "close"])
+def test_a_stop_that_could_not_be_written_down_leaves_no_job_running(
+    agent, cloud, monkeypatch, stop
+):
+    """The disk was full when it came to that. The sandbox was gone, and every poll said
+    that the job was running, for as long as this service lived."""
+    job_id = _rent(agent)
+
+    def full_disk(*_args, **_fields):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(agent, "_commit_terminal", full_disk)
+        with pytest.raises(sqlite3.OperationalError):
+            if stop == "cancel":
+                agent.cancel({"job_id": job_id})
+            else:
+                _close(agent, job_id)
+    assert cloud.running == []
+
+    for who in (agent, _page(agent)):
+        told = who.result({"job_id": job_id})
+        assert told["status"] == states.UNKNOWN
+        assert "cancel the job once more" in told["hint"]
+    row = _row(agent, job_id)
+    assert row["status"] == states.RUNNING and _has_words(row["reason"])
+    assert agent.cancel({"job_id": job_id}) == {"status": "cancelled"}
+    row = _row(agent, job_id)
+    assert (row["status"], row["reason"]) == (states.CANCELLED, "")
 
 
 @pytest.mark.parametrize("asks", ["result", "cancel"])
@@ -1367,6 +1399,33 @@ def test_its_sandbox_is_offered_only_to_a_job_that_would_get_it(
     assert (told["status"], told["error_kind"]) == (states.UNKNOWN, "unknown_state")
     assert "a cancel destroys that" in told["hint"]
     assert ("or submit the job again" in told["hint"]) is usable
+
+
+@pytest.mark.parametrize("lost", ["the job", "the answer to its submit"])
+def test_a_job_that_is_to_be_submitted_again_needs_another_key(
+    agent, cloud, vanishes, lost
+):
+    """`.result()` said to submit it again. With its idempotency key that was refused, and
+    the refusal said to "reconcile it instead of submitting again"."""
+    spec = {"provider": "byoc:fake", "command": "train.py", "idempotency_key": "run 1"}
+    if lost == "the job":
+        agent.submit(spec)
+        vanishes[""] = "directory"
+    else:
+        cloud.fail["submit"] = "the connection was cut"
+        with pytest.raises(ComputeError):
+            agent.submit(spec)
+        cloud.fail.clear()
+        vanishes[""] = "launch"
+    [first] = _rows(agent)
+    assert "submit" in agent.result({"job_id": first["job_id"]})["hint"]
+
+    with pytest.raises(ComputeError, match="submit this one under another key$") as no:
+        agent.submit(spec)
+
+    assert no.value.error_kind == "duplicate_request"
+    assert first["job_id"] in str(no.value) and "reconcile" not in str(no.value)
+    assert agent.submit(spec | {"idempotency_key": "run 2"})["status"] == states.RUNNING
 
 
 def test_a_job_that_was_started_does_not_end_for_want_of_a_trace(
@@ -1648,7 +1707,7 @@ def test_a_stop_waits_for_another_one_but_not_without_an_end(
     monkeypatch.setattr(agent, "_stops_at", lambda *_at: next(others, 0))
 
     if stop == "cancel":
-        with pytest.raises(ComputeError, match="another cancel or close") as refused:
+        with pytest.raises(ComputeError, match="another request") as refused:
             agent.cancel({"job_id": job_id})
         assert refused.value.indeterminate is True and _has_words(str(refused.value))
     else:
@@ -1656,7 +1715,8 @@ def test_a_stop_waits_for_another_one_but_not_without_an_end(
 
     assert next(others, 0), "it waited until the other one had left"
     row = _row(agent, job_id)
-    assert row["status"] == states.RUNNING and "does not know" not in row["reason"]
+    assert row["status"] == states.RUNNING
+    assert row["reason"].startswith("another request") and _has_words(row["reason"])
 
 
 def test_files_that_stay_away_are_not_given_up_for_the_next_job(agent, cloud, vanishes):

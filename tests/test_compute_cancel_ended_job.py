@@ -240,6 +240,17 @@ def _has_words(reason: str) -> bool:
     )
 
 
+def _shown_beside_a_stop(reason: str) -> bool:
+    """Whether the page shows this note on a job that a stop ended with its sandbox.
+
+    It leaves out what the record of such a job says from before, so it has to know what
+    the stop itself wrote there.
+    """
+    page = (ROOT / "frontend/src/features/timeline/sanitize.ts").read_text("utf-8")
+    known = page.split("const BY_THE_STOP = [")[1].split("]")[0]
+    return reason.startswith(tuple(re.findall(r'"([^"]+)"', known)))
+
+
 def _versions(client, frame, filename) -> int:
     artifact = client.store.artifact_by_filename(filename, frame, strict=True)
     return len(client.store.list_versions(artifact["artifact_id"])) if artifact else 0

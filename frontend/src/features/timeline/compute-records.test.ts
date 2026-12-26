@@ -547,6 +547,8 @@ const UNKNOWN = {
   zh: "提供方不认识这个任务所在的沙箱。它可能已被删除；也可能是用别的凭据、或在另一个 Docker 上创建的，那样它可能仍在运行并计费。（sbx-1）",
 };
 /** What a cancel writes on a job once it has destroyed a sandbox that had been stopped. */
+const ANOTHER_REQUEST =
+  "another request is still at work on this job or its sandbox, so this one ended nothing; try again in a few minutes";
 const GIVEN_UP =
   "its sandbox had been stopped, and a cancel destroyed it before the results of this job had been collected, so its " +
   "outcome is not known and its files are lost";
@@ -1180,6 +1182,43 @@ describe("a refresh or a cancel updates the row it was for", () => {
       zh: `远程任务 job-1 此前已结束（${status === "succeeded" ? "已完成" : "已取消"}），但没有确认它的沙箱已经销毁，沙箱可能仍在计费。请到该计算服务自己的控制台查看，如果它还在运行，就在那里停止它。`,
     })),
     {
+      // Somebody who stops it in the console, as they are told above, loses those files.
+      name: "202, over before, and its sandbox was kept for the files of another job",
+      verb: "cancel",
+      reply: (service) => ({
+        status: 202,
+        body: {
+          outcome: "cancel_indeterminate",
+          reason: "sandbox_unconfirmed",
+          hint:
+            "the sandbox may still be billing: it was kept, because another job in it has finished and its files could " +
+            "not be collected; refresh that one to try again, or cancel it to give its files up: job-2",
+          task: service.write("job-1", { status: "succeeded" }),
+        },
+      }),
+      warning: true,
+      en: "Job job-1 had already ended (completed). Its sandbox was kept and may still be billing, because another job in it has finished and its files could not be fetched. Refresh that job to try again, or cancel it to give its files up. (job-2)",
+      zh: "远程任务 job-1 此前已结束（已完成）。它的沙箱没有销毁，可能仍在计费，因为同一沙箱里的另一个任务已经跑完，但文件没能收回。刷新那个任务可以重试；取消那个任务，就会放弃它的文件。（job-2）",
+    },
+    {
+      name: "202, over before, and another request is at work on its sandbox",
+      verb: "cancel",
+      reply: (service) => ({
+        status: 202,
+        body: {
+          outcome: "cancel_indeterminate",
+          reason: "sandbox_unconfirmed",
+          hint:
+            "the sandbox may still be billing: it was not destroyed, because another request is still at work on it; " +
+            "read the list of jobs again in a few minutes",
+          task: service.write("job-1", { status: "succeeded" }),
+        },
+      }),
+      warning: true,
+      en: "Job job-1 had already ended (completed). Its sandbox was not destroyed and may still be billing, because another request is still at work on it. Look at this list again in a few minutes.",
+      zh: "远程任务 job-1 此前已结束（已完成）。它的沙箱没有销毁，可能仍在计费，因为另一个请求还在处理它。请几分钟后再看这个列表。",
+    },
+    {
       name: "202, over on record only, for nobody could ask about its sandbox",
       verb: "cancel",
       reply: (service) => ({
@@ -1247,6 +1286,14 @@ describe("a refresh or a cancel updates the row it was for", () => {
       warning: true,
       en: "Job job-1 was not cancelled. Another job in the same sandbox has finished, but its files could not be fetched, so a cancel ended nothing. Refresh that job to try again, or cancel this one once more to give its files up. (job-2)",
       zh: "远程任务 job-1 没有被取消。同一沙箱里的另一个任务已经跑完，但它的文件没能收回，所以取消没有结束任何任务。刷新那个任务可以重试；再取消一次这个任务，就会放弃它的文件。（job-2）",
+    },
+    {
+      name: "202, while another request was at work",
+      verb: "cancel",
+      reply: (service) => heldOff(service, ANOTHER_REQUEST),
+      warning: true,
+      en: "Job job-1 was not cancelled. Another request is still at work on this job or its sandbox, so this one ended nothing. Try again in a few minutes.",
+      zh: "远程任务 job-1 没有被取消。另一个请求还在处理这个任务或它的沙箱，所以这一次没有结束任何任务。请几分钟后再试。",
     },
     {
       // It had not ended before: this cancel has destroyed what was left of it.
@@ -1531,6 +1578,32 @@ describe("a refresh or a cancel updates the row it was for", () => {
     expect(textOf(rowOf("job-3"))).not.toContain("did not answer");
   });
 
+  it("a released job also says what the stop itself has written on it", async () => {
+    // Without the first, it reads as if the job had certainly not ended before.
+    const service = fakeService({ f: jobs(["job-1", "job-2"]) }, 20);
+    service.write("job-1", {
+      status: "cancelled",
+      reason:
+        "the provider did not answer whether this job had already ended when its sandbox was destroyed; if it had, " +
+        "its exit code and its files are lost",
+      termination_reason: "sandbox_destroyed",
+    });
+    service.write("job-2", {
+      status: "cancelled",
+      reason:
+        "uploading its files used up the lifetime of the sandbox that was created for this job, so the job was not " +
+        "started and that sandbox has been destroyed; submit it again with a longer lifetime (provider_params " +
+        "timeout): sbx-1",
+      termination_reason: "handle_closed",
+    });
+    await open("all");
+    expect(textOf(rowOf("job-1"))).toContain("Whether this job had already ended is not known");
+    expect(textOf(rowOf("job-2"))).toContain("Submit the job again with a longer lifetime");
+    await speak("zh");
+    expect(textOf(rowOf("job-1"))).toContain("不知道这个任务当时是否已经结束");
+    expect(textOf(rowOf("job-2"))).toContain("重新提交");
+  });
+
   it("says when a job was stopped for want of time in its sandbox, and what else went wrong", async () => {
     const why =
       "its sandbox was near the end of its lifetime (provider_params timeout), so the job was stopped " +
@@ -1722,8 +1795,7 @@ describe("a refresh or a cancel updates the row it was for", () => {
       "its files could not be collected, they go with its sandbox: its sandbox could not be asked for them any more",
       "its files could not be collected, they are in its sandbox, which the provider does not know and which may " +
         "still be running and billing: sbx-1",
-      "close could not confirm: another cancel or close is still at work on this sandbox, so this one ended nothing; " +
-        "try again in a few minutes",
+      ANOTHER_REQUEST,
     ];
     const ids = reasons.map((_, i) => `job-${i + 1}`);
     const service = fakeService({ f: jobs(ids) }, 20);
@@ -1736,7 +1808,7 @@ describe("a refresh or a cancel updates the row it was for", () => {
       "Its files could not be collected and go with its sandbox. (it had been stopped, and was destroyed later)",
       "Its files could not be collected and go with its sandbox. (its sandbox could not be asked for them any more)",
       "Its files could not be collected. They are in its sandbox, which the provider does not know and which may still be running and billing. (sbx-1)",
-      "The stop was not confirmed; the job may still be running and billing. (another cancel or close is still at work on its sandbox, so this one ended nothing; try again in a few minutes)",
+      "Another request is still at work on this job or its sandbox, so this one ended nothing. Try again in a few minutes.",
     ]);
     await speak("zh");
     expect(notes()).toEqual([
@@ -1744,7 +1816,7 @@ describe("a refresh or a cancel updates the row it was for", () => {
       "文件没能收回，会随沙箱一起销毁。（沙箱先是停了，后来又被销毁）",
       "文件没能收回，会随沙箱一起销毁。（已经无法再向它的沙箱取这些文件）",
       "文件没能收回：它们在沙箱里，而提供方不认识这个沙箱，它可能仍在运行并计费。（sbx-1）",
-      "停止未获确认，任务可能仍在运行并计费。（另一次取消还在处理它的沙箱，所以这一次没有结束任何任务，请几分钟后再试）",
+      "另一个请求还在处理这个任务或它的沙箱，所以这一次没有结束任何任务。请几分钟后再试。",
     ]);
   });
 

@@ -4092,7 +4092,7 @@ class SessionRunner:
                 # It ended while this cancel was on its way, or before it.
                 task = compute_tasks.public_task(record)
                 if getattr(error, "sandbox_id", None):
-                    return compute_tasks.sandbox_unconfirmed(task)
+                    return compute_tasks.sandbox_unconfirmed(task, error=error)
                 return compute_tasks.already_terminal(task)
             # `ComputeManager.cancel` already maps every failure onto the
             # closed cancel-reason set (`_cancel_failure`); anything that

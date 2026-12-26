@@ -29,14 +29,15 @@ while a pattern it declared in ``outputs`` matched nothing is ``failed`` with
 for failure, it must never be resolved to success by default, and it counts as
 live — something may be running out there, and forgetting it is how a sandbox
 bills unnoticed. Every path that cannot produce an exit code lands there
-deliberately, but for three, which record ``failed`` with
+deliberately, but for four, which record ``failed`` with
 ``termination_reason: no_exit_code``. A cancel or a ``close`` finds the job gone
 without one: the caller asked to be rid of the job, and there is nothing left to
 wait for. Or a poll finds that nothing is left of a job in its sandbox. Left live,
 that one would hold its slot until a cancel destroys the sandbox, with the jobs
 beside it. Or a poll finds that a later job had cleared the exit code and the files
 of this one, so that nobody can ever read them. That happens only to a job from
-1.0.4 or earlier, when the jobs in a sandbox shared one directory.
+1.0.4 or earlier, when the jobs in a sandbox shared one directory. Or a cancel gives
+up a sandbox about which nobody can be asked, once the records of its jobs say so.
 
 Jobs are durable. A remote job outlives this process — an ssh job keeps running
 under ``nohup``, a byoc sandbox keeps billing — so every job is recorded in
@@ -589,6 +590,13 @@ _SANDBOX_UNKNOWN = (
 )
 _OUT_OF_REACH = {"stopped": _SANDBOX_STOPPED, "unknown": _SANDBOX_UNKNOWN}
 
+# On a live row whose sandbox a stop has destroyed, before that stop has written down what
+# became of the job, or because it could not. The page looks this up as well.
+_NOT_WRITTEN_DOWN = (
+    "a cancel or a close has destroyed the sandbox of this job, and what became of the job "
+    "is not on record yet; if this stays, cancel the job once more"
+)
+
 # On record for a job of a stopped sandbox that a cancel has destroyed. The page looks
 # this up as well.
 _GIVEN_UP = (
@@ -709,9 +717,10 @@ _NO_CODE_IN_SANDBOX = (
 # How the reason of a live row begins after a stop that was not confirmed.
 _CANCEL_UNCONFIRMED = "cancel could not be confirmed"
 _CLOSE_UNCONFIRMED = "close could not confirm"
-# Why a stop did nothing that came while another one was at work. The page has words for it.
-_ANOTHER_STOP = (
-    "another cancel or close is still at work on this sandbox, so this one ended "
+# Why a stop did nothing that came while another one was at work, or a refresh that
+# brings files back. The page has words for it.
+_ANOTHER_REQUEST = (
+    "another request is still at work on this job or its sandbox, so this one ended "
     "nothing; try again in a few minutes"
 )
 
@@ -1170,6 +1179,12 @@ class _HeldBack(ComputeError):
     """
 
     waiting: tuple[str, ...] = ()
+
+
+class _Busy(ComputeError):
+    """A stop ended nothing, because another request was at work on the same."""
+
+    busy = True
 
 
 class _OtherMachine(ComputeError):
@@ -2728,7 +2743,7 @@ class ComputeManager:
                 return
             reason = _HARVEST_PENDING + reason
         by_a_stop = reason.startswith(
-            (_CANCEL_UNCONFIRMED, _CLOSE_UNCONFIRMED, _HELD_BACK)
+            (_CANCEL_UNCONFIRMED, _CLOSE_UNCONFIRMED, _HELD_BACK, _ANOTHER_REQUEST)
         )
         if by_a_stop and self._out_of_reach(row):
             return
@@ -3194,12 +3209,22 @@ class ComputeManager:
     def _duplicate(idempotency_key: str, first: dict) -> ComputeError:
         """The refusal of a second submit under one key, which names the ``first``."""
         way_out = "reconcile it instead of submitting again"
-        # Of these two there is nothing to reconcile, and what they say on record is to
-        # submit the job again.
+        # Of these there is nothing to reconcile, or not for long, and what they say
+        # themselves is to submit the job again.
         if first.get("termination_reason") == states.REASON_SUBMIT_REJECTED:
             way_out = "it was never started, so submit this one under another key"
         elif first.get("status") == states.CANCELLED:
             way_out = "it was cancelled, so submit this one under another key"
+        elif first.get("termination_reason") == states.REASON_NO_EXIT_CODE:
+            way_out = (
+                "how it ended will never be known, so look at what it left, if anything, "
+                "then submit this one under another key"
+            )
+        elif first.get("termination_reason") == states.REASON_SUBMIT_INDETERMINATE:
+            way_out = (
+                "it may have started, so call .result() on it first; if that says to "
+                "submit it again, submit this one under another key"
+            )
         return ComputeError(
             f"a job for idempotency key {idempotency_key!r} already exists "
             f"({first['job_id']}, status {first.get('status')!r}); {way_out}",
@@ -4894,7 +4919,7 @@ class ComputeManager:
             if not rep.get("ready"):
                 over = self._without_a_job(job, gone, beside) if gone else None
                 note = str(self._recorded(job).get("reason") or "")
-                if not gone and note.startswith(_HELD_BACK):
+                if not gone and note.startswith((_HELD_BACK, _ANOTHER_REQUEST)):
                     self._note_live(job, self._submit_error(job))
                 return over or {
                     "status": "running",
@@ -5151,8 +5176,20 @@ class ComputeManager:
         None if this is not for a poll to say.
         """
         pid, sandbox_id = job["provider"].split(":", 1)[1], job["sandbox_id"]
-        if self._may_be_stopped(pid, sandbox_id):
+        if self._stops_at(pid, sandbox_id):
             return None
+        # In this order: a stop has noted the end of the sandbox before it leaves.
+        if self._is_destroyed(pid, sandbox_id):
+            self._note_live(job, _NOT_WRITTEN_DOWN)
+            return {
+                "status": states.UNKNOWN,
+                "job_id": job["job_id"],
+                "exit_code": None,
+                "error_kind": "unknown_state",
+                "reason": _NOT_WRITTEN_DOWN,
+                "left_on_remote": False,
+                "hint": "call .result() again; if it says the same, cancel the job once more",
+            }
         if gone in _OUT_OF_REACH:
             note = _OUT_OF_REACH[gone] + sandbox_id
             for each in (job, *beside):
@@ -5230,20 +5267,14 @@ class ComputeManager:
             self._owner_key, f"byoc:{pid}", sandbox_id
         )
 
-    def _may_be_stopped(self, pid: str, sandbox_id: str, stops: int = 1) -> bool:
-        """Whether something may be gone from this sandbox because of a stop.
-
-        Then it is for that stop to record what it has ended, and why. A stop that asks
-        is at work there itself, so there have to be two. A submit does not count: in a
-        sandbox that it destroys, every job that has started is over on record.
-        """
-        if self._stops_at(pid, sandbox_id) >= stops:
-            return True
-        # In this order: a stop has noted the end of the sandbox before it leaves.
-        return self._is_destroyed(pid, sandbox_id)
-
     def _stops_at(self, pid: str, sandbox_id: str) -> int:
-        """How many stops are at work on a sandbox. A submit is there as a path."""
+        """How many stops are at work on a sandbox.
+
+        If something is gone from there, that may be the doing of one of them, and then it
+        is for that one to record what it has ended, and why. A submit, which is there as
+        a path, does not count: in a sandbox that it destroys, every job that has started
+        is over on record.
+        """
         there = (self._install_id, pid, sandbox_id)
         with _AT_WORK_LOCK:
             at_work = [who for who, at in _AT_WORK.items() if at == there]
@@ -6136,10 +6167,11 @@ class ComputeManager:
         gone = seen.get("gone")
         if gone == "stopped":
             raise _OutOfReach(gone, f"sandbox {sandbox_id!r} was stopped")
-        # As in `_without_a_job`. One of which nobody knows whether it started is for the
-        # stop to end.
+        # As in `_without_a_job`, but this stop is at work there itself. One of which
+        # nobody knows whether it started is for the stop to end.
         ended = gone not in (None, "launch") and self._got_in(self._recorded(job))
-        if ended and not self._may_be_stopped(pid, sandbox_id, stops=2):
+        another = self._stops_at(pid, sandbox_id) > 1
+        if ended and not another and not self._is_destroyed(pid, sandbox_id):
             return _AlreadyOver(None, gone=gone)
         return None
 
@@ -6180,7 +6212,7 @@ class ComputeManager:
             whereabouts = "they go with its sandbox"
         lock = _collect_lock(job_id)
         if not lock.acquire(timeout=self._CANCEL_TIMEOUT_S):
-            raise ComputeError(
+            raise _Busy(
                 f"job {job_id!r} had already ended and another request is still "
                 f"collecting it; nothing was cancelled",
                 states.REASON_CANCEL_UNCONFIRMED,
@@ -6445,8 +6477,10 @@ class ComputeManager:
         patience = time.monotonic() + self._CANCEL_TIMEOUT_S
         while self._stops_at(pid, sandbox_id):
             if time.monotonic() > patience:
-                raise ComputeError(
-                    _ANOTHER_STOP, states.REASON_CANCEL_UNCONFIRMED, indeterminate=True
+                raise _Busy(
+                    _ANOTHER_REQUEST,
+                    states.REASON_CANCEL_UNCONFIRMED,
+                    indeterminate=True,
                 )
             time.sleep(0.2)
         return self._is_destroyed(pid, sandbox_id)
@@ -6572,10 +6606,16 @@ class ComputeManager:
                 collected_last = next(turn)
         errors = list(kept_back.values())
         if errors:
-            held = _HeldBack(
-                "\n".join(map(str, errors)), errors[0].error_kind, indeterminate=True
+            text, kind = "\n".join(map(str, errors)), errors[0].error_kind
+            waiting = tuple(
+                job_id
+                for job_id, error in kept_back.items()
+                if not isinstance(error, _Busy)
             )
-            held.waiting = tuple(kept_back)
+            if not waiting:
+                raise _Busy(text, kind, indeterminate=True) from errors[0]
+            held = _HeldBack(text, kind, indeterminate=True)
+            held.waiting = waiting
             raise held from errors[0]
 
     def _told(self, job: dict, kind: str) -> dict:
@@ -6689,6 +6729,18 @@ class ComputeManager:
             str(error), states.REASON_CANCEL_UNCONFIRMED, indeterminate=True
         )
 
+    @staticmethod
+    def _why_not_stopped(job: dict, error: BaseException) -> str:
+        """What the record of a job says after a stop that knows why it ended nothing."""
+        if isinstance(error, _OtherMachine):
+            return str(error)
+        if isinstance(error, _Busy):
+            return _ANOTHER_REQUEST
+        if isinstance(error, _HeldBack):
+            others = [other for other in error.waiting if other != job["job_id"]]
+            return _HELD_BACK + ", ".join(others) if others else ""
+        return ""
+
     def _record_unconfirmed_cancel(self, job: dict, error: ComputeError) -> None:
         """Leave the job live and record that a cancel was asked, not granted.
 
@@ -6704,12 +6756,7 @@ class ComputeManager:
         if states.is_terminal(self._recorded(job).get("status")):
             return
         note = f"{_CANCEL_UNCONFIRMED}; the job may still be running and billing"
-        if isinstance(error, _OtherMachine):
-            note = str(error)
-        elif isinstance(error, _HeldBack):
-            others = [other for other in error.waiting if other != job["job_id"]]
-            note = _HELD_BACK + ", ".join(others) if others else note
-        self._note_live(job, note)
+        self._note_live(job, self._why_not_stopped(job, error) or note)
         self._event(
             job["job_id"],
             "cancel_unconfirmed",
@@ -6942,10 +6989,8 @@ class ComputeManager:
                 )
                 if not isinstance(exc, _InUse):  # nobody asked that one to stop
                     unconfirmed = True
-                    # As in `_record_unconfirmed_cancel`: this one says all by itself.
-                    whole = isinstance(exc, _OtherMachine)
-                    note = str(exc) if whole else f"{_CLOSE_UNCONFIRMED}: {exc}"
-                    self._note_live(job, note)
+                    note = self._why_not_stopped(job, exc)
+                    self._note_live(job, note or f"{_CLOSE_UNCONFIRMED}: {exc}")
                     self._event(jid, "close_unconfirmed", {"error": str(exc)})
                 continue
             if not self._still_live(job):
@@ -7019,7 +7064,7 @@ class ComputeManager:
             result["error_kind"] = "unknown_state"
             # Nothing runs in a stopped sandbox, for one. And what such an error says is
             # what there is to do.
-            if not any(isinstance(error, _HeldBack) for error in left):
+            if not any(isinstance(error, (_HeldBack, _Busy)) for error in left):
                 result["hint"] = (
                     "these jobs could not be confirmed stopped and are still "
                     "tracked as live; they may still be running and billing"

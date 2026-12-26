@@ -74,6 +74,8 @@ const COPY: CopyTable = {
       "This job's directory in the sandbox was deleted, and its exit code and files with it. How the job ended is not known.",
     "compute.reason.sandboxEnded":
       "The sandbox ended, on its own or from outside, before this job's results were collected. How the job ended is not known, and its files are lost.",
+    "compute.reason.notWrittenDown":
+      "A stop has destroyed this job's sandbox, but what became of the job is not on record yet. If this stays, cancel the job once more.",
     "compute.reason.givenUp":
       "Its sandbox had been stopped, and a cancel destroyed it before this job's results were collected. How the job ended is not known, and its files are lost.",
     "compute.reason.notAnswered":
@@ -111,8 +113,8 @@ const COPY: CopyTable = {
     "compute.reason.connectionLost": "the connection was lost during the submit",
     "compute.reason.stillSending":
       "the job is still being submitted, so there is nothing to stop yet; try again in a minute",
-    "compute.reason.anotherStop":
-      "another cancel or close is still at work on its sandbox, so this one ended nothing; try again in a few minutes",
+    "compute.reason.anotherRequest":
+      "Another request is still at work on this job or its sandbox, so this one ended nothing. Try again in a few minutes.",
     "compute.reason.neverSeen":
       "Nothing on the host shows that this job was ever started, but its submit may still arrive there. Cancel it before you submit it again: that keeps it from starting.",
     "compute.reason.notSent":
@@ -140,6 +142,11 @@ const COPY: CopyTable = {
     "compute.alreadyEnded": "Job {0} had already ended ({1}), so it was not cancelled.",
     "compute.sandboxUnconfirmed":
       "Job {0} had already ended ({1}), but it was not confirmed that its sandbox is gone. The sandbox may still be billing. Look for it in the provider's own console, and stop it there if it is still running.",
+    "compute.sandboxKept": "Job {0} had already ended ({1}). {2}",
+    "compute.reason.sandboxKept":
+      "Its sandbox was kept and may still be billing, because another job in it has finished and its files could not be fetched. Refresh that job to try again, or cancel it to give its files up. ({0})",
+    "compute.reason.sandboxInUse":
+      "Its sandbox was not destroyed and may still be billing, because another request is still at work on it. Look at this list again in a few minutes.",
     "compute.overOnRecordOnly": "Job {0} is now over on record only. {1}",
     "compute.givenUp": "Job {0} was given up. {1}",
     "compute.filesPending":
@@ -232,6 +239,8 @@ const COPY: CopyTable = {
       "这个任务在沙箱里的目录被删除了，退出码和文件也随之丢失，结局未知。",
     "compute.reason.sandboxEnded":
       "沙箱在这个任务的结果收回之前就结束了（自己到期，或在外部被关闭）：结局未知，文件已经丢失。",
+    "compute.reason.notWrittenDown":
+      "一次停止已经销毁了这个任务的沙箱，但任务的结局还没有写进记录。如果一直这样，请再取消一次这个任务。",
     "compute.reason.givenUp":
       "它的沙箱此前已经停了，取消又把沙箱销毁，而这个任务的结果还没有收回：结局未知，文件已经丢失。",
     "compute.reason.notAnswered":
@@ -262,8 +271,8 @@ const COPY: CopyTable = {
     "compute.reason.noAnswerToSubmit": "提交后 60 秒内没有得到回答",
     "compute.reason.connectionLost": "提交途中连接断开",
     "compute.reason.stillSending": "任务还在提交，暂时没有可以停止的进程，请一分钟后再试",
-    "compute.reason.anotherStop":
-      "另一次取消还在处理它的沙箱，所以这一次没有结束任何任务，请几分钟后再试",
+    "compute.reason.anotherRequest":
+      "另一个请求还在处理这个任务或它的沙箱，所以这一次没有结束任何任务。请几分钟后再试。",
     "compute.reason.neverSeen":
       "主机上没有任何迹象表明这个任务启动过，但它的提交可能稍后才到达。重新提交之前请先取消它，这样它就不会再启动。",
     "compute.reason.notSent":
@@ -290,6 +299,11 @@ const COPY: CopyTable = {
     "compute.alreadyEnded": "远程任务 {0} 此前已结束（{1}），所以没有被取消。",
     "compute.sandboxUnconfirmed":
       "远程任务 {0} 此前已结束（{1}），但没有确认它的沙箱已经销毁，沙箱可能仍在计费。请到该计算服务自己的控制台查看，如果它还在运行，就在那里停止它。",
+    "compute.sandboxKept": "远程任务 {0} 此前已结束（{1}）。{2}",
+    "compute.reason.sandboxKept":
+      "它的沙箱没有销毁，可能仍在计费，因为同一沙箱里的另一个任务已经跑完，但文件没能收回。刷新那个任务可以重试；取消那个任务，就会放弃它的文件。（{0}）",
+    "compute.reason.sandboxInUse":
+      "它的沙箱没有销毁，可能仍在计费，因为另一个请求还在处理它。请几分钟后再看这个列表。",
     "compute.overOnRecordOnly": "远程任务 {0} 只在记录上了结了。{1}",
     "compute.givenUp": "远程任务 {0} 已放弃。{1}",
     "compute.filesPending":
@@ -384,14 +398,22 @@ const SERVICE_REASONS: ReadonlyMap<string, string> = new Map([
     "compute.reason.notAnswered",
   ],
   [
+    "a cancel or a close has destroyed the sandbox of this job, and what became of the job is not on record yet; if this stays, cancel the job once more",
+    "compute.reason.notWrittenDown",
+  ],
+  [
     "its sandbox had been stopped, and a cancel destroyed it before the results of this job had been collected, so its outcome is not known and its files are lost",
     "compute.reason.givenUp",
   ],
   ["it had been stopped, and has been destroyed since", "compute.reason.stoppedAndGone"],
   ["its sandbox could not be asked for them any more", "compute.reason.nobodyToAsk"],
   [
-    "another cancel or close is still at work on this sandbox, so this one ended nothing; try again in a few minutes",
-    "compute.reason.anotherStop",
+    "another request is still at work on this job or its sandbox, so this one ended nothing; try again in a few minutes",
+    "compute.reason.anotherRequest",
+  ],
+  [
+    "the sandbox may still be billing: it was not destroyed, because another request is still at work on it; read the list of jobs again in a few minutes",
+    "compute.reason.sandboxInUse",
   ],
   [
     "its directory in the sandbox was deleted, with its exit code and its files, so its outcome is not known",
@@ -464,6 +486,10 @@ const SERVICE_REASON_STARTS: readonly (readonly [string, string])[] = [
   ],
   ["harvest pending: ", "compute.reason.filesPending"],
   [
+    "the sandbox may still be billing: it was kept, because another job in it has finished and its files could not be collected; refresh that one to try again, or cancel it to give its files up: ",
+    "compute.reason.sandboxKept",
+  ],
+  [
     "its files could not be collected, they are still in its directory on the host: ",
     "compute.reason.filesOnHost",
   ],
@@ -494,9 +520,16 @@ const FILES_PENDING = "harvest pending: ";
 
 /** What to say of a cancel that did not go through and has ended nothing, by the record's note. */
 const NOTHING_CANCELLED: ReadonlyMap<string, string> = new Map([
+  ["compute.reason.anotherRequest", "compute.nothingCancelled"],
   ["compute.reason.heldBack", "compute.nothingCancelled"],
   ["compute.reason.sandboxStopped", "compute.nothingCancelled"],
   ["compute.reason.sandboxUnknown", "compute.nothingStopped"],
+]);
+
+/** Why a cancel has not even asked for the end of a sandbox: others still need what is in there. */
+const SANDBOX_NEEDED: ReadonlySet<string> = new Set([
+  "compute.reason.sandboxKept",
+  "compute.reason.sandboxInUse",
 ]);
 
 /** What to ask before a cancel, by the note on the record, where a sandbox cannot be asked. */
@@ -509,14 +542,18 @@ const CANCEL_QUESTIONS: ReadonlyMap<string, string> = new Map([
 const NOT_RUNNING: ReadonlySet<string> = new Set([
   "compute.reason.filesPending",
   "compute.reason.noTimeStillThere",
+  "compute.reason.notWrittenDown",
   "compute.reason.sandboxStopped",
 ]);
 
 const serviceReasonStart = (reason: string): readonly [string, string] | undefined =>
   SERVICE_REASON_STARTS.find(([start]) => reason.startsWith(start));
 
-/** Which of the notes above a record begins with, or "". */
-const serviceNote = (reason: unknown): string => serviceReasonStart(String(reason ?? ""))?.[1] ?? "";
+/** Which of the notes above a record is, or begins with, or "". */
+function serviceNote(reason: unknown): string {
+  const text = String(reason ?? "");
+  return SERVICE_REASONS.get(text) ?? serviceReasonStart(text)?.[1] ?? "";
+}
 
 /** A record's reason in the UI language; a provider's own text is shown as sent. */
 export function computeReasonText(reason: string): string {
@@ -552,7 +589,8 @@ export const sandboxMayBill = (outcome: unknown, reason: unknown): boolean =>
  * nothing here may say that it still runs, although the cancel did not go through.
  * If the provider does not know its sandbox, this cancel has ended it on record
  * only. If the sandbox had been stopped, nothing ran in there, and this cancel has
- * given the job up.
+ * given the job up. `hint` says why the sandbox of a job that is over is still there.
+ * Nobody may be sent to stop it by hand while others need what is in it.
  */
 export function computeCancelText(
   job: string,
@@ -560,6 +598,7 @@ export function computeCancelText(
   outcome: unknown,
   reason: unknown,
   note: unknown = "",
+  hint: unknown = "",
 ): string {
   const why = String(note ?? "");
   if (!ended) {
@@ -575,6 +614,8 @@ export function computeCancelText(
   if (sandboxMayBill(outcome, reason)) {
     if (serviceNote(why) === "compute.reason.sandboxUnknown")
       return computeRecordsT("compute.overOnRecordOnly", job, computeReasonText(why));
+    if (SANDBOX_NEEDED.has(serviceNote(hint)))
+      return computeRecordsT("compute.sandboxKept", job, computeStatusText(ended), computeReasonText(String(hint)));
     return computeRecordsT("compute.sandboxUnconfirmed", job, computeStatusText(ended));
   }
   if (ended === "cancelled" && outcome === "cancel_confirmed")

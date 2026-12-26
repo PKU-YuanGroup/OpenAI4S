@@ -192,18 +192,39 @@ def already_terminal(task: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def sandbox_unconfirmed(task: dict[str, Any], unknown: bool = False) -> dict[str, Any]:
+#: Why a cancel left the sandbox of a job that was over: for the files of other jobs,
+#: whose ids follow, or because another request was at work there. Whoever stops it by hand
+#: loses those files. The page looks these up.
+SANDBOX_KEPT = (
+    "the sandbox may still be billing: it was kept, because another job in it has "
+    "finished and its files could not be collected; refresh that one to try again, or "
+    "cancel it to give its files up: "
+)
+SANDBOX_IN_USE = (
+    "the sandbox may still be billing: it was not destroyed, because another request is "
+    "still at work on it; read the list of jobs again in a few minutes"
+)
+
+
+def sandbox_unconfirmed(
+    task: dict[str, Any], *, unknown: bool = False, error: BaseException | None = None
+) -> dict[str, Any]:
     """What a cancel answers when the job is over, and it could not be confirmed
     that its sandbox is gone: a 202 body.
 
     ``task`` says how the job ended. The sandbox may go on billing, and no other
     record tells of it. ``unknown`` says that the provider does not know it. This
-    cancel may have ended the job then, but on record only.
+    cancel may have ended the job then, but on record only. ``error`` is what the
+    cancel ended with.
     """
     hint = (
         "the job had already ended, but the end of its sandbox could not be "
         "confirmed; the sandbox may still be billing"
     )
+    if waiting := getattr(error, "waiting", ()):
+        hint = SANDBOX_KEPT + ", ".join(waiting)
+    elif getattr(error, "busy", False):
+        hint = SANDBOX_IN_USE
     if unknown:
         hint = (
             "the provider does not know the sandbox of this job, so that could not be "
@@ -346,7 +367,7 @@ def owner_tasks(
 
     Nothing here contacts a remote, so calling it costs nothing and changes
     nothing. `refreshed_at` is deliberately absent: the record's own
-    `updated_at` is when the state was last *established*, and stamping a read
+    `updated_at` is when it last changed, a note on it included, and stamping a read
     time next to it would let a stale row look freshly confirmed.
 
     `live_count` keeps its original meaning — live jobs *on this page* — so a

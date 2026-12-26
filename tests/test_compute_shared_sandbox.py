@@ -18,11 +18,13 @@ those. What lies there may be another job's, and then nobody is given it.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import types
 from pathlib import Path
@@ -50,6 +52,7 @@ from tests.test_compute_cancel_ended_job import (
     _collected,
     _has_words,
     _refresh,
+    _shown_beside_a_stop,
     _until,
 )
 from tests.test_compute_warm_sandbox import _close, _events, _page, _rent, _row, _rows
@@ -426,15 +429,19 @@ def test_files_that_stay_away_keep_the_sandbox_once_and_not_once_each(agent, clo
         assert "stream reset" in row["reason"] and _has_words(row["reason"])
 
 
-def test_a_cancel_that_was_held_back_says_for_which_job(agent, cloud):
+@pytest.mark.parametrize("stop", ["cancel", "close"])
+def test_a_stop_that_was_held_back_says_for_which_job(agent, cloud, stop):
     """It said that its own job "may still be running and billing", and nothing of the one
     that has to be refreshed first."""
     ended, target = _rent(agent), _rent(agent)
     cloud.finish(0, ended, answer_txt="42\n")
     cloud.fail[f"wait {ended}"] = "stream reset"
 
-    with pytest.raises(ComputeError):
-        agent.cancel({"job_id": target})
+    if stop == "cancel":
+        with pytest.raises(ComputeError):
+            agent.cancel({"job_id": target})
+    else:
+        assert _close(agent, ended, target)["sandbox_released"] is False
 
     note = _row(agent, target)["reason"]
     assert note.startswith("nothing was cancelled") and note.endswith(ended)
@@ -445,6 +452,90 @@ def test_a_cancel_that_was_held_back_says_for_which_job(agent, cloud):
     assert agent.result({"job_id": target})["status"] == states.RUNNING
     assert _row(agent, target)["reason"] == ""
     assert agent.cancel({"job_id": target}) == {"status": "cancelled"}
+
+
+@pytest.fixture
+def on_their_way(cloud, monkeypatch):
+    """The first files that are fetched take until the second event is set. The first one
+    says that this has begun. A stop does not wait long for another request."""
+    monkeypatch.setattr(ComputeManager, "_CANCEL_TIMEOUT_S", 0.5)
+    begun, arrive, run = threading.Event(), threading.Event(), cloud._run
+
+    def slowly(op, stage):
+        request = json.loads((stage / "req.json").read_text())
+        if op == "wait" and not request.get("probe_only") and not begun.is_set():
+            begun.set()
+            assert arrive.wait(30)
+        return run(op, stage)
+
+    monkeypatch.setattr(cloud, "_run", slowly)
+    yield begun, arrive
+    arrive.set()
+
+
+def test_files_that_are_on_their_way_are_not_called_lost(web, cloud, on_their_way):
+    """A refresh was bringing them back. A cancel of the job beside it waited, and then
+    said that they could not be collected and that the next one gives them up."""
+    ended, target = web.submit()["job_id"], web.submit()["job_id"]
+    cloud.finish(0, ended, answer_txt="42\n")
+    begun, arrive = on_their_way
+    refresh = threading.Thread(
+        target=_refresh, args=(web.client, web.frame, ended), daemon=True
+    )
+    refresh.start()
+    assert begun.wait(30)
+
+    for _ in range(2):
+        status, body = web.press_cancel(target)
+        assert status == 202 and body["task"]["status"] == states.RUNNING
+        assert body["hint"].startswith("another request is still at work")
+        assert _has_words(body["hint"])
+
+    arrive.set()
+    refresh.join(30)
+    assert _collected(web.client, web.frame, ended) == ["answer.txt"]
+    # Once the job has been asked about again, that is history.
+    _refresh(web.client, web.frame, target)
+    assert web.client.store.get_compute_job(target)["reason"] == ""
+    status, body = web.press_cancel(target)
+    assert status == 200 and body["outcome"] == "cancel_confirmed"
+
+
+@pytest.mark.parametrize("files", ["did not come", "are on their way"])
+def test_a_sandbox_that_was_kept_for_another_job_is_not_to_be_stopped(
+    web, cloud, on_their_way, files
+):
+    """The job that was to be cancelled had ended, so the answer was that its sandbox "may
+    still be billing". For that the page sends the reader to the provider's console, to
+    stop it there, and the files that it had been kept for would have been lost."""
+    asked, other = web.submit()["job_id"], web.submit()["job_id"]
+    for job_id in (asked, other):
+        cloud.finish(0, job_id, answer_txt="42\n")
+    begun, arrive = on_their_way
+    refresh = threading.Thread(
+        target=_refresh, args=(web.client, web.frame, other), daemon=True
+    )
+    if files == "did not come":
+        begun.set()
+        cloud.fail[f"wait {other}"] = "stream reset"
+    else:
+        refresh.start()
+        assert begun.wait(30)
+
+    status, body = web.press_cancel(asked)
+
+    assert status == 202 and body["reason"] == states.REASON_SANDBOX_UNCONFIRMED
+    assert body["task"]["status"] == states.SUCCEEDED and cloud.running == ["sbx-1"]
+    assert _has_words(body["hint"])
+    if files == "did not come":
+        assert "was kept" in body["hint"] and body["hint"].endswith(f": {other}")
+        cloud.fail.clear()
+        _refresh(web.client, web.frame, other)
+    else:
+        assert "another request is still at work on it" in body["hint"]
+        arrive.set()
+        refresh.join(30)
+    assert _collected(web.client, web.frame, other) == ["answer.txt"]
 
 
 def test_a_cancel_does_not_give_up_what_another_one_has_just_missed(
@@ -524,7 +615,8 @@ _TWICE = [ComputeManager._CANCEL_TIMEOUT_S] * 2
 def _was_not_asked_about(agent, job_id) -> bool:
     row = _row(agent, job_id)
     assert row["status"] == states.CANCELLED
-    return "did not answer" in row["reason"] and _has_words(row["reason"])
+    assert _has_words(row["reason"]) and _shown_beside_a_stop(row["reason"])
+    return "did not answer" in row["reason"]
 
 
 def test_a_provider_that_hangs_is_not_asked_about_each_job(agent, cloud, hangs):
