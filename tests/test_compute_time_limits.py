@@ -22,6 +22,7 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import types
 from pathlib import Path
@@ -372,7 +373,7 @@ def test_a_job_that_the_sandbox_has_no_time_for_is_not_launched(left, least, sta
         if starts:
             assert helper._op_submit(request)["ok"] is True
         else:
-            with pytest.raises(ByocError, match="not started"):
+            with pytest.raises(ByocError, match="not started; submit it again"):
                 helper._op_submit(request)
             # A `run.sh` without its end would keep an idle sandbox from ending.
             assert sandbox.done[-1] == "rm -f /work/run.sh"
@@ -404,3 +405,232 @@ def test_a_lifetime_that_no_job_fits_into_is_refused(agent, cloud, lifetime, own
         _submit(agent, idempotency_key="k", **params, **own)
     assert (cloud.ops, _rows(agent)) == ([], [])
     assert _submit(agent, idempotency_key="k")["status"] == states.RUNNING
+
+
+# --------------------------------------------------------------------------
+# a warm sandbox with too little time left for the next job
+# --------------------------------------------------------------------------
+
+
+def _ran(agent, cloud, left: float) -> str:
+    """One job has been collected from a sandbox with this many seconds left for the
+    next one, the ten minutes for collecting files not counted."""
+    job_id = _submit(agent)["job_id"]
+    cloud.finish(0)
+    assert agent.result({"job_id": job_id})["status"] == states.SUCCEEDED
+    _near_its_end(agent, left)
+    cloud.ops.clear()
+    return job_id
+
+
+def _near_its_end(agent, left: float) -> None:
+    agent._sandbox_deadlines["fake"] = time.time() + 600 + left
+
+
+@pytest.mark.parametrize(
+    "left, own, reused",
+    [
+        (90, {}, True),
+        (50, {}, False),
+        (-500, {}, False),
+        (50, {"timeout_seconds": 40}, True),
+        (30, {"timeout_seconds": 40}, False),
+        (None, {}, True),
+    ],
+    ids=["enough", "too little", "none", "a short job", "not even that", "no lifetime"],
+)
+def test_a_job_does_not_go_to_a_sandbox_without_time_for_it(
+    agent, cloud, left, own, reused
+):
+    """The old sandbox is destroyed before the new one is created: two would be paid
+    for. The agent is told, because what it had installed is not in the new one."""
+    _ran(agent, cloud, left or 0)
+    if left is None:
+        del agent._sandbox_deadlines["fake"]
+
+    reply = _submit(agent, provider_params={"fake": {"timeout": 3600}}, **own)
+
+    assert reply["status"] == states.RUNNING
+    assert cloud.ops == (["submit"] if reused else ["terminate", "create", "submit"])
+    assert cloud.running == ["sbx-1" if reused else "sbx-2"]
+    assert _rows(agent)[-1]["sandbox_id"] == cloud.running[0]
+    assert ("has been destroyed" in reply.get("system_note", "")) is not reused
+    if not reused:
+        assert 3500 < agent._sandbox_deadlines["fake"] - time.time() <= 3600
+        cloud.ops.clear()
+        assert "system_note" not in _submit(agent, **own), "it was said once"
+        assert cloud.ops == ["submit"]
+
+
+@pytest.mark.parametrize("ended", [True, False], ids=["it ended", "it still runs"])
+def test_what_nobody_has_collected_is_not_destroyed_for_another_job(
+    agent, cloud, ended
+):
+    """The refusal names the job that is in the way, and leaves nothing to clean up."""
+    first = _submit(agent)["job_id"]
+    if ended:
+        cloud.finish(0, answer_txt="42\n")
+    _near_its_end(agent, 10)
+    cloud.ops.clear()
+
+    with pytest.raises(ComputeError, match=first) as refused:
+        _submit(agent, idempotency_key="k")
+
+    assert refused.value.error_kind == "reuse_window_exhausted"
+    assert refused.value.indeterminate is False
+    assert (cloud.ops, cloud.running, len(_rows(agent))) == ([], ["sbx-1"], 1)
+    if ended:
+        assert agent.result({"job_id": first})["status"] == states.SUCCEEDED
+        assert (agent._hpc_root / first / "answer.txt").read_text() == "42\n"
+    else:
+        assert agent.cancel({"job_id": first}) == {"status": "cancelled"}
+    cloud.ops.clear()
+    assert _submit(agent, idempotency_key="k")["status"] == states.RUNNING
+    assert cloud.ops == ["terminate"] * ended + ["create", "submit"]
+
+
+def test_no_second_sandbox_while_the_first_may_still_be_there(agent, cloud):
+    """The provider did not confirm, so the old one may go on billing. A job that is
+    short enough can still go there, and is not told that it has a new one."""
+    _ran(agent, cloud, 40)
+    cloud.fail["terminate"] = "no answer"
+
+    with pytest.raises(ComputeError, match="did not confirm") as refused:
+        _submit(agent, idempotency_key="k")
+
+    assert refused.value.error_kind == "reuse_window_exhausted"
+    assert refused.value.indeterminate is False
+    assert (cloud.ops, cloud.running, len(_rows(agent))) == (
+        ["terminate"],
+        ["sbx-1"],
+        1,
+    )
+    short = _submit(agent, timeout_seconds=10)
+    assert "system_note" not in short
+    assert cloud.ops == ["terminate", "submit"]
+    cloud.finish(0)
+    assert agent.result({"job_id": short["job_id"]})["status"] == states.SUCCEEDED
+    cloud.fail.clear()
+    cloud.ops.clear()
+    assert "has been destroyed" in _submit(agent, idempotency_key="k")["system_note"]
+    assert cloud.ops == ["terminate", "create", "submit"]
+
+
+@pytest.mark.parametrize("gone", ["not_found", "ownership_mismatch"])
+def test_a_sandbox_that_had_ended_already_is_replaced_too(agent, cloud, gone):
+    _ran(agent, cloud, -1000)
+    cloud.gone = gone
+    cloud.expire()
+
+    assert "runs in a new one" in _submit(agent)["system_note"]
+
+    assert cloud.ops == ["terminate", "create", "submit"]
+    assert cloud.running == ["sbx-2"]
+
+
+@pytest.mark.parametrize("during", ["terminate", "create", "submit"])
+def test_another_job_waits_for_the_new_sandbox(agent, cloud, during):
+    """It comes while the old one is being replaced. It must not get into the old one
+    any more, and one of its own would be a second one that is paid for."""
+    _ran(agent, cloud, 10)
+    replies = []
+    other = threading.Thread(target=lambda: replies.append(_submit(agent)))
+
+    def meanwhile():
+        other.start()
+        other.join(0.5)
+        assert other.is_alive(), "it did not wait"
+
+    cloud.before[during] = meanwhile
+    replies.append(_submit(agent))
+    other.join(10)
+
+    assert [reply["status"] for reply in replies] == [states.RUNNING] * 2
+    assert cloud.ops.count("create") == 1
+    assert cloud.running == ["sbx-2"]
+    assert {row["sandbox_id"] for row in _rows(agent)[1:]} == {"sbx-2"}
+
+
+@pytest.mark.parametrize("gets_in", [True, False], ids=["it gets in", "it is refused"])
+def test_a_job_on_its_way_in_decides_first(agent, cloud, gets_in):
+    """The time runs out while a job is being sent in, and the next one comes. That one
+    has to wait: only the end of the submit says whether something is in its way."""
+    _ran(agent, cloud, 90)
+    said = []
+
+    def next_job():
+        try:
+            said.append(_submit(agent)["status"])
+        except ComputeError as refused:
+            said.append(refused.error_kind)
+
+    other = threading.Thread(target=next_job)
+
+    def meanwhile():
+        _near_its_end(agent, 10)
+        other.start()
+        other.join(0.5)
+        assert other.is_alive(), "it did not wait"
+        if not gets_in:
+            cloud.refuse["submit"] = "invalid_request"
+            cloud.before["terminate"] = cloud.refuse.clear
+
+    cloud.before["submit"] = meanwhile
+    if gets_in:
+        _submit(agent)
+    else:
+        with pytest.raises(ComputeError, match="turned down"):
+            _submit(agent)
+    other.join(10)
+
+    assert said == ["reuse_window_exhausted" if gets_in else states.RUNNING]
+    assert cloud.running == ["sbx-1" if gets_in else "sbx-2"]
+
+
+def test_a_stop_of_the_turn_is_heard_after_the_old_sandbox_is_gone(agent, cloud):
+    _ran(agent, cloud, 10)
+    stopped = []
+    agent._turn_stopped = lambda: bool(stopped)
+    cloud.after["terminate"] = lambda: stopped.append(True)
+
+    with pytest.raises(ComputeError, match="nothing was submitted"):
+        _submit(agent)
+
+    assert (cloud.ops, cloud.running, len(_rows(agent))) == (["terminate"], [], 1)
+    stopped.clear()
+    assert "has been destroyed" in _submit(agent)["system_note"]
+
+
+def test_a_job_without_a_slot_costs_no_sandbox(agent, cloud):
+    """Another job takes the last slot while the inputs of this one are packed."""
+    _ran(agent, cloud, 10)
+
+    def taken():
+        agent._limit = 0
+        return False
+
+    agent._turn_stopped = taken
+    with pytest.raises(ComputeError) as refused:
+        _submit(agent)
+
+    assert refused.value.error_kind == "session_concurrency_full"
+    assert (cloud.ops, cloud.running) == ([], ["sbx-1"])
+
+
+def test_the_next_job_runs_to_its_end_in_a_new_sandbox(folders):
+    """With the shipped helper and wrapper. In the old one it was stopped at once."""
+    session = folders("s")
+    old = session.submit({"provider": "byoc:folders", "command": _SAVED})["job_id"]
+    _until(lambda: session.result({"job_id": old})["status"] == "succeeded", "the job")
+    session._sandbox_deadlines["folders"] = time.time() + 2.5
+
+    reply = session.submit({"provider": "byoc:folders", "command": _SAVED + "sleep 1"})
+
+    _until(
+        lambda: session.result({"job_id": reply["job_id"]})["status"] != "running",
+        "the next job",
+    )
+    assert _row(session, reply["job_id"])["status"] == states.SUCCEEDED
+    left = [path.name for path in folders.sandboxes.iterdir()]
+    assert left == [_row(session, reply["job_id"])["sandbox_id"]]
+    session.close({"provider": "byoc:folders", "job_ids": [reply["job_id"]]})

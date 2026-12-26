@@ -79,9 +79,12 @@ Two changes can need an edit in your own scripts:
   Cancelling or closing such a job records the same as refreshing it. A command
   that itself exits with 124 or 143 has still failed, and what 1.0.4 has recorded
   is not changed. A job is no longer sent to a sandbox that would stop it at once.
-  For this reason a declared lifetime has to be at least eleven minutes now, or
-  ten and the job's `timeout_seconds` if that is less than a minute. A shorter one
-  is refused.
+  If the one in use has no time left for the next job, that job gets a new one:
+  the old one is destroyed first, and the agent is told. While a job in the old
+  one has not been collected, the submit is refused instead, and names that job.
+  For the same reason a declared lifetime has to be at least eleven minutes now,
+  or ten and the job's `timeout_seconds` if that is less than a minute. A shorter
+  one is refused.
 
 What else changes:
 
@@ -122,6 +125,18 @@ What else changes:
   `/Applications/Docker.app/Contents/Resources/bin` in its `PATH`. If Docker is
   running and a submit says that it cannot connect to `/var/run/docker.sock`,
   start the daemon with `DOCKER_HOST=unix://$HOME/.docker/run/docker.sock`.
+- **Remote jobs when the data directory is reached through a link.** A session
+  finds its jobs by the path of its workspace, and 1.0.4 compared paths as text.
+  When the path of the data directory passes through a symbolic link, because
+  `OPENAI4S_DATA_DIR` names one or because the home directory is one, as on many
+  clusters, Remote compute listed none of the session's jobs, and a job in an
+  unknown state was missing from Needs attention. Both show them now, those
+  submitted with 1.0.4 included, and you have nothing to do. If the data
+  directory moves, leave a link to the new place at the old one,
+  `ln -s <new> <old>`, and the jobs from before the move stay with their
+  sessions. If only a link on the path was pointed to a new place, `<old>` is
+  the directory that it led to before. Without such a link those jobs are not
+  listed; their records are kept.
 - **Cancelling a remote job that had already ended.** A job's record says
   running until you refresh it, even when the job finished an hour ago. 1.0.4
   recorded a cancel of such a job as cancelled, with no exit code, and left its

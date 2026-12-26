@@ -129,9 +129,14 @@ are harvested as usual, and the `reason` goes on with what is missing. A longer
 A job that its sandbox has no time for is not started. A lifetime that leaves a
 job less than a minute beside the margin, or less than its `timeout_seconds` if
 that is shorter, is refused with `invalid_request` before a sandbox is created.
-In a warm sandbox that has less than half of that left, the submit is refused
-once its inputs are there (`submit_rejected`); `close()` the handle, and the next
-job gets a new sandbox.
+A warm sandbox that has less than that left is replaced: the submit destroys it
+and, once the provider has confirmed that, creates a new one, so there are never
+two to pay for. `system_note` in the answer says so. While a job in there has not
+been collected, its files would be lost with the sandbox. The submit is then
+refused and names that job, with `reuse_window_exhausted`; poll the job until it
+has ended, or cancel it, and submit again. Without the provider's confirmation
+the submit is refused the same way. Nothing goes on record in either case. If it
+is the upload that uses up the time, the job is not launched (`submit_rejected`).
 
 `timeout_seconds` is enforced on the remote, by wrapping the job body in
 `timeout(1)` (or `gtimeout`). A host with neither refuses the submit rather
@@ -187,7 +192,8 @@ registered then as well, or, if a Cell stopped the job, when that Cell ends.
 
 The next submit creates a new sandbox, from its own `provider_params`, whoever
 cancelled: the agent, or a person on the page. So does a submit that finds the
-sandbox gone because its lifetime ran out or somebody removed it. That takes the
+sandbox gone because its lifetime ran out or somebody removed it, and one that
+finds it near its end (see above). That takes the
 provider's word, given before the job was launched, so no job is sent twice.
 Unless the agent itself had cancelled, `system_note` in the answer says that the
 sandbox is new. If the provider did not confirm the destruction, the sandbox is
@@ -257,6 +263,15 @@ submitted" from "submitted, response lost".
 A restart rehydrates whatever was still live, so a recovered job can still be
 polled, harvested, and cancelled, and still occupies its concurrency slot rather
 than letting the session oversubscribe a provider that is still busy.
+
+A job belongs to the session whose workspace it was submitted from. The record
+names that workspace by its path with links resolved, and a lookup asks whether
+two paths lead to the same directory today and end in the same name. So a data
+directory that is reached through a symbolic link keeps its jobs, and so does one
+that has moved, as long as the old place leads to the new one
+(`ln -s <new> <old>`). Where it does not, the jobs recorded under the old path
+stay in the database, but the page does not list them and a restart does not
+load them.
 
 `host.compute.reconcile()` reports what came back:
 

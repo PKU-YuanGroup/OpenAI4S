@@ -158,5 +158,8 @@ own directory is removed by the next submit once the job has been harvested.
 
 `job.cancel()` destroys the sandbox as well, and every job in it ends. The next
 `submit_job()` creates a new one, as it does when the lifetime of the old one ran
-out. Nothing that earlier jobs installed is in it. Unless you cancelled yourself,
-a `[note]` says so.
+out, or has under a minute left beside the 600 s. Nothing that earlier jobs
+installed is in it. Unless you cancelled yourself, a `[note]` says so. A sandbox
+near its end that holds a job you have not polled to its end is not replaced: the
+submit fails with `reuse_window_exhausted` and names the job. Poll or cancel
+that, then resubmit.

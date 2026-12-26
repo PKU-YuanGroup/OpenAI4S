@@ -859,14 +859,12 @@ def test_a_stop_collects_only_the_last_job_from_before(agent, cloud, before):
 def test_a_record_with_another_spelling_of_the_workspace_is_no_exception(
     agent, cloud, before, tmp_path
 ):
-    """The page finds such a job as well, and then looks for the later one."""
-    link = tmp_path / "link"
-    link.symlink_to(agent._workspace)
-    older, newer = before(owner_key=str(link)), before(owner_key=str(link))
-    page = _page(agent)
-    assert page.adopt_record(_row(agent, older))
+    """From before the data directory moved, for instance, and left a link behind."""
+    (tmp_path / "old").symlink_to(tmp_path)
+    then = str(tmp_path / "old" / agent._workspace.name)
+    older, newer = before(owner_key=then), before(owner_key=then)
 
-    assert page.result({"job_id": older})["status"] == states.FAILED
+    assert _page(agent).result({"job_id": older})["status"] == states.FAILED
 
     assert _row(agent, older)["reason"].endswith(newer)
     assert _collected_for(agent, older) == {}

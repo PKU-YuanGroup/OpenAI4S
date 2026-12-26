@@ -571,7 +571,8 @@ class ByocResident:
             raise ByocError(
                 "transient",
                 f"sandbox {sid} is near the end of its lifetime and would have "
-                f"stopped the job at once, so the job was not started",
+                f"stopped the job at once, so the job was not started; submit it "
+                f"again, and it gets a new sandbox",
             )
         wrapper_env = f"OPENAI4S_JOB_TIMEOUT_S={job_timeout}"
         # RELATIVE remaining-seconds is the authority (the wrapper anchors it
