@@ -198,9 +198,10 @@ What else changes:
   files. Now each job has a directory of its own in the sandbox,
   `/work/<job_id>`, and is given only what is in there. The agent can submit the
   next job before it has collected the last one. If that one is still running,
-  both run at the same time. A command starts in its job's directory, so
-  `out/result.csv` is collected as before, but `/work/out/result.csv` no longer
-  is. The rest of `/work` stays as the jobs leave it until the sandbox is
+  both run at the same time. A command starts in its job's directory, and its
+  inputs are there. So `input.csv` and `out/result.csv` go on working, but
+  `/work/input.csv` is not found any more, and `/work/out/result.csv` is not
+  collected. The rest of `/work` stays as the jobs leave it until the sandbox is
   destroyed, so the next job finds an environment that was installed there. Jobs
   that 1.0.4 submitted and that are still open are given only what is certainly
   their own. One whose results a later job had cleared is recorded as failed,
