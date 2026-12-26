@@ -125,6 +125,16 @@ What else changes:
   cannot be read is refused before a sandbox is created for it. One that cannot
   reach the provider, for instance because Docker is not running, is recorded as
   failed and holds no slot; in 1.0.4 it held one.
+- **Results of jobs that shared a sandbox.** Every submit to a sandbox provider
+  clears what the job before it had left in the sandbox. In 1.0.4 a refresh or a
+  `.result()` of the earlier job then took the exit code and the files of the
+  later one for its own: a job that had failed could be recorded as succeeded,
+  with another job's files. Now it is recorded as failed, with an unknown outcome,
+  and names the job that cleared its results. If a submit was never answered and
+  it cannot be told whose results are in the sandbox, nothing is collected and
+  the job stays open. Jobs that already have an end on record are not looked at
+  again. If the agent ever submitted a job to a sandbox provider before the one
+  ahead of it had been collected, check the files of that earlier one.
 - **Stopping a kernel.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
