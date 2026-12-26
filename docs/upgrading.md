@@ -259,24 +259,32 @@ What else changes:
   collected. The rest of `/work` stays as the jobs leave it until the sandbox is
   destroyed, so the next job finds an environment that was installed there. When
   a job is over, the next submit removes its directory, but not if its files did
-  not arrive: 1.0.4 deleted them all the same. The answer to the agent says where
-  they are, and another job can fetch them. If the download breaks off, the job
-  stays open and the next refresh tries again; 1.0.4 recorded it as failed. Jobs
-  that 1.0.4 submitted and that are still open are given only what is certainly
-  their own. One whose results a later job had cleared is recorded as failed,
-  with an unknown outcome, and names that job. If a submit was never answered
-  and it cannot be told whose results are in the sandbox, nothing is collected,
-  and the job stays open until it is cancelled. Jobs that already have an end on
-  record are not looked at again. If the agent ever submitted a job to a sandbox
-  provider before the one ahead of it had been collected, check the files of
-  that earlier one.
-- **Sandbox jobs that are gone.** When a sandbox had ended by itself, or somebody
-  had removed it, 1.0.4 went on showing its jobs as running, and each held a
-  slot. A refresh did not change that, and if the sandbox had been removed,
-  neither did a cancel or `close()`. Now a refresh or a `.result()` records such
-  a job as failed, with an unknown outcome, and says why. It does the same for a
-  job whose processes were killed before they left an exit code, and it ends one
-  whose submit had failed and that never started.
+  not arrive or a time limit stopped it: 1.0.4 deleted them all the same. The
+  answer to the agent says where they are and how to fetch them. If the download
+  breaks off, the job stays open and the next refresh tries again; 1.0.4
+  recorded it as failed. Jobs that 1.0.4 submitted and that are still open are
+  given only what is certainly their own. One whose results a later job had
+  cleared is recorded as failed, with an unknown outcome, and names that job. If
+  a submit was never answered and it cannot be told whose results are in the
+  sandbox, nothing is collected, and the job stays open until it is cancelled.
+  Jobs that already have an end on record are not looked at again. If the agent
+  ever submitted a job to a sandbox provider before the one ahead of it had been
+  collected, check the files of that earlier one.
+- **Sandbox jobs that are gone.** When a sandbox had ended by itself, or
+  somebody had removed it, 1.0.4 went on showing its jobs as running, and each
+  held a slot. A refresh did not change that, and if the sandbox had been
+  removed, neither did a cancel or `close()`. Now, if the provider says that a
+  sandbox has ended for good, a refresh or a `.result()` records its jobs as
+  failed, with an unknown outcome, and says why. It does the same for a job
+  whose processes were killed before they left an exit code, and it ends one
+  whose submit had failed and that never started. A container of the NVIDIA
+  provider that was only stopped, for instance because Docker was restarted,
+  still has its files. Its jobs say so. Start it again (`docker start`), and the
+  next refresh collects what they had finished. If the provider does not know a
+  sandbox, it may have been removed. Or it is asked with other credentials now,
+  or `docker` leads to another Docker, and then the sandbox may still be running
+  there. In both cases the jobs stay open until you cancel one of them twice:
+  the first time only tells you which case it is.
 - **Stopping a kernel.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says

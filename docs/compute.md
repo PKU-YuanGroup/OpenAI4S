@@ -190,11 +190,16 @@ instance into `/work/cache`, and stays as long as the sandbox does. Once a job i
 over on record, the next submit removes its directory.
 
 It does not if there may be work in it that nobody has got: nothing of the job
-arrived, for instance because its archive had a link in it and was refused; or its
-command exited with 0 and a declared output did not come; or it left no exit code.
-Such a directory stays as long as the sandbox does, and the answer of `.result()`
-names it. Another job can fetch the files with `cp -rL ../<job_id>/out/. out/`. If
-the download itself breaks off, the job stays open and the next poll tries again.
+arrived, for instance because its archive had a link in it and was refused; or a
+time limit stopped it, and what it had saved to go on from may lie beside `out/`; or
+its command exited with 0 and a declared output did not come; or it left no exit
+code. Such a directory stays as long as the sandbox does. `hint` in the answer of
+`.result()` names it and says how to get at the files. As long as the next job goes
+to the same sandbox, that one can copy what is needed, with
+`cp -rL ../<job_id>/out/. out/` for instance. After a restart of OpenAI4S it does not
+go there, and if the sandbox has no time left for a job, the next submit destroys it.
+Then only the provider's own tools can still fetch them, such as `docker cp`. If the
+download itself breaks off, the job stays open and the next poll tries again.
 
 A job can be submitted before the one ahead of it has been collected, or while
 that one still runs. Then both run at the same time and share the GPU, the memory
@@ -203,13 +208,33 @@ one until it has ended, and submit it then.
 
 A poll also finds out when a job in a sandbox will never report its end. The job is
 then recorded as `failed` and holds no slot. If its processes are gone and left no
-exit code, or its directory was deleted, or the provider says that the sandbox has
-ended, that is with `termination_reason: no_exit_code`. If its submit had failed and
+exit code, or its directory was deleted and no process works in there any more, or
+the provider says that the sandbox has ended for good, that is with
+`termination_reason: no_exit_code`. If its submit had failed and
 it never started, it is with `submit_rejected`. When the poll cannot tell, it answers
 `running`. One such job stays open as `unknown`: one whose submit failed, and whose
 sandbox no other job has got into. That sandbox bills until a `cancel` destroys it.
 The next job of the same session goes there, if there is time left for one and
 OpenAI4S has not been restarted since.
+
+In two cases an exit code and files may still be there although nobody can ask for
+them now. The poll then answers `unknown`, the job stays open, and `reason` on its
+record says which case it is:
+
+- The sandbox was stopped with everything still in it, as a container is when Docker
+  or the computer is restarted. Start it again (`docker start <id>`). The next poll
+  then collects a job that had finished, and records one that had not as `failed`.
+- The provider does not know the sandbox. It may have been removed. But it looks the
+  same when the provider is asked with other credentials than the ones that created
+  the sandbox, or when `docker` leads to another Docker by now. The job may still be
+  running there, and the sandbox billing. Go back to the former credentials, or to
+  that Docker, and poll again.
+
+These jobs hold their slots until a person decides. The first `cancel` or `close`
+ends none of them: it writes the case on the record of every job in that sandbox,
+and says so. A second one records them all as `failed` with `no_exit_code`. It also
+destroys a sandbox that was only stopped. One that the provider does not know cannot
+be destroyed from here: its jobs are then over on record only.
 
 A sub-agent rents a sandbox of its own. When it closes a handle, it releases that
 one, and the one of a job that it attached to, unless another job is in there by
@@ -218,8 +243,9 @@ The other sandboxes of its parent and of other sub-agents stay.
 
 `cancel` destroys the sandbox, and the other jobs on record there end with it. Those
 that had finished are collected first, by the rules above, and so are those that
-finish while the stop waits for files. For a provider that does not answer, it waits
-45 seconds in all; the `reason` of a job that it could not ask about says so. The
+finish while the stop waits for files. It waits up to 45 seconds for an answer about
+one job, asks once more if none came, and spends no more than 90 seconds on such
+questions in all; the `reason` of a job that it could not ask about says so. The
 rest become `cancelled` with `termination_reason: sandbox_destroyed`. The answer
 names them under `already_terminal` and `released`. What was collected is recorded
 before the provider is asked to destroy the sandbox, which can take minutes. Its
@@ -228,8 +254,8 @@ when that Cell ends.
 
 The next submit creates a new sandbox, from its own `provider_params`, whoever
 cancelled: the agent, or a person on the page. So does a submit that finds the
-sandbox gone because its lifetime ran out or somebody removed it, and one that
-finds it near its end (see above). That takes the
+sandbox stopped, or gone because its lifetime ran out or somebody removed it, and
+one that finds it near its end (see above). That takes the
 provider's word, given before the job was launched, so no job is sent twice.
 Unless the agent itself had cancelled, `system_note` in the answer says that the
 sandbox is new. If the provider did not confirm the destruction, the sandbox is
@@ -266,7 +292,7 @@ Terminal states are mutually exclusive and never optimistic:
 | state | meaning |
 |---|---|
 | `succeeded` | the exit code was read and was 0, **and** every declared output was harvested and hashed |
-| `failed` | the exit code was read and was non-zero, or it was 0 but the outputs could not be accounted for (`termination_reason: outputs_unverified`), or no exit code can be read any more (`termination_reason: no_exit_code`), because a cancel or `close` found the job gone without one, or a poll found that nothing of it is left in its sandbox, or, for a job from 1.0.4 or earlier, a later job in the same sandbox had cleared it: its outcome is then not known |
+| `failed` | the exit code was read and was non-zero, or it was 0 but the outputs could not be accounted for (`termination_reason: outputs_unverified`), or no exit code can be read any more (`termination_reason: no_exit_code`), because a cancel or `close` found the job gone without one, or a second one gave up a sandbox that nobody could ask, or a poll found that nothing of it is left in its sandbox, or, for a job from 1.0.4 or earlier, a later job in the same sandbox had cleared it: its outcome is then not known |
 | `timed_out` | the job reached its own `timeout_seconds`, or its sandbox was near the end of its lifetime (`termination_reason: sandbox_deadline`) |
 | `cancelled` | a cancel was delivered and confirmed, or the handle was closed over live work (`termination_reason: handle_closed`), or the job's sandbox was destroyed to stop another job in it (`termination_reason: sandbox_destroyed`) |
 | `unknown` | **the outcome could not be established** |
@@ -281,7 +307,7 @@ a transfer that stopped halfway while its exit code stayed 0.
 `incomplete` and `done` were earlier spellings. Migration 2 renamed `done` to
 `succeeded` and folded `incomplete` into `failed` with the reason above.
 
-`unknown` is not a synonym for failure — the job may well have succeeded. It means there is no evidence either way (the host was unreachable, the remote process was killed without writing an exit code, a helper blew its deadline, a `.phase` marker was unparseable, or, for a job from 1.0.4 or earlier, what lies in its sandbox may be another job's). Reconcile it against the remote before re-submitting; a blind retry may duplicate work that already completed. Nothing resolves `unknown` to success by default. However often an `ssh:*` job that vanished without an exit code is polled, the answer is `unknown` and its record stays open. Once none of the job's processes is found on the host, by the same search that a stop makes, the poll notes that on the record, together with where the job's files are. A record that says that a stop was not confirmed, or why a submit was lost, keeps saying so instead. The poll does not judge: the job may have finished its work, and a host name can lead to several login nodes, each with its own processes. Cancelling a job that vanished settles its record as `failed` with `no_exit_code`, or as `cancelled` if an earlier cancel had stopped it without being confirmed, and frees its slot. A sandbox is one place, so for a job in there a poll does judge, as described above.
+`unknown` is not a synonym for failure — the job may well have succeeded. It means there is no evidence either way (the host was unreachable, the remote process was killed without writing an exit code, a helper blew its deadline, a `.phase` marker was unparseable, the job's sandbox was stopped or its provider does not know it, or, for a job from 1.0.4 or earlier, what lies in its sandbox may be another job's). Reconcile it against the remote before re-submitting; a blind retry may duplicate work that already completed. Nothing resolves `unknown` to success by default. However often an `ssh:*` job that vanished without an exit code is polled, the answer is `unknown` and its record stays open. Once none of the job's processes is found on the host, by the same search that a stop makes, the poll notes that on the record, together with where the job's files are. A record that says that a stop was not confirmed, or why a submit was lost, keeps saying so instead. The poll does not judge: the job may have finished its work, and a host name can lead to several login nodes, each with its own processes. Cancelling a job that vanished settles its record as `failed` with `no_exit_code`, or as `cancelled` if an earlier cancel had stopped it without being confirmed, and frees its slot. A sandbox is one place, so for a job in there a poll does judge, as described above.
 
 A poll over ssh can also learn nothing at all: the host cannot be reached, it refuses the sign-in, or something other than the probe runs there. The reply is then `unknown` with `host_answered: false`, and a live record that carries no other note gets one, which goes once the host answers. What `ssh` itself printed is only in the reply, because it can name users, hosts and local paths. Text that the account prints at sign-in is not an answer either: the scripts that submit, poll, stop and collect a job mark their answers with a tag, and the archive follows a line that gives its size. Without that answer a stop is not confirmed and files are asked for again, even when `ssh` itself exits 0.
 

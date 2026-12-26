@@ -18,7 +18,7 @@ runtime 还实现了一个长驻的 REPL 模式，用 fd-3 作为控制/认证�
 | [`__main__.py`](__main__.py) | 所有 provider 共用的唯一入口。它先做一遍基线的环境清理，再导入 `provider.py`，按精确的文件路径加载 `PROVIDER`，然后启动 oneshot 或 REPL 模式。它加载*本包*时也是按文件位置来的，而不是把上级目录塞进 `sys.path`：包导入会去*列出*它要搜索的那个目录，所以旧写法要求隔离内部能读到上级目录——在源码安装或 editable 安装下那就是仓库根目录，等于把未纳入版本管理的 `.env`、`.git` 递给一个按设计还带着网络的进程。 |
 | [`_channel.py`](_channel.py) | 底层传输管道，不认识 provider，也不认识具体操作：带上限的、按换行分帧的 fd-3 ready/event/auth 消息，从 stdin 或 fd-3 读取的认证握手，字节数格式化，以及一个防止 token 被顺手打印出去的 stdout/stderr scrubber。 |
 | [`_constants.py`](_constants.py) | 把 resident、控制通道和各个 shim 必须取得一致的数值集中在一处：流与回收的字节上限、空闲超时、暂存目录的名字、work 路径、协议退出码、fd 与行长上限、已识别的凭据命名模式、provider secret 前缀，以及规范化后的错误类别。 |
-| [`_protocol.py`](_protocol.py) | `ByocProvider` 与运行中 `ExecResult` 的结构化契约，外加带类型的 `ByocError`。没有可浏览持久存储的 provider，直接不实现那几个可选的浏览方法即可。`has_ended` 也是可选的：有了它，因沙箱已经结束而失败的提交就能与其他失败区分开，由 Host 把 job 改送到新沙箱；原来在里面的 job，记录也由此了结。provider 如果知道失败的 `create_sandbox` 什么都没有启动，或者已经清掉了它启动的东西，就在抛出的错误上设 `may_have_started = False`。 |
+| [`_protocol.py`](_protocol.py) | `ByocProvider` 与运行中 `ExecResult` 的结构化契约，外加带类型的 `ByocError`。没有可浏览持久存储的 provider，直接不实现那几个可选的浏览方法即可。`sandbox_state` 也是可选的：有了它，因沙箱结束而引起的失败就能与其他失败区分开，由 Host 把下一个 job 送到新沙箱。沙箱已经彻底结束时，原来在里面的 job 由此了结记录；只是停了的，记录保持未结束。provider 如果知道失败的 `create_sandbox` 什么都没有启动，或者已经清掉了它启动的东西，就在抛出的错误上设 `may_have_started = False`。 |
 | [`_resident.py`](_resident.py) | 承载 provider 的受限进程：先跑强化 prologue，再进入 oneshot 或 REPL 生命周期。创建、提交、等待/回收、批量探测、对账、tail、浏览/读取、终止都由它处理，一路带着所有者标签检查、有界传输、脱敏、超时期限和结构化回复。每次等待都会说明任务是否被两个时限之一停掉、是哪一个；输入传完之后沙箱已经没有时间运行的任务，不会启动。 |
 
 ## 生命周期与信任边界
@@ -32,9 +32,10 @@ runtime 还实现了一个长驻的 REPL 模式，用 fd-3 作为控制/认证�
 - 请求、回复和压缩包都只经过一个暂存目录，就是启动 runtime 时给出的那一个。请求里写的是别的路径，一律拒绝；目录名不是 Host 起的那种（`STAGE_PREFIX`），也拒绝。这个名字与 1.0.4 用的不同：较新的 Host 还在内存里、磁盘上却换回了 1.0.4 的 helper 时，后者会让所有 job 都直接在 `/work` 里运行，而它只接受以前的名字（`FORMER_STAGE_PREFIX`）。现在的 helper 两种都接受。目录放在哪里由 Host 决定。`create` 会先检查这些，并确认目录可写，然后才申请沙箱。传输和日志 tail 都有上限，但从 provider 回收来的字节仍然是不可信内容，需要 Host 侧安全地解包并按 Artifact 处理。
 - 提交失败时，只要错误类别不是 `transient`，就说明 job 没有启动。启动那一步只要失败，不论是抛出错误还是退出码非 0，一律报为 `transient`，provider 自己的说法写在消息里，因为 job 仍可能正在运行。`create` 或 `submit` 在发出启动调用之前就失败的（例如联系不上 provider），不论错误类别是什么，回复里都带 `"indeterminate": false`。`create` 在这之后才失败的，如果 provider 设了 `may_have_started = False`，或者 runtime 已经自己终止了这个新沙箱，也是这样。Host 释放被拒 job 的名额、把 job 改送到新沙箱，依据的都是这一点。
 - 同一个 provider 的 job 共用一个沙箱，每个 job 在里面有自己的目录。`submit`、`wait` 和 `tail` 用 `workdir` 指明它，它必须直接位于 `/work` 之下。`submit` 还可以用 `clear` 列出要先删掉的目录；删不掉时，job 照样启动。没有 `workdir` 的请求，针对的是直接在 `/work` 里运行的 job，1.0.4 及更早的版本都是这样：要么请求来自原地升级之后还留在内存里的 Host，要么这个 job 就是那时提交的。
-- `wait` 没有等到结局时，如果以后也不会有，会在 `gone` 里说明原因：job 的进程一个不剩（`processes`）、它的目录不在（`directory`）、从未启动（`launch`），或者沙箱已经结束（`sandbox`）。Host 会据此了结记录，所以只认确切的证据，其余一律当作“还没有结束”。查找 job 时，启动命令可能还在路上，所以会先占住它的位置（`mkdir .launched`），那条启动命令之后就什么也不做。这只针对有自己目录的 job。
+- `wait` 没有等到结局时，如果以后也不会有，会在 `gone` 里说明原因：job 的进程一个不剩（`processes`）、它的目录不在而且没有进程在里面工作（`directory`）、从未启动（`launch`），或者沙箱已经结束（`sandbox`）。Host 会据此了结记录，所以只认确切的证据，其余一律当作“还没有结束”。查询根本没有运行起来时两者都不是，报 `transient` 错误。查找 job 时，启动命令可能还在路上，所以会先占住它的位置（`mkdir .launched`），那条启动命令之后就什么也不做。直接在 `/work` 里运行的 job，只能判断它的沙箱是否已经结束。
+- `gone` 还可能是 `stopped`：沙箱里什么都没有在运行，但文件还在，有人可以把它重新启动。这时 Host 让记录保持未结束。沙箱重新启动之后，里面没有任何东西能说明它停过，所以由 Host 在下一次 `wait` 里用 `was_stopped` 说明；这时没有退出码的 job，不论在哪个目录里工作，都是进程已经不在（`processes`）。请求里根本没有 `workdir` 这一项的 Host 也不读 `gone`，所以遇到 `stopped` 和 `sandbox` 时，它得到的是错误。
 - 归档没有完整送达、而沙箱里还有原件时，`wait` 以 `transient` 失败，下一次会重新传送。
-- 提交得到 `not_found` 或 `ownership_mismatch`，表示沙箱已经不在。只有两种情况下 runtime 会这样回答：读不到本安装实例的所有者标签，或者上传失败而且 `has_ended` 说沙箱已经结束。provider 可能把同样的类别用在别的事情上，例如缺少某个程序；沙箱还在时，这样失败的上传会报为 `transient`，并带 `"indeterminate": false`。
+- `not_found` 表示 provider 不认识这个沙箱，`ownership_mismatch` 表示它属于另一个安装实例。`submit` 得到这两种回答，都说明 job 没有启动，可以改送到新沙箱；上传失败而 `sandbox_state` 说沙箱已经结束时，回答的也是 `not_found`。`wait` 或 `terminate` 得到 `not_found`，却不能证明沙箱已经结束：可能是询问时用的凭据与创建时不同，或者问到了另一个 Docker，而沙箱仍在运行。provider 可能把同样的类别用在别的事情上，例如缺少某个程序；沙箱还在时，这种失败会报为 `transient`，上传时还带 `"indeterminate": false`。
 - REPL 空闲超时或认证过期都会让 resident 退出。oneshot 收到信号或遇到协议违规时使用专门的退出码；在可能的情况下，失败会被规范化成有界的 `ByocError` 类别与消息。
 - 本 runtime 支持的是一份 provider 契约。它不会让 `host.compute` 变成调度器级别的东西：Host 侧的任务记录如今是持久的，并带着重启后仍能找回沙箱所需的 receipt，但预热沙箱句柄仍然只在内存里，也没有任何后台轮询，provider 与云端本身还会各自出问题。
 

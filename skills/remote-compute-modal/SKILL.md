@@ -141,6 +141,11 @@ A job that is `failed` without an `exit_code` will never report one, and
 `r['reason']` says why. If its sandbox has ended, usually because its lifetime
 ran out, the outputs are gone with it: resubmit with a longer `timeout`.
 
+If a job is `unknown` and `r['reason']` says that the provider does not know its
+sandbox, it may still run and bill: Modal answers the same to a token of another
+workspace. Tell the user, and do not cancel just to free the slot: a second
+`job.cancel()` ends every job in that sandbox on record only.
+
 ## Warm reuse and `close()`
 
 The first `submit_job()` creates a sandbox, later ones reuse it, from another
@@ -158,8 +163,10 @@ itself, submit it after `.result()` has reported the last one terminal. Leave
 what later jobs should find, such as a venv or weights, in `/work/cache`: a job's
 own directory is removed by the next submit once the job has been harvested.
 If its files did not arrive, for instance because a link in `out/` made the
-harvest refuse all of it, the directory stays, and `r['hint']` names it. Fetch
-them with another job: `cp -rL ../<jobId>/out/. out/`.
+harvest refuse all of it, or if a time limit stopped the job, the directory stays.
+`r['hint']` names it and says how to fetch what is in there. Mostly another job
+can: `cp -rL ../<jobId>/out/. out/`. Read the hint first, because sometimes the next
+job would destroy it.
 
 `job.cancel()` destroys the sandbox as well, and every job in it ends. The next
 `submit_job()` creates a new one, as it does when the lifetime of the old one ran

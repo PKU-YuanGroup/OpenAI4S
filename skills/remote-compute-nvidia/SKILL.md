@@ -225,8 +225,16 @@ resubmit runs into the same thing. A container that ended after earlier jobs
 ran in it is no error: the submit replaces it, see "Warm reuse and `close()`".
 
 A job that is `failed` without an `exit_code` will never report one, and
-`r['reason']` says why: its processes were killed, or the container is gone and
-the outputs with it. Resubmit it.
+`r['reason']` says why, for instance because its processes were killed. Resubmit it
+if its results are still wanted.
+
+An `unknown` job may only be out of reach, and `r['reason']` says how. If its
+container was stopped, as it is when Docker is restarted, everything is still in
+there: once the user has started it again (`docker start`), `.result()` collects a
+job that had finished. If `docker` does not know the container, it was removed, or
+`docker` leads to another Docker than before, where the job may still run. Tell the
+user, and do not cancel just to free the slot: a second `job.cancel()` gives up
+every job in that container.
 
 A plain non-zero `exit_code` with logs is the NIM tool failing on inputs —
 inspect `stdout_tail`/`stderr_tail`. A `4xx`/`5xx` in the curl output means the
@@ -259,8 +267,10 @@ Use relative paths (`out/…`); nothing is harvested from `/work/out`. Leave wha
 later jobs should find, such as a venv or downloads, in `/work/cache`: a job's
 own directory is removed by the next submit once the job has been harvested.
 If its files did not arrive, for instance because a link in `out/` made the
-harvest refuse all of it, the directory stays, and `r['hint']` names it. Fetch
-them with another job: `cp -rL ../<jobId>/out/. out/`.
+harvest refuse all of it, or if a time limit stopped the job, the directory stays.
+`r['hint']` names it and says how to fetch what is in there. Mostly another job
+can: `cp -rL ../<jobId>/out/. out/`. Read the hint first, because sometimes the next
+job would destroy it.
 
 `job.cancel()` removes the container as well, and every job in it ends. The next
 `submit_job()` creates a new one, as it does when the container was removed, has
