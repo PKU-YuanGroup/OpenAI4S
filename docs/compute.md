@@ -213,8 +213,9 @@ outcome is recorded, and that is what the call reports. If the files
 cannot be fetched, the stop counts as not confirmed and the job stays open.
 Poll it again, or stop it a second time: that tries once more and then records
 the outcome without them (`outputs_unverified`), also when the host does not
-answer any more. On `ssh:*` they stay in the job's directory on the host, on
-`byoc:*` they go with the sandbox.
+answer any more. On `ssh:*` they stay in the job's directory on the host. On
+`byoc:*` they go with the sandbox, so the job stays open until the provider has
+confirmed that this is destroyed.
 
 The jobs that an agent submits to a `byoc:*` provider share one sandbox, whichever
 handle they came from. Each has a directory of its own in there, `/work/<job_id>`:
@@ -281,7 +282,8 @@ These jobs hold their slots until somebody gives them up, and only a `cancel` do
 that. It ends every job in that sandbox on record, by the same rules, if their
 records said which case it is before it began, from a poll or an earlier stop. If
 they did not, it writes that on them, says so and ends nothing. A `close` never ends
-them, because it comes at the end of every handle, whatever became of the jobs. A
+them, because it comes at the end of every handle, whatever became of the jobs, nor
+does it destroy a sandbox that was stopped and gives no answer now. A
 `cancel` that gives them up also destroys a sandbox that was only stopped. One that
 the provider does not know cannot be destroyed from here: its jobs are then over on
 record only, and the answer of `cancel` names it under `sandbox_unconfirmed`.

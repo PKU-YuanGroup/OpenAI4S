@@ -4106,7 +4106,8 @@ class SessionRunner:
                     else REASON_CANCEL_UNCONFIRMED
                 ),
                 # Its record says why. A provider's own text is not repeated here.
-                "hint": task.get("reason")
+                "hint": getattr(error, "hint", "")
+                or task.get("reason")
                 or (
                     "cancel could not be confirmed; the job may still be "
                     "running and billing"

@@ -671,13 +671,13 @@ const unconfirmed = (service: Service, jobId: string, reason?: string): Reply =>
     task: service.write(jobId, { reason: CANCEL_NOTE }),
   },
 });
-/** A cancel that ended nothing, and left a note on the job that says why. */
-const heldOff = (service: Service, note: string): Reply => ({
+/** A cancel that ended nothing, and left a note on the job that says why, or could not. */
+const heldOff = (service: Service, note: string, hint = note): Reply => ({
   status: 202,
   body: {
     outcome: "cancel_indeterminate",
     reason: "receipt_unconfirmed",
-    hint: note,
+    hint,
     task: service.write("job-1", { reason: note }),
   },
 });
@@ -1242,7 +1242,7 @@ describe("a refresh or a cancel updates the row it was for", () => {
         body: {
           outcome: "cancel_indeterminate",
           reason: "remote_unreachable",
-          hint: CANCEL_NOTE,
+          hint: "harvest pending: scp: connection reset",
           task: service.write("job-1", { reason: "harvest pending: scp: connection reset" }),
         },
       }),
@@ -1273,6 +1273,29 @@ describe("a refresh or a cancel updates the row it was for", () => {
       warning: true,
       en: `Job job-1 was not cancelled. ${UNKNOWN.en} Cancel the job again to end every job of that sandbox on record.`,
       zh: `远程任务 job-1 没有被取消。${UNKNOWN.zh}再次取消这个任务，会在记录上了结那个沙箱里的所有任务。`,
+    },
+    // The record goes on saying what to do. To cancel the job is part of that, and has just failed.
+    ...[SANDBOX_STOPPED, SANDBOX_UNKNOWN, "harvest pending: stream reset"].map((note) => ({
+      name: `202, and the provider did not destroy the sandbox of a job on record as "${note.slice(0, 40)}"`,
+      verb: "cancel" as const,
+      reply: (service: Service) =>
+        heldOff(
+          service,
+          note,
+          "the provider did not confirm that the sandbox of this job was destroyed, so it may still be there; cancel " +
+            "the job again later, or remove the sandbox with the provider's own tools",
+        ),
+      warning: true,
+      en: "Job job-1 was not cancelled. The provider did not confirm that its sandbox was destroyed, so the sandbox may still be there. Cancel the job again later, or remove the sandbox with the provider's own tools.",
+      zh: "远程任务 job-1 没有被取消。提供方没有确认沙箱已经销毁，所以沙箱可能还在。请稍后再取消一次，或者用提供方自己的工具删除它。",
+    })),
+    {
+      name: "202, while another request was at work on a sandbox that was stopped",
+      verb: "cancel",
+      reply: (service) => heldOff(service, SANDBOX_STOPPED, ANOTHER_REQUEST),
+      warning: true,
+      en: "Job job-1 was not cancelled. Another request is still at work on this job or its sandbox, so this one ended nothing. Try again in a few minutes.",
+      zh: "远程任务 job-1 没有被取消。另一个请求还在处理这个任务或它的沙箱，所以这一次没有结束任何任务。请几分钟后再试。",
     },
     {
       name: "202, held back for the files of another job",
@@ -1438,8 +1461,8 @@ describe("a refresh or a cancel updates the row it was for", () => {
       name: "the provider does not know the sandbox",
       reason: SANDBOX_UNKNOWN,
       asks: [
-        "Cancel this remote job? The provider does not know its sandbox, so cancelling cannot stop anything there. It only ends every job of that sandbox on record. If the sandbox still exists, it may go on running and billing.",
-        "要取消这个远程任务吗？提供方不认识它的沙箱，所以取消停不了里面的任何东西，只会在记录上了结这个沙箱里的所有任务。如果沙箱还在，它可能继续运行并计费。",
+        "Cancel this remote job? When it was last asked, the provider did not know its sandbox. If that is still so, cancelling cannot stop anything there and only ends every job of that sandbox on record, and if the sandbox still exists, it may go on running and billing. If the provider knows it again, cancelling destroys it with every job in it.",
+        "要取消这个远程任务吗？上次询问时，提供方不认识它的沙箱。如果现在还是这样，取消停不了里面的任何东西，只会在记录上了结这个沙箱里的所有任务；沙箱要是还在，可能继续运行并计费。如果提供方又认得它了，取消会销毁沙箱，并结束其中的所有任务。",
       ],
     },
   ])("asks something else before a cancel once the row says that $name", async ({ reason, asks }) => {

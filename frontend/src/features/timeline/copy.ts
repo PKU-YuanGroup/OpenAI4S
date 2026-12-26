@@ -115,6 +115,8 @@ const COPY: CopyTable = {
       "the job is still being submitted, so there is nothing to stop yet; try again in a minute",
     "compute.reason.anotherRequest":
       "Another request is still at work on this job or its sandbox, so this one ended nothing. Try again in a few minutes.",
+    "compute.reason.notDestroyed":
+      "The provider did not confirm that its sandbox was destroyed, so the sandbox may still be there. Cancel the job again later, or remove the sandbox with the provider's own tools.",
     "compute.reason.neverSeen":
       "Nothing on the host shows that this job was ever started, but its submit may still arrive there. Cancel it before you submit it again: that keeps it from starting.",
     "compute.reason.notSent":
@@ -136,7 +138,7 @@ const COPY: CopyTable = {
     "compute.cancelStoppedConfirm":
       "Cancel this remote job? Its sandbox was stopped, and what its jobs left is still in there. Cancelling destroys the sandbox with everything in it and ends every job in it. To keep their files, first start the sandbox again (docker start) and refresh this job.",
     "compute.cancelUnknownConfirm":
-      "Cancel this remote job? The provider does not know its sandbox, so cancelling cannot stop anything there. It only ends every job of that sandbox on record. If the sandbox still exists, it may go on running and billing.",
+      "Cancel this remote job? When it was last asked, the provider did not know its sandbox. If that is still so, cancelling cannot stop anything there and only ends every job of that sandbox on record, and if the sandbox still exists, it may go on running and billing. If the provider knows it again, cancelling destroys it with every job in it.",
     "compute.cancelled": "The remote confirmed that job {0} is no longer running. It is recorded as cancelled.",
     "compute.alreadyCancelled": "Job {0} had already been cancelled earlier.",
     "compute.alreadyEnded": "Job {0} had already ended ({1}), so it was not cancelled.",
@@ -274,6 +276,8 @@ const COPY: CopyTable = {
     "compute.reason.stillSending": "任务还在提交，暂时没有可以停止的进程，请一分钟后再试",
     "compute.reason.anotherRequest":
       "另一个请求还在处理这个任务或它的沙箱，所以这一次没有结束任何任务。请几分钟后再试。",
+    "compute.reason.notDestroyed":
+      "提供方没有确认沙箱已经销毁，所以沙箱可能还在。请稍后再取消一次，或者用提供方自己的工具删除它。",
     "compute.reason.neverSeen":
       "主机上没有任何迹象表明这个任务启动过，但它的提交可能稍后才到达。重新提交之前请先取消它，这样它就不会再启动。",
     "compute.reason.notSent":
@@ -294,7 +298,7 @@ const COPY: CopyTable = {
     "compute.cancelStoppedConfirm":
       "要取消这个远程任务吗？它的沙箱已经停了，里面各个任务留下的文件还在。取消会销毁沙箱和其中的所有文件，并结束其中的所有任务。想保留文件，请先重新启动沙箱（docker start），再刷新这个任务。",
     "compute.cancelUnknownConfirm":
-      "要取消这个远程任务吗？提供方不认识它的沙箱，所以取消停不了里面的任何东西，只会在记录上了结这个沙箱里的所有任务。如果沙箱还在，它可能继续运行并计费。",
+      "要取消这个远程任务吗？上次询问时，提供方不认识它的沙箱。如果现在还是这样，取消停不了里面的任何东西，只会在记录上了结这个沙箱里的所有任务；沙箱要是还在，可能继续运行并计费。如果提供方又认得它了，取消会销毁沙箱，并结束其中的所有任务。",
     "compute.cancelled": "远端已确认远程任务 {0} 不再运行，记录为已取消。",
     "compute.alreadyCancelled": "远程任务 {0} 此前已经取消。",
     "compute.alreadyEnded": "远程任务 {0} 此前已结束（{1}），所以没有被取消。",
@@ -410,6 +414,10 @@ const SERVICE_REASONS: ReadonlyMap<string, string> = new Map([
   ["it had been stopped, and has been destroyed since", "compute.reason.stoppedAndGone"],
   ["its sandbox could not be asked for them any more", "compute.reason.nobodyToAsk"],
   [
+    "the provider did not confirm that the sandbox of this job was destroyed, so it may still be there; cancel the job again later, or remove the sandbox with the provider's own tools",
+    "compute.reason.notDestroyed",
+  ],
+  [
     "another request is still at work on this job or its sandbox, so this one ended nothing; try again in a few minutes",
     "compute.reason.anotherRequest",
   ],
@@ -520,10 +528,11 @@ const SERVICE_REASON_STARTS: readonly (readonly [string, string])[] = [
 /** Before it, on the record of a job that is over: why its files are not here yet. */
 const FILES_PENDING = "harvest pending: ";
 
-/** What to say of a cancel that did not go through and has ended nothing, by the record's note. */
+/** What to say of a cancel that did not go through and has ended nothing, by what the service says of it. */
 const NOTHING_CANCELLED: ReadonlyMap<string, string> = new Map([
   ["compute.reason.anotherRequest", "compute.nothingCancelled"],
   ["compute.reason.heldBack", "compute.nothingCancelled"],
+  ["compute.reason.notDestroyed", "compute.nothingCancelled"],
   ["compute.reason.sandboxStopped", "compute.nothingCancelled"],
   ["compute.reason.sandboxUnknown", "compute.nothingStopped"],
 ]);
@@ -591,8 +600,10 @@ export const sandboxMayBill = (outcome: unknown, reason: unknown): boolean =>
  * nothing here may say that it still runs, although the cancel did not go through.
  * If the provider does not know its sandbox, this cancel has ended it on record
  * only. If the sandbox had been stopped, nothing ran in there, and this cancel has
- * given the job up. `hint` says why the sandbox of a job that is over is still there.
- * Nobody may be sent to stop it by hand while others need what is in it.
+ * given the job up. `hint` says why a cancel did not go through. That is what the record
+ * says, unless that goes on telling what to do and it has just failed. Of a job that is
+ * over it says why its sandbox is still there: nobody may be sent to stop it by hand
+ * while others need what is in it.
  */
 export function computeCancelText(
   job: string,
@@ -604,11 +615,12 @@ export function computeCancelText(
 ): string {
   const why = String(note ?? "");
   if (!ended) {
-    if (outcome === "cancel_indeterminate" && why.startsWith(FILES_PENDING))
-      return computeRecordsT("compute.filesPending", job, computeReasonText(why.slice(FILES_PENDING.length)));
-    const nothing = NOTHING_CANCELLED.get(serviceNote(why));
+    const said = String(hint || why);
+    if (outcome === "cancel_indeterminate" && said.startsWith(FILES_PENDING))
+      return computeRecordsT("compute.filesPending", job, computeReasonText(said.slice(FILES_PENDING.length)));
+    const nothing = NOTHING_CANCELLED.get(serviceNote(said));
     if (outcome === "cancel_indeterminate" && nothing)
-      return computeRecordsT(nothing, job, computeReasonText(why));
+      return computeRecordsT(nothing, job, computeReasonText(said));
     const key = "compute.unconfirmed." + (outcome === "cancel_indeterminate" ? reason : "");
     const text = computeRecordsT(key, job);
     return text === key ? computeRecordsT("compute.cancelUnconfirmed", job) : text;

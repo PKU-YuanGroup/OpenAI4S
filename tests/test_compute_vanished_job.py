@@ -42,6 +42,7 @@ from openai4s.compute.manager import ComputeError, ComputeManager
 from openai4s.store import get_store
 from openai4s_compute_provider import ByocError
 from tests import test_compute_shared_sandbox as shared
+from tests import test_compute_warm_sandbox as warm
 from tests.test_compute_cancel_ended_job import _has_words, _until
 from tests.test_compute_shared_sandbox import (
     _ask_helper,
@@ -58,6 +59,7 @@ from tests.test_compute_warm_sandbox import _close, _page, _rent, _row, _rows
 pytestmark = pytest.mark.stubbed_backend
 
 folders, cloud, agent = shared.folders, shared.cloud, shared.agent
+web = warm.web
 ANYONE = shared.ANYONE
 
 #: What can go wrong with the sandboxes of `folders`. A file beside them says what is
@@ -937,6 +939,141 @@ def test_a_stopped_sandbox_that_could_not_be_destroyed_is_still_there(lab, monke
     assert not sandbox.exists()
 
 
+@pytest.mark.parametrize("held_by", ["the provider", "another request"])
+def test_a_cancel_that_destroyed_nothing_does_not_say_to_cancel(
+    web, cloud, vanishes, monkeypatch, held_by
+):
+    """The record goes on saying that the sandbox was stopped, and what to do: to cancel
+    the job, for one. That was all that the answer said to the cancel that had failed.
+    """
+    job_id = web.submit()["job_id"]
+    vanishes[""] = "stopped"
+    status, body = web.press_cancel(job_id)
+    assert status == 202 and "was stopped" in body["hint"]
+    if held_by == "the provider":
+        cloud.fail["terminate"] = "no answer"
+    else:
+        monkeypatch.setattr(ComputeManager, "_CANCEL_TIMEOUT_S", 0.3)
+        monkeypatch.setattr(ComputeManager, "_stops_at", lambda *_at: 1)
+
+    status, body = web.press_cancel(job_id)
+
+    assert (status, body["outcome"]) == (202, "cancel_indeterminate")
+    said = {
+        "the provider": "the provider did not confirm that the sandbox of this job was",
+        "another request": "another request is still at work",
+    }[held_by]
+    assert body["hint"].startswith(said) and _has_words(body["hint"])
+    assert "no answer" not in json.dumps(body), "the provider's own words"
+    assert "was stopped" in body["task"]["reason"]
+    assert cloud.running == ["sbx-1"]
+    cloud.fail.clear()
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("answers", ["nobody", "for one job"])
+def test_a_close_does_not_destroy_a_stopped_sandbox_that_gives_no_answer(
+    agent, cloud, vanishes, answers
+):
+    """Docker was being restarted. The questions about the jobs got no answer, and that
+    does not hold a stop up. It destroyed the files that only a cancel may give up."""
+    ended, other = _rent(agent), _rent(agent)
+    vanishes[""] = "stopped"
+    agent.result({"job_id": ended})
+    vanishes.clear()
+    cloud.finish(0, ended, answer_txt="42\n")
+    silent = "wait:look" if answers == "nobody" else f"wait:look {other}"
+    cloud.fail[silent] = "no answer"
+
+    reply = _close(agent, ended, other)
+
+    if answers == "for one job":
+        # So it is not stopped any more, and it bills.
+        assert reply["sandbox_released"] is True and cloud.running == []
+        assert _ends(agent, ended, other) == [
+            (states.SUCCEEDED, 0),
+            (states.CANCELLED, None),
+        ]
+        return
+    assert (reply["released"], reply["sandbox_released"]) == ([], False)
+    assert "was stopped" in reply["hint"] and cloud.running == ["sbx-1"]
+    for job_id in (ended, other):
+        assert _is_out_of_reach(agent, job_id, "was stopped")
+    cloud.fail.clear()
+    assert agent.result({"job_id": ended})["status"] == states.SUCCEEDED
+
+
+def test_a_close_says_whose_sandbox_was_stopped(agent, cloud, vanishes):
+    """It is that of an earlier job. The answer spoke of "this job" to an agent that had
+    closed another one."""
+    earlier = _rent(agent)
+    vanishes[earlier] = "stopped"
+    agent.result({"job_id": earlier})
+    kept = cloud.sandboxes["sbx-1"]
+    cloud.sandboxes["sbx-1"] = None
+    later = _rent(agent)
+    cloud.sandboxes["sbx-1"] = kept
+    assert _row(agent, later)["sandbox_id"] == "sbx-2"
+
+    reply = _close(agent, later)
+
+    assert reply["released"] == [later]
+    assert reply["hint"].startswith(f"{earlier}: the sandbox of this job was stopped")
+
+
+def test_a_second_stop_leaves_it_to_the_first_to_say_what_was_lost(
+    agent, cloud, vanishes, monkeypatch
+):
+    """Two people cancelled the jobs of a stopped sandbox. The first had destroyed it and
+    had not yet written down that their files went with it. The second one called its job
+    cancelled, as if that had been at work until then."""
+    first, second = _rent(agent), _rent(agent)
+    vanishes[""] = "stopped"
+    agent.result({"job_id": first})
+    page, end = _page(agent), agent._end_out_of_reach
+    waits, look = threading.Event(), page._stops_at
+    other = threading.Thread(target=lambda: page.cancel({"job_id": second}))
+
+    def seen(*at):
+        waits.set()
+        return look(*at)
+
+    def while_the_other_one_is_there(*what):
+        other.start()
+        _until(lambda: waits.is_set() or not other.is_alive(), "the second cancel")
+        return end(*what)
+
+    monkeypatch.setattr(page, "_stops_at", seen)
+    monkeypatch.setattr(agent, "_end_out_of_reach", while_the_other_one_is_there)
+
+    assert agent.cancel({"job_id": first})["status"] == states.FAILED
+    other.join(30)
+
+    assert not other.is_alive() and cloud.running == []
+    for job_id in (first, second):
+        assert _over_without_a_code(agent, job_id, "a cancel destroyed it")
+
+
+@pytest.mark.parametrize("answers", [True, False], ids=["it answers", "no answer"])
+def test_only_a_sandbox_that_was_stopped_is_said_to_have_been(agent, cloud, answers):
+    """The provider had not known it for a while. The files went with it when it was
+    destroyed, and the record said that somebody had stopped it."""
+    waits = _collecting_failed(agent, cloud, 3)
+    cloud.refuse["wait"] = "not_found"
+    agent.result({"job_id": waits})
+    assert _is_out_of_reach(agent, waits, "does not know the sandbox")
+    cloud.refuse.clear()
+    cloud.fail["wait" if answers else "wait:look"] = "stream reset"
+
+    agent.cancel({"job_id": waits})
+
+    assert cloud.running == [] and _ends(agent, waits) == [(states.FAILED, 3)]
+    reason = _row(agent, waits)["reason"]
+    because = "stream reset" if answers else "its sandbox could not be asked for them"
+    assert because in reason and _has_words(reason), reason
+    assert "stopped" not in reason
+
+
 def test_a_provider_that_cannot_be_asked_decides_nothing(lab):
     session = lab("ws")
     job = _start(lab, session)
@@ -1778,6 +1915,74 @@ def test_files_that_a_stop_has_waited_for_are_given_up_once_that_is_on_record(
     assert whereabouts in row["reason"] and _has_words(row["reason"]), row["reason"]
     # `docker start` would find nothing any more, or is not what helps.
     assert "docker start" not in row["reason"]
+
+
+@pytest.mark.parametrize("stop", ["cancel", "close"])
+@pytest.mark.parametrize("kept_by", ["the provider", "the files of another job"])
+def test_files_are_given_up_with_their_sandbox_and_not_before(
+    agent, cloud, stop, kept_by
+):
+    """The second stop gave them up on record and only then asked to destroy the sandbox.
+    When that failed, the files were still there, and no poll would fetch them."""
+    waits = _collecting_failed(agent, cloud, 0)
+    cloud.fail["wait"] = "stream reset"
+    if kept_by == "the provider":
+        cloud.fail["terminate"] = "no answer"
+        others = []
+    else:
+        others = [_rent(agent)]
+        cloud.finish(0, others[0], answer_txt="43\n")
+
+    if stop == "cancel":
+        with pytest.raises(ComputeError):
+            agent.cancel({"job_id": waits})
+    else:
+        assert _close(agent, waits)["sandbox_released"] is False
+
+    for job_id in (waits, *others):
+        row = _row(agent, job_id)
+        assert (row["status"], row["reason"]) == (
+            states.RUNNING,
+            "harvest pending: stream reset",
+        )
+    assert cloud.running == ["sbx-1"]
+    cloud.fail.clear()
+    assert agent.result({"job_id": waits})["status"] == states.SUCCEEDED
+    assert _collected_for(agent, waits) == {"answer.txt": "42\n"}
+
+
+@pytest.mark.parametrize("asks", ["result", "cancel", "close"])
+@pytest.mark.parametrize("why", ["stopped", "unknown"])
+def test_an_answer_is_good_for_a_job_that_waits_for_its_files_too(
+    agent, cloud, vanishes, why, asks
+):
+    """Its record went on saying that nobody could reach the sandbox. The page asked
+    whether to end it on record only, and the cancel destroyed a sandbox that ran."""
+    waits, other = _collecting_failed(agent, cloud, 3), _rent(agent)
+    if why == "stopped":
+        vanishes[other] = why
+    else:
+        cloud.refuse["wait"] = "not_found"
+    agent.result({"job_id": other})
+    for job_id in (waits, other):
+        assert agent._out_of_reach(_row(agent, job_id))
+    cloud.refuse.clear()
+    vanishes.clear()
+    # What had come to a stop with the sandbox is not at work any more.
+    vanishes[other] = "processes" if why == "stopped" and asks == "result" else ""
+    cloud.fail[f"wait {waits}"] = "stream reset"
+    cloud.fail["terminate"] = "no answer"
+
+    if asks == "result":
+        agent.result({"job_id": other})
+    elif asks == "cancel":
+        with pytest.raises(ComputeError):
+            agent.cancel({"job_id": other})
+    else:
+        assert _close(agent, other)["sandbox_released"] is False
+
+    assert _row(agent, waits)["reason"] == "harvest pending: stream reset"
+    assert not agent._out_of_reach(_row(agent, other))
 
 
 def test_a_job_that_waited_for_its_files_gets_them_from_a_sandbox_that_runs_again(
