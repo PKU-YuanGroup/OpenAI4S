@@ -1,6 +1,7 @@
 {
   "id": "nvidia",
   "secret_env": ["NGC_API_KEY", "NVIDIA_API_KEY"],
+  "needs_docker": true,
   "helperEnv": {
     "name": "compute-provider-nvidia",
     "packages": ["python=3.11"],

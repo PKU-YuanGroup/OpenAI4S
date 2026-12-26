@@ -133,12 +133,12 @@ What else changes:
   comes back from it passes through the daemon's temporary folder, so `TMPDIR`
   decides which disk needs the room. If that folder cannot be used, the submit
   fails before a sandbox is created. On macOS the helper of the NVIDIA provider
-  cannot look into your home folder, where Docker Desktop may keep its `docker`
-  command and its socket. If a submit says that the `docker` CLI is not
-  available, start the daemon with
-  `/Applications/Docker.app/Contents/Resources/bin` in its `PATH`. If Docker is
-  running and a submit says that it cannot connect to `/var/run/docker.sock`,
-  start the daemon with `DOCKER_HOST=unix://$HOME/.docker/run/docker.sock`.
+  cannot look into your home folder, where Docker Desktop and programs like it
+  keep their settings and often the `docker` command. The daemon tells it where
+  the command is and which Docker context is in use, so a job goes to the Docker
+  that you use in a terminal. No password or key goes with that: images are
+  pulled without a login, and a Docker that is reached over ssh, or that asks for
+  a client certificate, cannot be used.
 - **Remote jobs when the data directory is reached through a link.** A session
   finds its jobs by the path of its workspace, and 1.0.4 compared paths as text.
   When the path of the data directory passes through a symbolic link, because

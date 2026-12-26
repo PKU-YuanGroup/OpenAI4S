@@ -233,7 +233,8 @@ _HELPER_ENV_ALLOWLIST = frozenset(
         "no_proxy",
         # The docker CLI the shipped nvidia provider drives. Under Linux
         # confinement `/run` is masked, which hides the default daemon socket,
-        # so there it needs a DOCKER_HOST it can still reach.
+        # so there it needs a DOCKER_HOST it can still reach. For macOS, see
+        # `docker_cli`.
         "DOCKER_HOST",
         "DOCKER_CONTEXT",
         "DOCKER_CONFIG",
@@ -302,7 +303,8 @@ def _helper_exec_env(
     on stdin instead, and the kernel environment's `name_can_carry_a_secret`,
     which also refuses loader and interpreter injection names. Nothing
     synthesized is decided here: `_run_helper` adds the confinement anchor
-    afterwards, and only to a wrapped spawn.
+    afterwards, and what `docker_cli` has for a provider that needs Docker, and
+    only to a wrapped spawn.
 
     A provider that read any other variable from the daemon's environment no
     longer sees it. docs/security.md says which existing channel each kind of
@@ -3231,6 +3233,16 @@ class ComputeManager:
             from openai4s.security import byoc_confinement
 
             spawn_env = {**env, **byoc_confinement.probe_environment()}
+            if prov["meta"].get("needs_docker") and sys.platform == "darwin":
+                from openai4s.compute import docker_cli
+
+                try:
+                    spawn_env.update(docker_cli.confined_settings(env, stage))
+                except OSError as exc:
+                    raise ComputeError(
+                        f"provider helper for op {op!r} could not be started: {exc}",
+                        indeterminate=False,
+                    ) from exc
         # A hard host-side deadline. The helper has its own poll budget, but a
         # wedged exec stream (or a provider SDK blocking on a socket) leaves it
         # with none — and a bare wait() would block the dispatcher forever.
