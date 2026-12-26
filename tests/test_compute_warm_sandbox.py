@@ -842,6 +842,27 @@ def _submit_op(provider) -> ByocError:
     return refused.value
 
 
+@pytest.mark.parametrize("gone", ["not_found", "ownership_mismatch"])
+@pytest.mark.parametrize(
+    "ended, kind",
+    [
+        ([True], "not_found"),
+        ([False], "transient"),
+        ([ByocError("transient", "no answer")], "transient"),
+        ([], "transient"),
+    ],
+    ids=["ended", "running", "cannot tell", "no such hook"],
+)
+def test_an_upload_that_finds_nothing_does_not_say_that_the_sandbox_is_gone(
+    gone, ended, kind
+):
+    """Its owner was read a moment before, so the words are about something else:
+    a program that is not installed, or a connection that was refused."""
+    refusal = _submit_op(_Failing("upload", ByocError(gone, "no such task"), *ended))
+    assert refusal.kind == kind
+    assert "no such task" in refusal.msg or kind == "not_found"
+
+
 @pytest.mark.parametrize("failure", [1, ByocError("invalid_request", "conflict")])
 @pytest.mark.parametrize(
     "ended, kind",

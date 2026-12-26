@@ -41,6 +41,7 @@ from ._constants import (
     EXIT_PROTOCOL,
     EXIT_UNCONFINED,
     IDLE_TIMEOUT_S,
+    SANDBOX_GONE_KINDS,
     STAGE_PREFIX,
     TAIL_BYTES,
     TAIL_RING_BYTES,
@@ -513,9 +514,16 @@ class ByocResident:
                     stdin=iter(lambda: f.read(CHUNK), b""),
                 )
             rc = self._drain_wait(r)
-        except Exception:
+        except Exception as e:
             self._refuse_if_ended(sid, stage)
             _disarm_keepalive()
+            if isinstance(e, ByocError) and e.kind in SANDBOX_GONE_KINDS:
+                # About something else, then: the sandbox was there when its owner
+                # was read, and nobody says that it has ended. Under its own name
+                # the host would take it for gone, and pay for a second one.
+                raise ByocError(
+                    "transient", f"the upload failed: {e.kind}: {e.msg}"
+                ) from e
             raise
         if rc != 0:
             self._refuse_if_ended(sid, stage)

@@ -257,9 +257,13 @@ def test_read_owner_returns_none_when_missing(provider):
         (_FakeCompleted(0, b"true\n"), False),
         (_FakeCompleted(0, b"false\n"), True),
         (_FakeCompleted(1, b"", b"error: no such object: cid-gone"), True),
+        # Whatever else it says, it does not say that the container is over.
+        (_FakeCompleted(0, b""), False),
+        (_FakeCompleted(0, b"<no value>\n"), False),
     ],
 )
 def test_a_removed_or_stopped_container_has_ended(provider, docker, ended):
+    """Taken for ended while it runs, it would be left running beside a new one."""
     p, _mod, calls, scripted = provider
     scripted["inspect"] = docker
     assert p.has_ended("cid") is ended

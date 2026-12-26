@@ -27,7 +27,8 @@ class ByocProvider(Protocol):
     ``read_file`` are optional — a provider without a browsable persistent
     store simply omits them and the matching op surfaces ``invalid_request``.
     ``has_ended`` is optional too: without it, a submit that fails because the
-    sandbox is over looks like any other failure.
+    sandbox is over looks like any other failure, whatever kind the error has,
+    and the job is not sent to a new sandbox.
     """
 
     secret_env_prefixes: tuple[str, ...]
