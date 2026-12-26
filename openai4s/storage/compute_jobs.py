@@ -24,8 +24,11 @@ the difference between recovering a job and paying for it twice.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from typing import Any, Callable
+
+from openai4s.storage.artifacts import same_file_path
 
 # Everything a submit needs to reach the job again after a restart.
 _FIELDS = (
@@ -97,6 +100,44 @@ class ComputeJobRepository:
         self._lock = lock
         self._clock_ms = clock_ms
 
+    def _owned_by(self, owner_key: str | None) -> tuple[str, list[Any]]:
+        """The SQL condition for one owner's rows, and its parameters.
+
+        An owner is a workspace, and one workspace has several paths. The agent
+        records it with every link resolved. The page asks with the path as it
+        is configured. Rows from before the data directory moved name the old
+        place. Compared as text those are different owners, and a session whose
+        data directory is reached through a link saw none of its own jobs.
+
+        So a recorded path counts when it leads to the asked directory today and
+        ends in the same name. That name is the session's id, or the hash of a
+        branch: without it, a workspace that was replaced by a link to another
+        session's would bring that session's jobs with it.
+
+        Links are followed outside the lock, where a slow file system holds up
+        nobody else, and only for paths that end in the right name.
+        """
+        if owner_key is None:
+            # NULL is the CLI / global context, and `= NULL` is never true.
+            return "owner_key IS NULL", []
+        paths = [owner_key]
+        name = os.path.basename(owner_key)
+        if name:
+            with self._lock:
+                recorded = self._connection.execute(
+                    "SELECT DISTINCT owner_key FROM compute_jobs "
+                    "WHERE substr(owner_key, -length(?)) = ?",
+                    (name, name),
+                ).fetchall()
+            paths += [
+                path
+                for (path,) in recorded
+                if path != owner_key
+                and os.path.basename(path) == name
+                and same_file_path(path, owner_key)
+            ]
+        return f"owner_key IN ({','.join('?' for _ in paths)})", paths
+
     # --- jobs ------------------------------------------------------------
     def create(
         self,
@@ -108,20 +149,22 @@ class ComputeJobRepository:
         outputs: Any = None,
         input_versions: Any = None,
         owner_key: str | None = None,
+        workdir: str | None = None,
     ) -> dict:
         """Record a job before it is submitted.
 
         Deliberately before: a row written only on success would be absent for
         exactly the failure that matters — the provider accepted the work and
-        the response never arrived.
+        the response never arrived. ``workdir`` is given when it is known by
+        then, so that whoever follows the job up knows where to look.
         """
         now = self._clock_ms()
         with self._lock:
             try:
                 self._connection.execute(
                     "INSERT INTO compute_jobs(job_id,idempotency_key,provider,"
-                    "status,outputs,input_versions,owner_key,created_at,updated_at) "
-                    "VALUES(?,?,?,?,?,?,?,?,?)",
+                    "status,outputs,input_versions,owner_key,workdir,"
+                    "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
                     (
                         job_id,
                         idempotency_key,
@@ -134,6 +177,7 @@ class ComputeJobRepository:
                             else None
                         ),
                         owner_key,
+                        workdir,
                         now,
                         now,
                     ),
@@ -240,14 +284,11 @@ class ComputeJobRepository:
         if not key:
             return None
         sql = f"SELECT {','.join(_FIELDS)} FROM compute_jobs WHERE idempotency_key=?"
-        params: tuple = (key,)
+        params: list[Any] = [key]
         if scoped:
-            if owner_key is None:
-                # NULL is the CLI / global context, and `= NULL` is never true.
-                sql += " AND owner_key IS NULL"
-            else:
-                sql += " AND owner_key=?"
-                params = (key, owner_key)
+            owner_sql, owner_params = self._owned_by(owner_key)
+            sql += f" AND {owner_sql}"
+            params += owner_params
         with self._lock:
             row = self._connection.execute(sql, params).fetchone()
         return self._decode(row)
@@ -255,11 +296,11 @@ class ComputeJobRepository:
     def live(self, owner_key: str | None = None, scoped: bool = False) -> list[dict]:
         """Jobs that may still be consuming a remote resource.
 
-        With ``scoped=True`` the result is restricted to one owner: rows whose
-        ``owner_key`` equals ``owner_key`` (``NULL`` when it is None). This is how
-        ``_rehydrate`` keeps a restart from handing one session's live jobs — and
-        their harvested outputs — to another. ``scoped=False`` (the default) is
-        the installation-wide view reconcile and status use.
+        With ``scoped=True`` the result is restricted to one owner (see
+        `_owned_by`; ``None`` is an owner too). This is how ``_rehydrate`` keeps
+        a restart from handing one session's live jobs — and their harvested
+        outputs — to another. ``scoped=False`` (the default) is the
+        installation-wide view reconcile and status use.
         """
         placeholders = ",".join("?" for _ in LIVE_STATES)
         sql = (
@@ -268,11 +309,9 @@ class ComputeJobRepository:
         )
         params: list[Any] = list(LIVE_STATES)
         if scoped:
-            if owner_key is None:
-                sql += " AND owner_key IS NULL"
-            else:
-                sql += " AND owner_key=?"
-                params.append(owner_key)
+            owner_sql, owner_params = self._owned_by(owner_key)
+            sql += f" AND {owner_sql}"
+            params += owner_params
         sql += " ORDER BY created_at"
         with self._lock:
             rows = self._connection.execute(sql, params).fetchall()
@@ -293,17 +332,37 @@ class ComputeJobRepository:
         work -- submitted commands, hosts, harvest manifests. `job_history`
         had that bug and was fixed the same way.
         """
-        sql = f"SELECT {','.join(_FIELDS)} FROM compute_jobs WHERE "
-        params: list[Any] = []
-        if owner_key is None:
-            sql += "owner_key IS NULL"
-        else:
-            sql += "owner_key=?"
-            params.append(owner_key)
-        sql += " ORDER BY created_at DESC LIMIT ?"
+        owner_sql, params = self._owned_by(owner_key)
+        sql = (
+            f"SELECT {','.join(_FIELDS)} FROM compute_jobs WHERE {owner_sql} "
+            "ORDER BY created_at DESC LIMIT ?"
+        )
         params.append(max(1, int(limit)))
         with self._lock:
             rows = self._connection.execute(sql, params).fetchall()
+        return [self._decode(row) for row in rows if row is not None]
+
+    def in_sandbox(
+        self, owner_key: str | None, provider: str, sandbox_id: str
+    ) -> list[dict]:
+        """One owner's jobs that went, or may have gone, into one sandbox.
+
+        In the order in which they were put on record. Of jobs without a ``workdir``,
+        which all worked in one directory, it decides whose files are in there. So it
+        goes by the row and not by ``created_at``, which is wrong once the clock has
+        been set back. A row that a restart left at ``staging`` may name no sandbox.
+        Its job can have gone into this one, so it is listed too. There is no limit:
+        a job that is not listed looks as if it had never been there.
+        """
+        owner_sql, owner_params = self._owned_by(owner_key)
+        with self._lock:
+            rows = self._connection.execute(
+                f"SELECT {','.join(_FIELDS)} FROM compute_jobs "
+                f"WHERE {owner_sql} AND provider=? "
+                f"AND (sandbox_id=? OR (sandbox_id IS NULL AND status='staging')) "
+                f"ORDER BY rowid",
+                (*owner_params, provider, sandbox_id),
+            ).fetchall()
         return [self._decode(row) for row in rows if row is not None]
 
     def page_for_owner(
@@ -343,11 +402,7 @@ class ComputeJobRepository:
         between the page and the count.
         """
         size = max(1, int(limit))
-        if owner_key is None:
-            owner_sql, owner_params = "owner_key IS NULL", []
-        else:
-            owner_sql, owner_params = "owner_key=?", [owner_key]
-
+        owner_sql, owner_params = self._owned_by(owner_key)
         where = [owner_sql]
         params: list[Any] = list(owner_params)
         if state == "live":
@@ -388,14 +443,11 @@ class ComputeJobRepository:
         claims, or the cursor names a position in a listing the client is not
         looking at.
         """
-        if owner_key is None:
-            owner_sql, params = "owner_key IS NULL", (job_id,)
-        else:
-            owner_sql, params = "owner_key=?", (job_id, owner_key)
+        owner_sql, owner_params = self._owned_by(owner_key)
         with self._lock:
             row = self._connection.execute(
                 f"SELECT created_at FROM compute_jobs WHERE job_id=? AND {owner_sql}",
-                params,
+                (job_id, *owner_params),
             ).fetchone()
         if row is None or row[0] is None:
             return None
@@ -410,15 +462,12 @@ class ComputeJobRepository:
         """
         if not job_id:
             return None
-        if owner_key is None:
-            owner_sql, params = "owner_key IS NULL", (job_id,)
-        else:
-            owner_sql, params = "owner_key=?", (job_id, owner_key)
+        owner_sql, owner_params = self._owned_by(owner_key)
         with self._lock:
             row = self._connection.execute(
                 f"SELECT {','.join(_FIELDS)} FROM compute_jobs "
                 f"WHERE job_id=? AND {owner_sql}",
-                params,
+                (job_id, *owner_params),
             ).fetchone()
         return self._decode(row)
 

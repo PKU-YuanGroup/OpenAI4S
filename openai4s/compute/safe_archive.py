@@ -22,6 +22,7 @@ to a failed harvest — never to a partial success.
 
 from __future__ import annotations
 
+import errno
 import shutil
 import tarfile
 from pathlib import Path
@@ -45,6 +46,17 @@ class UnsafeArchiveError(Exception):
 #: system refuses (too long, not UTF-8 on APFS). The compute manager catches
 #: only UnsafeArchiveError, so each of these escaped it.
 _ARCHIVE_FAULTS = (tarfile.TarError, EOFError, OSError)
+
+#: The errors among these that are about this computer, and only for now: a full disk, a
+#: quota, a failing device, too many open files. The caller gets them as they are, and may
+#: extract the same archive later.
+_NOT_ITS_FAULT = frozenset(
+    {errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.EMFILE, errno.ENFILE}
+)
+
+
+def _is_ours(error: BaseException) -> bool:
+    return isinstance(error, OSError) and error.errno in _NOT_ITS_FAULT
 
 
 def _reject(name: str, reason: str) -> "UnsafeArchiveError":
@@ -97,8 +109,9 @@ def safe_extract_tar(
     """Extract ``archive`` into ``dest``, rejecting hostile members outright.
 
     Returns the list of extracted file paths. Raises ``UnsafeArchiveError`` if
-    the archive violates any path, type, or size constraint — in which case
-    ``dest`` is left untouched.
+    the archive violates any path, type, or size constraint, and the ``OSError``
+    itself if this computer has no room for it, for one. In both cases ``dest`` is
+    left untouched.
     """
     dest = Path(dest)
     compressed_size = archive.stat().st_size
@@ -106,6 +119,8 @@ def safe_extract_tar(
     try:
         tf = tarfile.open(archive, "r:gz")
     except _ARCHIVE_FAULTS as error:
+        if _is_ours(error):
+            raise
         raise UnsafeArchiveError(
             f"archive is not a readable tar.gz: {error}"
         ) from error
@@ -113,6 +128,8 @@ def safe_extract_tar(
         try:
             members = tf.getmembers()
         except _ARCHIVE_FAULTS as error:
+            if _is_ours(error):
+                raise
             raise UnsafeArchiveError(
                 f"archive is not a readable tar: {error}"
             ) from error
@@ -166,6 +183,8 @@ def safe_extract_tar(
                     tf, members, staging, max_file_bytes, max_total_bytes
                 )
             except _ARCHIVE_FAULTS as error:
+                if _is_ours(error):
+                    raise
                 raise UnsafeArchiveError(
                     f"archive cannot be extracted whole: {error}"
                 ) from error

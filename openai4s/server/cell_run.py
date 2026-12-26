@@ -37,7 +37,12 @@ from openai4s.execution.watchdog import (
 )
 from openai4s.kernel import KernelLease, KernelSupervisor
 from openai4s.kernel.errors import KernelWorkerExited
-from openai4s.server.artifacts import ArtifactOperationError, artifact_receipt_map
+from openai4s.server.artifacts import (
+    ArtifactOperationError,
+    artifact_receipt_map,
+    give_up_on_run,
+    take_run_evidence,
+)
 
 NOTEBOOK_DIVIDER = "----- output -----"
 LIVE_CELL_OUTPUT_CHARS = 1_000_000
@@ -993,6 +998,7 @@ class CellExecutionService:
                     if on_chunk is not None:
                         on_chunk.close()
         except BaseException as exc:
+            give_up_on_run(before)
             egress_decision = _egress_decision_from_failure(exc)
             if egress_decision is not None:
                 # The kernel is still usable: a boundary refusal sends no
@@ -1110,6 +1116,7 @@ class CellExecutionService:
                 raise
         try:
             artifact_receipts = _take_artifact_receipts(result)
+            take_run_evidence(before, result)
             capture = self.ports.capture(
                 session,
                 index,

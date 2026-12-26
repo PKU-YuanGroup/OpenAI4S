@@ -74,11 +74,14 @@ import { askConfirm, askText } from "../chrome/dialog";
 import { nbLabelT } from "../notebook/copy";
 import {
   actionErrorText,
+  computeCancelQuestion,
   computeCancelText,
+  computeMayStillRun,
   computeReasonText,
   computeRecordsT,
   computeStatusText,
   restartDecisionTitle,
+  sandboxMayBill,
   timelineStatusText,
   timelineT,
   workbenchT,
@@ -3870,7 +3873,8 @@ const computeTaskOrigin = (id: string) => ({
  * that this answer does not name. What a list has shown about the job goes
  * before the answer. Once the user has left the list the request was sent
  * from, the answer changes no row and claims no result, but a request that was
- * refused, lost or not confirmed is reported all the same.
+ * refused, lost or not confirmed is reported all the same. So is one that leaves
+ * a `looseEnd` behind although the job has ended.
  */
 async function settleComputeTask(
   jobId: string,
@@ -3878,6 +3882,7 @@ async function settleComputeTask(
   task: ComputeTask | null,
   error: unknown,
   say: (ended: string, news: boolean) => string,
+  looseEnd = false,
 ): Promise<void> {
   const answered = task && computeTaskEnded(task) ? task.status : "";
   // A job that the service has no record of is on no list, whatever became of it.
@@ -3893,6 +3898,7 @@ async function settleComputeTask(
     const ended = computeTasksEnds.get(jobId) || "";
     const text = say(ended || answered, news);
     if (!text) return { text, warning: false };
+    if (looseEnd) return told(text, true);
     if (ended) return told(text, false);
     if (answered) return { text: computeRecordsT("compute.viewChanged", job), warning: false };
     if (here && recorded) unlisted = computeTaskUnlisted(jobId) ?? unlisted;
@@ -3938,17 +3944,21 @@ async function refreshComputeTask(jobId: string, button: HTMLButtonElement): Pro
   try {
     let task: ComputeTask | null = null;
     let error: unknown = null;
+    // Without an answer from the job's host, the service sends the record as it was.
+    let polled = true;
     try {
-      const answer = await api(`/frames/${id}/compute/tasks/${encodeURIComponent(jobId)}/refresh`, {
+      const answer = (await api(`/frames/${id}/compute/tasks/${encodeURIComponent(jobId)}/refresh`, {
         method: "POST",
         body: "{}",
-      });
+      })) as { polled?: unknown } | null;
       task = computeTaskAnswer(answer, jobId);
+      polled = answer?.polled !== false;
     } catch (caught) {
       error = caught;
     }
     await settleComputeTask(jobId, from, task, error, (ended, news) => {
-      if (!ended) return task ? "" : computeFailureText(error, jobId, "compute.refreshUnconfirmed");
+      if (!ended && !task) return computeFailureText(error, jobId, "compute.refreshUnconfirmed");
+      if (!ended) return polled ? "" : computeRecordsT("compute.notAsked", shortRuntime(jobId));
       // Under "In flight" the row goes, so say why.
       return news ? computeRecordsT("compute.ended", shortRuntime(jobId), computeStatusText(ended)) : "";
     });
@@ -3959,10 +3969,11 @@ async function refreshComputeTask(jobId: string, button: HTMLButtonElement): Pro
   }
 }
 
-type ComputeCancelAnswer = { outcome?: unknown; reason?: unknown; task?: unknown };
+type ComputeCancelAnswer = { outcome?: unknown; reason?: unknown; hint?: unknown; task?: unknown };
 
-async function cancelComputeTask(jobId: string, button: HTMLButtonElement): Promise<void> {
+async function cancelComputeTask(asked: ComputeTask, button: HTMLButtonElement): Promise<void> {
   const id = S.currentId;
+  const jobId = asked.job_id;
   if (!id || !jobId) return;
   // An open question counts too: a double click would ask twice, and each
   // "yes" would send a cancel of its own.
@@ -3970,7 +3981,7 @@ async function cancelComputeTask(jobId: string, button: HTMLButtonElement): Prom
   computeCancelAsking.add(jobId);
   let confirmed = false;
   try {
-    confirmed = await askConfirm(computeRecordsT("compute.cancelConfirm"), { danger: true });
+    confirmed = await askConfirm(computeCancelQuestion(asked.provider, asked.reason), { danger: true });
   } finally {
     computeCancelAsking.delete(jobId);
   }
@@ -3993,11 +4004,18 @@ async function cancelComputeTask(jobId: string, button: HTMLButtonElement): Prom
       if (body && body.outcome === "already_terminal") answer = body;
       else error = caught;
     }
-    const { outcome, reason, task } = answer || {};
-    await settleComputeTask(jobId, from, computeTaskAnswer(task, jobId), error, (ended) =>
-      error && !ended
-        ? computeFailureText(error, jobId, "compute.cancelUnconfirmed")
-        : computeCancelText(shortRuntime(jobId), ended, outcome, reason),
+    const { outcome, reason, hint, task } = answer || {};
+    const told = computeTaskAnswer(task, jobId);
+    await settleComputeTask(
+      jobId,
+      from,
+      told,
+      error,
+      (ended) =>
+        error && !ended
+          ? computeFailureText(error, jobId, "compute.cancelUnconfirmed")
+          : computeCancelText(shortRuntime(jobId), ended, outcome, reason, told?.reason, hint),
+      sandboxMayBill(outcome, reason),
     );
   } finally {
     computeCancelInFlight.delete(jobId);
@@ -4038,7 +4056,7 @@ function computeTaskRow(task: ComputeTask): HTMLElement {
       ),
     );
   // A remote that could not be reached does not mean that the job stopped.
-  if (task.status === "unknown")
+  if (computeMayStillRun(task.status, task.reason))
     row.appendChild(el("div", "compute-task-message", computeRecordsT("compute.mayStillBill")));
   if (task.reason)
     row.appendChild(el("div", "compute-task-message", computeReasonText(task.reason)));
@@ -4056,7 +4074,7 @@ function computeTaskRow(task: ComputeTask): HTMLElement {
     );
     cancel.className += " compute-task-cancel";
     cancel.disabled = computeCancelInFlight.has(task.job_id);
-    cancel.onclick = () => cancelComputeTask(task.job_id, cancel);
+    cancel.onclick = () => cancelComputeTask(task, cancel);
     row.appendChild(cancel);
   }
   return row;

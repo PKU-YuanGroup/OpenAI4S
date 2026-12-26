@@ -275,6 +275,15 @@ def traversal_metadata_paths(
     return sorted(found)
 
 
+def hides(path: str | os.PathLike[str]) -> bool:
+    """Whether the way to ``path``, links included, leads through the home folder.
+
+    A helper gets no further there, except in the folders it needs to run.
+    """
+    way = str(path)
+    return bool(traversal_metadata_paths((way,), executable=way))
+
+
 def _walk_route(seeds: list[str]) -> dict[str, str | None]:
     """Each path component the loader walks from ``seeds``, with its link text.
 

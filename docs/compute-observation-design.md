@@ -14,10 +14,12 @@ listing, refresh, cancel and result behavior keeps its meaning.
 ## Current boundary
 
 **The probe is the harvest.**
-[`ComputeManager.result()`](../openai4s/compute/manager.py) is the only path that
-asks a provider how a `host.compute` job is doing. It probes the remote and, once
+[`ComputeManager.result()`](../openai4s/compute/manager.py) is how a provider is
+asked about a `host.compute` job. It probes the remote and, once
 the work is terminal, pulls the outputs into `<workspace>/hpc/<job_id>/`,
 commits the terminal state, exit code, manifest and digest, and closes the job.
+A cancel and a `close()` ask as well before they stop anything, and collect a job
+that had already ended in the same way.
 `POST /api/v1/frames/{fid}/compute/tasks/{job_id}/refresh` is exactly that call
 wrapped in Artifact capture, which is why it is an explicit POST rather than a
 page refresh. There is no read-only provider probe behind it.
@@ -30,24 +32,29 @@ exposes only a bounded projection: an allowlist of stored fields (`job_id`,
 `provider`, `status`, `reason`, `termination_reason`, `exit_code`, `created_at`,
 `updated_at`, `submitted_at`, `terminal_at`, `integrity_sha256`) plus computed
 `live`, `terminal` and an `outputs` manifest summary; its `updated_at` is when
-the state was last *established*, and the module deliberately omits a read time
-so a stale row cannot look freshly confirmed.
+the record last changed, a note on it included, and the module deliberately omits a
+read time so a stale row cannot look freshly confirmed.
 
 **Every transport couples state and bytes.** The SSH path runs one bounded probe
-script (`kill -0 <pid>` → `RUNNING`; else `.rc` → `RC <code> [TIMEOUT]`; else
-`NORC`) and then harvests over SCP/tar inside the same `result()` call; an
+script (the job's wrapper is alive → `RUNNING`; else `rc` → `RC <code>
+[TIMEOUT]`; else `NORC`, with `LEFT` while other processes of the job are
+there; behind the tag `OPENAI4S_PROBE`, since a login script may print as well)
+and then harvests over SCP/tar inside the same `result()` call; an
 unreachable host returns `status: unknown` with `error_kind: unknown_state` and
-is never cached. The BYOC path dispatches the resident `wait` op (bounded
-`.phase` poll, then streams `out.tar.gz` out of the sandbox) and publishes the
-harvest in the same call; missing terminal evidence is also `unknown`, never
-`failed` and never cached. The provider contract itself
-([`ByocProvider`](../openai4s_compute_provider/_protocol.py)) offers
+`host_answered: false`, and is never cached. The BYOC path dispatches the
+resident `wait` op (bounded `.phase` poll, then streams `out.tar.gz` out of the
+sandbox) and publishes the harvest in the same call; missing terminal evidence
+is also `unknown` and never cached. Only when nothing is left that could still
+bring it, because the processes of the job, its directory or its sandbox are gone,
+is the job recorded as `failed` with `no_exit_code`. The provider contract
+itself ([`ByocProvider`](../openai4s_compute_provider/_protocol.py)) offers
 `create_sandbox`, `exec`, `list_owned`, `read_owner`, `terminate` and optional
-`list_dir`/`list_volumes`/`read_file` — no "get job state" operation. The
-resident has a probe-only helper path (`_op_wait` with `probe_only`,
-`_op_probe_many`) intended for a host status poller, but no host caller exists
-today: it is helper plumbing, not a public observation capability, and even it
-executes a remote command.
+`sandbox_state`/`list_dir`/`list_volumes`/`read_file` — no "get job state"
+operation. The resident has a probe-only helper path. A cancel and a `close()` use
+one half of it (`_op_wait` with `probe_only`) to find out what had already ended;
+the other half (`_op_probe_many`), intended for a host status poller, has no host
+caller today. It is helper plumbing, not a public observation capability, and even
+it executes a remote command.
 
 **A separate control plane exists and is deliberately outside this design.**
 [`openai4s/orchestration/`](../openai4s/orchestration/) owns Team Server batch
@@ -75,11 +82,11 @@ submit are writes as well.
 | Surface | Current behavior to preserve or distinguish |
 | --- | --- |
 | `ComputeManager.result()` | Probe plus harvest plus terminal commit in one call. Returns recorded evidence with `cached: True` for an already-terminal job without contacting the provider. |
-| `POST …/compute/tasks/{job_id}/refresh` | The explicit write path: `result()` plus `ArtifactManager.capture`, Stage 11 receipt binding where that stage is enabled, `polled: true` in the response. |
+| `POST …/compute/tasks/{job_id}/refresh` | The explicit write path: `result()` plus `ArtifactManager.capture`, Stage 11 receipt binding where that stage is enabled, `polled: true` in the response (`false` when the job's host gave no usable answer). |
 | `GET …/compute/tasks` | Durable-record read only; owner-scoped; `polled: false`; zero remote action. |
 | SSH transport | Bounded probe then harvest, same call; unreachable host or missing exit code is `unknown`, not `failed`. |
-| BYOC transport | Resident `wait` op then in-sandbox archive harvest, same call; missing terminal evidence is `unknown`. |
-| Provider contract | No status operation; state lives in the host's wrapper files (`.phase`, `.rc`, `.timeout`) and needs a remote `exec` to read. |
+| BYOC transport | Resident `wait` op then in-sandbox archive harvest, same call; missing terminal evidence is `unknown`, or `failed` with `no_exit_code` once nothing is left of the job that could bring it. |
+| Provider contract | No status operation; state lives in the files of the job's wrapper (`.phase` in a sandbox, `rc` and `timeout` in `~/.openai4s-jobs/.state/<job_id>/` over SSH) and needs a remote `exec` to read. |
 | Owner scope | `owner_key` is the session workspace; another session's id is `not_found` with no existence confirmation. |
 | SDK `status()` / `reconcile()` / `job_history()` | Local daemon counters; last-stop live rows with no resubmission; append-only event read. |
 | `compute_result` tool and SDK `.result()` | Write-capable: harvests files, may commit terminal state; not an observation call. |
@@ -94,8 +101,8 @@ not, the answer is "unsupported", never a guess.
 | Proposed surface | Proposed observation contract |
 | --- | --- |
 | Durable record (`status`, timestamps) | Observable locally with no remote call. It is recorded evidence, reported as such, and never presented as current remote truth. |
-| SSH process liveness (`pid`, `.rc`, `.timeout`) | Observable in principle with a probe that returns no bytes and writes nothing. Today the probe exists only inside `result()`, coupled to the harvest. |
-| BYOC sandbox job state | Depends on the provider and the resident helper. The probe-only path exists but is unwired; every probe is still a remote `exec`. A provider that cannot answer yields `unsupported`. |
+| SSH process liveness (`pid`, `rc`, `timeout`) | Observable in principle with a probe that returns no bytes and writes nothing. Today the probe exists only inside `result()`, a cancel and a `close()`, coupled to the harvest. |
+| BYOC sandbox job state | Depends on the provider and the resident helper. The probe-only path exists, and only a cancel and a `close()` use it; every probe is still a remote `exec`. A provider that cannot answer yields `unsupported`. |
 | Scheduler or queue position for a `host.compute` job | Not modelled: the SSH transport runs its wrapper under `nohup`, and no provider contract exposes a queue. The separate `openai4s/orchestration/` control plane observes its own scheduler allocations — a different subsystem, not a compute-job observation. |
 | Remote file manifest or digest | Not observable without transfer. An observation must not imply that file contents were seen; only explicit retrieval harvests and hashes. |
 | Terminal outcome | Established only by a probe that can read the wrapper's evidence. A stored terminal result is the recorded outcome and may be replayed with a `cached` marker, but a replay is not a new observation. |
@@ -106,8 +113,8 @@ not, the answer is "unsupported", never a guess.
 
 An observation result must name the exact identity it was made for, and a
 response must never be attributed to a job whose identity does not match. This
-matters more than it looks on BYOC: a sandbox is warm and reused, and submitting
-job B wipes `/work`, so a sandbox id alone is not a job identity.
+matters more than it looks on BYOC: a sandbox is warm and reused, and its jobs have
+a directory each in there, so a sandbox id alone is not a job identity.
 
 | Identity fact | Proposed rule |
 | --- | --- |
@@ -132,7 +139,7 @@ archive — otherwise it answers `unsupported`.
 | Scope | Exactly one job identity per call, for the calling owner. No batch, no list, no "observe every live job" fan-out. |
 | Input identity | The durable record's own facts — `owner_key`/root frame, `job_id`, `provider`, remote handle. A caller-supplied remote path, command or process id is never accepted. |
 | Output | A normalized answer: observation `state`, `observed_at`, a bounded reason and at most the wrapper's status evidence. No file bytes, no manifest, no digest, no job-row write. |
-| Read-only transport | The probe may run one bounded remote read (for example `kill -0`, reading `.rc` or `.phase`) but must never stream `out.tar.gz`, unpack an archive or write the workspace/data directory. |
+| Read-only transport | The probe may run one bounded remote read (for example `kill -0`, reading `rc` or `.phase`) but must never stream `out.tar.gz`, unpack an archive or write the workspace/data directory. |
 | No resubmission | Observation cannot submit, retry, cancel or terminate; those remain separate explicit actions with their own permissions. |
 | Capability declaration | A provider or transport either declares observation support with a read-only probe or answers `unsupported`. An undeclared or unverifiable capability is `unsupported`, never a best-effort harvest. |
 | Bound and timeout | One bounded timeout per observation (the value is a later implementation decision). Expiry is `unknown`; there is no background retry, and repeated observations are independent bounded calls. |
@@ -174,7 +181,7 @@ implementation detail.
 | `GET …/compute/tasks` stays a durable-record read with `polled: false` and no remote action. | Observation never changes that response. It is a separate explicit action and cannot be reached from the GET path. |
 | `live_count` is live jobs *on the page*; `total_live_count` is the same-owner total across all states. | Both remain durable-record counts. They are never computed from observations and never presented as remote truth. |
 | Ordering is `created_at DESC, job_id DESC`; `has_more` and `next_cursor` walk that order. | Observation does not reorder, insert, remove or consume a cursor; pagination is unaffected. |
-| `public_task.updated_at` is when the state was last established. | Observation's `observed_at` is a separate task-scoped time and is never written into `updated_at` in this version. |
+| `public_task.updated_at` is when the record last changed, a note on it included. | Observation's `observed_at` is a separate task-scoped time and is never written into `updated_at` in this version. |
 | The record may already hold `unknown` as a live state. | The listing keeps showing the recorded `unknown` as live and not as failure; an observation returning `unknown` does not change the record. |
 | A record read failure is 503 `compute_record_unavailable` (C1). | An observation failure is `unknown`/`unsupported`/timeout for the remote read. A client must not collapse "record unreadable" into "remote unknown" or the reverse. |
 | C1's new fields are additive and optional for old clients. | Observation adds its own separate result when implemented; it does not replace, extend or reinterpret the C1 response shape. |
@@ -201,7 +208,7 @@ implementation detail.
 ## Explicit retrieval stays separate
 
 `POST …/refresh` keeps its current chain: owner-scoped manager, `result()`,
-Artifact capture, Stage 11 receipt binding, `polled: true`, and the existing
+Artifact capture, Stage 11 receipt binding, `polled`, and the existing
 `no_provider`, `refresh_failed` and `harvest_provenance_invalid` failures. The
 native `compute_result` tool (`writes_files = True`) and the SDK's `.result()`
 stay write-capable (harvest and terminal commit). The SDK's documented contract

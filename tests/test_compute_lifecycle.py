@@ -270,7 +270,7 @@ def test_close_signals_the_ssh_job_it_claims_to_have_cancelled(
 
     def fake_run(argv, **kw):
         seen["script"] = argv[2]
-        return _Proc(0)
+        return _Proc(0, b"OPENAI4S_CANCEL stopped\n")
 
     monkeypatch.setattr("openai4s.compute.manager.subprocess.Popen", fake_run)
     out = manager.close({"provider": "ssh:lab", "job_ids": [job_id]})
@@ -346,7 +346,11 @@ def test_close_terminates_a_sandbox_it_only_knows_from_the_job_row(
     def terminate_ok(op, stage):
         import json
 
-        terminated.append(json.loads((stage / "req.json").read_text())["sandbox_id"])
+        # Asked first, the sandbox says that its job is not over yet.
+        if op == "terminate":
+            terminated.append(
+                json.loads((stage / "req.json").read_text())["sandbox_id"]
+            )
         _reply(stage, {"ok": True})
         return 0
 
@@ -745,7 +749,7 @@ def test_a_harvested_file_that_cannot_be_read_is_not_a_delivered_output(
 
 
 def test_a_transient_helper_reply_is_indeterminate_not_terminal(byoc, monkeypatch, cfg):
-    """The resident protocol carries only ok/kind/msg, never `indeterminate`.
+    """The helper has not said that it had started nothing (`indeterminate: false`).
 
     A `transient` failure — a `docker run` that timed out — may already have
     created a container. Recording it as terminal `failed` makes reconcile skip

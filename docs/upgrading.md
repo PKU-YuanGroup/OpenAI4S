@@ -37,8 +37,12 @@ whole data directory while nothing is running, including any
 `openai4s.db-wal` or `openai4s.db-journal` file:
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.4
+cp -aH ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.4
 ```
+
+If `~/.openai4s` is itself a symbolic link, `-H` makes `cp` copy the directory
+it points to. `cp -a`, which this page gave before, copies only the link, and
+that is not a backup.
 
 Where the data directory is, and what to back up for a container, is the same
 as in "Upgrading to 1.0.1" below.
@@ -56,10 +60,20 @@ mv ~/.openai4s ~/.openai4s-after-upgrade
 cp -a ~/.openai4s-before-upgrade-from-1.0.4 ~/.openai4s
 ```
 
+If `~/.openai4s` is a symbolic link, leave it in place: rename the directory it
+points to instead, and restore the copy at that directory's old path. Saved
+credentials and remote jobs are tied to the real path of the data directory.
+
 Install 1.0.4 again before anything opens the restored copy: for PyPI,
 `python -m pip install "openai4s[science]==1.0.4"`.
 
-One change can need an edit in your own scripts:
+Before you stop the new daemon, refresh the open jobs of sandbox providers
+(`byoc:*`), and cancel those that are still running. The copy knows nothing of a
+job that was submitted after it was made, while its sandbox goes on billing. And
+if 1.0.4 opens the upgraded database, it lists these jobs but does not find their
+results: it calls them running until you cancel them.
+
+Three changes can need an edit in your own scripts:
 
 - **An empty list of child agents.** `host.collect([])` returns an empty
   result at once. In 1.0.4 an empty list meant every direct child, and without
@@ -67,6 +81,32 @@ One change can need an edit in your own scripts:
   relied on that now calls `host.collect()` or passes `None`; the native tool
   `collect_children` leaves `child_ids` out. A list that names children, and
   the check of `timeout`, work as before.
+- **Sandbox jobs that name `/work`.** A job of a sandbox provider (`byoc:*`) now
+  starts in a directory of its own, `/work/<job_id>`. Its inputs are in there,
+  and only what is in there is collected. So use relative paths: `input.csv` and
+  `out/result.csv` go on working, but `/work/input.csv` is not found any more,
+  and `/work/out/result.csv` is not collected, even if the job succeeds. `/work`
+  is no longer cleared between jobs either. A job that creates something there
+  has to look first whether it exists:
+  `[ -d /work/env ] || python -m venv /work/env`.
+- **Sandbox jobs that run out of time.** A job of a sandbox provider (`byoc:*`)
+  that reached its own `timeout_seconds` is now recorded as timed out, as an ssh
+  job is. 1.0.4 recorded it as failed, with exit code 124. A script that looks
+  for `failed` now has to look for `timed_out` as well. A sandbox with a declared
+  lifetime (`timeout` in `provider_params`) has a clock of its own, and its last
+  ten minutes are kept for collecting files. A job that this clock stopped was
+  recorded as failed too, with exit code 143 and no reason. It is now timed out
+  as well, and its record says that the sandbox was near the end of its lifetime
+  and that the command did not fail (`termination_reason: sandbox_deadline`).
+  Cancelling or closing such a job records the same as refreshing it. A command
+  that itself exits with 124 or 143 has still failed, and what 1.0.4 has recorded
+  is not changed. A job is no longer sent to a sandbox that would stop it at once.
+  If the one in use has no time left for the next job, that job gets a new one:
+  the old one is destroyed first, and the agent is told. While a job in the old
+  one has not been collected, the submit is refused instead, and names that job.
+  For the same reason a declared lifetime has to be at least eleven minutes now,
+  or ten and the job's `timeout_seconds` if that is less than a minute. A shorter
+  one is refused.
 
 What else changes:
 
@@ -104,6 +144,202 @@ What else changes:
   goes. A job's state and what a cancel achieved are said in the interface's
   language, and a cancel that is not confirmed still warns that the job may be
   running and billing.
+- **Sandbox jobs on macOS.** 1.0.4 could not submit a job to a sandbox provider
+  (`byoc:*`) on macOS, nor on Linux when `TMPDIR` was set to any folder but
+  `/tmp` itself. Each attempt failed with `bad stage path`, but only after a
+  sandbox had been created for it, and left a record that said `unknown` and held
+  a slot until `close()`. These jobs now run. What goes to a sandbox and what
+  comes back from it passes through the daemon's temporary folder, so `TMPDIR`
+  decides which disk needs the room. If that folder cannot be used, the submit
+  fails before a sandbox is created. On macOS the helper of the NVIDIA provider
+  cannot look into your home folder, where Docker Desktop and programs like it
+  keep their settings and often the `docker` command. The daemon tells it where
+  the command is and which Docker context is in use, so a job goes to the Docker
+  that you use in a terminal. No password or key goes with that: the logins that
+  you have stored in Docker are not used to pull an image, and a Docker that is
+  reached over ssh, or that asks for a client certificate, cannot be used. If
+  that is the current one, start OpenAI4S with `DOCKER_CONTEXT` set to another.
+  The app does not know the `PATH` of your terminal. It looks for `docker` in a
+  few usual folders, now also in `~/.docker/bin`, where Docker Desktop puts it
+  when it is installed for one user only.
+- **Remote jobs when the data directory is reached through a link.** A session
+  finds its jobs by the path of its workspace, and 1.0.4 compared paths as text.
+  When the path of the data directory passes through a symbolic link, because
+  `OPENAI4S_DATA_DIR` names one or because the home directory is one, as on many
+  clusters, Remote compute in the Action Timeline listed none of the session's
+  jobs, and a job in an unknown state was missing from Needs attention. Both
+  show them now, those submitted with 1.0.4 included, and you have nothing to
+  do. If the data directory moves, leave a link to the new place at the old
+  one, `ln -s <new> <old>`, and the jobs from before the move stay with their
+  sessions. If only a link on the path was pointed to a new place, `<old>` is
+  the directory that it led to before. Without such a link those jobs are not
+  listed; their records are kept.
+- **Cancelling a remote job that had already ended.** A job's record says
+  running until you refresh it, even when the job finished an hour ago. 1.0.4
+  recorded a cancel of such a job as cancelled, with no exit code, and left its
+  results on the other machine. A cancel now asks the remote first. If the job
+  had ended, the page says so, with how it ended, and its files are brought back
+  and listed as after a refresh. A job that is gone and left no exit code,
+  because it was killed or its host restarted, is recorded as failed with an
+  unknown outcome; its files stay on the host. If the files cannot be fetched,
+  the cancel is not confirmed and the job stays open; a second cancel tries once
+  more, and then records the outcome without them, even if the host does not
+  answer any more. `cancel()` and `close()` in a Cell do the same. It also holds
+  for sandbox providers: the sandbox is asked before it is destroyed, and files
+  that are given up go with it. If the provider does not confirm that the
+  sandbox is gone, the page says that it may still be billing, with how the job
+  ended. Jobs that 1.0.4 recorded as cancelled are not looked at again. If one
+  of them had in fact finished, its results are still on the host, in
+  `~/.openai4s-jobs/<job_id>/`.
+- **Cancelling a remote job that has a time limit.** 1.0.4 recorded a job
+  submitted over SSH with `timeout_seconds` as cancelled while its work went on
+  on the other machine, until it finished or reached the limit. The same
+  happened without a limit when the command used `timeout` itself or gave its
+  workers sessions of their own, and to every job on a host without `ps`, such
+  as a slim container. A cancel, or `close()` in a Cell, now ends every process
+  of the job and is confirmed only when none is left. That includes a job that
+  1.0.4 submitted and that is still running. A process that detached itself from
+  the job, such as a daemon or a container, is still not found. Jobs that 1.0.4
+  recorded as cancelled are not looked at again. To see whether the work of one
+  with a limit is still running, run this on that host:
+  `ps -A -o pid,ppid,etime,args | grep '[t]imeout -k 10 -s TERM'`. Each line is
+  such a job, and one whose second number is 1 has lost the process that kept
+  its record, as after such a cancel. `kill -TERM -<pid>`, with the first number
+  of that line after the minus sign, ends its work.
+- **Refreshing a remote job.** When a refresh finds no process of a job and no
+  exit code on the host, it now says so on the job, unless the job already
+  says that a stop was not confirmed: its outcome is not known, and its files
+  are on the host, in `~/.openai4s-jobs/<job_id>/`. The job goes on saying
+  running until a cancel is confirmed, because it may have finished its work.
+  A job that its sandbox reports as over without an exit code gets a note as
+  well, because the sandbox may still be billing. A refresh also lists only
+  the files that it brought back. 1.0.4 listed whatever had changed in the
+  workspace meanwhile, such as a file that a Cell was still writing. And when
+  a Cell that was running at the time ended, 1.0.4 listed the job's files
+  again, as that Cell's own. Now a Cell lists them only if it wrote to them
+  itself. Files that a cancel brings back are treated in the same way.
+- **Where a fold or a score was computed.** When a Cell has called
+  `host.fold` or `host.score_mutations`, Provenance names the machine and the
+  engine for the files that the Cell wrote. 1.0.4 could put this on files that
+  had nothing to do with it. When a background Cell (`host.exec_background`)
+  had made the call, it went to the files of the next Cell to end, and the
+  background Cell's own files had none. Refreshing a remote job before the Cell
+  ended put it on the job's files. A file that a sub-agent wrote named the
+  machine of the Cell that had started it, or none, and never its own. Now each
+  Cell's files say what that Cell had computed, and only that. This includes
+  background Cells and the Cells of a sub-agent; the files of a background Cell
+  that a sub-agent started name no machine. A refresh or a cancel does not take
+  it, and a Cell that fails or is stopped does not leave it to another one.
+  In a background Cell, and in any Cell while another one is running, only a
+  file that the Cell is known to have written names a machine: the Cell opened
+  it itself, or wrote it through `host`. What a thread, a compiled library or
+  another program wrote names none, and neither does a file that two Cells wrote
+  at the same time. What 1.0.4 already recorded is not corrected.
+- **A remote job whose host does not answer.** When a refresh cannot ask the
+  host, because the network is down, the sign-in is refused or the machine is
+  off, the page now says so, and the job carries a note until its host answers
+  again. Its state stays as it was: it may still be running, or it may have
+  ended. The note names the `ssh` command to try in a terminal. In 1.0.4 the job
+  simply went on saying running. A cancel is now confirmed only by an answer
+  from the host. When the sign-in there ended without running anything, for
+  example because of an `exit` in `~/.bashrc`, 1.0.4 recorded the job as
+  cancelled although it could still be running.
+- **Hosts that print text at sign-in.** Some accounts print a line whenever they
+  sign in, for example because of an `echo` in `~/.bashrc`. 1.0.4 took that line
+  for a part of the answer, so a job on such a host said running for good and
+  its files never came back. Refresh a job that is still listed as running
+  there: if it has ended, its files are brought back now.
+- **Submitting a job over SSH.** When the connection broke just after a job had
+  started, 1.0.4 recorded that the host had refused it, and submitting it again
+  ran the work twice. When no answer came within a minute, or OpenAI4S was closed
+  in the middle of a submit, the job could be neither refreshed nor cancelled and
+  held a slot for good. Now a job is sent only once its host has answered. If the
+  host does not answer, nothing was started: the page says so, and names the
+  `ssh` command to try in a terminal. If the connection is lost after that, the
+  job says that it may be running there. A refresh looks for it on the host. A
+  cancel ends it or, if it has not arrived there yet, keeps it from starting.
+  Refresh such jobs that 1.0.4 has left as well, and cancel those that are still
+  open then.
+- **SSH names that lead to several machines.** On many clusters, one host name
+  leads to one login node today and to another tomorrow. They share the home
+  directory, but each has its own processes. When a cancel reached another node
+  than the job's, 1.0.4 recorded the job as cancelled while it went on. Now a
+  job notes the machine that it was started on. On another one, a refresh and a
+  cancel say so and name the job's machine, and the job stays open. Make the
+  name lead to that machine, in `~/.ssh/config`, and cancel again. A job that
+  1.0.4 submitted has no such note. Cancel it only while the name leads to its
+  node: on another one, a cancel records it as failed while it runs on.
+- **New jobs after a sandbox is gone.** The jobs of a sandbox provider
+  (`byoc:*`) share one sandbox, and cancelling a job destroys it. In 1.0.4 the
+  agent could not submit to that provider afterwards. Each attempt was refused
+  and left a record that said `unknown` and held a slot, until `close()`; with
+  the NVIDIA provider not even that helped. Now the next job gets a new
+  sandbox, whether the agent cancelled or you did on the page. It also gets one
+  when the sandbox ended by itself, for instance because its lifetime ran out,
+  as long as the provider says so and the job had certainly not started. If the
+  agent did not cancel, it is told that the sandbox is new, because nothing
+  that earlier jobs installed is in it. If a cancel was not confirmed, the old
+  sandbox is used again, so that you do not pay for two. The other jobs in a
+  sandbox that a cancel destroyed went on saying running in 1.0.4. Now those
+  that had finished are collected first, by the rules above, and the rest are
+  recorded as cancelled, for the reason `sandbox_destroyed`. The page says so
+  before it cancels a job. A submit with an input that cannot be read is
+  refused before a sandbox is created for it. One that cannot reach the
+  provider, for instance because Docker is not running, is recorded as failed
+  and holds no slot; in 1.0.4 it held one. While the sandbox is being stopped,
+  or another job is being sent to it, a submit now waits. After 45 seconds it is
+  refused. Nothing is on record then, so submit again.
+- **Sub-agents and sandboxes.** In 1.0.4 a sub-agent that closed its handle on a
+  sandbox provider also destroyed the sandboxes in which its parent and other
+  sub-agents had jobs there, and so ended these. Now it releases the one that it
+  rented, and the one of a job that it attached to if no other job is in there.
+  Its parent, for its part, no longer destroys the sandbox of a sub-agent that is
+  still at work.
+- **Jobs that share a sandbox.** In 1.0.4 every submit to a sandbox provider
+  cleared what the job before it had left there. A refresh or a `.result()` of
+  the earlier job then took the exit code and the files of the later one for its
+  own: a job that had failed could be recorded as succeeded, with another job's
+  files. Now each job has a directory of its own in the sandbox,
+  `/work/<job_id>`, and is given only what is in there. The agent can submit the
+  next job before it has collected the last one. If that one is still running,
+  both run at the same time. The rest of `/work` stays as the jobs leave it
+  until the sandbox is destroyed, so the next job finds an environment that was
+  installed there. When a job is over, the next submit removes its directory,
+  but not if its files did not arrive or a time limit stopped it: 1.0.4 deleted
+  them all the same. The answer to the agent says where they are and how to
+  fetch them. If the download breaks off, the job stays open and the next
+  refresh tries again; 1.0.4 recorded it as failed. Jobs that 1.0.4 submitted
+  and that are still open are given only what is certainly their own. One whose
+  results a later job had cleared is recorded as failed, with an unknown
+  outcome, and names that job. If a submit was never answered and it cannot be
+  told whose results are in the sandbox, nothing is collected, and the job stays
+  open until it is cancelled. Jobs that already have an end on record are not
+  looked at again. If the agent ever submitted a job to a sandbox provider
+  before the one ahead of it had been collected, check the files of that earlier
+  one.
+- **Sandbox jobs that are gone.** When a sandbox had ended by itself, or
+  somebody had removed it, 1.0.4 went on showing its jobs as running, and each
+  held a slot. A refresh did not change that, and if the sandbox had been
+  removed, neither did a cancel or `close()`. Now, if the provider says that a
+  sandbox has ended for good, a refresh or a `.result()` records its jobs as
+  failed, with an unknown outcome, and says why. It does the same for a job
+  whose processes were killed before they left an exit code, and it ends one
+  whose submit had failed and that never started. A container of the NVIDIA
+  provider that was only stopped, for instance because Docker was restarted,
+  still has its files. Its jobs say so. Start it again (`docker start`), and the
+  next refresh collects what they had finished. If the provider does not know a
+  sandbox, it may have been removed. Or it is asked with other credentials now,
+  or `docker` leads to another Docker, and then the sandbox may still be running
+  there. In both cases the jobs stay open until you cancel one of them. If its
+  row does not say yet which case it is, the cancel only tells you and ends
+  nothing, so that you can still get at the files. Closing a handle never ends
+  these jobs.
+- **NVIDIA jobs beside a server of their own.** With `mode: self_hosted`, a job
+  runs beside a NIM server on your GPU. 1.0.4 started that server, but gave the
+  job the address of NVIDIA's hosted service and your key for it, so the job sent
+  its data there. `OPENAI4S_NIM_URL` is now `http://localhost:8000` in such a
+  job, and it gets no key. In a container that 1.0.4 started it is still the
+  hosted address, so cancel the jobs in there and submit them again.
 - **Changing a file while the session is busy.** While a turn, a Cell or a
   background job runs, the server refuses to save an edit of a session's file, and
   to restore, rename or delete one. In 1.0.4 the text editor locked the draft after
@@ -171,14 +407,25 @@ What else changes:
   `already_terminal`, with how the job ended in `task`, for a job of this
   session that had already ended, and 503 `compute_record_unavailable` when the
   daemon could not load the job and its record cannot be read or does not show
-  an end. 1.0.4 answered 404 `not_found` in both cases. It is also 409 when the
-  job ends while a cancel is on its way that the remote then does not confirm;
-  1.0.4 answered 202. A job of another session, or one that does not exist, is
-  still 404. In `GET /diagnostics/status`, `security.resolved.kernel_network`
-  answers `state` `no_cells`, with one of four new reasons, where a new kernel
-  would not start or would refuse every Cell; 1.0.4 answered as if its Cells
-  ran. It now always carries `if_self_test_fails`, the `state` if the sandbox
-  fails the self-test that a new kernel runs.
+  an end. 1.0.4 answered 404 `not_found` in both cases. It is also 409 when only
+  the remote knew that the job had ended; 1.0.4 answered 200 `cancel_confirmed`.
+  The files are fetched before that answer, so it can take as long as a refresh.
+  And it is 409 when the job ends while a cancel is on its way that the remote
+  then does not confirm; 1.0.4 answered 202. It is 202 with the new reason
+  `sandbox_unconfirmed` when the job is over but the provider did not confirm
+  that its sandbox is gone; `task` says how the job ended. That can also be a
+  job that this cancel ended on record only, because the provider does not know
+  its sandbox. `hint` is no longer one fixed sentence: it says why a cancel did
+  not go through, if the record does. A job of another session, or one that does
+  not exist, is still 404.
+  `POST /frames/{fid}/compute/tasks/{job_id}/refresh` answers `polled: false`
+  when the job's host gave no usable answer; 1.0.4 answered `true` there as
+  well. In `GET /diagnostics/status`,
+  `security.resolved.kernel_network` answers `state` `no_cells`, with one of
+  four new reasons, where a new kernel would not start or would refuse every
+  Cell; 1.0.4 answered as if its Cells ran. It now always carries
+  `if_self_test_fails`, the `state` if the sandbox fails the self-test that a
+  new kernel runs.
 
 ## Upgrading to 1.0.4 (schema 52, no migration)
 
@@ -187,7 +434,7 @@ whole data directory while nothing is running, including any
 `openai4s.db-wal` or `openai4s.db-journal` file:
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-1.0.4
+cp -aH ~/.openai4s ~/.openai4s-before-1.0.4
 ```
 
 Where the data directory is, and what to back up for a container, is the same
@@ -326,7 +573,7 @@ whole data directory while nothing is running, including any
 `openai4s.db-wal` or `openai4s.db-journal` file:
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-1.0.3
+cp -aH ~/.openai4s ~/.openai4s-before-1.0.3
 ```
 
 Where the data directory is, and what to back up for a container, is the same
@@ -1528,7 +1775,7 @@ whole data directory while nothing is running, including any
 `openai4s.db-wal` or `openai4s.db-journal` file:
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-1.0.2
+cp -aH ~/.openai4s ~/.openai4s-before-1.0.2
 ```
 
 Where the data directory is, and what to back up for a container, is the same
@@ -1599,7 +1846,7 @@ whole data directory while nothing is running, including any
 `openai4s.db-wal` or `openai4s.db-journal` file:
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-1.0.1
+cp -aH ~/.openai4s ~/.openai4s-before-1.0.1
 ```
 
 The data directory is `~/.openai4s` unless `OPENAI4S_DATA_DIR` names another
@@ -1671,7 +1918,7 @@ whole data directory while nothing is running, including any
 `openai4s.db-wal` or `openai4s.db-journal` file:
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-1.0.0
+cp -aH ~/.openai4s ~/.openai4s-before-1.0.0
 ```
 
 For an existing PyPI installation, activate its environment and run
@@ -1714,7 +1961,7 @@ artifacts, logs, and the access token, as well as the database. Include any
 `openai4s.db-wal` or `openai4s.db-journal` file beside `openai4s.db`:
 
 ```bash
-cp -a ~/.openai4s ~/.openai4s-before-0.3.1
+cp -aH ~/.openai4s ~/.openai4s-before-0.3.1
 ```
 
 The data directory is `~/.openai4s` unless `OPENAI4S_DATA_DIR` names another
@@ -2103,7 +2350,7 @@ If you might want to go back to 0.2.x, make your own copy first:
    access token, not only the database:
 
    ```bash
-   cp -a ~/.openai4s ~/.openai4s-0.2-backup
+   cp -aH ~/.openai4s ~/.openai4s-0.2-backup
    ```
 
    If the directory is too large to copy, copy at least `openai4s.db` together

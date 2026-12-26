@@ -39,9 +39,10 @@ import traceback
 import uuid
 import zipfile
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
@@ -67,6 +68,11 @@ from openai4s.agent.recovery import (
 )
 from openai4s.agent.runtime import ChatModel, CompactionPolicy, CompletionSignal
 from openai4s.agent.task_modes import TaskMode, resolve_task_mode, task_mode_prompt
+from openai4s.compute.manager import (
+    announce_collected_jobs,
+    hold_collected_jobs,
+    register_collected_jobs,
+)
 from openai4s.config import (
     DATA_ROOT_USERS_DIR,
     Config,
@@ -199,6 +205,7 @@ from openai4s.server.artifacts import (
     PromotionTarget,
     WorkspaceSnapshot,
     artifact_receipt_map,
+    keep_run_evidence,
 )
 from openai4s.server.auto_budget import (
     AutoBudgetAdmission,
@@ -3791,6 +3798,7 @@ class SessionRunner:
         )
         return project_browser_child(stored or result)
 
+    @hold_collected_jobs()
     def refresh_compute_task(self, root_frame_id: str, job_id: str) -> dict:
         """Contact the remote for ONE job, because a person asked.
 
@@ -3800,12 +3808,11 @@ class SessionRunner:
         doing, which is the whole reason the listing beside this does not poll.
 
         The manager does **not** register artifacts -- this docstring used to say
-        it did, and nothing on this route took a snapshot, so a person clicking
-        Refresh got the bytes published into `hpc/<job_id>/` and no Artifact
-        version, no Timeline entry and no lineage. Capture is bracketed around the
-        harvest here, the same way the native control-tool wrapper does it for
-        `compute_result`; the mtime diff needs a `before` taken while the files do
-        not exist yet, so it cannot be added after the fact.
+        it did, so a person clicking Refresh got the bytes published into
+        `hpc/<job_id>/` and no Artifact version, no Timeline entry and no lineage.
+        The files are registered here, and only those that this call collected: a
+        Cell may be writing others meanwhile. A call that fails halfway does not
+        say which it had, so the job's folder is read before it as well.
 
         The manager is built with this session's workspace, so its owner scope
         is the same one the listing reads. A job id belonging to another
@@ -3833,13 +3840,22 @@ class SessionRunner:
             raise GatewayError(
                 503, "remote compute is not available here", "no_provider"
             ) from error
+        from openai4s.compute.manager import harvest_dir_name
+
         st = self._state(root_frame_id, "default")
         emit = self.hub.emitter(root_frame_id)
-        before = self.artifacts.snapshot(workspace)
+        folder = f"hpc/{harvest_dir_name(job_id)}"
+        before = self.artifacts.files_in(workspace, folder)
         self.artifacts.protect_latest(st)
         outcome: dict[str, Any] | None = None
         recorded_row: dict[str, Any] | None = None
         harvest_evidence_error: Exception | None = None
+
+        def _poll() -> dict[str, Any]:
+            with announce_collected_jobs(
+                partial(self.artifacts.expect_collected, workspace)
+            ):
+                return manager.result({"job_id": job_id})
 
         def _missing(error: BaseException) -> bool:
             # ComputeError stores the code on `error_kind`. `kind` / `code`
@@ -3853,7 +3869,7 @@ class SessionRunner:
             return str(kind) == "not_found"
 
         try:
-            outcome = manager.result({"job_id": job_id})
+            outcome = _poll()
         except Exception as error:  # noqa: BLE001
             # `not_found` is a client error, not a server fault; anything else
             # is the remote or the transport failing, which the user can retry.
@@ -3870,7 +3886,7 @@ class SessionRunner:
                     and manager.adopt_record(owned)
                 ):
                     try:
-                        outcome = manager.result({"job_id": job_id})
+                        outcome = _poll()
                     except Exception as retry_error:  # noqa: BLE001
                         if _missing(retry_error):
                             raise GatewayError(
@@ -3909,7 +3925,7 @@ class SessionRunner:
             # In `finally`, not after: a harvest that extracted some outputs and
             # then failed has still written real bytes into the workspace, and
             # leaving those unregistered is the same gap on a narrower path.
-            artifact_receipts: list[dict[str, Any]] = []
+            receipts: dict[str, dict[str, Any]] = {}
             if (
                 outcome is not None
                 and self.cfg.roadmap_features.stage11_durable_remote_compute
@@ -3917,8 +3933,8 @@ class SessionRunner:
                 try:
                     from openai4s.compute.stage11 import harvest_artifact_receipts
 
-                    artifact_receipts = harvest_artifact_receipts(
-                        outcome, workspace=workspace
+                    receipts = artifact_receipt_map(
+                        harvest_artifact_receipts(outcome, workspace=workspace)
                     )
                 except Exception as error:  # noqa: BLE001 - reject false lineage
                     harvest_evidence_error = error
@@ -3932,18 +3948,18 @@ class SessionRunner:
             # a capture here would attribute unrelated workspace writes to it.
             if recorded_row is None:
                 try:
-                    self.artifacts.capture(
+                    self.artifacts.capture_collected(
                         st,
-                        st.cell_index,
-                        None,
-                        before,
+                        compute_tasks.collected_files(
+                            before,
+                            self.artifacts.files_in(workspace, folder),
+                            outcome,
+                            published=getattr(manager, "has_published", True),
+                        ),
                         emit,
-                        language="native",
-                        # The legacy remote-environment drain remains per capture;
-                        # exact harvest identity comes only from the scoped receipts
-                        # below, never from a later post-event row update.
-                        drain_remote_provenance=self._remote_provenance_drain(st),
-                        artifact_receipts=artifact_receipt_map(artifact_receipts),
+                        # Exact harvest identity comes only from the scoped receipts,
+                        # never from a later post-event row update.
+                        artifact_receipts=receipts,
                     )
                 except Exception as error:  # noqa: BLE001
                     # Capture must not convert a successful harvest into an error;
@@ -3953,7 +3969,7 @@ class SessionRunner:
                         surface="compute:refresh_capture",
                         request_id=correlation_id(),
                     )
-                    if artifact_receipts:
+                    if receipts:
                         # A verified Stage 11 receipt is a promise that this
                         # refresh durably bound those exact bytes. Returning success
                         # after that binding failed would be the old fail-open gap.
@@ -3985,8 +4001,9 @@ class SessionRunner:
         }
         task = compute_tasks.public_task(record)
         # Named, because this is the one response in the pair that DID reach a
-        # provider. The listing says `polled: False` for the same reason.
-        task["polled"] = True
+        # provider. The listing says `polled: False` for the same reason, and so
+        # does this one when the host gave no answer.
+        task["polled"] = (outcome or {}).get("host_answered") is not False
         return task
 
     def cancel_compute_task(
@@ -4001,8 +4018,9 @@ class SessionRunner:
         A confirmed kill is the only path that returns ``cancel_confirmed``.
         Unreachable remotes, unconfirmed receipts, and providers that cannot
         confirm a cancel all return ``cancel_indeterminate`` and leave the job
-        live: the work may still be running and billing. A race with a natural
-        completion reports the real terminal state rather than cancelled.
+        live: the work may still be running and billing. A job that the remote
+        says had already ended is collected and recorded as a refresh would do
+        it, and answered 409 with its real outcome rather than cancelled.
 
         The manager loads only jobs that may still be running, so its "no such
         job" is settled by this session's own record: a job that had ended is
@@ -4031,10 +4049,20 @@ class SessionRunner:
             ) from error
 
         from openai4s.compute.manager import CANCEL_INDETERMINATE_REASONS, ComputeError
-        from openai4s.compute.states import REASON_CANCEL_UNCONFIRMED, is_terminal
+        from openai4s.compute.states import (
+            REASON_CANCEL_UNCONFIRMED,
+            REASON_SANDBOX_UNCONFIRMED,
+            is_terminal,
+        )
 
+        # Before the files arrive: the person may change the branch meanwhile, and
+        # they are in the workspace of this one.
+        session = self._state(root_frame_id, "default")
         try:
-            outcome = manager.cancel({"job_id": job_id})
+            # Whatever becomes of this job: another one may have finished in the
+            # sandbox that is destroyed for it, and is collected first.
+            with self._registers_what_a_stop_collects(session):
+                outcome = manager.cancel({"job_id": job_id})
         except Exception as error:  # noqa: BLE001
             kind = str(getattr(error, "error_kind", "") or "")
             if isinstance(error, ComputeError) and kind == "not_found":
@@ -4061,11 +4089,15 @@ class SessionRunner:
             )
             record = self.store.get_compute_job(job_id) or {"job_id": job_id}
             if is_terminal(record.get("status")):
-                # It ended while this cancel was on its way.
-                return compute_tasks.already_terminal(compute_tasks.public_task(record))
+                # It ended while this cancel was on its way, or before it.
+                task = compute_tasks.public_task(record)
+                if getattr(error, "sandbox_id", None):
+                    return compute_tasks.sandbox_unconfirmed(task, error=error)
+                return compute_tasks.already_terminal(task)
             # `ComputeManager.cancel` already maps every failure onto the
             # closed cancel-reason set (`_cancel_failure`); anything that
             # arrives without one of those kinds is an unconfirmed receipt.
+            task = compute_tasks.public_task(record)
             return {
                 "outcome": "cancel_indeterminate",
                 "reason": (
@@ -4073,11 +4105,13 @@ class SessionRunner:
                     if kind in CANCEL_INDETERMINATE_REASONS
                     else REASON_CANCEL_UNCONFIRMED
                 ),
-                "hint": (
+                # Its record says why. A provider's own text is not repeated here.
+                "hint": task.get("reason")
+                or (
                     "cancel could not be confirmed; the job may still be "
                     "running and billing"
                 ),
-                "task": compute_tasks.public_task(record),
+                "task": task,
             }
 
         record = self.store.get_compute_job(job_id) or {
@@ -4094,8 +4128,64 @@ class SessionRunner:
             )
             task = dict(task)
             task.setdefault("status", actual)
+            if outcome.get(REASON_SANDBOX_UNCONFIRMED):
+                return compute_tasks.sandbox_unconfirmed(task, unknown=True)
             return compute_tasks.already_terminal(task)
         return {"outcome": "cancel_confirmed", "task": task}
+
+    @contextmanager
+    def _registers_what_a_stop_collects(
+        self, session: Any, emit: Any = None
+    ) -> Iterator[None]:
+        """For a cancel or a close, which may find that a job is over."""
+        with (
+            announce_collected_jobs(
+                partial(self.artifacts.expect_collected, session.workspace)
+            ),
+            register_collected_jobs(
+                partial(self._register_stop_harvest, session, emit=emit)
+            ),
+        ):
+            yield
+
+    def _register_stop_harvest(
+        self, session: Any, harvest: dict[str, Any], emit: Any = None
+    ) -> None:
+        """Register the files a stop collected, as a refresh registers its own.
+
+        By name: a Cell may have been writing other files all the while. The
+        outcome is on record by now, so nothing here can fail the stop: what goes
+        wrong reaches the operator diagnostic only. ``emit`` comes with the agent's
+        own stop, whose conversation then shows the files.
+        """
+        try:
+            receipts: dict[str, dict[str, Any]] = {}
+            if self.cfg.roadmap_features.stage11_durable_remote_compute:
+                from openai4s.compute.stage11 import harvest_artifact_receipts
+
+                try:
+                    receipts = artifact_receipt_map(
+                        harvest_artifact_receipts(harvest, workspace=session.workspace)
+                    )
+                except (ValueError, ArtifactOperationError) as error:
+                    # Registered without an origin rather than with a false one.
+                    record_diagnostic(
+                        error,
+                        surface="compute:cancel_provenance",
+                        request_id=correlation_id(),
+                    )
+            captured = self.artifacts.capture_collected(
+                session,
+                harvest["output_files"],
+                emit or self.hub.emitter(session.root_frame_id),
+                artifact_receipts=receipts,
+            )
+            if emit is not None and captured.artifacts:
+                self._emit_artifact_step(session, "", captured.artifacts, emit)
+        except Exception as error:  # noqa: BLE001
+            record_diagnostic(
+                error, surface="compute:cancel_capture", request_id=correlation_id()
+            )
 
     def workspace_for(self, root_frame_id: str) -> Path:
         ws = self._ws_root / root_frame_id
@@ -10217,6 +10307,14 @@ class SessionRunner:
 
         self.recovery.touch(st)
         name = call.get("name") if isinstance(call, dict) else getattr(call, "name", "")
+        if name in ("compute_cancel", "compute_close"):
+            # Not under the capture lease below, which is refused while a
+            # background Cell runs: what this stops may be billing.
+            with self._registers_what_a_stop_collects(st, emit):
+                try:
+                    return invoke()
+                finally:
+                    self.recovery.touch(st)
         tool = get_tool(name)
         metadata_for = getattr(st.dispatcher, "control_tool_execution_metadata", None)
         metadata = metadata_for(str(name)) if callable(metadata_for) else {}
@@ -10338,12 +10436,21 @@ class SessionRunner:
 
         try:
             binder = getattr(st.dispatcher, "bind_native_artifact_committer", None)
+            evidence_binder = getattr(st.dispatcher, "bind_run_evidence", None)
             with (
-                binder(commit_artifacts)
-                if tool_name in HostDispatcher.NATIVE_ARTIFACT_RECEIPT_METHODS
-                and callable(binder)
-                else nullcontext()
+                (
+                    binder(commit_artifacts)
+                    if tool_name in HostDispatcher.NATIVE_ARTIFACT_RECEIPT_METHODS
+                    and callable(binder)
+                    else nullcontext()
+                ),
+                (
+                    evidence_binder() if callable(evidence_binder) else nullcontext()
+                ) as evidence,
             ):
+                # Which file the tool wrote, before the capture that may be part
+                # of the call: a background Cell may have written it, too.
+                keep_run_evidence(before, evidence)
                 result = invoke()
             if commit_failure:
                 failure = RuntimeError(
@@ -14307,6 +14414,8 @@ class SessionRunner:
             # SEC-8: who submitted this Cell, bound host-side for its Host
             # calls, so `host.exec_background` cannot claim another origin.
             origin_binder = getattr(st.dispatcher, "bind_cell_origin", None)
+            # What the Cell's Host calls leave for its files, and for no others.
+            evidence_binder = getattr(st.dispatcher, "bind_run_evidence", None)
             # NB-9: the session's cell number, so the kernel names this cell's
             # code `<cell N>` in tracebacks -- the number the chat card and the
             # Notebook show. Only for kernels whose execute takes it.
@@ -14316,6 +14425,9 @@ class SessionRunner:
                     receipt_binder() if callable(receipt_binder) else nullcontext([])
                 ) as artifact_receipts,
                 origin_binder(origin) if callable(origin_binder) else nullcontext(),
+                (
+                    evidence_binder() if callable(evidence_binder) else nullcontext()
+                ) as evidence,
             ):
                 if callable(binder):
                     with binder(action_context):
@@ -14336,6 +14448,8 @@ class SessionRunner:
                     )
             if artifact_receipts:
                 result["_openai4s_artifact_receipts"] = list(artifact_receipts)
+            if evidence is not None:
+                evidence.accompany(result)
             return result
 
         try:

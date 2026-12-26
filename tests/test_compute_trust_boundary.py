@@ -89,6 +89,11 @@ class _Proc:
 # --------------------------------------------------------------------------
 
 
+def _found(answer: str) -> bytes:
+    """What the probe's script prints, on a line that names it."""
+    return f"\nOPENAI4S_PROBE {answer}\n".encode()
+
+
 def _ssh_replies(
     probe: bytes,
     *,
@@ -114,7 +119,7 @@ def _ssh_replies(
             return _Proc(scp, b"", b"" if scp == 0 else b"scp broke")
         if argv[0] != "ssh":
             return _Proc(0)
-        if transfer is not None and argv[2].startswith("cat --"):
+        if transfer is not None and "cat -- " in argv[2]:
             return transfer(argv, **kw)
         return _Proc(0, harvest if "OPENAI4S_HARVEST" in argv[2] else probe)
 
@@ -152,11 +157,11 @@ class _PrefixedStream:
         self._prefix = prefix
         self._stream = stream
 
-    def read(self, size=-1):
+    def read1(self, size=-1):
         if self._prefix:
             chunk, self._prefix = self._prefix, b""
             return chunk
-        return self._stream.read(size) if self._stream is not None else b""
+        return self._stream.read1(size) if self._stream is not None else b""
 
 
 class _BannerProc:
@@ -183,7 +188,7 @@ def test_ssh_missing_rc_is_unknown_not_done(mgr, monkeypatch):
     """The headline regression: a remote process that vanished without writing
     an exit code used to report done/exit_code 0."""
     monkeypatch.setattr(
-        subprocess, "Popen", lambda *a, **k: _Proc(0, b"NORC\n"), raising=True
+        subprocess, "Popen", lambda *a, **k: _Proc(0, _found("NORC")), raising=True
     )
     out = mgr._result_ssh(_ssh_job(mgr))
     assert out["status"] == "unknown"
@@ -193,14 +198,18 @@ def test_ssh_missing_rc_is_unknown_not_done(mgr, monkeypatch):
 
 
 def test_ssh_nonzero_rc_is_failed(mgr, monkeypatch):
-    monkeypatch.setattr(subprocess, "Popen", _ssh_replies(b"1\n"), raising=True)
+    monkeypatch.setattr(
+        subprocess, "Popen", _ssh_replies(_found("RC 1 -")), raising=True
+    )
     out = mgr._result_ssh(_ssh_job(mgr))
     assert out["status"] == "failed"
     assert out["exit_code"] == 1
 
 
 def test_ssh_zero_rc_succeeds(mgr, monkeypatch):
-    monkeypatch.setattr(subprocess, "Popen", _ssh_replies(b"0\n"), raising=True)
+    monkeypatch.setattr(
+        subprocess, "Popen", _ssh_replies(_found("RC 0 -")), raising=True
+    )
     out = mgr._result_ssh(_ssh_job(mgr))
     assert out["status"] == "succeeded"
     assert out["exit_code"] == 0
@@ -208,7 +217,7 @@ def test_ssh_zero_rc_succeeds(mgr, monkeypatch):
 
 def test_ssh_running_pid_reports_running(mgr, monkeypatch):
     monkeypatch.setattr(
-        subprocess, "Popen", lambda *a, **k: _Proc(0, b"RUNNING\n"), raising=True
+        subprocess, "Popen", lambda *a, **k: _Proc(0, _found("RUNNING")), raising=True
     )
     assert mgr._result_ssh(_ssh_job(mgr))["status"] == "running"
 
@@ -237,7 +246,10 @@ def test_ssh_probe_timeout_is_unknown(mgr, monkeypatch):
 
 def test_ssh_unparseable_rc_is_unknown(mgr, monkeypatch):
     monkeypatch.setattr(
-        subprocess, "Popen", lambda *a, **k: _Proc(0, b"not-a-number\n"), raising=True
+        subprocess,
+        "Popen",
+        lambda *a, **k: _Proc(0, _found("RC not-a-number -")),
+        raising=True,
     )
     out = mgr._result_ssh(_ssh_job(mgr))
     assert out["status"] == "unknown"
@@ -258,7 +270,7 @@ def test_ssh_log_harvest_failure_does_not_claim_clean_success(mgr, monkeypatch):
         subprocess,
         "Popen",
         _ssh_replies(
-            b"0\n",
+            _found("RC 0 -"),
             harvest=b"OPENAI4S_HARVEST archive 10\n",
             transfer=_fake_transfer(1, b"", b"cat: transfer broke"),
         ),
@@ -298,12 +310,13 @@ def test_ssh_a_recovered_network_still_harvests_the_outputs(mgr, monkeypatch, tm
         info.size = len(body)
         tar.addfile(info, io.BytesIO(body))
     archive = payload.getvalue()
+    sent = f"\nOPENAI4S_ARCHIVE {len(archive)}\n".encode() + archive
 
     monkeypatch.setattr(
         subprocess,
         "Popen",
         _ssh_replies(
-            b"0\n",
+            _found("RC 0 -"),
             harvest=b"OPENAI4S_HARVEST archive 10\n",
             transfer=_fake_transfer(1, b"", b"cat: connection reset"),
         ),
@@ -319,9 +332,9 @@ def test_ssh_a_recovered_network_still_harvests_the_outputs(mgr, monkeypatch, tm
         subprocess,
         "Popen",
         _ssh_replies(
-            b"0\n",
+            _found("RC 0 -"),
             harvest=b"OPENAI4S_HARVEST archive 10\n",
-            transfer=_fake_transfer(0, archive),
+            transfer=_fake_transfer(0, sent),
         ),
         raising=True,
     )
@@ -338,7 +351,7 @@ def test_ssh_failed_job_with_bad_harvest_stays_failed(mgr, monkeypatch):
         subprocess,
         "Popen",
         _ssh_replies(
-            b"3\n",
+            _found("RC 3 -"),
             harvest=b"OPENAI4S_HARVEST archive 10\n",
             transfer=_fake_transfer(1, b"", b"cat: transfer broke"),
         ),
@@ -359,12 +372,12 @@ def test_ssh_a_vanished_workdir_is_a_harvest_failure(mgr, monkeypatch):
     def fake_run(argv, **kw):
         if argv[0] == "ssh" and "OPENAI4S_HARVEST" in argv[2]:
             return _Proc(3, b"", b"openai4s: work directory is gone")
-        return _Proc(0, b"0\n")
+        return _Proc(0, _found("RC 0 -"))
 
     monkeypatch.setattr(subprocess, "Popen", fake_run, raising=True)
     out = mgr._result_ssh(_ssh_job(mgr))
     assert out["status"] == "failed"
-    assert "work directory is gone" in out["harvest_error"]
+    assert out["harvest_error"] == "its directory on the host was deleted"
 
 
 def test_ssh_unknown_is_not_cached_onto_the_job(mgr, monkeypatch):
@@ -375,7 +388,9 @@ def test_ssh_unknown_is_not_cached_onto_the_job(mgr, monkeypatch):
     assert mgr._result_ssh(job)["status"] == "unknown"
     assert job["status"] == "running"
 
-    monkeypatch.setattr(subprocess, "Popen", _ssh_replies(b"0\n"), raising=True)
+    monkeypatch.setattr(
+        subprocess, "Popen", _ssh_replies(_found("RC 0 -")), raising=True
+    )
     assert mgr._result_ssh(job)["status"] == "succeeded"
 
 
@@ -398,10 +413,7 @@ def test_ssh_submit_records_exit_code_atomically(mgr, monkeypatch):
     # rc is captured, staged, and moved into place — never written in situ,
     # so a concurrent reader cannot observe a half-written code.
     assert "rc=$?" in remote
-    assert ".rc.tmp" in remote
-    assert "mv -f .rc.tmp .rc" in remote
-    # A reused workdir must not leave a stale code behind.
-    assert "rm -f .rc .rc.tmp" in remote
+    assert 'mv -f "$_o4s_own/rc.tmp" "$_o4s_own/rc"' in remote
 
 
 def _alive(pid: int) -> bool:
@@ -881,9 +893,9 @@ class TestAgainstRealBash:
             if argv[0] != "ssh":
                 return proc
             # Prepended lazily rather than by draining the process here: the
-            # submit writes `run.sh` to the remote's stdin *after* the process
-            # starts, so reading stdout to completion first would deadlock
-            # against a `cat` still waiting for its input.
+            # submit writes `run.sh` to the remote's stdin once the remote has
+            # said that it is ready, so reading stdout to completion first would
+            # deadlock against a `cat` still waiting for its input.
             return _BannerProc(proc, b"Welcome to lab01\n1 1\n")
 
         monkeypatch.setattr(subprocess, "Popen", noisy, raising=True)

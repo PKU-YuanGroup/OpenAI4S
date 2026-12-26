@@ -145,13 +145,26 @@ class _ComputeJob:
         return result
 
     def cancel(self) -> Any:
-        """Terminate the running job (scheduler cancel / process-group
-        SIGTERM / sandbox terminate). This is the ONLY thing that kills a job
-        — the user's Stop button, a kernel crash, or exiting the ``repl`` cell
-        never auto-cancel; the remote work keeps running and keeps billing
-        until you poll it terminal or cancel it. Call this (or ``c.close()``)
-        when you actually want to stop the remote work and free the
-        allocation.
+        """Terminate the running job (on ssh SIGTERM to its processes, then
+        SIGKILL; for byoc the end of its sandbox). This is the ONLY thing that
+        kills a job — the user's Stop button, a kernel crash, or exiting the
+        ``repl`` cell never auto-cancel; the remote work keeps running and
+        keeps billing until you poll it terminal or cancel it. Call this (or
+        ``c.close()``) when you actually want to stop the remote work.
+
+        A job that had already ended is not cancelled. Its outputs are
+        harvested instead, ``status`` is how it really ended, and
+        ``conflict`` is set; ``.result()`` then returns the files. One
+        that left no exit code is ``failed``, its outcome unknown.
+
+        For byoc this destroys the sandbox, and every job in it ends:
+        ``released`` lists the others it stopped, ``already_terminal``
+        those that had ended and were harvested first. The next
+        submit_job() starts in a new sandbox.
+
+        If that sandbox was stopped, or the provider does not know it,
+        nobody can ask about the jobs in there, and ``reason`` says so.
+        Only a cancel that comes after that gives them up, all at once.
 
         A raised error with ``.indeterminate is True`` (or
         ``error_kind`` in the closed cancel-indeterminate set) means the
@@ -186,10 +199,17 @@ class _ComputeInstance:
         return self
 
     def __exit__(self, *_) -> None:
+        # Nobody has the answer of this `close`. So what it could not release is printed:
+        # that goes on running there, and maybe on the bill.
         try:
-            self.close()
-        except Exception:
-            pass
+            left = self.close()
+            if not isinstance(left, dict) or left.get("sandbox_released") is not False:
+                return
+            errors = [job["error"] for job in left.get("unreleased") or []]
+            why = "; ".join(dict.fromkeys(errors)) or left.get("hint")
+        except Exception as error:  # noqa: BLE001 - a block ends whatever happens
+            why = str(error)
+        print(f"[note] {self._provider} was not released: {why}")
 
     def __repr__(self) -> str:
         provider_params = self._provider_params or {}
@@ -239,22 +259,26 @@ class _ComputeInstance:
         background on the host's behalf, so a job you never poll is never
         harvested.
 
-        For byoc providers, the FIRST submit_job() on a handle creates the
-        container; subsequent calls reuse it (weights/caches stay warm).
-        Sequential only — submit job N+1 only after ``.result()`` reports job
-        N terminal, since each submit wipes /work.
+        For byoc providers, the FIRST submit_job() creates the container;
+        subsequent calls reuse it (weights/caches stay warm), from another
+        handle too. Each job starts in its own fresh directory there, and only
+        ``./out/`` and the logs in it are harvested. Jobs that overlap share the
+        GPU and memory, so submit job N+1 after ``.result()`` reports job N
+        terminal if it needs them to itself. Leave what later jobs should
+        find in ``/work/cache``.
 
           intent — REQUIRED one-line approval-modal headline; name tool,
             target, scale, e.g. ``intent='run boltz2 on 3 seqs (A100, ~8min)'``.
-          command — job script. Scheduler directives at the top; cwd is a
-            fresh per-job workdir; address inputs as './<dst_filename>'.
-          inputs — list of {src, dst_filename} (workspace-relative path or
-            {{artifact:ID}}, staged from this machine), {version_id,
-            dst_filename} (artifact by version id, staged), or {remote_path,
-            dst_filename} (absolute path already on the host, symlinked). A
-            bare string entry ``'path/to/file'`` is coerced to
-            ``{'src': 'path/to/file'}``. dst_filename is a bare filename (no
-            '/'); inputs stage flat into the workdir root.
+          command — job script, run with bash. No scheduler is asked:
+            directives such as ``#SBATCH`` are only comments. cwd is a fresh
+            per-job workdir; address inputs as './<dst_filename>'.
+          inputs — byoc only. ssh refuses them: ``upload()`` each file first,
+            and read it by its path on the host. List of {src, dst_filename}
+            (workspace-relative path) or {version_id, dst_filename} (artifact
+            by version id), staged from this machine. A bare string entry
+            ``'path/to/file'`` is coerced to ``{'src': 'path/to/file'}``.
+            dst_filename is a bare filename (no '/'); inputs stage flat into
+            the workdir root.
           outputs — glob list. Bare string = featured; {glob, visibility:
             'hidden'} = diagnostic; {glob, residency:'remote'} = leave on host
             (SSH providers only).
@@ -412,10 +436,9 @@ class _ComputeInstance:
         )
 
     def upload(self, local, remote) -> Any:
-        """Copy one workspace file to the host's scratch tree (512MB cap).
-        Path-jailed at both ends. For job inputs, DON'T upload first —
-        submit_job(inputs=[...]) stages for you. This is for one-off
-        placement."""
+        """Copy one workspace file to a path on the host (ssh only, 512MB
+        cap). This is how a job there gets its inputs; for byoc,
+        ``submit_job(inputs=[...])`` stages them."""
         return self._compute_call(
             "scp",
             {
@@ -428,12 +451,16 @@ class _ComputeInstance:
 
     def close(self) -> Any:
         """Terminate this handle's container (byoc) and cancel any
-        still-running jobs, then remove their workdirs (ssh). Every handle
-        ends with close() — after its last job. For byoc the container bills
-        until close(), ~30 min of idle, or the container timeout — whichever
-        comes first. Close once ``.result()`` has reported the job terminal,
-        the harvest is confirmed, and you've saved anything the globs
-        missed."""
+        still-running jobs. Their workdirs stay on an ssh host. Every handle
+        ends with close() — after its last job. For byoc the container is
+        shared: a job that another handle still runs in it ends too. It bills
+        until close(), however idle it is; only Modal ends it by itself, when
+        its lifetime is over. Close once ``.result()`` has reported the job
+        terminal, the harvest is confirmed, and you've saved anything the
+        globs missed. A job that had ended without being polled is harvested
+        first and listed under ``already_terminal``. A job that nobody can
+        ask about, because its sandbox was stopped or the provider does not
+        know it, is not ended: only ``job.cancel()`` gives it up."""
         self._reuse_via = None
         return self._compute_call(
             "close",
@@ -558,7 +585,7 @@ def _relativize_local(p: Any) -> Any:
                 continue
         raise ValueError(
             "local path must be workspace-relative, {'version_id': ...}, "
-            "{{artifact:ID}}, or under OPENAI4S_ARTIFACTS_ROOTS "
+            "or under OPENAI4S_ARTIFACTS_ROOTS "
             f"(got absolute path {p!r}; roots={roots or 'unset'})"
         )
     return p

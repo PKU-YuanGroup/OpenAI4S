@@ -70,6 +70,12 @@ CANCEL_INDETERMINATE_REASONS: frozenset[str] = frozenset(
     {"remote_unreachable", REASON_CANCEL_UNCONFIRMED, "provider_cancel_unsupported"}
 )
 
+#: Why a cancel is ``cancel_indeterminate`` although the job is over: it had ended
+#: before, and nobody confirmed the end of its sandbox. HTTP alone says this, because
+#: a 409 "already ended" would read as if there was nothing left that may bill. A
+#: cancel that ended the job on record only names its sandbox by this in the answer.
+REASON_SANDBOX_UNCONFIRMED = "sandbox_unconfirmed"
+
 #: Error kinds that, by themselves, mean "the remote may or may not have
 #: acted" -- the cancel reasons plus ``unknown_state``, which a cancel
 #: re-labels onto one of them. ``indeterminate`` on the error is the explicit
@@ -90,6 +96,21 @@ REASON_HANDLE_CLOSED = "handle_closed"
 REASON_SUBMIT_REJECTED = "submit_rejected"
 REASON_SUBMIT_INDETERMINATE = "submit_indeterminate"
 REASON_USER_CANCELLED = "user_cancelled"
+#: No exit code of the job can be read, now or later. It was already over when
+#: somebody stopped it and had left none: it was killed, or its host restarted. Or
+#: a poll found that nothing of it is left in its sandbox. Or a cancel gave up that
+#: sandbox, about which nobody could be asked any more. Or, for a job from 1.0.4 or
+#: earlier, a later one in the same sandbox cleared it.
+#: Recorded on ``failed``, which then claims neither an outcome nor that a stop is
+#: what ended the job.
+REASON_NO_EXIT_CODE = "no_exit_code"
+#: The sandbox it shared was destroyed to stop something else in there. The job
+#: ended with that, though nobody had asked for this one to stop.
+REASON_SANDBOX_DESTROYED = "sandbox_destroyed"
+#: The lifetime of its sandbox was nearly over, so the job was stopped while its
+#: files could still be collected. Recorded on ``timed_out``, which without it
+#: means that the job reached its own ``timeout_seconds``.
+REASON_SANDBOX_DEADLINE = "sandbox_deadline"
 
 # --- the transition table -------------------------------------------------
 
@@ -205,7 +226,11 @@ __all__ = [
     "LIVE_STATES",
     "QUEUED",
     "REASON_HANDLE_CLOSED",
+    "REASON_NO_EXIT_CODE",
     "REASON_OUTPUTS_UNVERIFIED",
+    "REASON_SANDBOX_DEADLINE",
+    "REASON_SANDBOX_DESTROYED",
+    "REASON_SANDBOX_UNCONFIRMED",
     "REASON_SUBMIT_INDETERMINATE",
     "REASON_SUBMIT_REJECTED",
     "REASON_USER_CANCELLED",
