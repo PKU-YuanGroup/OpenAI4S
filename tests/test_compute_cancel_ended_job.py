@@ -157,9 +157,9 @@ def lab(tmp_path_factory, monkeypatch):
     yield host
     # No test may leave a job behind on the machine that runs it.
     for marker in host.home.glob(".openai4s-jobs/*/.pgid"):
-        pgid = marker.read_text().split()[-1]
-        if int(pgid) > 1 and not _group_is_gone(pgid):
-            os.killpg(int(pgid), signal.SIGKILL)
+        for pgid in marker.read_text().split()[1:]:
+            if int(pgid) > 1 and not _group_is_gone(pgid):
+                os.killpg(int(pgid), signal.SIGKILL)
 
 
 @pytest.fixture

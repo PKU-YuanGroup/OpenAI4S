@@ -67,6 +67,7 @@ from openai4s.agent.recovery import (
 )
 from openai4s.agent.runtime import ChatModel, CompactionPolicy, CompletionSignal
 from openai4s.agent.task_modes import TaskMode, resolve_task_mode, task_mode_prompt
+from openai4s.compute.manager import hold_collected_jobs
 from openai4s.config import (
     DATA_ROOT_USERS_DIR,
     Config,
@@ -3791,6 +3792,7 @@ class SessionRunner:
         )
         return project_browser_child(stored or result)
 
+    @hold_collected_jobs()
     def refresh_compute_task(self, root_frame_id: str, job_id: str) -> dict:
         """Contact the remote for ONE job, because a person asked.
 
@@ -3800,12 +3802,11 @@ class SessionRunner:
         doing, which is the whole reason the listing beside this does not poll.
 
         The manager does **not** register artifacts -- this docstring used to say
-        it did, and nothing on this route took a snapshot, so a person clicking
-        Refresh got the bytes published into `hpc/<job_id>/` and no Artifact
-        version, no Timeline entry and no lineage. Capture is bracketed around the
-        harvest here, the same way the native control-tool wrapper does it for
-        `compute_result`; the mtime diff needs a `before` taken while the files do
-        not exist yet, so it cannot be added after the fact.
+        it did, so a person clicking Refresh got the bytes published into
+        `hpc/<job_id>/` and no Artifact version, no Timeline entry and no lineage.
+        The files are registered here, and only those that this call collected: a
+        Cell may be writing others meanwhile. A call that fails halfway does not
+        say which it had, so the job's folder is read before it as well.
 
         The manager is built with this session's workspace, so its owner scope
         is the same one the listing reads. A job id belonging to another
@@ -3833,9 +3834,12 @@ class SessionRunner:
             raise GatewayError(
                 503, "remote compute is not available here", "no_provider"
             ) from error
+        from openai4s.compute.manager import harvest_dir_name
+
         st = self._state(root_frame_id, "default")
         emit = self.hub.emitter(root_frame_id)
-        before = self.artifacts.snapshot(workspace)
+        folder = f"hpc/{harvest_dir_name(job_id)}"
+        before = self.artifacts.files_in(workspace, folder)
         self.artifacts.protect_latest(st)
         outcome: dict[str, Any] | None = None
         recorded_row: dict[str, Any] | None = None
@@ -3932,13 +3936,12 @@ class SessionRunner:
             # a capture here would attribute unrelated workspace writes to it.
             if recorded_row is None:
                 try:
-                    self.artifacts.capture(
+                    self.artifacts.capture_collected(
                         st,
-                        st.cell_index,
-                        None,
-                        before,
+                        compute_tasks.collected_files(
+                            before, self.artifacts.files_in(workspace, folder), outcome
+                        ),
                         emit,
-                        language="native",
                         # The legacy remote-environment drain remains per capture;
                         # exact harvest identity comes only from the scoped receipts
                         # below, never from a later post-event row update.
@@ -3989,6 +3992,7 @@ class SessionRunner:
         task["polled"] = True
         return task
 
+    @hold_collected_jobs()
     def cancel_compute_task(
         self, root_frame_id: str, job_id: str, body: dict | None = None
     ) -> dict:
@@ -10267,12 +10271,13 @@ class SessionRunner:
         if name in ("compute_cancel", "compute_close"):
             # Not under the capture lease below, which is refused while a
             # background Cell runs: what this stops may be billing.
-            try:
-                return invoke()
-            finally:
-                manager = getattr(st.dispatcher, "_compute", None)
-                self._register_stop_harvests(st.root_frame_id, manager, st, emit)
-                self.recovery.touch(st)
+            with hold_collected_jobs():
+                try:
+                    return invoke()
+                finally:
+                    manager = getattr(st.dispatcher, "_compute", None)
+                    self._register_stop_harvests(st.root_frame_id, manager, st, emit)
+                    self.recovery.touch(st)
         tool = get_tool(name)
         metadata_for = getattr(st.dispatcher, "control_tool_execution_metadata", None)
         metadata = metadata_for(str(name)) if callable(metadata_for) else {}
