@@ -67,7 +67,7 @@ def test_compute_submit_binds_and_finishes_resource_admission(cfg, monkeypatch):
     def poll(argv, **kwargs):
         if "OPENAI4S_HARVEST" in argv[2]:
             return _Proc(stdout=b"OPENAI4S_HARVEST empty\n")
-        return _Proc(stdout=b"0\n")
+        return _Proc(stdout=b"OPENAI4S_PROBE RC 0 -\n")
 
     monkeypatch.setattr("openai4s.compute.manager.subprocess.Popen", poll)
     assert manager.result({"job_id": submitted["job_id"]})["status"] == states.SUCCEEDED

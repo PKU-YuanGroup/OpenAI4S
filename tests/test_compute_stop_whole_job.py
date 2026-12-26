@@ -1728,7 +1728,8 @@ def test_a_machine_that_cannot_list_its_processes_does_not_call_a_job_lost(
     answer = _manager(client, frame).result({"job_id": job_id})
     assert answer["status"] == states.UNKNOWN
     assert "does not list its processes" in answer["reason"]
-    assert not client.store.get_compute_job(job_id)["reason"]
+    noted = client.store.get_compute_job(job_id)["reason"]
+    assert "gave no usable answer" in noted
 
     lab.changes.pop()
     assert _says(client, frame, job_id) == (states.RUNNING, True)

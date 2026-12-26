@@ -3989,8 +3989,9 @@ class SessionRunner:
         }
         task = compute_tasks.public_task(record)
         # Named, because this is the one response in the pair that DID reach a
-        # provider. The listing says `polled: False` for the same reason.
-        task["polled"] = True
+        # provider. The listing says `polled: False` for the same reason, and so
+        # does this one when the host gave no answer.
+        task["polled"] = (outcome or {}).get("host_answered") is not False
         return task
 
     def cancel_compute_task(

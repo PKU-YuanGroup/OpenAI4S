@@ -243,13 +243,13 @@ def test_the_ssh_op_stays_quiet_when_nothing_was_cut(mgr, monkeypatch):
     assert "hint" not in out
 
 
-def test_a_truncated_harvest_ack_is_not_reported_as_a_vanished_workdir(
+def test_a_truncated_harvest_ack_is_not_reported_as_a_missing_one(
     mgr, monkeypatch, tmp_path
 ):
     """Two different facts. The staging script exits 0 and prints a tagged
     acknowledgement; if the remote also prints megabytes of banner ahead of it
-    the ack falls outside what we read, and reporting "the work directory may
-    be gone" sends someone to look at a directory that is fine."""
+    the ack falls outside what we read. That one does not go away by asking
+    again: someone has to quieten the host, and has to be told so."""
     monkeypatch.setattr(mod, "_REMOTE_STDOUT_CAP", 4096, raising=True)
 
     real_popen = subprocess.Popen
@@ -267,5 +267,5 @@ def test_a_truncated_harvest_ack_is_not_reported_as_a_vanished_workdir(
     )
     assert error is not None
     assert "acknowledgement was not found within the first" in error
-    assert "work directory may be gone" not in error
+    assert "no usable answer" not in error
     assert transient is False, "the remote answered; repeating it says the same"

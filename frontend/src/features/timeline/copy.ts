@@ -60,6 +60,8 @@ const COPY: CopyTable = {
       "The exit code and files in its sandbox may be another job's: it is not known which of them got in there last. Nothing was collected. Cancelling destroys the sandbox and ends every job in it.",
     "compute.reason.noProcess":
       "None of the processes recorded for this job was found on the host, and no exit code can be read: it may have been killed, or the host restarted. How it ended is not known. Anything it left is on the host in {0}; look there before you submit it again. The job stays listed as running until a cancel is confirmed.",
+    "compute.reason.notAsked":
+      'When this job was last checked, its host gave no usable answer, so the state shown here is an older one: the job may still be running and billing, or it may have ended. On the computer that runs OpenAI4S, run "{0}" in a terminal: it should print ok without asking for a password. Then refresh.',
     "compute.reason.noCodeInSandbox":
       "The sandbox reports that this job is over, but no exit code can be read. How it ended is not known, and its files were not collected. The sandbox may still be billing. The job stays listed as running until a cancel is confirmed. A cancel destroys the sandbox: the files of this job are lost, and any other job in it ends too.",
     "compute.reason.filesPending":
@@ -85,6 +87,8 @@ const COPY: CopyTable = {
       "The cancellation of job {0} was not confirmed. The job may still be running and billing. Refresh it later, or stop it on the remote itself.",
     "compute.refreshUnconfirmed":
       "The state of job {0} was not confirmed. The job may still be running and billing. Refresh it again later.",
+    "compute.notAsked":
+      "Job {0} could not be checked this time: its host gave no usable answer. The state shown here is still the earlier one. Make sure that ssh to the host works, then refresh again.",
     "compute.noRecord":
       "No usable record of job {0} was found. That does not mean the job has stopped. Check it on the remote itself.",
     "compute.notChecked":
@@ -141,6 +145,8 @@ const COPY: CopyTable = {
       "沙箱里的退出码和文件可能属于另一个任务，因为无法确定最后送进去的是哪一个，所以没有收回。取消会销毁这个沙箱，并结束其中的所有任务。",
     "compute.reason.noProcess":
       "记录中属于这个任务的进程，在那台主机上一个也没有找到，退出码也读不到：它可能被终止了，或主机重启过，结局未知。它留下的文件在那台主机的 {0} 里，重新提交前先去看看。取消得到确认之前，它会一直显示为运行中。",
+    "compute.reason.notAsked":
+      "上次查询时，主机没有给出可用的回答，所以这里显示的是更早的状态：任务可能仍在运行并计费，也可能已经结束。请在运行 OpenAI4S 的电脑上打开终端执行「{0}」，它应当不问密码就打印 ok，然后再刷新。",
     "compute.reason.noCodeInSandbox":
       "沙箱报告这个任务已经结束，但读不到退出码：结局未知，文件也没有收回。沙箱可能仍在计费。取消得到确认之前，它会一直显示为运行中。取消会销毁沙箱：这个任务的文件会丢失，沙箱里的其他任务也会结束。",
     "compute.reason.filesPending":
@@ -161,6 +167,8 @@ const COPY: CopyTable = {
       "远端没有确认远程任务 {0} 已停止，任务可能仍在运行并计费。请稍后刷新，或直接在远端停止它。",
     "compute.cancelUnconfirmed": "远程任务 {0} 的取消未获确认，任务可能仍在运行并计费。请稍后刷新，或直接在远端停止它。",
     "compute.refreshUnconfirmed": "远程任务 {0} 的状态未获确认，任务可能仍在运行并计费。请稍后再次刷新。",
+    "compute.notAsked":
+      "这次没有问到远程任务 {0} 的情况：主机没有给出可用的回答，这里显示的仍是之前的状态。请先确认能用 ssh 登录那台主机，再刷新。",
     "compute.noRecord": "找不到远程任务 {0} 的可用记录，这不代表任务已经停止。请直接在远端查看。",
     "compute.notChecked": "暂时无法核实远程任务 {0}，任务可能仍在运行并计费。请稍后再试。",
     "compute.unlisted":
@@ -211,7 +219,7 @@ const SERVICE_REASONS: ReadonlyMap<string, string> = new Map([
   ],
 ]);
 
-/** How its notes begin that go on with something about the one job: its folder, an error, a second note, or the job that took its place. */
+/** How its notes begin that go on with something about the one job: its folder, a command, an error, a second note, or the job that took its place. */
 const SERVICE_REASON_STARTS: readonly (readonly [string, string])[] = [
   [
     "a later job in the same sandbox cleared this one's exit code and files, so its outcome is not known: ",
@@ -222,6 +230,10 @@ const SERVICE_REASON_STARTS: readonly (readonly [string, string])[] = [
     "compute.reason.noProcess",
   ],
   ["close could not confirm: ", "compute.reason.closeUnconfirmed"],
+  [
+    "the host gave no usable answer when this job was last polled, so its state here is an older one and the job may have ended since; on the computer that runs OpenAI4S, check in a terminal that this command prints ok without asking for a password, then poll the job again: ",
+    "compute.reason.notAsked",
+  ],
   ["harvest pending: ", "compute.reason.filesPending"],
   [
     "its files could not be collected, they are still in its directory on the host: ",

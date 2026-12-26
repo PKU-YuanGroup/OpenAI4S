@@ -368,7 +368,7 @@ def test_the_note_goes_when_the_process_is_there_after_all(client, lab):
     frame = client.session()
     job_id = _submit(client, frame, "sleep 600")
 
-    lab.answer = _says_to_a_probe(b"NORC\n")
+    lab.answer = _says_to_a_probe(b"OPENAI4S_PROBE NORC\n")
     assert _says_that_nobody_knows(_refresh(client, frame, job_id)[1])
 
     lab.answer = lambda script, run: None
@@ -406,14 +406,14 @@ def test_an_exit_code_that_cannot_be_read_gets_the_same_note(client, lab, left):
 
 
 def test_an_answer_that_cannot_be_read_says_nothing_about_the_process(client, lab):
-    """A login profile that prints something makes the answer unreadable. The
-    job may well be running, so the page must not say that it is gone."""
+    """Something else ran in the place of the probe, such as a forced command.
+    The job may well be running, so the page must not say that it is gone."""
     frame = client.session()
     job_id = _submit(client, frame, "sleep 600")
     lab.answer = _says_to_a_probe(b"Welcome to lab\nRUNNING\n")
     status, task = _refresh(client, frame, job_id)
     assert (status, task["live"]) == (200, True)
-    assert "reason" not in task
+    assert "no process" not in task["reason"]
     assert lab.count(_is_probe) == 1
 
 

@@ -78,6 +78,11 @@ def _ack(pid, pgid=None):
     return f"OPENAI4S_JOB {pid} {pid if pgid is None else pgid}\n".encode()
 
 
+#: What the stop script prints once nothing of the job is left. That ssh exits 0
+#: is not enough, because something else may have run in its place.
+_STOPPED = b"OPENAI4S_CANCEL stopped\n"
+
+
 @pytest.fixture
 def submitted(cfg, monkeypatch):
     """One ssh job, submitted and running."""
@@ -139,7 +144,9 @@ def test_a_recovered_job_can_still_be_polled(cfg, submitted, monkeypatch):
     _, job_id = submitted
     restarted = ComputeManager(cfg)
 
-    monkeypatch.setattr(subprocess, "Popen", _ssh_poll(b"0\n"), raising=True)
+    monkeypatch.setattr(
+        subprocess, "Popen", _ssh_poll(b"OPENAI4S_PROBE RC 0 -\n"), raising=True
+    )
     assert restarted.result({"job_id": job_id})["status"] == "succeeded"
 
 
@@ -152,7 +159,7 @@ def test_a_recovered_job_can_still_be_cancelled(cfg, submitted, monkeypatch):
 
     def fake_run(argv, **kw):
         killed["cmd"] = argv[2]
-        return _Proc(0)
+        return _Proc(0, _STOPPED)
 
     monkeypatch.setattr(subprocess, "Popen", fake_run, raising=True)
     assert restarted.cancel({"job_id": job_id})["status"] == "cancelled"
@@ -162,11 +169,9 @@ def test_a_recovered_job_can_still_be_cancelled(cfg, submitted, monkeypatch):
 def test_terminal_jobs_are_not_rehydrated(cfg, submitted, monkeypatch):
     """Only work that may still be consuming a remote resource comes back."""
     manager, job_id = submitted
-
-    def fake_run(argv, **kw):
-        return _Proc(0, b"0\n") if argv[0] == "ssh" else _Proc(0)
-
-    monkeypatch.setattr(subprocess, "Popen", fake_run, raising=True)
+    monkeypatch.setattr(
+        subprocess, "Popen", _ssh_poll(b"OPENAI4S_PROBE RC 0 -\n"), raising=True
+    )
     manager.result({"job_id": job_id})
 
     restarted = ComputeManager(cfg)
@@ -455,11 +460,9 @@ def test_the_stream_records_how_a_job_reached_its_terminal_state(
     """A status column says where a job is; the stream says how it got there —
     which is what tells "never submitted" from "submitted, response lost"."""
     manager, job_id = submitted
-
-    def fake_run(argv, **kw):
-        return _Proc(0, b"7\n") if argv[0] == "ssh" else _Proc(0)
-
-    monkeypatch.setattr(subprocess, "Popen", fake_run, raising=True)
+    monkeypatch.setattr(
+        subprocess, "Popen", _ssh_poll(b"OPENAI4S_PROBE RC 7 -\n"), raising=True
+    )
     manager.result({"job_id": job_id})
 
     events = manager.job_history({"job_id": job_id})["events"]
@@ -555,11 +558,14 @@ def test_a_byoc_submit_the_provider_refused_is_failed(byoc, monkeypatch, cfg):
     assert byoc._live_count() == 0
 
 
-def test_a_closed_job_does_not_come_back_to_life(cfg, submitted):
+def test_a_closed_job_does_not_come_back_to_life(cfg, submitted, monkeypatch):
     """close() only mutated the in-memory dict, so a restart rehydrated the job
     as live: it held a concurrency slot and was reconciled against a provider
     that had already released it."""
     manager, job_id = submitted
+    monkeypatch.setattr(
+        subprocess, "Popen", lambda *a, **k: _Proc(0, _STOPPED), raising=True
+    )
     manager.close({"provider": "ssh:lab", "job_ids": [job_id]})
 
     row = get_store(cfg.db_path).list_compute_jobs()[0]

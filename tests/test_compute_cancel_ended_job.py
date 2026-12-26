@@ -70,7 +70,7 @@ def _is_staging(script: str) -> bool:
 
 
 def _is_transfer(script: str) -> bool:
-    return script.startswith("cat --")
+    return "cat -- " in script
 
 
 class _Failed:
@@ -93,12 +93,14 @@ class _Lab:
     """The machine behind `ssh lab`.
 
     `answer(script, run)` may take over one script: to lose a reply, or to hold
-    a transfer. It returns None to let the script run as usual.
+    a transfer. It returns None to let the script run as usual. `login` is shell
+    code that the account runs before every one of them, such as an `echo`.
     """
 
     def __init__(self, home: Path, shell: str = "sh"):
         self.home = home
         self.shell = shell
+        self.login = ""
         self.scripts: list[str] = []
         self.answer = lambda script, run: None
         self._popen = subprocess.Popen
@@ -114,7 +116,7 @@ class _Lab:
             # sshd gives a remote command a session of its own. Without that the
             # job would share pytest's process group, and a stop would reach it.
             return self._popen(
-                [self.shell, "-c", script],
+                [self.shell, "-c", self.login + script],
                 cwd=self.home,
                 env={**os.environ, "HOME": str(self.home)},
                 start_new_session=True,

@@ -68,7 +68,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Collection, Iterator, NamedTuple
+from typing import IO, Any, Callable, Collection, Iterator, NamedTuple
 
 from openai4s.compute import manifest, registry, states
 from openai4s.compute.safe_archive import UnsafeArchiveError, safe_extract_tar
@@ -500,13 +500,23 @@ _WHOSE_RESULTS = (
 # What a live row says once a poll has found the job over and nothing shows how
 # it went. The row stays live, because the job may have done all its work; this
 # is why it still says `running`, and what a person can do. The first one ends
-# with the job's directory. The page looks both up by their text, to say them in
-# the reader's language (`SERVICE_REASONS` in the timeline's `copy.ts`).
+# with the job's directory. The page looks these notes up by their text, to say
+# them in the reader's language (`SERVICE_REASONS` in the timeline's `copy.ts`).
 _NO_PROCESS = (
     "none of the processes recorded for this job was found on the host, and no "
     "exit code that can be read (it may have been killed, or its host restarted), "
     "so its outcome is not known; its record says running until a cancel is "
     "confirmed; before submitting it again, look at what it left on the host in: "
+)
+# A poll that got no usable answer out of the host leaves the state as it was, and
+# the row must not look as if the job had just been seen running. This one ends
+# with the command that shows what is wrong. ssh's own words are not in it: they
+# can name users, hosts and local paths, so only whoever polled gets them.
+_NOT_ASKED = (
+    "the host gave no usable answer when this job was last polled, so its state "
+    "here is an older one and the job may have ended since; on the computer that "
+    "runs OpenAI4S, check in a terminal that this command prints ok without asking "
+    "for a password, then poll the job again: "
 )
 _NO_CODE_IN_SANDBOX = (
     "the sandbox reports this job as over, but no exit code can be read, so its "
@@ -640,7 +650,8 @@ def _ssh_harvest_script(
         else f": > {stayed}; "
     )
     return (
-        f"cd {workdir} 2>/dev/null || "
+        # Whatever the host printed before this may lack an end of line.
+        f"echo; cd {workdir} 2>/dev/null || "
         f"{{ echo 'openai4s: work directory is gone' >&2; exit 3; }}; "
         f"rm -f {_HARVEST_ARCHIVE} {_HARVEST_ARCHIVE}.tmp {listing} {skipped} "
         f"{stayed}; "
@@ -705,10 +716,10 @@ def _parse_harvest_ack(stdout: str) -> tuple[str, list[str], list[str], int | No
     """Split the harvest reply into ``(marker, oversized, stayed, archive_bytes)``.
 
     The tagged forms are checked before the bare marker because both begin
-    with it; an untagged line after a marker is still read as oversized, which
-    keeps a harvest staged by an older wrapper readable. ``archive_bytes`` is the
-    compressed archive size the ``archive`` marker now carries, or ``None`` for
-    an older wrapper that did not report it.
+    with it. A line without a tag is the host's own: a login script can print
+    before the script runs, and again when its shell ends. ``archive_bytes`` is
+    the compressed archive size the ``archive`` marker now carries, or ``None``
+    for an older wrapper that did not report it.
     """
     marker = ""
     oversized: list[str] = []
@@ -716,8 +727,6 @@ def _parse_harvest_ack(stdout: str) -> tuple[str, list[str], list[str], int | No
     archive_bytes: int | None = None
     for line in stdout.splitlines():
         text = line.strip()
-        if not text:
-            continue
         if text.startswith(f"{_HARVEST_SKIPPED_TAG} "):
             oversized.append(text[len(_HARVEST_SKIPPED_TAG) + 1 :])
             continue
@@ -729,10 +738,42 @@ def _parse_harvest_ack(stdout: str) -> tuple[str, list[str], list[str], int | No
             marker = parts[1] if len(parts) > 1 else ""
             if marker == "archive" and len(parts) > 2 and parts[2].isdigit():
                 archive_bytes = int(parts[2])
-            continue
-        if marker:
-            oversized.append(text)
     return marker, oversized, stayed, archive_bytes
+
+
+# The line between whatever the host prints of its own and the archive, with the
+# number of bytes that follow. The end needs it as much as the beginning: a shell
+# can print once more when it ends, and ssh can end well with a part missing.
+# (BSD `wc` pads the number.)
+_SSH_ARCHIVE_TAG = "OPENAI4S_ARCHIVE"
+_SSH_ARCHIVE_LINE = re.compile(rf"{_SSH_ARCHIVE_TAG} +([0-9]{{1,18}})\s*".encode())
+
+
+def _ssh_archive_script(archive: str) -> str:
+    # The size is read first, so that a missing archive fails before the line.
+    return (
+        f"_o4s_n=$(wc -c < {archive}) && "
+        f"printf '\\n{_SSH_ARCHIVE_TAG} %s\\n' \"$_o4s_n\" && cat -- {archive}"
+    )
+
+
+def _read_archive_size(stream: IO[bytes]) -> int | None:
+    """Read ``stream`` up to its archive and return how long that is.
+
+    None when the stream ends without one.
+    """
+    skipped = 0
+    while line := stream.readline(64 * 1024):
+        if found := _SSH_ARCHIVE_LINE.fullmatch(line):
+            return int(found[1])
+        skipped += len(line)
+        if skipped > _REMOTE_STDOUT_CAP:
+            raise ComputeError(
+                f"the host wrote more than {_REMOTE_STDOUT_CAP} bytes of its own "
+                f"before the archive; quieten its non-interactive shell",
+                "transient",
+            )
+    return None
 
 
 # The submit acknowledgement line. Tagged so a login banner, a `.bashrc` echo,
@@ -760,6 +801,21 @@ def _parse_ssh_submit_ack(stdout: str) -> tuple[str, str]:
                     pgid = ""
                 return pid, pgid
     return "", ""
+
+
+_SSH_PROBE_TAG = "OPENAI4S_PROBE"
+
+
+def _parse_ssh_probe(stdout: str) -> list[str]:
+    """The words of the answer to a poll, and none when the host gave no answer.
+
+    Only a whole line counts: ``RC 13`` can be what is left of ``RC 137 -``.
+    """
+    for line in reversed(stdout.split("\n")[:-1]):
+        parts = line.split()
+        if parts[:1] == [_SSH_PROBE_TAG]:
+            return parts[1:]
+    return []
 
 
 # One caller at a time collects a job's files. The lock cannot live on a manager,
@@ -898,20 +954,24 @@ def _with_time_limit(
 def _parse_ssh_cancel_ack(stdout: str) -> _AlreadyOver | None:
     """What the stop script found, or None when the stop ended the job.
 
-    None is also the answer to a reply without the line. The script exits 0
-    only when nothing of the job is left, and that on its own has always
-    meant a confirmed stop.
+    Raises ``ValueError`` when its answer is not there. That ssh exits 0 is no
+    answer: something else may have run in the place of the script, such as a
+    forced command, and the job may still be running.
     """
-    for line in reversed(stdout.splitlines()):
-        parts = line.split()
-        if parts[:1] != [_SSH_CANCEL_TAG]:
+    for line in reversed(stdout.split("\n")[:-1]):
+        # What the host printed before the script may stand on the same line.
+        _own, tag, found = line.rpartition(f"{_SSH_CANCEL_TAG} ")
+        if not tag:
             continue
-        if parts[1:] == ["vanished"]:
+        parts = found.split()
+        if parts == ["stopped"]:
+            return None
+        if parts == ["vanished"]:
             return _AlreadyOver(None)
-        if parts[1:2] == ["ended"] and re.fullmatch("[0-9]{1,3}", " ".join(parts[2:])):
-            return _AlreadyOver(int(parts[2]))
+        if parts[:1] == ["ended"] and re.fullmatch("[0-9]{1,3}", " ".join(parts[1:])):
+            return _AlreadyOver(int(parts[1]))
         break
-    return None
+    raise ValueError("no answer from the stop script")
 
 
 #: How the wrapper that `_submit_ssh` starts begins, as in every release since
@@ -2222,16 +2282,30 @@ class ComputeManager:
         something may still be running is the more careful of the two, and the
         next stop settles it. A row that does not say running has no submit on
         record that went through, and its reason tells why.
+
+        The host has answered either way, so a note that it did not goes too.
         """
         row = self._recorded(job)
         reason = str(row.get("reason") or "")
         if found:
-            if reason.startswith(_NO_PROCESS):
+            if reason.startswith((_NO_PROCESS, _NOT_ASKED)):
                 self._note_live(job, "")
         elif row.get("status") == states.RUNNING and not reason.startswith(
             (_CANCEL_UNCONFIRMED, _CLOSE_UNCONFIRMED)
         ):
             self._note_live(job, f"{_NO_PROCESS}{job['workdir']}")
+
+    def _not_asked(self, job: dict, reason: str) -> dict:
+        """The answer to a poll that the host did not answer.
+
+        The live row says so as well, unless it says something already. Any other
+        note tells more, and still holds: what an earlier poll found out, or that
+        a stop was not confirmed.
+        """
+        noted = str(self._recorded(job).get("reason") or "")
+        if not noted or noted.startswith(_NOT_ASKED):
+            self._note_live(job, f"{_NOT_ASKED}ssh {job['alias']} echo ok")
+        return {**self._ssh_unknown(job, reason), "host_answered": False}
 
     @staticmethod
     def _files_pending(row: dict) -> bool:
@@ -3773,7 +3847,8 @@ class ComputeManager:
             'while [ ! -s .pgid ] && [ "$_o4s_n" -lt 10 ]; do '
             "sleep 1; _o4s_n=$(( _o4s_n + 1 )); done; "
             "set -- $(cat .pgid 2>/dev/null); "
-            f'printf "{_SSH_SUBMIT_TAG} %s %s\\n" "${{1:-$_o4s_bg}}" "${{2:-}}"'
+            # On a line of its own, whatever the host printed before it.
+            f'printf "\\n{_SSH_SUBMIT_TAG} %s %s\\n" "${{1:-$_o4s_bg}}" "${{2:-}}"'
         )
         remote = (
             f"mkdir -p {workdir} && cd {workdir} && "
@@ -4417,30 +4492,34 @@ class ComputeManager:
             return cached
         alias, workdir = job["alias"], job["workdir"]
         found = _ssh_job_vars(job.get("pgid"), job.get("pid"), workdir)
-        probe = f"{found}{_SSH_LOOK}{_SSH_PROBE}"
+        # The answer has a tag and a line of its own, because the account's login
+        # script may print to the same stream.
+        tag = f"printf '\\n{_SSH_PROBE_TAG} '; "
+        probe = f"{tag}{found}{_SSH_LOOK}{_SSH_PROBE}"
         try:
             check = _run_capped(self._ssh_argv(alias, probe), timeout=30)
         except (subprocess.TimeoutExpired, OSError) as e:
-            return self._ssh_unknown(job, f"status probe failed to run: {e}")
+            return self._not_asked(job, f"status probe failed to run: {e}")
         if check.returncode != 0:
             # We never reached the host (network, auth, host down). The job's
             # real state is untouched by our inability to observe it, so this
             # is explicitly not a terminal answer.
-            return self._ssh_unknown(
+            return self._not_asked(
                 job,
                 "status probe exited "
                 f"{check.returncode}: "
                 f"{check.stderr.decode('utf-8', 'replace').strip() or 'no stderr'}",
             )
-        out = check.stdout.decode("utf-8", "replace").strip()
-        if out == "RUNNING":
+        said = check.stdout.decode("utf-8", "replace")
+        answer = _parse_ssh_probe(said)
+        if answer == ["RUNNING"]:
             self._note_no_process(job, found=True)
             return {"status": "running", "job_id": job["job_id"]}
-        if out in ("NORC", "NORC LEFT"):
+        if answer in (["NORC"], ["NORC", "LEFT"]):
             # The process is gone but left no exit code: OOM-killed, host
             # rebooted, or SIGKILLed. Reporting success here is exactly the
             # false-success this state exists to prevent.
-            left = out != "NORC"
+            left = answer != ["NORC"]
             self._note_no_process(job, found=left)
             return self._ssh_unknown(
                 job,
@@ -4453,21 +4532,23 @@ class ComputeManager:
                     "(killed, evicted, or the host restarted)"
                 ),
             )
-        parts = out.split()
-        if len(parts) >= 2 and parts[0] == "RC":
-            rc_text, timed_out = parts[1], (len(parts) > 2 and parts[2] == "TIMEOUT")
-        else:
-            # A job submitted before the marker existed still answers with a
-            # bare exit code. Nothing claims a deadline fired for those.
-            rc_text, timed_out = out, False
+        if answer[:1] != ["RC"]:
+            # Something else ran in the place of the probe, or nothing did. A
+            # login banner, whatever it says, tells nothing about the job.
+            return self._not_asked(
+                job, f"status probe got no answer, only {said.strip()[:200]!r}"
+            )
+        rc_text = "".join(answer[1:2])
+        timed_out = answer[2:] == ["TIMEOUT"]
         try:
             exit_code = int(rc_text)
         except ValueError:
-            if parts[:1] == ["RC"]:
-                # The probe did look, and found no process. Any other text, such
-                # as a login banner, says nothing about the job.
-                self._note_no_process(job, found=False)
+            # The probe did look, and found no process.
+            self._note_no_process(job, found=False)
             return self._ssh_unknown(job, f"unparseable exit code {rc_text!r}")
+        # The files can take minutes to arrive, and what a poll could not find
+        # out before is known now.
+        self._note_no_process(job, found=True)
 
         # Extract and hash under a host-owned staging dir, never the kernel-
         # writable workspace: a cell could otherwise plant `hpc/<job_id>/<file>`
@@ -4756,13 +4837,13 @@ class ComputeManager:
             # transport failure; `reconcile` decides whether it is acceptable.
             return None, oversized, stayed, False
         if marker != "archive":
-            # The script exited 0, so it *did* run — it simply did not
-            # acknowledge an archive. Repeating it produces the same answer.
+            # The script exits 0 only after its answer, so this is not all of what
+            # it said, or something else ran in its place. That tells nothing
+            # about the job or its files, and the next poll may well get them.
             #
-            # ...unless the ack was there and we stopped reading before it: a
-            # remote noisy enough to blow the stdout cap is a different fact
-            # from a work directory that vanished, and reporting the second for
-            # the first sends someone to look for a directory that is fine.
+            # ...unless the ack was there and we stopped reading before it. A
+            # remote noisy enough to blow the stdout cap does so every time, and
+            # someone has to quieten it.
             if proc.stdout_truncated:
                 return (
                     (
@@ -4777,13 +4858,10 @@ class ComputeManager:
                     False,
                 )
             return (
-                (
-                    f"harvest produced no acknowledgement on {alias}; "
-                    f"the work directory may be gone"
-                ),
+                f"harvest got no usable answer from {alias}",
                 oversized,
                 stayed,
-                False,
+                True,
             )
         if archive_bytes is not None and archive_bytes > HARVEST_MAX_ARCHIVE_BYTES:
             # Refuse before scp writes anything: the compressed archive alone
@@ -4848,10 +4926,13 @@ class ComputeManager:
         and the download could still exhaust local disk. Reading the archive over
         ``ssh cat`` and stopping the moment the bytes exceed ``cap`` binds the
         limit to exactly what lands on local disk.
+
+        The size that comes with the archive is no limit either. It only says
+        where the archive ends, so that nothing the host prints after it is kept
+        and an archive that arrived in part is asked for again.
         """
-        remote = f"{workdir}/{_HARVEST_ARCHIVE}"
         proc = subprocess.Popen(
-            self._ssh_argv(alias, f"cat -- {remote}"),
+            self._ssh_argv(alias, _ssh_archive_script(f"{workdir}/{_HARVEST_ARCHIVE}")),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
@@ -4898,23 +4979,28 @@ class ComputeManager:
 
         watchdog = threading.Timer(timeout, _watchdog)
         watchdog.start()
-        written = 0
-        over = False
+        size: int | None = None
+        received = 0
+        over = ended = False
         try:
             assert proc.stdout is not None
+            size = _read_archive_size(proc.stdout)
+            ended = size is None
             with open(local, "wb") as fh:
-                while True:
+                while size is not None:
                     chunk = proc.stdout.read(256 * 1024)
                     if not chunk:
+                        ended = True
                         break
-                    written += len(chunk)
-                    if written > cap:
+                    wanted = max(0, size - received)
+                    received += len(chunk)
+                    if received > cap:
                         over = True
                         break
-                    fh.write(chunk)
+                    fh.write(chunk[:wanted])
         finally:
             watchdog.cancel()
-            if over:
+            if not ended:
                 try:
                     proc.kill()
                 except Exception:  # noqa: BLE001
@@ -4950,6 +5036,12 @@ class ComputeManager:
             raise ComputeError(
                 f"harvest transfer from {alias} failed: "
                 f"{stderr.decode('utf-8', 'replace').strip() or 'no stderr'}",
+                "transient",
+            )
+        if size is None or received < size:
+            part = "no archive" if size is None else f"{received} of {size} bytes"
+            raise ComputeError(
+                f"harvest transfer from {alias} ended early: {part} arrived",
                 "transient",
             )
 
@@ -5013,7 +5105,15 @@ class ComputeManager:
                 "receipt_unconfirmed",
                 indeterminate=True,
             )
-        return _parse_ssh_cancel_ack(proc.stdout.decode("utf-8", "replace"))
+        try:
+            return _parse_ssh_cancel_ack(proc.stdout.decode("utf-8", "replace"))
+        except ValueError:
+            raise ComputeError(
+                f"cancel got no usable answer from {job['alias']}; the remote job "
+                f"may still be running",
+                "receipt_unconfirmed",
+                indeterminate=True,
+            ) from None
 
     def _look_in_sandbox(self, pid: str, job: dict) -> _AlreadyOver | None:
         """Whether a sandbox job is over, asked before its sandbox is destroyed.
@@ -5547,6 +5647,8 @@ class ComputeManager:
             try:
                 if job_fam == "ssh":
                     over = self._terminate_ssh_job(job)
+                    # The host has answered, and a closed job keeps its reason.
+                    self._note_no_process(job, found=True)
                     if over is not None:
                         self._settle(job, over)
                 else:

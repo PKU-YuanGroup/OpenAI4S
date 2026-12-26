@@ -185,6 +185,20 @@ What else changes:
   before that Cell ended put this on the job's files instead, and the Cell's
   own files had none. Now neither a refresh nor a cancel takes it. What 1.0.4
   already recorded is not corrected.
+- **A remote job whose host does not answer.** When a refresh cannot ask the
+  host, because the network is down, the sign-in is refused or the machine is
+  off, the page now says so, and the job carries a note until its host answers
+  again. Its state stays as it was: it may still be running, or it may have
+  ended. The note names the `ssh` command to try in a terminal. In 1.0.4 the job
+  simply went on saying running. A cancel is now confirmed only by an answer
+  from the host. When the sign-in there ended without running anything, for
+  example because of an `exit` in `~/.bashrc`, 1.0.4 recorded the job as
+  cancelled although it could still be running.
+- **Hosts that print text at sign-in.** Some accounts print a line whenever they
+  sign in, for example because of an `echo` in `~/.bashrc`. 1.0.4 took that line
+  for a part of the answer, so a job on such a host said running for good and
+  its files never came back. Refresh a job that is still listed as running
+  there: if it has ended, its files are brought back now.
 - **New jobs after a sandbox is gone.** The jobs of a sandbox provider
   (`byoc:*`) share one sandbox, and cancelling a job destroys it. In 1.0.4 the
   agent could not submit to that provider afterwards. Each attempt was refused
@@ -249,7 +263,10 @@ What else changes:
   The files are fetched before that answer, so it can take as long as a refresh.
   And it is 409 when the job ends while a cancel is on its way that the remote
   then does not confirm; 1.0.4 answered 202. A job of another session, or one
-  that does not exist, is still 404. In `GET /diagnostics/status`,
+  that does not exist, is still 404.
+  `POST /frames/{fid}/compute/tasks/{job_id}/refresh` answers `polled: false`
+  when the job's host gave no usable answer; 1.0.4 answered `true` there as
+  well. In `GET /diagnostics/status`,
   `security.resolved.kernel_network` answers `state` `no_cells`, with one of
   four new reasons, where a new kernel would not start or would refuse every
   Cell; 1.0.4 answered as if its Cells ran. It now always carries
