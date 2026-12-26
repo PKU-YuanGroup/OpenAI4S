@@ -3990,9 +3990,9 @@ class ComputeManager:
             return self._ssh_unknown(
                 job,
                 (
-                    "the process that writes the job's exit code is gone, but others "
-                    "of the job are still running on the host; do not submit it again "
-                    "while they are"
+                    "the process that writes the job's exit code was not found on the "
+                    "host, but others of the job may still be running there; do not "
+                    "submit it again while they are"
                     if left
                     else "remote process is no longer alive but wrote no exit code "
                     "(killed, evicted, or the host restarted)"

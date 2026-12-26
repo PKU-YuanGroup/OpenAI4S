@@ -210,7 +210,7 @@ def test_the_agent_is_told_whether_anything_of_the_job_still_runs(client, lab, l
     answer = _agent(client, frame).result({"job_id": job_id})
 
     assert (answer["status"], answer["exit_code"]) == (states.UNKNOWN, None)
-    assert ("are still running" in answer["reason"]) is left
+    assert ("may still be running" in answer["reason"]) is left
     assert ("no longer alive" in answer["reason"]) is not left
 
 
