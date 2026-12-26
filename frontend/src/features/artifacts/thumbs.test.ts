@@ -8,7 +8,7 @@ import {
   THUMB_READ_MAX_BYTES,
 } from "./api";
 import { filesT } from "./copy";
-import { pruneThumbReads, THUMB_CACHE_LIMIT, THUMB_IMAGE_EDGE, tileThumb } from "./thumbs";
+import { pruneThumbReads, THUMB_CACHE_LIMIT, THUMB_IMAGE_EDGE, thumbShapeLabel, tileThumb } from "./thumbs";
 import type { ArtifactRow } from "./types";
 
 class Node {
@@ -84,6 +84,13 @@ describe("Files tile previews (AUDIT P06)", () => {
     tileThumb({ ...table, version_id: "v2" });
     await settle();
     expect(reads).toHaveLength(2);
+  });
+
+  it("counts every row of a table that writes inch marks in its cells", async () => {
+    reply = () => new Response('id,name,OD\n1,12" pipe,8.6\n2,elbow,6.6\n3,5" tee,5.5\n4,cap,4.5\n');
+    const tile = tileThumb({ ...table, filename: "fittings_small.csv" });
+    await settle();
+    expect(texts(tile)).toEqual([thumbShapeLabel(4, 3), "id", "name", "OD"]);
   });
 
   it("neither shows nor keeps an error page or a failed read", async () => {

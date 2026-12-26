@@ -387,6 +387,18 @@ describe("read-only project files", () => {
     expect(texts).toContain(copy("previewLimited"));
   });
 
+  it("keeps the rows of a project CSV apart where a cell holds an inch mark or was cut", async () => {
+    vi.mocked(api).mockResolvedValueOnce(listing("", [{ name: "parts.csv", path: "parts.csv", kind: "file" }]));
+    await openProjectFiles("p", "P");
+    vi.mocked(api).mockResolvedValueOnce({
+      path: "parts.csv", name: "parts.csv", content: 'part,note\n12" pipe,"first\nsecond"\n5" tee,plain\ncap,"cut\nhere', size: 300000, truncated: true,
+    });
+    nodes["#modal-body"]!.click("parts.csv");
+    await vi.waitFor(() => expect(nodes["#modal-body"]!.all().some((node) => node.tag === "table")).toBe(true));
+    const cells = nodes["#modal-body"]!.all().filter((node) => node.tag === "td").map((node) => node.textContent);
+    expect(cells).toEqual(['12" pipe', "first\nsecond", '5" tee', "plain"]);
+  });
+
   it("does not navigate when Enter commits an IME composition", async () => {
     vi.mocked(api).mockResolvedValueOnce(listing(""));
     await openProjectFiles("p", "P");

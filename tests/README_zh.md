@@ -845,6 +845,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_share_router.py`](test_share_router.py) | 只读 router：查看器外壳的 CSP 与安全头、静态白名单、view/meta/artifact/bundle、内联 vs 附件、Range、HEAD、方法 405、未知与已撤销统一 404，以及一个 AST 守卫确保它不 import 任何执行面。 |
 | [`test_share_service.py`](test_share_service.py) | 两阶段发布与生命周期：ready 快照、每 frame 一个活跃分享、bundle/view 共享同一 projection 身份、update 替换快照、读者 lease 阻止旧快照被 GC、撤销、按会话撤销，以及崩溃恢复。 |
 | [`test_share_viewer.py`](test_share_viewer.py) | 静态查看器资产可加载、router 能提供真实的外壳/JS/CSS；CLI `share` 子命令可解析；`relay gen-token` 打印 token。 |
+| [`test_share_csv_preview.py`](test_share_csv_preview.py) | 在 node 里运行发布的 `share/share.js`，数据来自真实 router 提供的快照，检查 CSV 预览：引用单元格里有逗号、换行或成对引号时仍是一个单元格；英寸符号和游离的开头引号是普通字符，不会藏起任何一行；标记语言按文字显示；只显示前 200 行时，页面用当前语言注明。没有 node 时跳过。 |
 | [`test_session_title_service.py`](test_session_title_service.py) | 后台生成的会话标题。它跑在另一个线程上，所以测试大多是竞态：它不能覆盖掉用户刚刚打上去的标题；如果后台工作启动期间 `Store` 被换掉了，它得解析到新的那个。 |
 | [`test_session_title_reasoning.py`](test_session_title_reasoning.py) | G-33：用推理模型也能生成标题。因长度截断且没有文字的回复会加大上限再问一次；两次都不可用或服务商报错时，用第一句话截出的短标题（`heuristic_title`）替换提示词截断；该会话在下一轮完成后再问一次（只问一次，不覆盖用户改的名字或模型给的标题，也经由网关的 `run_message` 验证）；`title_model` 设置或 `OPENAI4S_TITLE_MODEL` 指定同一目的地上的模型。 |
 | [`test_setup_environments.py`](test_setup_environments.py) | 内置的 Python/R 环境 manifest，全程不碰 conda 就能验。两条承诺撑着这个模块：不显式要求更新，就绝不改动已有环境；更新只作用于探测到的 prefix，而且不做 prune，你自己装的包能活下来。它还钉住了 Python manifest 绝不用 pip 装 NumPy-1 ABI 的 RDKit，以及 `--only` 和 `--profile` 不能同时给。 |

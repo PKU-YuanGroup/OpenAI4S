@@ -21,5 +21,5 @@ statement about what the router may serve, not about what this page requests.
 | File | Purpose |
 |---|---|
 | `share.html` | The viewer shell: static markup, the run-locally panel, and the `<script src="/static/share.js">` and stylesheet links. No inline script. |
-| `share.js` | Self-contained viewer logic: fetches meta/view, a safe minimal Markdown renderer, cell/artifact rendering, image/CSV preview, and zh/en toggle. H-10: a review follow-up row (`review_followup` in the view) is drawn as the automatic review's line, its label and findings, never as a user turn. |
+| `share.js` | Self-contained viewer logic: fetches meta/view, a safe minimal Markdown renderer, cell/artifact rendering, image and CSV preview, and zh/en toggle. The CSV preview reads quoted cells by the rule of the workbench's reader (`frontend/src/features/csv`), draws the first 200 rows and says when there are more. H-10: a review follow-up row (`review_followup` in the view) is drawn as the automatic review's line, its label and findings, never as a user turn. |
 | `share.css` | Theme-aware styling for the viewer (light/dark via `prefers-color-scheme`), the run-locally panel, cells, and the artifact grid. |

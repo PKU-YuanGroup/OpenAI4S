@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { csvFields, delimiterFor, firstFilledRecord, parseDelimited, parseTable, tableShape } from "./csv";
+import { delimiterFor, firstFilledRecord, parseDelimited, parseTable, tableShape } from "./csv";
 
 /**
- * Quoted-newline sample. The three consumers that used to disagree
- * (parseDelimited 9690, csvFields 12907, parseTable 12878) must now agree.
+ * Quoted-newline sample. The consumers that used to disagree
+ * (parseDelimited 9690, parseTable 12878) must now agree.
  */
 const QUOTED_NEWLINE = ['id,note,count', '1,"hello', 'world",2', '3,"plain",4'].join(
   "\n",
@@ -15,7 +15,7 @@ const EXPECTED_ROWS = [
   ["3", "plain", "4"],
 ];
 
-describe("CSV quoted-newline: three paths agree", () => {
+describe("CSV quoted-newline: the paths agree", () => {
   it("parseDelimited keeps the newline inside the quoted field", () => {
     expect(parseDelimited(QUOTED_NEWLINE, ",")).toEqual(EXPECTED_ROWS);
   });
@@ -34,17 +34,104 @@ describe("CSV quoted-newline: three paths agree", () => {
     ]);
   });
 
-  it("csvFields on a quoted-newline record is the same cell", () => {
-    expect(csvFields('"hello\nworld"', ",")).toEqual(["hello\nworld"]);
-    expect(csvFields(EXPECTED_ROWS[0]?.join(",") || "", ",")).toEqual(
-      EXPECTED_ROWS[0],
-    );
+  it("doubled quotes still unescape", () => {
+    expect(parseDelimited('a,"b""c"\n', ",")).toEqual([["a", 'b"c']]);
   });
 
-  it("doubled quotes still unescape", () => {
-    const src = "a,\"b\"\"c\"\n";
-    expect(parseDelimited(src, ",")).toEqual([["a", "b\"c"]]);
-    expect(csvFields("a,\"b\"\"c\"", ",")).toEqual(["a", "b\"c"]);
+  it("drops the carriage return of a line end and keeps one inside quotes", () => {
+    expect(parseDelimited('a,b\r\n1,"x\r\ny"\r\n', ",")).toEqual([["a", "b"], ["1", "x\r\ny"]]);
+  });
+});
+
+describe("a quote inside a cell is text", () => {
+  /** A parts list written without quoting, where `"` is the inch mark. */
+  const FITTINGS = 'id,name,OD\n1,12" pipe,8.6\n2,elbow,6.6\n3,5" tee,5.5\n4,cap,4.5\n';
+
+  it("keeps every row, and every mark, of a table written without quoting", () => {
+    const rows = [
+      { id: "1", name: '12" pipe', OD: "8.6" },
+      { id: "2", name: "elbow", OD: "6.6" },
+      { id: "3", name: '5" tee', OD: "5.5" },
+      { id: "4", name: "cap", OD: "4.5" },
+    ];
+    for (const [text, a] of [
+      [FITTINGS, { filename: "fittings_small.csv" }],
+      [FITTINGS.replace(/\n/g, "\r\n"), { filename: "fittings_small.csv" }],
+      [FITTINGS.replace(/,/g, "\t"), { filename: "fittings.txt" }],
+    ] as const) {
+      expect(parseTable(text, a)).toEqual(rows);
+      expect(tableShape(text, a)).toMatchObject({ rows: 4, columns: ["id", "name", "OD"] });
+    }
+  });
+
+  // What Python's csv answers for the same text: a small file has to read as
+  // its .csv.gz does, which the server reads (server/table_preview.py).
+  it.each<[string, string[][]]>([
+    ['a "b" c,d', [['a "b" c', "d"]]],
+    ['"a"b,c', [["ab", "c"]]],
+    ['"a" "b",c', [['a "b"', "c"]]],
+    ['"a""b",""', [['a"b', ""]]],
+    ['"a"""b,c', [['a"b', "c"]]],
+    ['6" x 4",12" pipe\n"3",x', [['6" x 4"', '12" pipe'], ["3", "x"]]],
+    ['1,"two\nlines",3\n2,b,c', [["1", "two\nlines", "3"], ["2", "b", "c"]]],
+    ['a,""\n,\n"",b', [["a", ""], ["", ""], ["", "b"]]],
+    ['"a, b" and "c, d",e', [['a, b and "c', ' d"', "e"]]],
+  ])("reads %j as Python's csv does", (text, rows) => {
+    expect(parseDelimited(text, ",")).toEqual(rows);
+  });
+
+  // Not as Python's csv, which reads on to the next quote or the file's end:
+  // a cell that opens with a quote nothing closes must not hide a row.
+  it("takes no row into a cell that opens with a quote and is never closed as one", () => {
+    expect(parseDelimited('id,note\n1,"open\n2,b\n3,c\n', ",")).toEqual([["id", "note"], ["1", '"open'], ["2", "b"], ["3", "c"]]);
+    expect(parseDelimited('id,note\n1,"open\n2,12" pipe\n3,c', ",")).toEqual([
+      ["id", "note"], ["1", '"open'], ["2", '12" pipe'], ["3", "c"],
+    ]);
+  });
+
+  // Nor this: Python's csv takes the quote for text and splits the cell.
+  it("lets white space stand before the quote that opens a cell", () => {
+    expect(parseDelimited('a, "b, c" ,d', ",")).toEqual([["a", " b, c ", "d"]]);
+    expect(parseTable('a, "b, c" ,d\n1, "2, 3" ,4\n', { filename: "t.csv" })).toEqual([{ a: "1", "b, c": "2, 3", d: "4" }]);
+  });
+});
+
+describe("a table read from a prefix of its file", () => {
+  it("leaves out the row the prefix ends in, wherever it was cut", () => {
+    const text = 'id,note\n1,12" pipe\n2,"two\n""quoted"" lines"\n3,c\n';
+    const whole = parseDelimited(text, ",");
+    expect(whole).toEqual([["id", "note"], ["1", '12" pipe'], ["2", 'two\n"quoted" lines'], ["3", "c"]]);
+    const ends = [8, 19, 44, 48]; // where the line after each row begins
+    expect(ends[3]).toBe(text.length);
+    for (let cut = 0; cut <= text.length; cut++) {
+      const rows = ends.filter((end) => end <= cut).length;
+      expect(parseDelimited(text.slice(0, cut), ",", true), String(cut)).toEqual(whole.slice(0, rows));
+    }
+  });
+
+  it("names the columns where no row under them is whole", () => {
+    const a = { filename: "t.csv" };
+    expect(tableShape("id,note\n1,abc", a, true)).toEqual({ rows: 0, columns: ["id", "note"], head: [] });
+    expect(parseTable("id,note\n1,abc", a, true)).toBeNull();
+    // Cut inside the header: the last name may go on.
+    expect(tableShape("id,note,le", a, true)).toEqual({ rows: 0, columns: ["id", "note"], head: [] });
+    expect(tableShape('id,"dose\n(m', a, true)).toEqual({ rows: 0, columns: ["id"], head: [] });
+  });
+
+  it("reads the whole records of a JSON file, wherever it was cut", () => {
+    const records = [{ a: 1, b: "x]},\\" }, { a: null, b: { c: [1, { d: '"' }], e: [[2]] } }, {}, { b: [] }];
+    for (const [open, close] of [["[", "]"], ['\t{"n": [1, 2], "data": [\n ', "]}"], ['[ ', "\n]\n"]] as const) {
+      const written = records.map((one) => JSON.stringify(one));
+      const text = open + written.join(", ") + close;
+      expect(parseTable(text, { filename: "t" })).toEqual(records);
+      let end = open.length - 2;
+      const ends = written.map((one) => (end += 2 + one.length));
+      for (let cut = 0; cut <= text.length; cut++) {
+        const whole = records.slice(0, ends.filter((at) => at <= cut).length);
+        expect(parseTable(text.slice(0, cut), { filename: "t.json" }, true), text.slice(0, cut)).toEqual(whole.length ? whole : null);
+        if (whole.length) expect(parseTable(text.slice(0, cut), { filename: "t" }, true)).toEqual(whole);
+      }
+    }
   });
 });
 
@@ -57,6 +144,15 @@ describe("delimiterFor", () => {
   it("sniffs the widest split when the name is not csv/tsv", () => {
     expect(delimiterFor("x.txt", "", "a\tb\tc")).toBe("\t");
     expect(delimiterFor("x.dat", "", "a;b;c")).toBe(";");
+  });
+
+  it("counts what stands between cells, not what a quoted name holds", () => {
+    expect(delimiterFor("x.txt", "", '"dose, mg";"response, %"')).toBe(";");
+    expect(delimiterFor("x.txt", "", 'pipe 5"\tlength')).toBe("\t");
+    expect(delimiterFor("x.txt", "", "note")).toBe(",");
+    // As many of each: a tab first, then a comma.
+    expect(delimiterFor("x.txt", "", "a|b;c,d\te")).toBe("\t");
+    expect(delimiterFor("x.txt", "", "a|b;c,d")).toBe(",");
   });
 });
 
@@ -123,7 +219,7 @@ describe("undeclared tables, as pandas writes them", () => {
       { "": "plasma", "[Na+]": "140", "[Cl-]": "103" },
       { "": "cytosol", "[Na+]": "12", "[Cl-]": "4" },
     ]);
-    expect(tableShape(text, undeclared)).toEqual({ rows: 2, columns: ["", "[Na+]", "[Cl-]"] });
+    expect(tableShape(text, undeclared)).toMatchObject({ rows: 2, columns: ["", "[Na+]", "[Cl-]"] });
     expect(parseTable("\n\t{x}\nA\t1\n", undeclared)).toEqual([{ "": "A", "{x}": "1" }]);
   });
 
@@ -140,12 +236,13 @@ describe("undeclared tables, as pandas writes them", () => {
       { "dose\n(mg)": "5", response: "0.1" },
       { "dose\n(mg)": "10", response: "0.4" },
     ]);
-    expect(tableShape(text, undeclared)).toEqual({ rows: 2, columns: ["dose\n(mg)", "response"] });
+    expect(tableShape(text, undeclared)).toMatchObject({ rows: 2, columns: ["dose\n(mg)", "response"] });
   });
 
-  it("answers no table when a quote in the header never closes", () => {
-    expect(parseTable('pipe 5"\tlength\n1\t2\n', undeclared)).toBeNull();
-    expect(tableShape('pipe 5"\tlength\n1\t2\n', undeclared)).toBeNull();
+  it("finds the delimiter behind a header cell that holds an inch mark", () => {
+    const text = 'pipe 5"\tlength\n1\t2\n';
+    expect(parseTable(text, undeclared)).toEqual([{ 'pipe 5"': "1", length: "2" }]);
+    expect(tableShape(text, undeclared)).toMatchObject({ rows: 1, columns: ['pipe 5"', "length"] });
   });
 });
 
@@ -153,6 +250,7 @@ describe("where the first record ends", () => {
   it("runs over the line breaks of quoted cells", () => {
     expect(firstFilledRecord('"dose\n(mg)" , "say ""hi""\n\nthere",x\n1,2,3\n')).toBe('"dose\n(mg)" , "say ""hi""\n\nthere",x');
     expect(firstFilledRecord('\n \n"dose\n(mg)"\n1\n')).toBe('"dose\n(mg)"');
+    expect(firstFilledRecord("\nid,name,")).toBe("id,name,");
   });
 
   it("stops at the line when a quote is an inch mark", () => {
@@ -184,7 +282,7 @@ describe("array-of-array JSON tables", () => {
   });
 });
 
-describe("tableShape: parseTable's rows and columns without the rows (AUDIT P06)", () => {
+describe("tableShape: parseTable's rows and columns without the row objects (AUDIT P06)", () => {
   /** What the thumbnail reads off parseTable: the row count and the column set. */
   function fromParse(text: string, a: { filename?: string; content_type?: string }) {
     const rows = parseTable(text, a);
@@ -210,7 +308,16 @@ describe("tableShape: parseTable's rows and columns without the rows (AUDIT P06)
       ["", { filename: "t.csv" }],
     ];
     for (const [text, a] of cases) expect(shape(text, a)).toEqual(fromParse(text, a));
-    expect(tableShape("x,y,x\n1,2,3,4\n", { filename: "t.csv" })).toEqual({ rows: 1, columns: ["x", "y", "x.1", "3"] });
+    expect(tableShape("x,y,x\n1,2,3,4\n", { filename: "t.csv" })).toMatchObject({ rows: 1, columns: ["x", "y", "x.1", "3"] });
+  });
+
+  it("keeps the cells of the first rows in the order of the columns", () => {
+    expect(tableShape("x,2024\na,1\nb\n", { filename: "t.csv" })).toEqual({ rows: 2, columns: ["x", "2024"], head: [["a", "1"], ["b"]] });
+    expect(tableShape('[{"x":null,"y":{"z":1}},{"y":2}]', { filename: "t.json" })).toEqual({
+      rows: 2, columns: ["x", "y"], head: [["", '{"z":1}'], ["", "2"]],
+    });
+    const long = tableShape("x\n" + "1\n".repeat(300), { filename: "t.csv" });
+    expect([long?.rows, long?.head.length]).toEqual([300, 200]);
   });
 
   it("agrees with parseTable on generated delimited text", () => {

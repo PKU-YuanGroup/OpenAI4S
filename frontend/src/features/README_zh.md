@@ -9,7 +9,7 @@
 
 | 目录 | 职责 |
 | --- | --- |
-| [`csv/`](csv/) | RFC-4180 风格 CSV/TSV 解析。收敛 parseDelimited / csvFields / parseTable。 |
+| [`csv/`](csv/) | CSV/TSV 解析：`parseDelimited`、`delimiterFor` 与 `parseTable` 共用同一个单元格读取函数。 |
 | [`credentials/`](credentials/) | G-94 设置 → 凭据：所有已保存凭据的统一列表及其管理位置；本页自己的条目只写不读。 |
 | [`customize/`](customize/) | F-19 Customize 的 tab 状态机、定时器租约、API 客户端、vendor 辅助函数。 |
 | [`licensing/`](licensing/) | G-97 设置 → 许可：用途、有商用限制的技能及许可确认、第三方许可。 |

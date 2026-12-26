@@ -129,11 +129,10 @@ const TYPE_ROWS = 200;
 
 /** The shape and column types of a delimited table from (a prefix of) its text. */
 export function tableSummary(text: string, name: string, truncated: boolean): TableSummary | null {
-  let src = String(text || "").replace(/^﻿/, "");
-  // A prefix ends inside a row: only whole rows are counted.
-  if (truncated) src = src.slice(0, Math.max(0, src.lastIndexOf("\n")));
+  const src = String(text || "").replace(/^﻿/, "");
   const firstLine = src.split("\n", 1)[0] || "";
-  const rows = parseDelimited(src, delimiterFor(name, null, firstLine)).filter((row) => row.some((c) => c.trim()));
+  // A prefix ends inside a row: only whole rows are counted.
+  const rows = parseDelimited(src, delimiterFor(name, null, firstLine), truncated).filter((row) => row.some((c) => c.trim()));
   const header = rows[0];
   if (!header || !header.length) return null;
   const data = rows.slice(1);

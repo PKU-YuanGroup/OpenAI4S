@@ -16,6 +16,7 @@
       footer: "A read-only snapshot shared via OpenAI4S. The link is a credential — anyone with it can view this content.",
       langToggle: "中文",
       review: "Automatic review", followupLabel: "Review findings · {0} to check", followupBare: "Review findings",
+      firstRows: "Only the first {0} rows are shown.",
     },
     zh: {
       runLocally: "在本地运行", runTitle: "在本地查看或继续该会话",
@@ -27,6 +28,7 @@
       footer: "经 OpenAI4S 分享的只读快照。链接即凭据——任何持有链接的人都能查看本内容。",
       langToggle: "EN",
       review: "自动审核", followupLabel: "审核发现 · 待核实 {0} 条", followupBare: "审核发现",
+      firstRows: "只显示前 {0} 行。",
     },
   };
   var lang = (navigator.language || "en").toLowerCase().indexOf("zh") === 0 ? "zh" : "en";
@@ -196,7 +198,7 @@
       var img = el("img"); img.src = url; body.appendChild(img);
     } else if (a.content_type === "text/csv" || /\.csv$/i.test(a.filename || "")) {
       fetch(url, { credentials: "omit" }).then(function (r) { return r.text(); }).then(function (txt) {
-        body.appendChild(csvTable(txt));
+        csvPreview(body, txt);
       });
     } else if ((a.content_type || "").indexOf("text/") === 0) {
       fetch(url, { credentials: "omit" }).then(function (r) { return r.text(); }).then(function (txt) {
@@ -208,17 +210,58 @@
     }
     document.getElementById("preview-overlay").hidden = false;
   }
-  function csvTable(txt) {
+
+  /* ---- CSV, read as the workbench reads it (readCell in
+   * frontend/src/features/csv/csv.ts; csv.prop.test.ts holds the two together) ---- */
+  function cellEnd(txt, from) {
+    while (from < txt.length && txt.charAt(from) !== "," && txt.charAt(from) !== "\n") from++;
+    return from;
+  }
+  function withoutCr(s) { return s.replace(/\r/g, ""); }
+  /* A quote opens a quoted cell only at its start (`12" pipe` is text), and such
+   * a cell may hold commas and line breaks. One that runs over a line break
+   * without ending at its closing quote is text, so that it hides no row. */
+  function readCell(txt, from) {
+    var end = cellEnd(txt, from);
+    var plain = { text: withoutCr(txt.slice(from, end)), end: end };
+    var lead = /^\s*"/.exec(txt.slice(from, end));
+    if (!lead) return plain;
+    var open = from + lead[0].length;
+    var close = txt.indexOf('"', open);
+    while (close >= 0 && txt.charAt(close + 1) === '"') close = txt.indexOf('"', close + 2);
+    if (close < 0) return plain;
+    var quoted = txt.slice(open, close);
+    var last = cellEnd(txt, close + 1);
+    var tail = txt.slice(close + 1, last);
+    if (tail.trim() && quoted.indexOf("\n") >= 0) return plain;
+    return { text: withoutCr(lead[0].slice(0, -1)) + quoted.replace(/""/g, '"') + withoutCr(tail), end: last };
+  }
+  /* The first `most` rows that hold anything. */
+  function csvRows(txt, most) {
+    var rows = [], row = [];
+    for (var at = 0; at <= txt.length && rows.length < most;) {
+      var cell = readCell(txt, at);
+      row.push(cell.text);
+      at = cell.end + 1;
+      if (txt.charAt(cell.end) === ",") continue;
+      if (row.join("").trim()) rows.push(row);
+      row = [];
+    }
+    return rows;
+  }
+  var CSV_ROWS = 200;
+  function csvPreview(body, txt) {
+    var rows = csvRows(txt, CSV_ROWS + 2); // the header, and one row more than is drawn
     var table = el("table", "csv");
-    txt.split(/\r?\n/).slice(0, 200).forEach(function (line, r) {
-      if (line === "" && r > 0) return;
+    rows.slice(0, CSV_ROWS + 1).forEach(function (row, r) {
       var tr = el("tr");
-      line.split(",").forEach(function (cell) {
-        tr.appendChild(el(r === 0 ? "th" : "td", null, cell));
-      });
+      row.forEach(function (cell) { tr.appendChild(el(r === 0 ? "th" : "td", null, cell)); });
       table.appendChild(tr);
     });
-    return table;
+    body.appendChild(table);
+    if (rows.length > CSV_ROWS + 1) {
+      body.appendChild(el("p", "muted", t("firstRows").split("{0}").join(String(CSV_ROWS))));
+    }
   }
 
   function setup(meta, view) {
