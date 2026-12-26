@@ -33,15 +33,16 @@ exposes only a bounded projection: an allowlist of stored fields (`job_id`,
 the state was last *established*, and the module deliberately omits a read time
 so a stale row cannot look freshly confirmed.
 
-**Every transport couples state and bytes.** The SSH path runs one bounded probe
-script (`kill -0 <pid>` → `RUNNING`; else `.rc` → `RC <code> [TIMEOUT]`; else
-`NORC`) and then harvests over SCP/tar inside the same `result()` call; an
+**Every transport couples state and bytes.** The SSH path runs one bounded
+probe script (`kill -0 <pid>` → `RUNNING`; else `.rc` → `RC <code> [TIMEOUT]`;
+else `NORC`; behind the tag `OPENAI4S_PROBE`, since a login script may print as
+well) and then harvests over SCP/tar inside the same `result()` call; an
 unreachable host returns `status: unknown` with `error_kind: unknown_state` and
-is never cached. The BYOC path dispatches the resident `wait` op (bounded
-`.phase` poll, then streams `out.tar.gz` out of the sandbox) and publishes the
-harvest in the same call; missing terminal evidence is also `unknown`, never
-`failed` and never cached. The provider contract itself
-([`ByocProvider`](../openai4s_compute_provider/_protocol.py)) offers
+`host_answered: false`, and is never cached. The BYOC path dispatches the
+resident `wait` op (bounded `.phase` poll, then streams `out.tar.gz` out of the
+sandbox) and publishes the harvest in the same call; missing terminal evidence
+is also `unknown`, never `failed` and never cached. The provider contract
+itself ([`ByocProvider`](../openai4s_compute_provider/_protocol.py)) offers
 `create_sandbox`, `exec`, `list_owned`, `read_owner`, `terminate` and optional
 `list_dir`/`list_volumes`/`read_file` — no "get job state" operation. The
 resident has a probe-only helper path (`_op_wait` with `probe_only`,
@@ -75,7 +76,7 @@ submit are writes as well.
 | Surface | Current behavior to preserve or distinguish |
 | --- | --- |
 | `ComputeManager.result()` | Probe plus harvest plus terminal commit in one call. Returns recorded evidence with `cached: True` for an already-terminal job without contacting the provider. |
-| `POST …/compute/tasks/{job_id}/refresh` | The explicit write path: `result()` plus `ArtifactManager.capture`, Stage 11 receipt binding where that stage is enabled, `polled: true` in the response. |
+| `POST …/compute/tasks/{job_id}/refresh` | The explicit write path: `result()` plus `ArtifactManager.capture`, Stage 11 receipt binding where that stage is enabled, `polled: true` in the response (`false` when the job's host gave no usable answer). |
 | `GET …/compute/tasks` | Durable-record read only; owner-scoped; `polled: false`; zero remote action. |
 | SSH transport | Bounded probe then harvest, same call; unreachable host or missing exit code is `unknown`, not `failed`. |
 | BYOC transport | Resident `wait` op then in-sandbox archive harvest, same call; missing terminal evidence is `unknown`. |
@@ -201,7 +202,7 @@ implementation detail.
 ## Explicit retrieval stays separate
 
 `POST …/refresh` keeps its current chain: owner-scoped manager, `result()`,
-Artifact capture, Stage 11 receipt binding, `polled: true`, and the existing
+Artifact capture, Stage 11 receipt binding, `polled`, and the existing
 `no_provider`, `refresh_failed` and `harvest_provenance_invalid` failures. The
 native `compute_result` tool (`writes_files = True`) and the SDK's `.result()`
 stay write-capable (harvest and terminal commit). The SDK's documented contract

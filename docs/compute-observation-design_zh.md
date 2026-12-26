@@ -27,9 +27,10 @@
 的时间，模块刻意不写读取时间，避免陈旧行看起来像刚被确认过。
 
 **每条传输都把状态与字节绑在一起。** SSH 路径运行一条有界探测脚本
-（`kill -0 <pid>` → `RUNNING`；否则 `.rc` → `RC <code> [TIMEOUT]`；否则 `NORC`），
+（`kill -0 <pid>` → `RUNNING`；否则 `.rc` → `RC <code> [TIMEOUT]`；否则 `NORC`；
+回答前有 `OPENAI4S_PROBE` 标记，因为登录脚本也可能打印内容），
 随后在同一次 `result()` 调用内通过 SCP/tar 取回产物；主机不可达时返回
-`status: unknown` 与 `error_kind: unknown_state`，且从不缓存。BYOC 路径派发
+`status: unknown`、`error_kind: unknown_state` 与 `host_answered: false`，且从不缓存。BYOC 路径派发
 resident 的 `wait` 操作（有界 `.phase` 轮询，就绪后从沙箱流出 `out.tar.gz`），并在
 同一次调用内发布取回结果；缺失终态证据同样记 `unknown`，不记 `failed`，也不缓存。
 provider 契约本身（[`ByocProvider`](../openai4s_compute_provider/_protocol.py)）
@@ -61,7 +62,7 @@ provider 契约本身（[`ByocProvider`](../openai4s_compute_provider/_protocol.
 | 接口面 | 当前行为（须保留或区分） |
 | --- | --- |
 | `ComputeManager.result()` | 一次调用内完成探测、取回与终态提交。对已终态任务返回带 `cached: True` 的已记录证据，且不接触 provider。 |
-| `POST …/compute/tasks/{job_id}/refresh` | 显式写路径：`result()` 加 `ArtifactManager.capture`、该阶段启用时的 Stage 11 收据绑定，响应里 `polled: true`。 |
+| `POST …/compute/tasks/{job_id}/refresh` | 显式写路径：`result()` 加 `ArtifactManager.capture`、该阶段启用时的 Stage 11 收据绑定，响应里 `polled: true`（任务的主机没有给出可用的回答时为 `false`）。 |
 | `GET …/compute/tasks` | 只读持久记录；按所有者隔离；`polled: false`；零远端动作。 |
 | SSH 传输 | 同一次调用里先有界探测、后取回；主机不可达或缺少退出码记为 `unknown`，不是 `failed`。 |
 | BYOC 传输 | 同一次调用里先走 resident 的 `wait`、再取回沙箱内归档；缺失终态证据记为 `unknown`。 |
@@ -171,7 +172,7 @@ C1（计划 §6 与附录 B.1）给任务列表自己的持久记录契约。C1 
 ## 显式取回保持分离
 
 `POST …/refresh` 保留当前链路：按所有者隔离的 manager、`result()`、产物捕获、
-Stage 11 收据绑定、`polled: true`，以及现有的 `no_provider`、`refresh_failed` 与
+Stage 11 收据绑定、`polled`，以及现有的 `no_provider`、`refresh_failed` 与
 `harvest_provenance_invalid` 失败形态。原生 `compute_result` 工具
 （`writes_files = True`）与 SDK 的 `.result()` 保持写能力（取回与终态提交）。SDK 的
 既有约定——从后续 Cell 轮询到终态、没有任何东西会自动取回——也不变。认证、会话

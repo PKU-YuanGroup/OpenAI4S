@@ -119,6 +119,17 @@ What else changes:
   writing. And when a Cell that was running at the time ended, 1.0.4 listed the
   job's files again, as that Cell's own. Now a Cell lists them only if it wrote
   to them itself. Files that a cancel brings back are treated in the same way.
+- **A remote job whose host does not answer.** When a refresh cannot ask the
+  host, because the network is down, the sign-in is refused or the machine is
+  off, the page now says so, and the job carries a note until its host answers
+  again. Its state stays as it was: it may still be running, or it may have
+  ended. The note names the `ssh` command to try in a terminal. In 1.0.4 the job
+  simply went on saying running.
+- **Hosts that print text at sign-in.** Some accounts print a line whenever they
+  sign in, for example because of an `echo` in `~/.bashrc`. 1.0.4 took that line
+  for a part of the answer, so a job on such a host said running for good and
+  its files never came back. Refresh a job that is still listed as running
+  there: if it has ended, its files are brought back now.
 - **Stopping a kernel.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
@@ -152,7 +163,10 @@ What else changes:
   The files are fetched before that answer, so it can take as long as a refresh.
   And it is 409 when the job ends while a cancel is on its way that the remote
   then does not confirm; 1.0.4 answered 202. A job of another session, or one
-  that does not exist, is still 404. In `GET /diagnostics/status`,
+  that does not exist, is still 404.
+  `POST /frames/{fid}/compute/tasks/{job_id}/refresh` answers `polled: false`
+  when the job's host gave no usable answer; 1.0.4 answered `true` there as
+  well. In `GET /diagnostics/status`,
   `security.resolved.kernel_network` answers `state` `no_cells`, with one of
   four new reasons, where a new kernel would not start or would refuse every
   Cell; 1.0.4 answered as if its Cells ran. It now always carries
