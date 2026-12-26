@@ -1,13 +1,16 @@
-"""The share page's preview of a CSV, read off the page a visitor opens.
+"""The share page's preview of a file, read off the page a visitor opens.
 
 `share.js` is self-contained, so it reads a CSV itself. It split the text at
 every line break and comma: a quoted comma moved the values behind it one
 column over, a line break inside a cell made a second row of the rest, and the
-quotes stayed on the page. It also drew the first 200 lines and did not say so.
+quotes stayed on the page. It also drew the first 200 lines, or the first
+200,000 characters of a text, and did not say so, and a file that came late was
+drawn under the one opened after it.
 
 The shipped script runs under node against a minimal DOM, on the snapshot the
 real router serves, and each file's card is clicked. That the page reads any
-text as the workbench does is a property in `frontend/src/properties`.
+text as the workbench does is a property in `frontend/src/properties`, and that
+a visitor's mouse reaches the cards is `browser_share_page.mjs`.
 """
 
 from __future__ import annotations
@@ -46,6 +49,15 @@ _FILES = {
     "markup.csv": f'{_MARKUP},note\n1,"<b>x</b>, {_MARKUP}"\n',
     "rows_200.csv": _long(200),
     "rows_201.csv": _long(201),
+    "plain.csv": "gene,dose\nTP53,5\n",
+    "chars_200000.txt": "ab" * 100_000,
+    "chars_200001.txt": "ab" * 100_000 + "c",
+}
+#: The others are saved as "text/csv".
+_TYPES = {
+    "plain.csv": "text/plain",
+    "chars_200000.txt": "text/plain",
+    "chars_200001.txt": "text/plain",
 }
 
 # A DOM just large enough for the page. Text is only ever text here: a cell
@@ -59,6 +71,7 @@ class El {
 }
 const ids = {};
 const byId = (id) => (ids[id] = ids[id] || new El("div"));
+let late = null; // while set, a reply waits for it
 require("vm").runInNewContext(script, {
   document: {
     createElement: (tag) => new El(tag),
@@ -66,9 +79,10 @@ require("vm").runInNewContext(script, {
     getElementById: byId,
     querySelectorAll: () => [],
   },
-  fetch: async (path) => ({
-    ok: true, json: async () => JSON.parse(replies[path]), text: async () => replies[path],
-  }),
+  fetch: async (path) => {
+    await late;
+    return { ok: true, json: async () => JSON.parse(replies[path]), text: async () => replies[path] };
+  },
   navigator: { language: lang },
   window: { location: { origin: "http://share.test" } },
 });
@@ -77,17 +91,37 @@ const all = (node, tag) =>
   (node.tag === tag ? [node] : []).concat(...node.childNodes.map((child) => all(child, tag)));
 (async () => {
   await settle();
-  const shown = {};
-  for (const card of byId("artifact-grid").childNodes) {
-    card.onclick();
+  const cards = byId("artifact-grid").childNodes;
+  const name = (card) => card.childNodes[0].text;
+  const preview = async () => {
     await settle();
-    const preview = byId("preview-body");
-    shown[card.childNodes[0].text] = {
-      rows: all(preview, "tr").map((tr) => tr.childNodes.map((cell) => [cell.tag, cell.text])),
-      notes: all(preview, "p").map((note) => note.text),
+    const body = byId("preview-body");
+    return {
+      open: byId("preview-overlay").hidden === false,
+      rows: all(body, "tr").map((tr) => tr.childNodes.map((cell) => [cell.tag, cell.text])),
+      texts: all(body, "pre").map((pre) => pre.text),
+      notes: all(body, "p").map((note) => note.text),
     };
+  };
+  const shown = {};
+  for (const card of cards) {
+    card.onclick();
+    shown[name(card)] = await preview();
   }
-  console.log(JSON.stringify(shown));
+  // Each file again, and before its reply arrives another one is opened.
+  const next = {};
+  for (const [i, card] of cards.entries()) {
+    let arrives;
+    late = new Promise((resolve) => (arrives = resolve));
+    card.onclick();
+    late = null;
+    const other = cards[(i + 1) % cards.length];
+    other.onclick();
+    await settle();
+    arrives();
+    next[name(card)] = [name(other), await preview()];
+  }
+  console.log(JSON.stringify({ shown, next }));
 })();
 """
 
@@ -122,7 +156,7 @@ def replies(tmp_path_factory) -> dict[str, str]:
         store.save_artifact(
             path=str(table),
             filename=name,
-            content_type="text/csv",
+            content_type=_TYPES.get(name, "text/csv"),
             size_bytes=table.stat().st_size,
             checksum=hashlib.sha256(table.read_bytes()).hexdigest(),
             producing_cell_id=cell,
@@ -163,7 +197,7 @@ def replies(tmp_path_factory) -> dict[str, str]:
     return {path: get(path) for path in paths}
 
 
-def _previews(replies: dict[str, str], lang: str) -> dict[str, dict]:
+def _visit(replies: dict[str, str], lang: str) -> dict[str, dict]:
     page = {"script": replies["/static/share.js"], "lang": lang, "replies": replies}
     done = subprocess.run(
         [NODE, "-e", _PAGE],
@@ -173,14 +207,19 @@ def _previews(replies: dict[str, str], lang: str) -> dict[str, dict]:
         timeout=60,
     )
     assert done.returncode == 0, done.stderr[:800]
-    shown = json.loads(done.stdout)
-    assert set(shown) == set(_FILES)
-    return shown
+    seen = json.loads(done.stdout)
+    assert set(seen["shown"]) == set(seen["next"]) == set(_FILES)
+    return seen
 
 
 @pytest.fixture(scope="module")
-def previews(replies) -> dict[str, dict]:
-    return _previews(replies, "en")
+def visit(replies) -> dict[str, dict]:
+    return _visit(replies, "en")
+
+
+@pytest.fixture(scope="module")
+def previews(visit) -> dict[str, dict]:
+    return visit["shown"]
 
 
 def _cells(preview: dict) -> list[list[str]]:
@@ -188,6 +227,15 @@ def _cells(preview: dict) -> list[list[str]]:
     assert {tag for tag, _ in header} == {"th"}
     assert {tag for row in rows for tag, _ in row} == {"td"}
     return [[text for _, text in row] for row in preview["rows"]]
+
+
+def test_a_click_opens_the_preview(previews):
+    assert [name for name in previews if not previews[name]["open"]] == []
+
+
+def test_a_file_that_comes_late_is_not_drawn_into_the_next_one(visit):
+    for late, (opened, preview) in visit["next"].items():
+        assert preview == visit["shown"][opened], f"{late} came after {opened}"
 
 
 def test_a_quoted_cell_is_one_cell(previews):
@@ -217,8 +265,25 @@ def test_markup_in_a_cell_is_shown_as_text(previews):
     ]
 
 
+def test_a_csv_is_a_table_whatever_type_it_was_saved_with(previews):
+    assert _cells(previews["plain.csv"]) == [["gene", "dose"], ["TP53", "5"]]
+
+
+def test_the_page_says_when_it_leaves_text_out(replies, previews):
+    chinese = _visit(replies, "zh-CN")["shown"]
+
+    for shown in (previews, chinese):
+        assert shown["chars_200000.txt"]["texts"] == ["ab" * 100_000]
+        assert shown["chars_200001.txt"]["texts"] == ["ab" * 100_000]
+        assert shown["chars_200000.txt"]["notes"] == []
+    assert previews["chars_200001.txt"]["notes"] == [
+        "Only the first 200000 characters are shown."
+    ]
+    assert chinese["chars_200001.txt"]["notes"] == ["只显示前 200000 个字符。"]
+
+
 def test_the_page_says_when_it_leaves_rows_out(replies, previews):
-    chinese = _previews(replies, "zh-CN")
+    chinese = _visit(replies, "zh-CN")["shown"]
     first_200 = [["n", "note"]] + [[str(n), "a\nb"] for n in range(1, 201)]
 
     for shown in (previews, chinese):

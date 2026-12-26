@@ -619,6 +619,10 @@ jobs:
             # Store seeds. English and Chinese, hints injected on the real
             # socket, and a failure on any non-GET the surface makes.
             node tests/browser_auto_mode_status.mjs
+            # The page of a shared session, whose closed preview covered it
+            # from v0.2.0 to v1.0.4: no click reached a file or a button. The
+            # shipped files from disk, no daemon, no share, no relay.
+            node tests/browser_share_page.mjs
           fi
           node tests/browser_matrix.mjs --browser=${{ matrix.engine }}
       - name: Show daemon log after a failure

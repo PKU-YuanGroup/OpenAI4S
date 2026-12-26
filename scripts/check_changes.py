@@ -100,7 +100,8 @@ GATES: tuple[Gate, ...] = (
     Gate(
         "frontend",
         ("sh", "-c", "npm test --prefix frontend && npm run build --prefix frontend"),
-        ("frontend/",),
+        # `csv.prop.test.ts` holds the share page's CSV reader to the workbench's.
+        ("frontend/", "openai4s/server/webui/share/"),
     ),
     Gate(
         "release-artifacts",

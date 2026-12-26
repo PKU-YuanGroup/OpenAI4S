@@ -17,6 +17,7 @@
       langToggle: "中文",
       review: "Automatic review", followupLabel: "Review findings · {0} to check", followupBare: "Review findings",
       firstRows: "Only the first {0} rows are shown.",
+      firstChars: "Only the first {0} characters are shown.",
     },
     zh: {
       runLocally: "在本地运行", runTitle: "在本地查看或继续该会话",
@@ -29,6 +30,7 @@
       langToggle: "EN",
       review: "自动审核", followupLabel: "审核发现 · 待核实 {0} 条", followupBare: "审核发现",
       firstRows: "只显示前 {0} 行。",
+      firstChars: "只显示前 {0} 个字符。",
     },
   };
   var lang = (navigator.language || "en").toLowerCase().indexOf("zh") === 0 ? "zh" : "en";
@@ -190,19 +192,28 @@
     return (n / 1048576).toFixed(1) + " MB";
   }
 
+  var CSV_ROWS = 200, TEXT_CHARS = 200000;
+  function cutNote(key, shown) { return el("p", "muted", t(key).split("{0}").join(String(shown))); }
+
+  var openings = 0;
   function openArtifact(a) {
     var url = "/api/artifacts/" + a.sha256;
     var body = document.getElementById("preview-body");
+    var opening = ++openings;
+    function read(draw) {
+      fetch(url, { credentials: "omit" }).then(function (r) { return r.text(); }).then(function (txt) {
+        if (opening === openings) draw(txt); // else another file is open by now
+      });
+    }
     body.textContent = "";
     if (INLINE_IMG[a.content_type]) {
       var img = el("img"); img.src = url; body.appendChild(img);
     } else if (a.content_type === "text/csv" || /\.csv$/i.test(a.filename || "")) {
-      fetch(url, { credentials: "omit" }).then(function (r) { return r.text(); }).then(function (txt) {
-        csvPreview(body, txt);
-      });
+      read(function (txt) { csvPreview(body, txt); });
     } else if ((a.content_type || "").indexOf("text/") === 0) {
-      fetch(url, { credentials: "omit" }).then(function (r) { return r.text(); }).then(function (txt) {
-        var pre = el("pre", null, txt.slice(0, 200000)); body.appendChild(pre);
+      read(function (txt) {
+        body.appendChild(el("pre", null, txt.slice(0, TEXT_CHARS)));
+        if (txt.length > TEXT_CHARS) body.appendChild(cutNote("firstChars", TEXT_CHARS));
       });
     } else {
       var link = el("a", "primary", t("download")); link.href = url; link.download = a.filename;
@@ -249,7 +260,6 @@
     }
     return rows;
   }
-  var CSV_ROWS = 200;
   function csvPreview(body, txt) {
     var rows = csvRows(txt, CSV_ROWS + 2); // the header, and one row more than is drawn
     var table = el("table", "csv");
@@ -259,9 +269,7 @@
       table.appendChild(tr);
     });
     body.appendChild(table);
-    if (rows.length > CSV_ROWS + 1) {
-      body.appendChild(el("p", "muted", t("firstRows").split("{0}").join(String(CSV_ROWS))));
-    }
+    if (rows.length > CSV_ROWS + 1) body.appendChild(cutNote("firstRows", CSV_ROWS));
   }
 
   function setup(meta, view) {

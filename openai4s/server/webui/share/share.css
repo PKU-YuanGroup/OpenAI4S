@@ -87,7 +87,11 @@ table.csv td, table.csv th { border: 1px solid var(--line); padding: 4px 8px; te
 footer { margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--line); }
 #preview-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.6);
                    display: flex; align-items: center; justify-content: center; z-index: 20; padding: 20px; }
+/* The `display` above beats the browser's own rule for `hidden`: without this
+ * the closed preview covers the page, and no click reaches it. */
+#preview-overlay[hidden] { display: none; }
 #preview-box { background: var(--panel); border-radius: 12px; max-width: 90vw; max-height: 90vh;
                overflow: auto; padding: 16px; position: relative; }
 #preview-close { position: absolute; top: 10px; right: 10px; }
+#preview-body { margin-top: 36px; } /* below the close button */
 #preview-body img { max-width: 100%; }
