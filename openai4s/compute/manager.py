@@ -6611,9 +6611,9 @@ class ComputeManager:
         """Collect every job that is over in a sandbox which a stop is to destroy.
 
         To bring back the files of one may take minutes, and another may end meanwhile.
-        So each has to answer once more after the last of these. If the files of one do
-        not come, those of the others are collected all the same before this raises. Then
-        a second stop has nothing left to wait for.
+        So each has to answer once more after the last of these, whether the files came
+        or not. If those of one do not, the others are collected all the same before this
+        raises. Then a second stop has nothing left to wait for.
 
         If they do not come for the second time, they are given up, but only once the
         sandbox is destroyed (:meth:`_release_sandbox`). Until then they are there.
@@ -6627,8 +6627,8 @@ class ComputeManager:
         given_up: set[str] = set()
         nobody_to_ask: _OutOfReach | None = None
         failures: dict[str, int] = {}
-        # Which came first, by number: the last question about a job, or the last job
-        # that was collected.
+        # Which came first, by number: the last question about a job, or the last time
+        # that the files of one were asked for.
         turn = itertools.count(1)
         asked: dict[str, int] = {}
         collected_last = 0
@@ -6682,11 +6682,11 @@ class ComputeManager:
                 self._settle(job, over, failed_before, gives_up=False)
             except ComputeError as error:
                 kept_back[job_id] = error
-                continue
-            if self._still_live(job):
-                given_up.add(job_id)
-                continue
-            collected.append(job)
+            else:
+                if self._still_live(job):
+                    given_up.add(job_id)
+                else:
+                    collected.append(job)
             collected_last = next(turn)
         # Another request may have brought the files of some of these meanwhile. Nothing
         # has to wait for them any more.

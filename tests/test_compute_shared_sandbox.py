@@ -403,6 +403,73 @@ def test_a_job_that_ends_while_a_stop_collects_another_is_not_lost(agent, cloud,
 
 
 @pytest.mark.parametrize("stop", ["cancel", "close"])
+def test_a_job_that_ends_while_a_stop_gives_files_up_is_not_lost(agent, cloud, stop):
+    """They may break off after minutes as well. For the second time, they go with the
+    sandbox, and so did the exit code and the files of a job that had ended by then."""
+    late, waits, target = _rent(agent), _rent(agent), _rent(agent)
+    cloud.finish(0, waits, answer_txt="1\n")
+    cloud.fail[f"wait {waits}"] = "stream reset"
+    with pytest.raises(ComputeError):
+        agent.cancel({"job_id": target})
+
+    def meanwhile():
+        if cloud.requests[-1][1].get("probe_only"):
+            cloud.after["wait"] = meanwhile
+        else:
+            cloud.finish(3, late, answer_txt="2\n")
+
+    cloud.after["wait"] = meanwhile
+    if stop == "cancel":
+        agent.cancel({"job_id": target})
+    else:
+        _close(agent, target)
+
+    assert _ends(agent, late, waits, target) == [
+        (states.FAILED, 3),
+        (states.FAILED, 0),
+        (states.CANCELLED, None),
+    ]
+    reason = _row(agent, waits)["termination_reason"]
+    assert reason == states.REASON_OUTPUTS_UNVERIFIED
+    assert _collected_for(agent, late) == {"answer.txt": "2\n"}
+    assert cloud.running == []
+
+
+@pytest.mark.parametrize("stop", ["cancel", "close"])
+def test_a_job_that_ends_before_a_refresh_brings_other_files_is_not_lost(
+    agent, cloud, stop
+):
+    """The stop could not have the files of another one and would have kept the sandbox
+    for them. Then a refresh brought them, and nothing kept it any more."""
+    late, ended, target = _rent(agent), _rent(agent), _rent(agent)
+    cloud.finish(0, ended, answer_txt="1\n")
+    cloud.fail[f"wait {ended}"] = "stream reset"
+
+    def meanwhile():
+        if not cloud.requests[-1][1].get("probe_only"):
+            cloud.finish(3, late, answer_txt="2\n")
+            cloud.fail.clear()
+        elif not cloud.fail:  # that was the question about the last of the three
+            assert _page(agent).result({"job_id": ended})["exit_code"] == 0
+            return
+        cloud.after["wait"] = meanwhile
+
+    cloud.after["wait"] = meanwhile
+    if stop == "cancel":
+        agent.cancel({"job_id": target})
+    else:
+        _close(agent, target)
+
+    assert _ends(agent, late, ended, target) == [
+        (states.FAILED, 3),
+        (states.SUCCEEDED, 0),
+        (states.CANCELLED, None),
+    ]
+    assert _collected_for(agent, late) == {"answer.txt": "2\n"}
+    assert cloud.running == []
+
+
+@pytest.mark.parametrize("stop", ["cancel", "close"])
 def test_a_stop_collects_a_job_whose_submit_had_no_answer(agent, cloud, stop):
     """The files go with the sandbox, and a poll would have brought them."""
     beside = _rent(agent)
