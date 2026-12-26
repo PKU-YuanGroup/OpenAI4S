@@ -72,6 +72,12 @@ const COPY: CopyTable = {
       "The sandbox ended, on its own or from outside, before this job's results were collected. How the job ended is not known, and its files are lost.",
     "compute.reason.notAnswered":
       "Whether this job had already ended is not known: the provider did not answer before the sandbox was destroyed. If it had ended, its exit code and files are lost.",
+    "compute.reason.noTimeLeft":
+      "By the time its files were uploaded, its sandbox had no time left for this job, so it was not started. Submit it again and it gets a new sandbox. ({0})",
+    "compute.reason.noTimeInNew":
+      "Uploading its files used up the lifetime of the sandbox created for this job, so it was not started. That sandbox has been destroyed. Submit the job again with a longer lifetime (provider_params timeout). ({0})",
+    "compute.reason.noTimeStillThere":
+      "Uploading its files used up the lifetime of the sandbox created for this job, so it was not started. The provider did not confirm that the sandbox was destroyed, so it may still be billing. Cancelling tries that again. After that, the job needs a longer lifetime (provider_params timeout). ({0})",
     "compute.reason.filesPending":
       "The job has ended on the remote, but its files are not here yet. Refreshing tries again. Cancelling tries once more and then gives them up. ({0})",
     "compute.reason.filesOnHost":
@@ -167,6 +173,12 @@ const COPY: CopyTable = {
       "沙箱在这个任务的结果收回之前就结束了（自己到期，或在外部被关闭）：结局未知，文件已经丢失。",
     "compute.reason.notAnswered":
       "不知道这个任务当时是否已经结束：销毁沙箱之前，提供方没有回答。如果已经结束，它的退出码和文件已经丢失。",
+    "compute.reason.noTimeLeft":
+      "等文件上传完，沙箱剩下的时间已经不够运行这个任务，所以任务没有启动。重新提交会换用新的沙箱。（{0}）",
+    "compute.reason.noTimeInNew":
+      "上传文件就用完了为这个任务新建的沙箱的寿命，所以任务没有启动，那个沙箱已经销毁。请把寿命（provider_params 的 timeout）调长后重新提交。（{0}）",
+    "compute.reason.noTimeStillThere":
+      "上传文件就用完了为这个任务新建的沙箱的寿命，所以任务没有启动。提供方没有确认沙箱已经销毁，它可能仍在计费。取消这个任务会再试一次；之后请把寿命（provider_params 的 timeout）调长再提交。（{0}）",
     "compute.reason.filesPending":
       "任务在远端已经结束，但文件还没有收回。刷新会重试；取消会再试一次，仍收不回就放弃这些文件。（{0}）",
     "compute.reason.filesOnHost": "文件没能收回，仍在那台主机的任务目录里。（{0}）",
@@ -266,6 +278,18 @@ const SERVICE_REASON_STARTS: readonly (readonly [string, string])[] = [
     "compute.reason.noProcess",
   ],
   ["close could not confirm: ", "compute.reason.closeUnconfirmed"],
+  [
+    "its sandbox had no time left for this job once its files were uploaded, so the job was not started; submit it again, and it gets a new sandbox: ",
+    "compute.reason.noTimeLeft",
+  ],
+  [
+    "uploading its files used up the lifetime of the sandbox that was created for this job, so the job was not started and that sandbox has been destroyed; submit it again with a longer lifetime (provider_params timeout): ",
+    "compute.reason.noTimeInNew",
+  ],
+  [
+    "uploading its files used up the lifetime of the sandbox that was created for this job, so the job was not started; the provider did not confirm that the sandbox was destroyed, so it may still be billing; a cancel tries that again, and then the job needs a longer lifetime (provider_params timeout): ",
+    "compute.reason.noTimeStillThere",
+  ],
   [
     "the host gave no usable answer when this job was last polled, so its state here is an older one and the job may have ended since; on the computer that runs OpenAI4S, check in a terminal that this command prints ok without asking for a password, then poll the job again: ",
     "compute.reason.notAsked",

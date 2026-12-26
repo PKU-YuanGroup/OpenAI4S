@@ -634,7 +634,7 @@ class ByocResident:
         # latency, so the derived deadline tracks the true wall no matter how
         # long staging really took. max(1,·): a deadline already past arms the
         # watchdog immediately — staging-margin enforcement, not an error.
-        if remaining_s > 0 and deadline_epoch > 0:
+        if deadline_epoch > 0:
             remaining_s = max(1, deadline_epoch - int(time.time()))
         # The host sends no job to a sandbox that has no time for it, but it
         # looked before the upload, which may have taken minutes. Launched now,
@@ -647,18 +647,14 @@ class ByocResident:
             raise ByocError(
                 "transient",
                 f"sandbox {sid} is near the end of its lifetime and would have "
-                f"stopped the job at once, so the job was not started; submit it "
-                f"again, and it gets a new sandbox",
+                f"stopped the job at once, so the job was not started",
             )
         wrapper_env = f"OPENAI4S_JOB_TIMEOUT_S={job_timeout}"
-        # RELATIVE remaining-seconds is the authority (the wrapper anchors it
-        # on the SANDBOX clock — a host-clock epoch comparison would shrink
-        # the staging margin by any clock skew); the epoch rides along as the
-        # wrapper's min() cross-check and as the fallback for wrapper skew.
+        # RELATIVE, and nothing else: the wrapper anchors it on the SANDBOX clock.
+        # Given the epoch too it takes the earlier of the two, so a sandbox whose
+        # clock is ahead of ours would stop the job early, or at once.
         if remaining_s > 0:
             wrapper_env += f" OPENAI4S_SANDBOX_REMAINING_S={remaining_s}"
-        if deadline_epoch > 0:
-            wrapper_env += f" OPENAI4S_SANDBOX_DEADLINE_EPOCH={deadline_epoch}"
         if harvest_margin > 0:
             wrapper_env += f" OPENAI4S_HARVEST_MARGIN_S={harvest_margin}"
         if term_grace > 0:
@@ -779,7 +775,9 @@ class ByocResident:
             try:
                 phasecat = self._p.exec(sid, ["cat", f"{work}/.phase"])
                 phase = b"".join(phasecat.stdout).decode("ascii", "replace").strip()
-                phasecat.wait()
+                # A `docker exec` that lost its daemon prints nothing and exits 255.
+                if (rc := phasecat.wait()) != 0:
+                    raise ByocError("transient", f"exit code {rc}")
                 cat_err = None
                 break
             except Exception as e:

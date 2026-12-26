@@ -268,6 +268,33 @@ def test_the_helper_tells_which_limit_was_reached_or_that_it_cannot(
     assert says.items() <= reply.items()
 
 
+@pytest.mark.parametrize("look", [True, False], ids=["a stop looks", "it is collected"])
+@pytest.mark.parametrize("lost", [1, 2], ids=["once", "twice"])
+def test_an_exit_code_that_was_not_read_is_not_made_up(look, lost):
+    """`docker exec` prints nothing and exits 255 when it loses its daemon. Taken for
+    the file, that made a job a failure for good whose exit code was 0."""
+
+    class Loses(_Asked):
+        def exec(self, sandbox_id, argv, stdin=()):
+            nonlocal lost
+            if argv == ["cat", "/work/.phase"] and lost:
+                lost -= 1
+                return types.SimpleNamespace(stdout=iter([b""]), wait=lambda: 255)
+            return super().exec(sandbox_id, argv, stdin)
+
+    twice = lost == 2
+    helper = ByocResident(Loses((b"", 0)))
+    with tempfile.TemporaryDirectory(prefix=STAGE_PREFIX) as stage:
+        helper._started_on = stage
+        request = {"sandbox_id": "s", "install_id": "this install", "stage": stage}
+        reply = helper._op_wait({**request, "probe_only": look})
+    if twice:
+        assert (reply["ok"], reply["kind"]) == (False, "transient"), "it asks again"
+    else:
+        assert reply["job_exit_code"] == 143
+        assert "phase_read_error" not in reply
+
+
 _BOTH = {"job_timeout_fired": True, "deadline_fired": True}
 
 
@@ -385,12 +412,36 @@ def test_a_job_that_the_sandbox_has_no_time_for_is_not_launched(left, least, sta
         if starts:
             assert helper._op_submit(request)["ok"] is True
         else:
-            with pytest.raises(ByocError, match="not started; submit it again"):
+            with pytest.raises(ByocError, match="so the job was not started"):
                 helper._op_submit(request)
             # A `run.sh` without its end would keep an idle sandbox from ending.
             assert sandbox.done[-1] == "rm -f /work/run.sh"
     assert any("_openai4s_wrapper" in what for what in sandbox.done) is starts
     assert helper._starting is starts, "the host takes the refusal for a definite one"
+
+
+@pytest.mark.parametrize("left", [3000, 610])
+def test_the_sandbox_is_told_how_long_and_not_until_when(left):
+    """Its clock is not the host's. The wrapper takes the earlier end of the two, so
+    one that is two minutes ahead stopped the job two minutes early, or at once."""
+    sandbox = _Uploads()
+    with tempfile.TemporaryDirectory(prefix=STAGE_PREFIX) as stage:
+        (Path(stage) / "in.tar.gz").write_bytes(b"")
+        helper = ByocResident(sandbox)
+        helper._started_on = stage
+        helper._op_submit(
+            {
+                "sandbox_id": "s",
+                "install_id": "this install",
+                "stage": stage,
+                "harvest_margin_s": 600,
+                "sandbox_deadline_epoch": int(time.time()) + left,
+            }
+        )
+    launch = next(what for what in sandbox.done if "_openai4s_wrapper" in what)
+    told = re.search(r"OPENAI4S_SANDBOX_REMAINING_S=(\d+)", launch)
+    assert told and left - 5 <= int(told[1]) <= left
+    assert "DEADLINE_EPOCH" not in launch
 
 
 @pytest.mark.parametrize(
@@ -675,6 +726,121 @@ def test_a_stop_of_the_turn_is_heard_after_the_old_sandbox_is_gone(agent, cloud)
     assert (cloud.ops, cloud.running, len(_rows(agent))) == (["terminate"], [], 1)
     stopped.clear()
     assert "has been destroyed" in _submit(agent)["system_note"]
+
+
+def _upload_takes(agent, cloud, seconds: float) -> None:
+    """So long that the helper refuses the launch, as it words that."""
+    answer = cloud._run
+
+    def run(op, stage):
+        if op != "submit":
+            return answer(op, stage)
+        cloud.ops.append(op)
+        agent._sandbox_deadlines["fake"] -= seconds
+        return {
+            "ok": False,
+            "kind": "transient",
+            "msg": "there was no time left, so the job was not started",
+            "indeterminate": False,
+        }
+
+    cloud._run = run
+
+
+def test_a_new_sandbox_that_the_upload_wore_out_is_not_kept(agent, cloud):
+    """No job has time to run in it, this one never did, and it was paid for. On record
+    as `unknown`, the job held a slot and kept every later one out."""
+    _upload_takes(agent, cloud, 3000)
+    params = {"provider_params": {"fake": {"timeout": 3600}}}
+
+    with pytest.raises(ComputeError, match="has been destroyed") as refused:
+        _submit(agent, **params)
+
+    assert (refused.value.error_kind, refused.value.indeterminate) == (
+        "invalid_request",
+        False,
+    )
+    assert "with a longer lifetime" in str(refused.value), "or it ends the same way"
+    assert _has_words(str(refused.value))
+    assert (cloud.ops, cloud.running) == (["create", "submit", "terminate"], [])
+    (row,) = _rows(agent)
+    assert (row["status"], row["termination_reason"]) == (
+        states.FAILED,
+        states.REASON_SUBMIT_REJECTED,
+    )
+    assert (row["sandbox_id"], row["reason"]) == (None, str(refused.value))
+    assert agent.status({})["live"] == 0
+    del cloud._run
+    cloud.ops.clear()
+    assert "system_note" not in _submit(agent), "nothing was in the old one"
+    assert cloud.ops == ["create", "submit"]
+
+
+def test_it_stays_on_record_until_the_provider_confirms(agent, cloud):
+    """Without that, it may go on billing, and only this job names it. A cancel tries
+    again, and then the way is free."""
+    _upload_takes(agent, cloud, 3000)
+    params = {"provider_params": {"fake": {"timeout": 3600}}}
+    cloud.fail["terminate"] = "no answer"
+
+    with pytest.raises(ComputeError, match="did not confirm") as refused:
+        _submit(agent, **params)
+
+    assert refused.value.indeterminate is True
+    (row,) = _rows(agent)
+    assert (row["status"], row["sandbox_id"]) == (states.UNKNOWN, "sbx-1")
+    assert "no answer" in row["reason"] and _has_words(row["reason"])
+    assert agent.status({})["live"] == 1
+    cloud.fail.clear()
+    del cloud._run
+    assert agent.cancel({"job_id": row["job_id"]}) == {"status": "cancelled"}
+    assert cloud.running == []
+    assert _submit(agent, **params)["status"] == states.RUNNING
+
+
+def test_a_warm_sandbox_that_the_upload_wore_out_is_replaced_by_the_next_job(
+    agent, cloud
+):
+    """Other jobs have been in there, so what is in it is not for this one to end."""
+    _ran(agent, cloud, 90)
+    _upload_takes(agent, cloud, 80)
+
+    with pytest.raises(ComputeError, match="submit it again, and it gets") as refused:
+        _submit(agent)
+
+    assert refused.value.indeterminate is False
+    assert _has_words(str(refused.value))
+    assert (cloud.ops, cloud.running) == (["submit"], ["sbx-1"])
+    assert _rows(agent)[-1]["status"] == states.FAILED
+    assert _rows(agent)[-1]["sandbox_id"] is None
+    del cloud._run
+    cloud.ops.clear()
+    assert "has been destroyed" in _submit(agent)["system_note"]
+    assert cloud.ops == ["terminate", "create", "submit"]
+
+
+@pytest.mark.parametrize("said", [None, True], ids=["it did not say", "it may run"])
+def test_a_job_that_may_have_started_is_left_where_it_is(agent, cloud, said):
+    """The launch was not confirmed, and there is little time left. The job may be at
+    work, so its sandbox is not for the submit to destroy."""
+    _upload_takes(agent, cloud, 3000)
+    refuses = cloud._run
+
+    def run(op, stage):
+        reply = refuses(op, stage)
+        if op == "submit":
+            del reply["indeterminate"]
+            if said is not None:
+                reply["indeterminate"] = said
+        return reply
+
+    cloud._run = run
+    with pytest.raises(ComputeError) as unclear:
+        _submit(agent, provider_params={"fake": {"timeout": 3600}})
+
+    assert unclear.value.indeterminate is True
+    assert (cloud.ops, cloud.running) == (["create", "submit"], ["sbx-1"])
+    assert _rows(agent)[0]["status"] == states.UNKNOWN
 
 
 def test_a_job_without_a_slot_costs_no_sandbox(agent, cloud):

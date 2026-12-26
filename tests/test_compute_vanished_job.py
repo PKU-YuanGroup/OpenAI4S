@@ -23,6 +23,7 @@ import os
 import shutil
 import signal
 import subprocess
+import time
 from pathlib import Path
 from typing import NamedTuple
 
@@ -541,6 +542,34 @@ def test_a_poll_leaves_a_sandbox_that_is_being_destroyed_to_the_stop(
     assert _ends(agent, cancelled, beside) == [(states.CANCELLED, None)] * 2
     reasons = [_row(agent, job)["termination_reason"] for job in (cancelled, beside)]
     assert reasons == [states.REASON_USER_CANCELLED, states.REASON_SANDBOX_DESTROYED]
+
+
+@pytest.mark.parametrize(
+    "who, left, usable",
+    [("the agent", 3000, True), ("the agent", 0, False), ("the page", 3000, False)],
+    ids=["it has time", "it has none", "nobody knows of it"],
+)
+def test_its_sandbox_is_offered_only_to_a_job_that_would_get_it(
+    agent, cloud, vanishes, who, left, usable
+):
+    """The launch never happened, and the sandbox that was made for it bills. Another
+    submit goes there only if this manager keeps it for the next job, and it has time
+    for one. After a restart, or at the end of its lifetime, only a cancel helps."""
+    cloud.fail["submit"] = "the connection was cut"
+    with pytest.raises(ComputeError):
+        _rent(agent)
+    cloud.fail.clear()
+    agent._sandbox_deadlines["fake"] = time.time() + left
+    [row] = _rows(agent)
+    vanishes[""] = "launch"
+
+    told = (agent if who == "the agent" else _page(agent)).result(
+        {"job_id": row["job_id"]}
+    )
+
+    assert (told["status"], told["error_kind"]) == (states.UNKNOWN, "unknown_state")
+    assert "a cancel destroys that" in told["hint"]
+    assert ("or submit the job again" in told["hint"]) is usable
 
 
 @pytest.mark.parametrize("stop", ["cancel", "close"])

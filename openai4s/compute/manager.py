@@ -141,6 +141,9 @@ class ComputeError(RuntimeError):
         # Set by _run_helper when the stage dir still names a sandbox: a live
         # billable resource the reply never got to mention.
         self.sandbox_id: str | None = None
+        # Whether the helper said that it never came to the launch. That is still
+        # `indeterminate` when a sandbox had been created for the job.
+        self.not_started = False
 
 
 # Ceiling on one direct scp. The job path stages inputs through a manifest and
@@ -535,6 +538,26 @@ _NOTHING_LEFT = {
 _NOT_ANSWERED = (
     "the provider did not answer whether this job had already ended when its sandbox "
     "was destroyed; if it had, its exit code and its files are lost"
+)
+
+# On record for a sandbox job that was not started, because its sandbox had no time left
+# once the job's files were uploaded: one that earlier jobs had used, and one that was
+# created for this job and has been destroyed since, or may still be there. Each goes on
+# with what the helper or the provider said. The page looks these up as well.
+_NO_TIME_LEFT = (
+    "its sandbox had no time left for this job once its files were uploaded, so the job "
+    "was not started; submit it again, and it gets a new sandbox: "
+)
+_NO_TIME_IN_A_NEW_ONE = (
+    "uploading its files used up the lifetime of the sandbox that was created for this "
+    "job, so the job was not started and that sandbox has been destroyed; submit it "
+    "again with a longer lifetime (provider_params timeout): "
+)
+_NO_TIME_AND_STILL_THERE = (
+    "uploading its files used up the lifetime of the sandbox that was created for this "
+    "job, so the job was not started; the provider did not confirm that the sandbox was "
+    "destroyed, so it may still be billing; a cancel tries that again, and then the job "
+    "needs a longer lifetime (provider_params timeout): "
 )
 
 # What a live row says once a poll has found the job over and nothing shows how
@@ -2370,6 +2393,9 @@ class ComputeManager:
         """
         if states.is_live(job.get("status")):
             row = self._recorded(job)
+            if row.get("sandbox_id") and not job.get("sandbox_id"):
+                # This manager was built before the submit was through.
+                job["sandbox_id"] = row["sandbox_id"]
             if states.is_terminal(row.get("status")):
                 job["status"] = row["status"]
                 if row.get("exit_code") is not None:
@@ -3223,12 +3249,14 @@ class ComputeManager:
             # the helper knows that it never got as far as that call, and then it
             # says `indeterminate: false`.
             kind = reply.get("kind") or "transient"
-            raise self._helper_error(
+            error = self._helper_error(
                 stage,
                 reply.get("msg") or "provider op failed",
                 kind,
                 indeterminate=bool(reply.get("indeterminate", kind == "transient")),
             )
+            error.not_started = reply.get("indeterminate") is False
+            raise error
         return reply
 
     def _spawn_helper(
@@ -3503,6 +3531,13 @@ class ComputeManager:
                     )
                     if gone:
                         self._forget_sandbox(pid, sid)
+                    elif exc.not_started and self._time_for_jobs(pid) < min_run_s:
+                        refusal = self._worn_out_by_the_upload(
+                            pid, sid, warm is None, exc
+                        )
+                        if self._is_destroyed(pid, sid):
+                            sid = None
+                        raise refusal from exc
                     if warm is None or not gone:
                         raise
                     self._event(
@@ -3820,6 +3855,36 @@ class ComputeManager:
         finally:
             if self._sandboxes.get(pid) == sandbox_id:
                 self._lost_sandbox.pop(pid, None)
+
+    def _worn_out_by_the_upload(
+        self, pid: str, sandbox_id: str, made_for_it: bool, exc: ComputeError
+    ) -> ComputeError:
+        """How to refuse a job whose sandbox has no time left once it is uploaded.
+
+        A sandbox that earlier jobs have used is replaced by the next submit. One that
+        was created for this job is destroyed here: no other job has been in there, none
+        has time to run in it, and it would go on billing. On record as a job that may
+        be running, this one would hold a slot and keep the next one out, for something
+        that has certainly not started.
+        """
+        if not made_for_it:
+            return ComputeError(
+                f"{_NO_TIME_LEFT}{exc}", exc.error_kind, indeterminate=False
+            )
+        try:
+            self._terminate_sandbox(pid, sandbox_id)
+        except Exception as error:  # noqa: BLE001 - whatever it was, no confirmation
+            if not self._is_destroyed(pid, sandbox_id):
+                unconfirmed = ComputeError(
+                    f"{_NO_TIME_AND_STILL_THERE}{error}",
+                    exc.error_kind,
+                    indeterminate=True,
+                )
+                unconfirmed.sandbox_id = sandbox_id
+                return unconfirmed
+        return ComputeError(
+            f"{_NO_TIME_IN_A_NEW_ONE}{exc}", "invalid_request", indeterminate=False
+        )
 
     def _is_listed(self, pid: str, sandbox_id: str) -> bool:
         """Whether the provider still has this sandbox. It does, unless it says so
@@ -4462,6 +4527,11 @@ class ComputeManager:
                     self._owner_key, job["provider"], sandbox_id
                 )
             if not any(map(self._got_in, there)):
+                usable = self._sandboxes.get(pid) == sandbox_id
+                if usable and self._time_for_jobs(pid) >= MIN_RUN_S:
+                    way_out = ", or submit the job again, which uses it"
+                else:
+                    way_out = ""
                 return {
                     "status": states.UNKNOWN,
                     "job_id": job["job_id"],
@@ -4470,8 +4540,8 @@ class ComputeManager:
                     "reason": reason,
                     "left_on_remote": False,
                     "hint": (
-                        "nothing of it is running, but its sandbox may still be billing; "
-                        "a cancel destroys that, or submit the job again, which uses it"
+                        f"nothing of it is running, but its sandbox may still be "
+                        f"billing; a cancel destroys that{way_out}"
                     ),
                 }
         if gone == "processes":
