@@ -765,7 +765,7 @@ def test_only_its_exit_status_says_that_a_sandbox_has_ended(provider, how):
     other refusals too, and its tags still name the owner. Status 0 is one too."""
     p, _mod, fake = provider
     sid = p.create_sandbox({}, install_id="inst-1")
-    assert p.has_ended(sid) is False
+    assert p.sandbox_state(sid) == "running"
     if how == "terminated":
         p.terminate(sid)
     elif how == "expired":
@@ -776,12 +776,15 @@ def test_only_its_exit_status_says_that_a_sandbox_has_ended(provider, how):
         p.exec(sid, ["true"])
     assert err.value.kind == "invalid_request"
     assert p.read_owner(sid) == "inst-1"
-    assert p.has_ended(sid) is True
+    assert p.sandbox_state(sid) == "ended"
 
 
-def test_a_sandbox_modal_does_not_know_has_ended(provider):
+def test_a_sandbox_modal_does_not_know_may_not_have_ended(provider):
+    """A token of another workspace gets the same answer while it runs."""
     p, _mod, _fake = provider
-    assert p.has_ended("sb-doesnotexist") is True
+    with pytest.raises(ByocError) as err:
+        p.sandbox_state("sb-doesnotexist")
+    assert err.value.kind == "not_found"
 
 
 def test_a_modal_that_cannot_be_asked_does_not_say_that_it_ended(provider):
@@ -790,7 +793,7 @@ def test_a_modal_that_cannot_be_asked_does_not_say_that_it_ended(provider):
     sid = p.create_sandbox({}, install_id="inst-1")
     fake.configure(fail={"poll": "ConnectionError"})
     with pytest.raises(ByocError) as err:
-        p.has_ended(sid)
+        p.sandbox_state(sid)
     assert err.value.kind == "transient"
 
 

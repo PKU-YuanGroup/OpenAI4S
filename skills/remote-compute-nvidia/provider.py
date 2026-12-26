@@ -303,19 +303,14 @@ class NvidiaProvider:
                 return  # already gone — terminate is idempotent
             raise
 
-    def has_ended(self, sandbox_id: str) -> bool:
-        """Whether the container was removed, or stopped: its server exited, or
-        Docker was restarted. A stopped one still shows its owner, and running
-        anything in it only exits 1."""
-        try:
-            running = self._docker(
-                ["inspect", "-f", "{{.State.Running}}", sandbox_id]
-            ).strip()
-        except ByocError as e:
-            if e.kind == "not_found":
-                return True
-            raise
-        return running == "false"
+    def sandbox_state(self, sandbox_id: str) -> str:
+        """``stopped`` when its server has exited, or Docker or the computer was
+        restarted. The container is still there then, and `docker start` brings it
+        back with its files. Until that, running anything in it only exits 1. One
+        that this Docker does not have is ``not_found``: it was removed, or
+        `docker context use` or ``DOCKER_HOST`` now leads to another Docker."""
+        running = self._docker(["inspect", "-f", "{{.State.Running}}", sandbox_id])
+        return "stopped" if running.strip() == "false" else "running"
 
     # ── internals ─────────────────────────────────────────────────────────
     def _docker(

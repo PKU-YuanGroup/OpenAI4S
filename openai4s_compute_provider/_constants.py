@@ -102,8 +102,9 @@ BASE_ERROR_KINDS = frozenset(
         "result_rejected",
     }
 )
-# How a submit is refused because the sandbox it names is not there. (No owner
-# can be read from a container that was removed.) To the host every kind but
-# `transient` means that nothing of the job has started, and these two that it may
-# send it to a new sandbox.
+# How a submit is refused because the sandbox it names is not there, or is not
+# ours. To the host every kind but `transient` means that nothing of the job has
+# started, and these two that it may send it to a new sandbox. To a poll or a stop
+# `not_found` says that the provider does not know the sandbox, and no more: asked
+# with other credentials, or as another Docker, it would not know one that runs.
 SANDBOX_GONE_KINDS = frozenset({"not_found", "ownership_mismatch"})

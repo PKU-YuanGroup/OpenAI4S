@@ -78,21 +78,25 @@ at_work() {
   # Nor is a process that got the number after the sandbox was started again.
   [ ! -d "/proc/$1/cwd" ] || [ "/proc/$1/cwd" -ef . ]
 }
-until ended; do
-  if [ -e .launched/never ]; then
-    exit 3
-  elif [ ! -d .launched ]; then
-    # With a log there, it did start, and has deleted the mark itself.
-    if [ -f _openai4s_wrapper.sh ] && [ ! -e stdout.log ] && mkdir .launched; then
-      rm -f run.sh
-      touch .launched/never
-      exit 3
-    fi
-  elif { read -r wrapper; list=$(cat); } < .launched/pid && [ -n "$wrapper" ] &&
+all_ended() {
+  # Nothing in a sandbox that was started again shows that it had been stopped.
+  [ -z "$was_stopped" ] || return 0
+  { read -r wrapper; list=$(cat); } < .launched/pid && [ -n "$wrapper" ] &&
 """
     f'    [ "$list" = "$({_SAME_LIST})" ] &&'
     r"""
-    ! at_work "$wrapper" && ! at_work "$(cat .launched/command)"; then
+    ! at_work "$wrapper" && ! at_work "$(cat .launched/command)"
+}
+until ended; do
+  if [ -e .launched/never ]; then
+    exit 3
+  elif [ ! -d .launched ] && [ -f _openai4s_wrapper.sh ] && [ ! -e stdout.log ] &&
+    # With a log there, it did start, and has deleted the mark itself.
+    mkdir .launched; then
+    rm -f run.sh
+    touch .launched/never
+    exit 3
+  elif all_ended; then
     # Unless it ended after the loop had looked.
     ended && break
     exit 5
@@ -108,16 +112,29 @@ exit 0
 _NOT_THERE = {3: "launch", 4: "directory", 5: "processes"}
 
 
-def _look_for_job(work: str, more: int) -> str:
-    """The script that looks for the job in ``work`` now, and ``more`` times after it."""
+def _look_for_job(work: str, more: int, was_stopped: bool) -> str:
+    """The script that looks for the job in ``work`` now, and ``more`` times after it.
+
+    If that directory was deleted, no exit code can come. But the job may still be at
+    work in it: to Linux it is there for as long as a process is in it.
+
+    ``was_stopped`` says that the sandbox was stopped after the job had been launched.
+    """
     return (
         f"export LC_ALL=C\n"
-        f"why=$(cd {work} 2>&1) || case $why in\n"
-        f'  *"No such file or directory") exit 4 ;;\n'
-        f"  *) exit 2 ;;\n"
-        f"esac\n"
+        f"why=$(cd {work} 2>&1) || {{\n"
+        f'  case $why in *"No such file or directory") ;; *) exit 2 ;; esac\n'
+        f"  [ -e /proc/self/cwd ] || exit 2\n"
+        f"  for at in /proc/[0-9]*/cwd; do\n"
+        f'    case $(readlink "$at") in\n'
+        f'      */{work.rpartition("/")[2]}" (deleted)") exit 2 ;;\n'
+        f"    esac\n"
+        f"  done 2>/dev/null\n"
+        f"  exit 4\n"
+        f"}}\n"
         f"cd {work} || exit 2\n"
-        f"left={more}\n{_LOOK}"
+        f"left={more}\n"
+        f"was_stopped={'yes' if was_stopped else ''}\n{_LOOK}"
     )
 
 
@@ -490,13 +507,27 @@ class ByocResident:
             pass
         return r.wait()
 
-    def _has_ended(self, sid: str) -> bool:
-        """Whether the provider says that this sandbox is over. No answer is a no."""
-        has_ended = getattr(self._p, "has_ended", None)
+    def _check_owner(self, sid: str, install_id: str) -> None:
+        """Raise unless the provider has this sandbox, and it is ours."""
+        owner = self._p.read_owner(sid)
+        if owner is None:
+            raise ByocError("not_found", f"the provider does not know sandbox {sid}")
+        if owner != install_id:
+            raise ByocError("ownership_mismatch", self._owner_msg(sid))
+
+    def _state(self, sid: str) -> str:
+        """What the provider says of a sandbox in which something has failed.
+
+        That is what `sandbox_state` returns, ``unknown`` if the provider has no such
+        sandbox, and nothing if it does not say.
+        """
+        sandbox_state = getattr(self._p, "sandbox_state", None)
         try:
-            return bool(callable(has_ended) and has_ended(sid))
+            return str(sandbox_state(sid)) if callable(sandbox_state) else ""
+        except ByocError as e:
+            return "unknown" if e.kind == "not_found" else ""
         except Exception:
-            return False
+            return ""
 
     def _refuse_if_ended(self, sid: str, stage: str) -> None:
         """Raise ``not_found`` when an upload failed because the sandbox is over.
@@ -507,7 +538,7 @@ class ByocResident:
         job is launched, never after. A provider without the optional hook, or
         one that cannot answer now, leaves the failure as it was.
         """
-        if self._has_ended(sid):
+        if self._state(sid) in ("stopped", "ended", "unknown"):
             self._nothing_left(stage)
             raise ByocError(
                 "not_found", f"sandbox {sid} has ended; the job was not started"
@@ -518,8 +549,7 @@ class ByocResident:
         stage = self._stage(req)
         work = self._workdir(req)
         clear = [self._job_dir(done) for done in req.get("clear") or []]
-        if self._p.read_owner(sid) != req["install_id"]:
-            raise ByocError("ownership_mismatch", self._owner_msg(sid))
+        self._check_owner(sid, req["install_id"])
         in_tgz = os.path.join(stage, "in.tar.gz")
         # Defensive fallback only — the host always sends `timeout`.
         job_timeout = int(req.get("timeout") or 14400)
@@ -705,35 +735,38 @@ class ByocResident:
         # ran — selftests pin the vintage-detection arms on it.
         return {"ok": True, "wrapper_deadline_aware": wrapper_new}
 
-    def _probe_one(self, sid: str, work: str, *, poll_s: int) -> dict[str, Any]:
+    def _probe_one(
+        self, sid: str, work: str, *, poll_s: int, was_stopped: bool = False
+    ) -> dict[str, Any]:
         """Probe-only core shared by `_op_wait(probe_only=True)` and
-        `_op_probe_many`, for the job in the directory ``work``. Ownership check
-        + bounded `.phase` poll + tails; never streams `out.tar.gz`. Raises
-        ByocError for ownership/not_found — callers map that into the per-slot
-        error shape.
+        `_op_probe_many`, for the job in the directory ``work``: a bounded `.phase`
+        poll + tails; never streams `out.tar.gz`. The callers have checked whose
+        sandbox it is. Raises if the look did not get through.
 
         If no exit code will ever come, ``gone`` in the reply names what is not
         there any more. A host a release behind takes that reply for "not yet"."""
-        if self._p.read_owner(sid) != self._install_id:
-            raise ByocError("ownership_mismatch", self._owner_msg(sid))
         # Bounded poll: the wrapper writes .phase last (after out.tar.gz mv),
         # so its presence means the harvest is complete and atomic.
         #
         # A job in ``/work`` itself is from before the launch left word of it.
         look = (
             f"for i in $(seq {max(1, poll_s // 2)}); do "
-            f"[ -f {work}/.phase ] && exit 0; sleep 2; done; exit 2"
+            f"[ -f {work}/.phase ] && exit 0; sleep 2; done; "
+            f"exit {5 if was_stopped else 2}"
         )
         if work != WORK:
-            look = _look_for_job(work, poll_s // 2)
+            look = _look_for_job(work, poll_s // 2, was_stopped)
         found = self._drain_wait(self._p.exec(sid, ["bash", "-c", look]))
+        if found == 2:
+            return {"ok": True, "ready": False}
+        if found in _NOT_THERE:
+            return {"ok": True, "ready": False, "gone": _NOT_THERE[found]}
         if found != 0:
-            gone = _NOT_THERE.get(found, "") if work != WORK else ""
-            if not gone and found != 2 and work != WORK and self._has_ended(sid):
-                # The look never ran: `docker exec` exits 1 when a container has
-                # stopped.
-                gone = "sandbox"
-            return {"ok": True, "ready": False, **({"gone": gone} if gone else {})}
+            # The script has no other way out, so this is not about the job. As one
+            # that runs it would be cancelled, when it may have done all its work.
+            raise ByocError(
+                "transient", f"the look at the job did not get through (exit {found})"
+            )
         # Forwarded user creds (HF_TOKEN etc.) live only in $work/.job_env on
         # the sandbox; pull them into the scrub set so _tails() redacts them.
         # Source .job_env in a fresh shell and emit env -0 — NUL-delimited
@@ -878,14 +911,29 @@ class ByocResident:
         work = self._workdir(req)
         self._install_id = req["install_id"]
         poll_s = int(req.get("poll_seconds") or 30)
+        self._check_owner(sid, req["install_id"])
+        was_stopped = bool(req.get("was_stopped"))
         try:
-            head = self._probe_one(sid, work, poll_s=poll_s)
-        except Exception:
-            # Providers refuse in their own ways to run something in a sandbox
-            # that is over, and no owner can be read once it was removed.
-            if work == WORK or not self._has_ended(sid):
+            head = self._probe_one(sid, work, poll_s=poll_s, was_stopped=was_stopped)
+        except Exception as e:
+            # Providers refuse in their own ways to run something in a sandbox that
+            # is over, so ask. A host of before does not read the answer, and would
+            # take the job for one that runs. It names no directory.
+            state = self._state(sid)
+            if state in ("stopped", "ended") and "workdir" in req:
+                gone = "stopped" if state == "stopped" else "sandbox"
+                head = {"ok": True, "ready": False, "gone": gone}
+            elif state == "unknown":
+                raise ByocError(
+                    "not_found", f"the provider does not know sandbox {sid} any more"
+                ) from e
+            elif isinstance(e, ByocError) and e.kind in SANDBOX_GONE_KINDS:
+                # About something else, then: its owner has just been read.
+                raise ByocError(
+                    "transient", f"the look at the job failed: {e.kind}: {e.msg}"
+                ) from e
+            else:
                 raise
-            head = {"ok": True, "ready": False, "gone": "sandbox"}
         # probe_only: caller wants status (job_exit_code/tails/wall_s) without
         # streaming out.tar.gz — used by the host's status() so the poller can
         # cheaply detect terminal state and only stream the tarball once, in
@@ -1001,6 +1049,7 @@ class ByocResident:
                 )
                 continue
             try:
+                self._check_owner(sid, self._install_id)
                 r = self._probe_one(sid, WORK, poll_s=2)
             except ByocError as e:
                 kind = e.kind if e.kind in BASE_ERROR_KINDS else "transient"
@@ -1085,8 +1134,7 @@ class ByocResident:
         """
         sid = req["sandbox_id"]
         work = self._workdir(req)
-        if self._p.read_owner(sid) != req["install_id"]:
-            raise ByocError("ownership_mismatch", self._owner_msg(sid))
+        self._check_owner(sid, req["install_id"])
         lock = threading.Lock()
         out = os.fdopen(sys.stdout.fileno(), "w", buffering=1, encoding="utf-8")
 
@@ -1125,11 +1173,7 @@ class ByocResident:
 
     def _op_terminate(self, req: dict[str, Any]) -> dict[str, Any]:
         sid = req["sandbox_id"]
-        if self._p.read_owner(sid) != req["install_id"]:
-            # Nobody owns one that was removed. That is what was asked for.
-            if self._has_ended(sid):
-                return {"ok": True}
-            raise ByocError("ownership_mismatch", self._owner_msg(sid))
+        self._check_owner(sid, req["install_id"])
         self._p.terminate(sid)
         return {"ok": True}
 
@@ -1154,9 +1198,9 @@ class ByocResident:
     def _workdir(cls, req: dict[str, Any]) -> str:
         """Where the job of this request works in the sandbox.
 
-        A request without a name is about a job from when all of them shared
-        ``/work``. Or it comes from a host of that time, which was upgraded in place
-        and is still in memory, while this file is read from disk for every operation.
+        One that names none is about a job from when all of them shared ``/work``. If
+        it does not even say that, it comes from a host of that time, which was upgraded
+        in place and is still in memory, while this file is read from disk every time.
         """
         named = req.get("workdir")
         return WORK if named is None else cls._job_dir(named)

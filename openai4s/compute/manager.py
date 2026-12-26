@@ -369,9 +369,14 @@ def _sandbox_workdir(job_id: str) -> str:
     The jobs of a provider share its sandbox. In one directory for all, each took
     away the files of the one before it.
     """
+    return f"{_sandbox_root()}/{job_id}"
+
+
+def _sandbox_root() -> str:
+    """The directory that all sandbox jobs shared before, and that holds theirs now."""
     from openai4s_compute_provider._constants import WORK
 
-    return f"{WORK}/{job_id}"
+    return WORK
 
 
 def _safe_remote_path(value: str, *, label: str) -> str:
@@ -540,6 +545,24 @@ _NOTHING_LEFT = {
         "had been collected, so its outcome is not known and its files are lost"
     ),
 }
+
+# What a live row says while nobody can ask about the job, but a person can change that.
+# Its sandbox was stopped, and can be started again. Or the provider does not know it,
+# which proves little: it may have been removed, or it runs on where the provider does not
+# look now. So a poll writes this and does not end the job. Nor does the first stop, unless
+# this is on record already. Each goes on with the sandbox. The page looks them up as well.
+_SANDBOX_STOPPED = (
+    "the sandbox of this job was stopped, as a container is when Docker or the computer "
+    "is restarted, so nothing runs in it, but what the job left is still there; start it "
+    "again (`docker start`) and poll the job, or cancel the job, which destroys it with "
+    "everything in it: "
+)
+_SANDBOX_UNKNOWN = (
+    "the provider does not know the sandbox of this job; either it was removed, or it "
+    "was created with other credentials or on another Docker than the provider uses now, "
+    "and then it may still be running and billing: "
+)
+_OUT_OF_REACH = {"stopped": _SANDBOX_STOPPED, "unknown": _SANDBOX_UNKNOWN}
 
 # On record for a job that ended with its sandbox, when the stop had asked whether it
 # was over already, and was not told. The page looks this up as well.
@@ -972,6 +995,14 @@ _SSH_CANCEL_TAG = "OPENAI4S_CANCEL"
 
 class _InUse(ComputeError):
     """A sandbox that is not to be destroyed, because another job is in there."""
+
+
+class _OutOfReach(ComputeError):
+    """Nobody can ask about the jobs in a sandbox. ``state`` is a key of `_OUT_OF_REACH`."""
+
+    def __init__(self, state: str, msg: str):
+        super().__init__(msg, "not_found", indeterminate=False)
+        self.state = state
 
 
 class _AlreadyOver(NamedTuple):
@@ -2333,12 +2364,16 @@ class ComputeManager:
         Naming the live status makes the ledger refuse the note instead.
 
         A job that waits for its files keeps saying so, whatever a later stop
-        has to report: the next one reads it back (see `_settle`).
+        has to report: the next one reads it back (see `_settle`). And that its
+        sandbox is out of reach tells more than that a stop was not confirmed.
         """
         row = self._recorded(job)
         if not states.is_live(row.get("status")):
             return
         if self._files_pending(row) and not reason.startswith(_HARVEST_PENDING):
+            return
+        by_a_stop = reason.startswith((_CANCEL_UNCONFIRMED, _CLOSE_UNCONFIRMED))
+        if by_a_stop and self._out_of_reach(row):
             return
         job["reason"] = reason
         self._persist(job["job_id"], status=row["status"], reason=reason)
@@ -2383,6 +2418,11 @@ class ComputeManager:
     def _files_pending(row: dict) -> bool:
         """Whether a job is over and an attempt to collect its files failed."""
         return str(row.get("reason") or "").startswith(_HARVEST_PENDING)
+
+    @staticmethod
+    def _out_of_reach(row: dict) -> bool:
+        """Whether nobody could ask about a job when that was last tried."""
+        return str(row.get("reason") or "").startswith(tuple(_OUT_OF_REACH.values()))
 
     def _recorded(self, job: dict) -> dict:
         """The job as the ledger has it, or as this manager does without one."""
@@ -3557,7 +3597,7 @@ class ComputeManager:
                             "error": str(exc),
                         },
                     )
-                    self._lost_sandbox[pid] = "", "is gone"
+                    self._lost_sandbox[pid] = "", "was stopped or is gone"
                     sid = warm = None
                     gone = False
         except BaseException as exc:
@@ -3659,12 +3699,8 @@ class ComputeManager:
         The helper refuses a submit that names any other place, so one that a record
         has from somewhere else is not passed on.
         """
-        if self._store is None:
-            return {}
         try:
-            rows = self._store.compute_jobs_in_sandbox(
-                self._owner_key, f"byoc:{pid}", sandbox_id
-            )
+            rows = self._on_record_in(pid, sandbox_id)
         except Exception:  # noqa: BLE001 - it takes up room, and no more than that
             return {}
         return {
@@ -4323,20 +4359,31 @@ class ComputeManager:
         withheld = self._without_results(job)
         if withheld is not None:
             return withheld
-        prov = self._byoc(job["provider"].split(":", 1)[1])
+        pid = job["provider"].split(":", 1)[1]
+        prov = self._byoc(pid)
         creds = self._provider_creds(prov)
+        place = self._place(job)
+        try:
+            # Before the question: the answer is not about one that gets in there later.
+            # Nor is it about one that names no sandbox yet, which may go to another.
+            on_record = self._on_record_in(pid, job["sandbox_id"])
+            beside = [row for row in on_record if row["sandbox_id"]]
+        except Exception:  # noqa: BLE001 - only what is noted on them depends on it
+            beside = []
         with _exchange_dir() as stage:
-            rep = self._run_helper(
-                prov,
-                "wait",
-                {**self._place(job), "poll_seconds": 5},
-                creds,
-                stage,
-            )
-            if not rep.get("ready"):
-                over = (
-                    self._without_a_job(job, rep["gone"]) if rep.get("gone") else None
+            try:
+                rep = self._run_helper(
+                    prov, "wait", {**place, "poll_seconds": 5}, creds, stage
                 )
+            except ComputeError as error:
+                if error.error_kind != "not_found":
+                    raise
+                rep = {"gone": "unknown"}
+            if not rep.get("ready"):
+                gone = rep.get("gone") or ("stopped" if place["was_stopped"] else "")
+                over = self._without_a_job(job, gone, beside) if gone else None
+                if not gone and self._out_of_reach(self._recorded(job)):
+                    self._note_live(job, self._submit_error(job))
                 return over or {
                     "status": "running",
                     "job_id": job["job_id"],
@@ -4485,17 +4532,43 @@ class ComputeManager:
             }
         return result
 
-    @staticmethod
-    def _place(job: dict) -> dict:
-        """Where a sandbox job is, for a request to the helper.
+    def _place(self, job: dict) -> dict:
+        """Where the helper is to look for a sandbox job, and what it cannot see there.
 
-        A record from before names no directory, and nor does the request then. The
-        helper takes that for ``/work`` itself, where all jobs worked.
+        A record from before has no directory. The helper takes that for ``/work``
+        itself, where all jobs worked. The request says so all the same: by that the
+        helper knows a host that reads ``gone`` in the reply.
+
+        Once somebody has started a sandbox again, nothing in it shows that it had been
+        stopped, and that none of its jobs can be at work any more. The record does.
         """
-        place = {"sandbox_id": job["sandbox_id"]}
-        if job.get("workdir"):
-            place["workdir"] = job["workdir"]
-        return place
+        note = str(self._recorded(job).get("reason") or "")
+        return {
+            "sandbox_id": job["sandbox_id"],
+            "workdir": job.get("workdir"),
+            "was_stopped": note.startswith(_SANDBOX_STOPPED),
+        }
+
+    def _ask_sandbox(
+        self, pid: str, op: str, req: dict, timeout_s: float | None = None
+    ) -> dict:
+        """Run one operation in a sandbox, or on it. Raises :class:`_OutOfReach` if the
+        provider does not know it."""
+        prov = self._byoc(pid)
+        creds = self._provider_creds(prov)
+        with _exchange_dir() as stage:
+            try:
+                return self._run_helper(prov, op, req, creds, stage, timeout=timeout_s)
+            except ComputeError as error:
+                if error.error_kind != "not_found":
+                    raise
+                raise _OutOfReach(
+                    "unknown",
+                    f"the provider does not know sandbox {req['sandbox_id']!r}: either "
+                    f"it was removed, or it was created with other credentials or on "
+                    f"another Docker than the provider uses now, and then it may still "
+                    f"be running and billing",
+                ) from error
 
     def _without_results(self, job: dict) -> dict | None:
         """What a poll answers when there is no use in asking the provider, or None.
@@ -4546,7 +4619,7 @@ class ComputeManager:
             ),
         }
 
-    def _without_a_job(self, job: dict, gone: str) -> dict | None:
+    def _without_a_job(self, job: dict, gone: str, beside: list[dict]) -> dict | None:
         """What a poll answers when the helper found that no exit code will ever come.
 
         ``gone`` is what it missed: the ``processes`` of the job, its ``directory``, the
@@ -4558,23 +4631,43 @@ class ComputeManager:
         job has got into the sandbox that was made for it. That bills, and on the page
         nothing but a stop of this job destroys it.
 
+        So does one that is :data:`_OUT_OF_REACH`: an exit code may be there after all.
+        Those ``beside`` it are too, and their records say so as well. Once the sandbox
+        runs again, only that shows that it had been stopped.
+
         None if this is not for a poll to say.
         """
         pid, sandbox_id = job["provider"].split(":", 1)[1], job["sandbox_id"]
         if self._may_be_stopped(pid, sandbox_id):
             return None
+        if gone in _OUT_OF_REACH:
+            note = _OUT_OF_REACH[gone] + sandbox_id
+            for each in (job, *beside):
+                self._note_live(each, note)
+            if gone == "stopped":
+                way_out = "start its sandbox again, then call .result() once more"
+            else:
+                way_out = (
+                    "go back to the credentials, or the Docker, that its sandbox was "
+                    "created with, then call .result() once more; if the sandbox was "
+                    "removed, cancel the job to end it on record"
+                )
+            return {
+                "status": states.UNKNOWN,
+                "job_id": job["job_id"],
+                "exit_code": None,
+                "error_kind": "unknown_state",
+                "reason": note,
+                "left_on_remote": False,
+                "hint": way_out,
+            }
         started = self._got_in(self._recorded(job))
         if gone == "launch" and started:
             # Then the job itself has deleted what the launch left, and may be at work.
             return None
         reason = self._submit_error(job)
         if gone in ("launch", "directory") and not started:
-            there = []
-            if self._store is not None:
-                there = self._store.compute_jobs_in_sandbox(
-                    self._owner_key, job["provider"], sandbox_id
-                )
-            if not any(map(self._got_in, there)):
+            if not any(map(self._got_in, self._on_record_in(pid, sandbox_id))):
                 usable = self._sandboxes.get(pid) == sandbox_id
                 if usable and self._time_for_jobs(pid) >= MIN_RUN_S:
                     way_out = ", or submit the job again, which uses it"
@@ -4593,7 +4686,7 @@ class ComputeManager:
                     ),
                 }
         if gone == "processes":
-            reason = _NOTHING_LEFT[gone] + str(job.get("workdir"))
+            reason = _NOTHING_LEFT[gone] + (job.get("workdir") or _sandbox_root())
         return self._end_without_code(
             job,
             reason or _NOTHING_LEFT.get(gone, ""),
@@ -4605,6 +4698,14 @@ class ComputeManager:
             gone=gone,
         )
 
+    def _on_record_in(self, pid: str, sandbox_id: str) -> list[dict]:
+        """The records of all jobs that were sent to a sandbox, over or not."""
+        if self._store is None:
+            return []
+        return self._store.compute_jobs_in_sandbox(
+            self._owner_key, f"byoc:{pid}", sandbox_id
+        )
+
     def _may_be_stopped(self, pid: str, sandbox_id: str, stops: int = 1) -> bool:
         """Whether something may be gone from this sandbox because of a stop.
 
@@ -4612,13 +4713,17 @@ class ComputeManager:
         is at work there itself, so there have to be two. A submit does not count: in a
         sandbox that it destroys, every job that has started is over on record.
         """
-        there = (self._install_id, pid, sandbox_id)
-        with _AT_WORK_LOCK:
-            at_work = [who for who, at in _AT_WORK.items() if at == there]
-        if sum(not isinstance(who, Path) for who in at_work) >= stops:
+        if self._stops_at(pid, sandbox_id) >= stops:
             return True
         # In this order: a stop has noted the end of the sandbox before it leaves.
         return self._is_destroyed(pid, sandbox_id)
+
+    def _stops_at(self, pid: str, sandbox_id: str) -> int:
+        """How many stops are at work on a sandbox. A submit is there as a path."""
+        there = (self._install_id, pid, sandbox_id)
+        with _AT_WORK_LOCK:
+            at_work = [who for who, at in _AT_WORK.items() if at == there]
+        return sum(not isinstance(who, Path) for who in at_work)
 
     def _end_without_code(
         self,
@@ -5428,28 +5533,24 @@ class ComputeManager:
         """
         if not self._last_in_sandbox(job):
             return None
-        prov = self._byoc(pid)
-        with _exchange_dir() as stage:
-            seen = self._run_helper(
-                prov,
-                "wait",
-                {**self._place(job), "poll_seconds": 1, "probe_only": True},
-                self._provider_creds(prov),
-                stage,
-                timeout=timeout_s,
-            )
-        if not seen.get("ready"):
-            # As in `_without_a_job`. One of which nobody knows whether it started is for
-            # the stop to end.
-            ended = seen.get("gone") not in (None, "launch")
-            if (
-                ended
-                and self._got_in(self._recorded(job))
-                and not self._may_be_stopped(pid, job["sandbox_id"], stops=2)
-            ):
-                return _AlreadyOver(None)
-            return None
-        return _AlreadyOver(seen.get("job_exit_code"), _time_limit(seen))
+        sandbox_id = job["sandbox_id"]
+        seen = self._ask_sandbox(
+            pid,
+            "wait",
+            {**self._place(job), "poll_seconds": 1, "probe_only": True},
+            timeout_s,
+        )
+        if seen.get("ready"):
+            return _AlreadyOver(seen.get("job_exit_code"), _time_limit(seen))
+        gone = seen.get("gone")
+        if gone == "stopped":
+            raise _OutOfReach(gone, f"sandbox {sandbox_id!r} was stopped")
+        # As in `_without_a_job`. One of which nobody knows whether it started is for the
+        # stop to end.
+        ended = gone not in (None, "launch") and self._got_in(self._recorded(job))
+        if ended and not self._may_be_stopped(pid, sandbox_id, stops=2):
+            return _AlreadyOver(None)
+        return None
 
     def _last_in_sandbox(self, job: dict) -> bool:
         """Whether what a look would find is certain to be this job's."""
@@ -5530,6 +5631,17 @@ class ComputeManager:
             termination_reason=termination,
         )
 
+    def _give_up_pending(self, job: dict, row: dict) -> None:
+        """Record the end of a sandbox job that waited for its files.
+
+        It was seen over, and nobody can ask it again. That is not a job without an exit
+        code, or one that a stop has ended: what is lost now is its files.
+        """
+        seen = self._told(job, "harvest_pending")
+        over = _AlreadyOver(seen.get("exit_code"), seen.get("time_limit") or "")
+        error = row["reason"][len(_HARVEST_PENDING) :]
+        self._give_up_files(job, over, "they go with its sandbox", error)
+
     def _collect_ended(self, job: dict, over: _AlreadyOver) -> str | None:
         """Collect a finished job for `_settle`.
 
@@ -5582,15 +5694,7 @@ class ComputeManager:
 
     def _terminate_sandbox(self, pid: str, sandbox_id: str) -> None:
         """Ask the provider to destroy one sandbox. Raises unless it agrees."""
-        prov = self._byoc(pid)
-        with _exchange_dir() as stage:
-            self._run_helper(
-                prov,
-                "terminate",
-                {"sandbox_id": sandbox_id},
-                self._provider_creds(prov),
-                stage,
-            )
+        self._ask_sandbox(pid, "terminate", {"sandbox_id": sandbox_id})
         # Only on that confirmation: a sandbox that may still be there may still
         # bill, and the next job had better use it than pay for a second one.
         #
@@ -5614,36 +5718,98 @@ class ComputeManager:
 
         With ``only_for`` it raises :class:`_InUse` instead if a job that is not
         among these is in there. That is asked when no other can enter any more.
+
+        It raises :class:`_OutOfReach` if the provider does not know the sandbox. No
+        job in there is live on record then: see :meth:`_end_out_of_reach`.
         """
-        if self._is_destroyed(pid, sandbox_id):
-            self._forget_sandbox(pid, sandbox_id)
-        else:
-            me = object()
-            with _AT_WORK_LOCK:
-                _AT_WORK[me] = (self._install_id, pid, sandbox_id)
+        there: list[dict] = []
+        while not self._is_destroyed(pid, sandbox_id):
             try:
-                if only_for is not None and self._another_job_in(
-                    pid, sandbox_id, only_for
-                ):
-                    raise _InUse(
-                        f"sandbox {sandbox_id!r} goes on running, because another "
-                        f"job of this session is in it or on its way there"
-                    )
-                self._collect_all_ended(pid, sandbox_id, collected)
-                self._terminate_sandbox(pid, sandbox_id)
-            finally:
-                with _AT_WORK_LOCK:
-                    del _AT_WORK[me]
-        # A job that was seen over before, and could not be asked again, was not
-        # ended by this. What is lost now is its files.
+                with self._at_work_on(pid, sandbox_id):
+                    there = self._live_jobs_in(pid, sandbox_id)
+                    if only_for is not None and self._another_job_in(
+                        pid, sandbox_id, only_for
+                    ):
+                        raise _InUse(
+                            f"sandbox {sandbox_id!r} goes on running, because another "
+                            f"job of this session is in it or on its way there"
+                        )
+                    self._collect_all_ended(pid, sandbox_id, collected)
+                    self._terminate_sandbox(pid, sandbox_id)
+            except _OutOfReach as error:
+                if self._another_stop_destroys(pid, sandbox_id):
+                    break
+                ended = self._end_out_of_reach(sandbox_id, error.state, there)
+                collected += ended
+                if error.state == "unknown":
+                    only = ". Its jobs are over on record only" if ended else ""
+                    raise _OutOfReach(error.state, f"{error}{only}") from error
+        self._forget_sandbox(pid, sandbox_id)
         for job in self._live_jobs_in(pid, sandbox_id):
             row = self._recorded(job)
             if self._files_pending(row):
-                seen = self._told(job, "harvest_pending")
-                over = _AlreadyOver(seen.get("exit_code"), seen.get("time_limit") or "")
-                error = row["reason"][len(_HARVEST_PENDING) :]
-                self._give_up_files(job, over, "they go with its sandbox", error)
+                self._give_up_pending(job, row)
                 collected.append(job)
+
+    @contextmanager
+    def _at_work_on(self, pid: str, sandbox_id: str) -> Iterator[None]:
+        """Have a stop among those at work on a sandbox, see :data:`_AT_WORK`."""
+        me = object()
+        with _AT_WORK_LOCK:
+            _AT_WORK[me] = (self._install_id, pid, sandbox_id)
+        try:
+            yield
+        finally:
+            with _AT_WORK_LOCK:
+                del _AT_WORK[me]
+
+    def _another_stop_destroys(self, pid: str, sandbox_id: str) -> bool:
+        """Whether a sandbox is out of reach because another stop has destroyed it.
+
+        That one says so once the provider has confirmed, so this waits for it. Not for
+        long, for it may be collecting files. And the caller has left by now, or two
+        that find the same would wait for each other.
+        """
+        patience = time.monotonic() + self._CANCEL_TIMEOUT_S
+        while self._stops_at(pid, sandbox_id) and time.monotonic() < patience:
+            time.sleep(0.2)
+        return self._is_destroyed(pid, sandbox_id)
+
+    def _end_out_of_reach(
+        self, sandbox_id: str, state: str, there: list[dict]
+    ) -> list[dict]:
+        """End the jobs that were ``there`` when nobody could be asked about a sandbox.
+
+        Not the first time: it raises while that is news for one of them, and changes
+        nothing but what their records say. Until then a person can still have what they
+        left. After that they would hold their slots for good, if the sandbox does not
+        come back.
+        """
+        note = _OUT_OF_REACH[state] + sandbox_id
+        live = [(job, self._recorded(job)) for job in there if self._still_live(job)]
+        news = [
+            job
+            for job, row in live
+            if row.get("reason") != note and not self._files_pending(row)
+        ]
+        for job in news:
+            self._note_live(job, note)
+        if news:
+            raise ComputeError(
+                f"{note}. Nothing was cancelled. A second cancel or close ends every "
+                f"job in there on record",
+                states.REASON_CANCEL_UNCONFIRMED,
+                indeterminate=True,
+            )
+        for job, row in live:
+            if self._files_pending(row):
+                self._give_up_pending(job, row)
+            elif state == "stopped":
+                why = self._submit_error(job) or _NOTHING_LEFT["sandbox"]
+                self._end_without_code(job, why, gone=state)
+            else:
+                self._end_without_code(job, note, gone=state)
+        return [job for job, _row in live]
 
     def _collect_all_ended(
         self, pid: str, sandbox_id: str, collected: list[dict]
@@ -5691,6 +5857,10 @@ class ComputeManager:
                 over = self._look_in_sandbox(
                     pid, job, min(patience, self._CANCEL_TIMEOUT_S)
                 )
+            except _OutOfReach:
+                if not kept_back:
+                    raise
+                break
             except Exception:  # noqa: BLE001 - whatever it was, no answer
                 patience -= time.monotonic() - started
                 failures[job_id] = failures.get(job_id, 0) + 1
@@ -5858,6 +6028,7 @@ class ComputeManager:
             return self._not_cancelled(job["status"])
         sandbox_id = str(job.get("sandbox_id") or "")
         collected: list[dict] = []
+        out_of_reach = ""
         try:
             if fam == "ssh":
                 over = self._terminate_ssh_job(job)
@@ -5872,6 +6043,8 @@ class ComputeManager:
                         indeterminate=True,
                     )
                 self._release_sandbox(rest, sandbox_id, collected)
+        except _OutOfReach as error:
+            out_of_reach = str(error)
         except ComputeError as error:
             # Every terminate failure is an unconfirmed stop, a provider's
             # `not_found` for a sandbox this side still holds included: that
@@ -5901,6 +6074,7 @@ class ComputeManager:
         answer: dict[str, Any] = {"status": "cancelled"}
         if states.is_terminal(job.get("status")):
             answer = self._not_cancelled(job["status"])
+            answer["hint"] = out_of_reach or answer["hint"]
         else:
             conflict = self._commit_terminal(
                 job,
@@ -6115,9 +6289,9 @@ class ComputeManager:
             "sandbox_released": terminated and not unreleased,
             "released": released,
         }
-        in_use = [str(e) for e in sandbox_verdicts.values() if isinstance(e, _InUse)]
-        if in_use:
-            result["hint"] = "; ".join(in_use)
+        left = [str(error) for error in sandbox_verdicts.values() if error is not None]
+        if left:
+            result["hint"] = "; ".join(left)
         if already:
             # Not a failure and not a release: the job ended on its own before
             # the close reached it, and the recorded outcome is its own.

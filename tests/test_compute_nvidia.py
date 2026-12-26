@@ -247,33 +247,41 @@ def test_read_owner_returns_none_when_missing(provider):
     assert p.read_owner("cid-gone") is None
 
 
-# --- a container that ended by itself ------------------------------------ #
+# --- a container that does not run, or is not there ---------------------- #
 
 
 @pytest.mark.parametrize(
-    "docker, ended",
+    "docker, state",
     [
-        (_FakeCompleted(0, b"true\n"), False),
-        (_FakeCompleted(0, b"false\n"), True),
-        (_FakeCompleted(1, b"", b"error: no such object: cid-gone"), True),
-        # Whatever else it says, it does not say that the container is over.
-        (_FakeCompleted(0, b""), False),
-        (_FakeCompleted(0, b"<no value>\n"), False),
+        (_FakeCompleted(0, b"true\n"), "running"),
+        (_FakeCompleted(0, b"false\n"), "stopped"),
+        # Whatever else it says, it does not say that the container has stopped.
+        (_FakeCompleted(0, b""), "running"),
+        (_FakeCompleted(0, b"<no value>\n"), "running"),
     ],
 )
-def test_a_removed_or_stopped_container_has_ended(provider, docker, ended):
-    """Taken for ended while it runs, it would be left running beside a new one."""
+def test_docker_says_whether_a_container_runs(provider, docker, state):
+    """Taken for stopped while it runs, it would be left running beside a new one."""
     p, _mod, calls, scripted = provider
     scripted["inspect"] = docker
-    assert p.has_ended("cid") is ended
+    assert p.sandbox_state("cid") == state
     assert calls[-1] == ["docker", "inspect", "-f", "{{.State.Running}}", "cid"]
 
 
-def test_a_docker_that_cannot_be_asked_does_not_say_that_it_ended(provider):
+@pytest.mark.parametrize(
+    "docker_says, kind",
+    [
+        # So says every Docker but the one that has it.
+        (b"error: no such object: cid", "not_found"),
+        (b"Cannot connect to the Docker daemon", "transient"),
+    ],
+)
+def test_no_answer_of_docker_says_that_a_container_is_over(provider, docker_says, kind):
     p, _mod, _calls, scripted = provider
-    scripted["inspect"] = _FakeCompleted(1, b"", b"Cannot connect to the Docker daemon")
-    with pytest.raises(ByocError):
-        p.has_ended("cid")
+    scripted["inspect"] = _FakeCompleted(1, b"", docker_says)
+    with pytest.raises(ByocError) as raised:
+        p.sandbox_state("cid")
+    assert raised.value.kind == kind
 
 
 #: A `docker` command that keeps a file per container. The words are Docker's.
@@ -364,6 +372,8 @@ def test_the_next_job_gets_a_new_container(docker_jobs, how):
     reply = manager.submit(job)
 
     assert reply["status"] == "running"
+    # What the first job left in one that was stopped is still there.
+    assert "ran in was stopped or is gone, so" in reply["system_note"]
     second = manager._jobs[reply["job_id"]]["sandbox_id"]
     assert second != first
     calls = map(json.loads, (containers / "calls.log").read_text().splitlines())
@@ -373,9 +383,12 @@ def test_the_next_job_gets_a_new_container(docker_jobs, how):
 
 @pytest.mark.parametrize("how", ["removed", "stopped"])
 @pytest.mark.parametrize("asks", ["result", "cancel"])
-def test_a_job_whose_container_is_gone_is_over(docker_jobs, how, asks):
-    """It held its slot for good. No owner can be read from a container that was
-    removed, so not even a cancel was confirmed."""
+def test_a_job_whose_container_is_gone_holds_its_slot_until_a_person_says_so(
+    docker_jobs, how, asks
+):
+    """No owner can be read from a container that was removed, so not even a cancel was
+    ever confirmed. But Docker says the same of one that runs on another Docker. And in
+    one that was stopped is all that the job has done."""
     manager, containers = docker_jobs
     job_id = manager.submit({"provider": "byoc:nvidia", "command": "true"})["job_id"]
     container = containers / manager._jobs[job_id]["sandbox_id"]
@@ -385,14 +398,24 @@ def test_a_job_whose_container_is_gone_is_over(docker_jobs, how, asks):
         owner = json.loads(container.read_text())[1]
         container.write_text(json.dumps([False, owner]))
 
-    reply = getattr(manager, asks)({"job_id": job_id})
+    if asks == "result":
+        assert manager.result({"job_id": job_id})["status"] == "unknown"
+    else:
+        with pytest.raises(ComputeError, match="Nothing was cancelled"):
+            manager.cancel({"job_id": job_id})
 
-    assert reply["status"] == "failed"
+    row = manager._store.get_compute_job(job_id)
+    assert row["status"] == "running"
+    assert ("docker start" in row["reason"]) is (how == "stopped")
+    assert ("on another Docker" in row["reason"]) is (how == "removed")
+    assert container.exists() is (how == "stopped")
+
+    assert manager.cancel({"job_id": job_id})["status"] == "failed"
+
     row = manager._store.get_compute_job(job_id)
     assert (row["exit_code"], row["termination_reason"]) == (None, "no_exit_code")
     assert manager.status({})["live"] == 0
-    # A poll removes nothing. That is for a stop.
-    assert container.exists() == (how == "stopped" and asks == "result")
+    assert not container.exists()
 
 
 @pytest.mark.parametrize(

@@ -66,6 +66,10 @@ const COPY: CopyTable = {
       "The sandbox reports that this job is over, but no exit code can be read. How it ended is not known, and its files were not collected. The sandbox may still be billing. The job stays listed as running until a cancel is confirmed. A cancel destroys the sandbox: the files of this job are lost, and any other job in it ends too.",
     "compute.reason.noProcessInSandbox":
       "None of this job's processes is in its sandbox any more, and no exit code can be read: it may have been killed. How it ended is not known, and its files were not collected. For as long as the sandbox runs, they are in there, in {0}.",
+    "compute.reason.sandboxStopped":
+      "This job's sandbox was stopped, as a container is when Docker or the computer is restarted. Nothing runs in it, but what the job left is still there. Start it again (docker start {0}) and refresh, or cancel the job: that destroys the sandbox with everything in it.",
+    "compute.reason.sandboxUnknown":
+      "The provider does not know this job's sandbox. Either it was removed, or it was created with other credentials or on another Docker than the provider uses now. Then it may still be running and billing. ({0})",
     "compute.reason.directoryDeleted":
       "This job's directory in the sandbox was deleted, and its exit code and files with it. How the job ended is not known.",
     "compute.reason.sandboxEnded":
@@ -167,6 +171,10 @@ const COPY: CopyTable = {
       "沙箱报告这个任务已经结束，但读不到退出码：结局未知，文件也没有收回。沙箱可能仍在计费。取消得到确认之前，它会一直显示为运行中。取消会销毁沙箱：这个任务的文件会丢失，沙箱里的其他任务也会结束。",
     "compute.reason.noProcessInSandbox":
       "这个任务的进程都已不在沙箱里，退出码也读不到：它可能被终止了，结局未知，文件也没有收回。只要沙箱还在运行，它们就留在里面的 {0}。",
+    "compute.reason.sandboxStopped":
+      "这个任务所在的沙箱已经停了，Docker 或电脑重启后，容器就会这样。里面没有程序在运行，但任务留下的文件还在。请重新启动它（docker start {0}），然后刷新；也可以取消任务，那会销毁沙箱和里面的所有文件。",
+    "compute.reason.sandboxUnknown":
+      "提供方不认识这个任务所在的沙箱。它可能已被删除；也可能是用别的凭据、或在另一个 Docker 上创建的，那样它可能仍在运行并计费。（{0}）",
     "compute.reason.directoryDeleted":
       "这个任务在沙箱里的目录被删除了，退出码和文件也随之丢失，结局未知。",
     "compute.reason.sandboxEnded":
@@ -263,7 +271,7 @@ const SERVICE_REASONS: ReadonlyMap<string, string> = new Map([
   ],
 ]);
 
-/** How its notes begin that go on with something about the one job: its folder, a command, an error, a second note, or the job that took its place. */
+/** How its notes begin that go on with something about the one job: its folder or its sandbox, a command, an error, a second note, or the job that took its place. */
 const SERVICE_REASON_STARTS: readonly (readonly [string, string])[] = [
   [
     "a later job in the same sandbox cleared this one's exit code and files, so its outcome is not known: ",
@@ -272,6 +280,14 @@ const SERVICE_REASON_STARTS: readonly (readonly [string, string])[] = [
   [
     "none of its processes is in its sandbox any more, and no exit code that can be read (it may have been killed), so its outcome is not known; its files were not collected; for as long as the sandbox runs, they are in there, in: ",
     "compute.reason.noProcessInSandbox",
+  ],
+  [
+    "the sandbox of this job was stopped, as a container is when Docker or the computer is restarted, so nothing runs in it, but what the job left is still there; start it again (`docker start`) and poll the job, or cancel the job, which destroys it with everything in it: ",
+    "compute.reason.sandboxStopped",
+  ],
+  [
+    "the provider does not know the sandbox of this job; either it was removed, or it was created with other credentials or on another Docker than the provider uses now, and then it may still be running and billing: ",
+    "compute.reason.sandboxUnknown",
   ],
   [
     "none of the processes recorded for this job was found on the host, and no exit code that can be read (it may have been killed, or its host restarted), so its outcome is not known; its record says running until a cancel is confirmed; before submitting it again, look at what it left on the host in: ",

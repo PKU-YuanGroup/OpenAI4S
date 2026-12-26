@@ -286,18 +286,15 @@ class ModalProvider:
         finally:
             self._handles.pop(sandbox_id, None)
 
-    def has_ended(self, sandbox_id: str) -> bool:
-        """Whether the sandbox's lifetime ran out, or something terminated it.
+    def sandbox_state(self, sandbox_id: str) -> str:
+        """``ended`` when its lifetime ran out, or something terminated it.
 
         Its tags can still be read then, and `exec` is refused as a conflict,
         which Modal also answers for other reasons. The exit status is what
-        tells: there is none while the sandbox runs."""
-        try:
-            return self._call(self._sandbox(sandbox_id).poll) is not None
-        except ByocError as e:
-            if e.kind == "not_found":
-                return True
-            raise
+        tells: there is none while the sandbox runs. A token of another workspace
+        does not see the sandbox, and gets ``not_found``."""
+        running = self._call(self._sandbox(sandbox_id).poll) is None
+        return "running" if running else "ended"
 
     # ── internals ─────────────────────────────────────────────────────────
     def _sdk(self) -> Any:

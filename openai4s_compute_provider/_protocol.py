@@ -26,7 +26,7 @@ class ByocProvider(Protocol):
     """The full provider surface. ``list_dir`` / ``list_volumes`` /
     ``read_file`` are optional — a provider without a browsable persistent
     store simply omits them and the matching op surfaces ``invalid_request``.
-    ``has_ended`` is optional too. Without it, what fails because the sandbox is
+    ``sandbox_state`` is optional too. Without it, what fails because the sandbox is
     over looks like any other failure, whatever kind the error has: a job is not
     sent to a new sandbox, and those in the old one stay on record as running until
     a stop of them is confirmed.
@@ -68,14 +68,19 @@ class ByocProvider(Protocol):
 
     def terminate(self, sandbox_id: str) -> None: ...
 
-    def has_ended(self, sandbox_id: str) -> bool:
-        """Whether this sandbox has ended and will never run anything again:
-        its lifetime ran out, its main process exited, or it was removed.
-        Asked only after something else about it failed: an upload into it, a look
-        at a job in there, or reading its owner before it is terminated. Answer True
-        only on the provider's word, and raise when it cannot be asked. On a True the
-        host gives the sandbox up, sends the job to a new one, and records those that
-        were in there as over."""
+    def sandbox_state(self, sandbox_id: str) -> str:
+        """``"running"``, ``"stopped"`` or ``"ended"``, on the provider's word. Asked
+        only after something in this sandbox failed: an upload, or a look at a job.
+
+        ``"stopped"`` is for one in which nothing runs any more, and that a person can
+        start again with all its files. The host sends the next job to a new sandbox,
+        and keeps the records of those in the old one open. ``"ended"`` is final, and
+        the files are lost: those records are closed.
+
+        Raise ``not_found`` for a sandbox that the provider does not know, as
+        everywhere. That proves less than ``"ended"``. It may have been removed. Or the
+        provider was asked with other credentials than the ones that created it, or
+        another Docker was, and it still runs. Raise anything else without an answer."""
         ...
 
     def list_dir(

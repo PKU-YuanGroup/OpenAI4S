@@ -80,8 +80,8 @@ class _Provider(_Cloud):
 
     def __init__(self):
         super().__init__()
-        #: The kind of that refusal. The nvidia provider reads no owner from a
-        #: container that is gone, and the helper then says it is not ours.
+        #: The kind of that refusal. The helper has another one for a sandbox that
+        #: belongs to another installation. It is no use to a job either.
         self.gone = "not_found"
         #: Operations the provider turns down, by the kind it gives.
         self.refuse: dict[str, str] = {}
@@ -838,12 +838,12 @@ def test_a_sandbox_that_a_failed_create_may_have_left_stays_on_record(agent, clo
 class _Failing:
     """A provider whose sandbox fails at one step of a submit."""
 
-    def __init__(self, step, failure, *ended):
+    def __init__(self, step, failure, *state):
         self.step, self.failure, self.asked = step, failure, 0
-        if ended:  # the hook is optional
-            self.has_ended = lambda sandbox_id: self._ended(*ended)
+        if state:  # the hook is optional
+            self.sandbox_state = lambda sandbox_id: self._state(*state)
 
-    def _ended(self, answer):
+    def _state(self, answer):
         self.asked += 1
         if isinstance(answer, Exception):
             raise answer
@@ -877,7 +877,7 @@ def _submit_op(provider) -> ByocError:
 #: has not ended, as far as anybody knows.
 NOT_ENDED = pytest.mark.parametrize(
     "answer",
-    [[False], [ByocError("transient", "no answer")], []],
+    [["running"], [ByocError("transient", "no answer")], []],
     ids=["running", "cannot tell", "no such hook"],
 )
 GONE = ["not_found", "ownership_mismatch"]
@@ -903,10 +903,16 @@ def test_a_failed_upload_does_not_say_that_the_sandbox_has_ended(failure, answer
 
 
 @pytest.mark.parametrize("failure", [1, "invalid_request", *GONE])
-def test_a_failed_upload_says_when_the_sandbox_had_ended(failure):
+@pytest.mark.parametrize(
+    "state",
+    ["ended", "stopped", ByocError("not_found", "no such sandbox")],
+    ids=["ended", "stopped", "not known"],
+)
+def test_a_failed_upload_says_when_the_sandbox_had_ended(failure, state):
+    """Or was stopped, or is not known to the provider. It is no use to this job."""
     if failure != 1:
         failure = ByocError(failure, "no such task")
-    assert _submit_op(_Failing("upload", failure, True)).kind == "not_found"
+    assert _submit_op(_Failing("upload", failure, state)).kind == "not_found"
 
 
 @pytest.mark.parametrize(
@@ -923,7 +929,7 @@ def test_a_failed_launch_never_says_that_nothing_started(failure, words):
     ended. The manager takes any definite kind for a job that did not start, and
     on `not_found` it would send it once more. An exit code proves no more: a
     `docker exec` that lost its daemon exits 255, and the job goes on."""
-    provider = _Failing("launch", failure, True)
+    provider = _Failing("launch", failure, "ended")
     refusal = _submit_op(provider)
     assert refusal.kind == "transient"
     assert words in refusal.msg

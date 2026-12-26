@@ -1082,7 +1082,7 @@ class _Cloud:
         request = json.loads((stage / "req.json").read_text())
         named = f"{op}:look" if request.get("probe_only") else op
         self.ops.append(named)
-        job_id = request.get("workdir", "").rpartition("/")[2]
+        job_id = (request.get("workdir") or "").rpartition("/")[2]
         for failing in (named, f"{named} {job_id}"):
             if failing in self.fail:
                 return {"ok": False, "kind": "transient", "msg": self.fail[failing]}
@@ -1107,7 +1107,7 @@ class _Cloud:
             return {"ok": True}
         assert op == "wait", op
         # Without a name it is the one directory that all jobs shared once.
-        work = sandbox.get(request.get("workdir", "/work"), {})
+        work = sandbox.get(request["workdir"] or "/work", {})
         if "phase" not in work:
             return {"ok": True, "ready": False}
         reply = {
