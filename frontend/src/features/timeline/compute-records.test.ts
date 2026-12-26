@@ -1518,6 +1518,60 @@ describe("a refresh or a cancel updates the row it was for", () => {
     ]);
   });
 
+  it("words what became of a job whose submit broke off, and where it may be", async () => {
+    const reasons = [
+      "the host did not confirm that this job was started, so it may be running there: the submit got no answer within " +
+        "60 seconds",
+      "the host did not confirm that this job was started, so it may be running there: the connection was lost during " +
+        "the submit",
+      "nothing on the host shows that this job was ever started, but its submit may still arrive there; cancel it, " +
+        "which keeps it from starting, before you submit it again",
+      "close could not confirm: the job is still being submitted, so there is nothing to stop yet; stop it again in a " +
+        "minute",
+      "the ssh name of its host led to another machine than the one on which this job was started, so it may still be " +
+        "running there; make the name lead to that machine, in ~/.ssh/config, and poll or cancel the job again; if " +
+        "that machine is gone for good, delete this file on the host first: ~/.openai4s-jobs/job-5/.wrapper (login1)",
+    ];
+    const over = [
+      "its host was not reached or did not answer, so this job was not started; on the computer that runs OpenAI4S, " +
+        "check in a terminal that this command prints ok without asking for a password, then submit the job again: " +
+        "ssh lab echo ok",
+      "neither a process nor the directory of this job was found on the host, so its exit code and its files are gone " +
+        "and its outcome is not known",
+      "its files could not be collected, they are still in its directory on the host: the host gave no usable answer; " +
+        "on the computer that runs OpenAI4S, this command shows why: ssh lab echo ok",
+    ];
+    const ids = [...reasons, ...over].map((_, i) => `job-${i + 1}`);
+    const service = fakeService({ f: jobs(ids) }, 20);
+    reasons.forEach((reason, i) => service.write(ids[i]!, { status: "unknown", reason }));
+    over.forEach((reason, i) => service.write(ids[reasons.length + i]!, { status: "failed", reason }));
+    await open("all");
+    // Above it, a job in an unknown state says that it may still be running and billing.
+    const notes = () =>
+      ids.map((id) => every(rowOf(id)!, (node) => node.classList.contains("compute-task-message")).at(-1)!.text);
+    expect(notes()).toEqual([
+      "The host did not confirm that this job was started. Refresh to look for it there. (the submit got no answer within 60 seconds)",
+      "The host did not confirm that this job was started. Refresh to look for it there. (the connection was lost during the submit)",
+      "Nothing on the host shows that this job was ever started, but its submit may still arrive there. Cancel it before you submit it again: that keeps it from starting.",
+      "The stop was not confirmed; the job may still be running and billing. (the job is still being submitted, so there is nothing to stop yet; try again in a minute)",
+      "The ssh name of the host led to another machine than the one this job was started on, where it may still be running and billing. Make the name lead to that machine, in ~/.ssh/config, then refresh or cancel the job again. If that machine is gone for good, first delete this file on the host: ~/.openai4s-jobs/job-5/.wrapper (login1)",
+      'This job was not started: its host was not reached or did not answer. On the computer that runs OpenAI4S, run "ssh lab echo ok" in a terminal: it should print ok without asking for a password. Then submit the job again.',
+      "Neither a process nor the directory of this job was found on the host. How it ended is not known, and its exit code and files are gone.",
+      'Its files could not be collected; they are still in its directory on the host. (the host gave no usable answer; to see why, run "ssh lab echo ok" in a terminal on the computer that runs OpenAI4S)',
+    ]);
+    await speak("zh");
+    expect(notes()).toEqual([
+      "主机没有确认这个任务已经启动。刷新会去那里查找它。（提交后 60 秒内没有得到回答）",
+      "主机没有确认这个任务已经启动。刷新会去那里查找它。（提交途中连接断开）",
+      "主机上没有任何迹象表明这个任务启动过，但它的提交可能稍后才到达。重新提交之前请先取消它，这样它就不会再启动。",
+      "停止未获确认，任务可能仍在运行并计费。（任务还在提交，暂时没有可以停止的进程，请一分钟后再试）",
+      "这次 ssh 主机名连到的不是启动这个任务的那台机器，任务可能仍在那台机器上运行并计费。请在 ~/.ssh/config 里让这个名字连到那台机器，再刷新或取消。如果那台机器已经永久停用，请先在主机上删除这个文件：~/.openai4s-jobs/job-5/.wrapper (login1)",
+      "这个任务没有启动：主机连接不上，或没有回答。请在运行 OpenAI4S 的电脑上打开终端执行「ssh lab echo ok」，它应当不问密码就打印 ok，然后重新提交。",
+      "在主机上既没有找到这个任务的进程，也没有找到它的目录：结局未知，退出码和文件已经丢失。",
+      "文件没能收回，仍在那台主机的任务目录里。（主机没有给出可用的回答，要知道原因，请在运行 OpenAI4S 的电脑上打开终端执行「ssh lab echo ok」）",
+    ]);
+  });
+
   it("words why a job has no results when another one was in its sandbox", async () => {
     const service = fakeService({ f: jobs(["job-1", "job-2"]) }, 20);
     service.write("job-1", {

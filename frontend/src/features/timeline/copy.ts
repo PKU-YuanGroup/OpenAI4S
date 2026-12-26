@@ -95,6 +95,22 @@ const COPY: CopyTable = {
     "compute.reason.submitRejected": "The host refused this job, so it was not started.",
     "compute.reason.submitNotConfirmed":
       "The host did not confirm that this job was started. It may be running and billing.",
+    "compute.reason.submitUnanswered":
+      "The host did not confirm that this job was started. Refresh to look for it there. ({0})",
+    "compute.reason.noAnswerToSubmit": "the submit got no answer within 60 seconds",
+    "compute.reason.connectionLost": "the connection was lost during the submit",
+    "compute.reason.stillSending":
+      "the job is still being submitted, so there is nothing to stop yet; try again in a minute",
+    "compute.reason.neverSeen":
+      "Nothing on the host shows that this job was ever started, but its submit may still arrive there. Cancel it before you submit it again: that keeps it from starting.",
+    "compute.reason.notSent":
+      'This job was not started: its host was not reached or did not answer. On the computer that runs OpenAI4S, run "{0}" in a terminal: it should print ok without asking for a password. Then submit the job again.',
+    "compute.reason.otherMachine":
+      "The ssh name of the host led to another machine than the one this job was started on, where it may still be running and billing. Make the name lead to that machine, in ~/.ssh/config, then refresh or cancel the job again. If that machine is gone for good, first delete this file on the host: {0}",
+    "compute.reason.hostSilent":
+      'the host gave no usable answer; to see why, run "{0}" in a terminal on the computer that runs OpenAI4S',
+    "compute.reason.removedOnHost":
+      "Neither a process nor the directory of this job was found on the host. How it ended is not known, and its exit code and files are gone.",
     "compute.cancel": "Cancel remote job",
     "compute.cancelConfirm":
       "Cancel this remote job? If the remote does not confirm, it may still be running and billing.",
@@ -205,6 +221,21 @@ const COPY: CopyTable = {
     "compute.reason.filesUnreadable": "收回的文件无法读取，因此没能核实：{0}",
     "compute.reason.submitRejected": "主机拒绝了这个任务，所以它没有启动。",
     "compute.reason.submitNotConfirmed": "主机没有确认这个任务已经启动，它可能正在运行并计费。",
+    "compute.reason.submitUnanswered":
+      "主机没有确认这个任务已经启动。刷新会去那里查找它。（{0}）",
+    "compute.reason.noAnswerToSubmit": "提交后 60 秒内没有得到回答",
+    "compute.reason.connectionLost": "提交途中连接断开",
+    "compute.reason.stillSending": "任务还在提交，暂时没有可以停止的进程，请一分钟后再试",
+    "compute.reason.neverSeen":
+      "主机上没有任何迹象表明这个任务启动过，但它的提交可能稍后才到达。重新提交之前请先取消它，这样它就不会再启动。",
+    "compute.reason.notSent":
+      "这个任务没有启动：主机连接不上，或没有回答。请在运行 OpenAI4S 的电脑上打开终端执行「{0}」，它应当不问密码就打印 ok，然后重新提交。",
+    "compute.reason.otherMachine":
+      "这次 ssh 主机名连到的不是启动这个任务的那台机器，任务可能仍在那台机器上运行并计费。请在 ~/.ssh/config 里让这个名字连到那台机器，再刷新或取消。如果那台机器已经永久停用，请先在主机上删除这个文件：{0}",
+    "compute.reason.hostSilent":
+      "主机没有给出可用的回答，要知道原因，请在运行 OpenAI4S 的电脑上打开终端执行「{0}」",
+    "compute.reason.removedOnHost":
+      "在主机上既没有找到这个任务的进程，也没有找到它的目录：结局未知，退出码和文件已经丢失。",
     "compute.cancel": "取消远程任务",
     "compute.cancelConfirm": "要取消这个远程任务吗？如果远端没有确认，任务可能仍在运行并计费。",
     "compute.cancelSandboxConfirm":
@@ -255,6 +286,20 @@ const SERVICE_REASONS: ReadonlyMap<string, string> = new Map([
   ["user_cancelled", "compute.reason.requested"],
   ["ssh submit rejected", "compute.reason.submitRejected"],
   ["ssh submit produced no job acknowledgement", "compute.reason.submitNotConfirmed"],
+  ["the submit got no answer within 60 seconds", "compute.reason.noAnswerToSubmit"],
+  ["the connection was lost during the submit", "compute.reason.connectionLost"],
+  [
+    "the job is still being submitted, so there is nothing to stop yet; stop it again in a minute",
+    "compute.reason.stillSending",
+  ],
+  [
+    "nothing on the host shows that this job was ever started, but its submit may still arrive there; cancel it, which keeps it from starting, before you submit it again",
+    "compute.reason.neverSeen",
+  ],
+  [
+    "neither a process nor the directory of this job was found on the host, so its exit code and its files are gone and its outcome is not known",
+    "compute.reason.removedOnHost",
+  ],
   ["handle_closed", "compute.reason.released"],
   ["sandbox_destroyed", "compute.reason.sandboxDestroyed"],
   [
@@ -306,6 +351,22 @@ const SERVICE_REASON_STARTS: readonly (readonly [string, string])[] = [
     "compute.reason.noProcess",
   ],
   ["close could not confirm: ", "compute.reason.closeUnconfirmed"],
+  [
+    "the host gave no usable answer; on the computer that runs OpenAI4S, this command shows why: ",
+    "compute.reason.hostSilent",
+  ],
+  [
+    "the host did not confirm that this job was started, so it may be running there: ",
+    "compute.reason.submitUnanswered",
+  ],
+  [
+    "its host was not reached or did not answer, so this job was not started; on the computer that runs OpenAI4S, check in a terminal that this command prints ok without asking for a password, then submit the job again: ",
+    "compute.reason.notSent",
+  ],
+  [
+    "the ssh name of its host led to another machine than the one on which this job was started, so it may still be running there; make the name lead to that machine, in ~/.ssh/config, and poll or cancel the job again; if that machine is gone for good, delete this file on the host first: ",
+    "compute.reason.otherMachine",
+  ],
   [
     "its sandbox had no time left for this job once its files were uploaded, so the job was not started; submit it again, and it gets a new sandbox: ",
     "compute.reason.noTimeLeft",

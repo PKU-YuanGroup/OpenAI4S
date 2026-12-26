@@ -311,14 +311,16 @@ def test_a_stop_that_was_not_confirmed_keeps_its_warning(client, lab, how):
 @pytest.mark.parametrize("lost", ["the answer", "the number"])
 def test_a_job_that_perhaps_never_started_is_not_called_lost(client, lab, lost):
     """Its submit was not confirmed, so no process is on record that could be
-    missing, and no cancel can ever be confirmed. The row says what went wrong."""
+    missing, and the host has nothing of it either. Perhaps that is still to come."""
     frame = client.session()
     manager = _agent(client, frame)
 
     def lose(script, run):
         if lost == "the answer":
             raise subprocess.TimeoutExpired("ssh", 60)
-        return _Failed(returncode=0, stderr=b"")
+        reply = _Failed(returncode=0, stderr=b"")
+        reply.stdout = io.BytesIO(b"\nOPENAI4S_READY\n")
+        return reply
 
     lab.answer = lose
     with pytest.raises(ComputeError) as error:
@@ -326,12 +328,14 @@ def test_a_job_that_perhaps_never_started_is_not_called_lost(client, lab, lost):
     assert error.value.indeterminate is True
     lab.answer = lambda script, run: None
     [before] = client.store.list_compute_jobs()
-    assert before["status"] == states.UNKNOWN and before["reason"]
+    assert before["status"] == states.UNKNOWN and _has_words(before["reason"])
 
-    assert manager.result({"job_id": before["job_id"]})["status"] == states.UNKNOWN
+    said = manager.result({"job_id": before["job_id"]})
 
     after = client.store.get_compute_job(before["job_id"])
-    assert (after["status"], after["reason"]) == (before["status"], before["reason"])
+    assert said["status"] == after["status"] == states.UNKNOWN
+    assert said["reason"] == after["reason"] and _has_words(after["reason"])
+    assert "cancel it, which keeps it from starting" in after["reason"]
 
 
 def test_an_exit_code_that_turns_up_later_still_settles_the_job(client, lab):

@@ -18,7 +18,7 @@ import time
 import uuid
 import weakref
 from collections.abc import Container, Iterable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from functools import lru_cache, partial
 from pathlib import Path, PurePosixPath
@@ -4995,9 +4995,12 @@ class ArtifactManager:
         that have ended meanwhile did not list them, so nobody else would.
 
         Nothing is registered for a session that was deleted while they were on their
-        way. They would be on its project's list without a session to belong to.
+        way. They would be on its project's list without a session to belong to. They
+        are deleted as well, because nothing else would ever do it.
         """
         if self.store.get_frame(session.root_frame_id) is None:
+            for path in paths:
+                self._delete_arrived(path, session.workspace)
             return CaptureResult([], [], [])
         home = os.path.realpath(session.workspace)
         collected = {
@@ -5023,6 +5026,20 @@ class ArtifactManager:
                 unproven = error
                 register()
         raise unproven
+
+    @staticmethod
+    def _delete_arrived(path: str, workspace: Path) -> None:
+        """Delete a file that has arrived in the workspace, and each folder up to that
+        one which has nothing else in it."""
+        home = Path(os.path.realpath(workspace))
+        folder = Path(os.path.realpath(os.path.dirname(path)))
+        if not folder.is_relative_to(home):
+            return
+        with suppress(OSError):  # the first folder that is not empty ends it
+            (folder / os.path.basename(path)).unlink(missing_ok=True)
+            while folder.is_relative_to(home):
+                folder.rmdir()
+                folder = folder.parent
 
     #: How many deleted paths one Cell's reconciliation looks up at most.
     _REMOVED_LOOKUP_MAX = 64

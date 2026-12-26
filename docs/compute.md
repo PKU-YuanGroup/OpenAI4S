@@ -149,6 +149,19 @@ state comes from a marker that the job's wrapper leaves, never from the exit
 code: a command that exits with 124 by itself is `failed`. A poll, a `cancel` and
 a `close` read the same marker.
 
+An `ssh:*` submit waits until the host has said that it is ready, and only then
+sends the job. So whatever goes wrong before that has started nothing: the submit
+raises `transient` with `indeterminate: false`, and the job is `failed`
+(`submit_rejected`). If the connection is lost later, or no answer comes within 60
+seconds, only the host knows whether the job runs. The submit then raises
+`unknown_state` with `indeterminate: true`, and the job stays `unknown` and keeps
+its slot. Poll it before you submit it again. The poll finds the job running or
+ended, or says that nothing on the host shows that it was ever started. A `cancel`
+or `close` ends what is there. If nothing has arrived yet, it leaves a file there
+that keeps the job from starting later. All this holds as well when the daemon ended
+in the middle of a submit. The record then says `staging`, and a stop is refused
+until the submit is two minutes old, because it could still be under way.
+
 On the `ssh:*` path, `cancel` and `close` stop every process of the job:
 `run.sh` and everything it started, whatever process groups these are in. The
 group recorded at submit is not the whole job, because `timeout(1)` makes one of
@@ -172,14 +185,29 @@ changed its group, nobody can tell. It is then left alone as well, and the stop
 is unconfirmed unless the job has left an exit code. macOS does not tell at all:
 there a number counts as the job's if no process has it as its own.
 
+One host name can lead to several login nodes, which share the home directory but
+not the processes. So a job notes the machine that it was started on. When nothing
+of it is found, and the machine that looked has another name and another boot id,
+that proves nothing: a poll answers `unknown`, a stop is unconfirmed, and both name
+the job's machine. Make the host name lead to that one, in `~/.ssh/config`, and ask
+again. If the machine is gone for good, delete the file that the message names, and
+stop the job again. A job from 1.0.4 or earlier has no such note.
+
+The host keeps track of a job with a few files in the job's directory, `.rc` among
+them, which has the exit code. The command works in that directory as well, and may
+write such files itself, or copy them there with the directory of an earlier job. So
+an exit code counts only if the job's own wrapper wrote it. Of a job from 1.0.4 or
+earlier nobody can tell, and any `.rc` counts.
+
 A job's row says `running` until something contacts the remote, so `cancel`
 and `close` first find out whether the job had already ended. If it had, it is
 not cancelled: its files are harvested as a poll would harvest them, its own
 outcome is recorded, and that is what the call reports. If the files
 cannot be fetched, the stop counts as not confirmed and the job stays open.
 Poll it again, or stop it a second time: that tries once more and then records
-the outcome without them (`outputs_unverified`). On `ssh:*` they stay in the
-job's directory on the host, on `byoc:*` they go with the sandbox.
+the outcome without them (`outputs_unverified`), also when the host does not
+answer any more. On `ssh:*` they stay in the job's directory on the host, on
+`byoc:*` they go with the sandbox.
 
 The jobs that an agent submits to a `byoc:*` provider share one sandbox, whichever
 handle they came from. Each has a directory of its own in there, `/work/<job_id>`:
@@ -280,7 +308,7 @@ a transfer that stopped halfway while its exit code stayed 0.
 `incomplete` and `done` were earlier spellings. Migration 2 renamed `done` to
 `succeeded` and folded `incomplete` into `failed` with the reason above.
 
-`unknown` is not a synonym for failure — the job may well have succeeded. It means there is no evidence either way (the host was unreachable, the remote process was killed without writing an exit code, a helper blew its deadline, a `.phase` marker was unparseable, or, for a job from 1.0.4 or earlier, what lies in its sandbox may be another job's). Reconcile it against the remote before re-submitting; a blind retry may duplicate work that already completed. Nothing resolves `unknown` to success by default. However often an `ssh:*` job that vanished without an exit code is polled, the answer is `unknown` and its record stays open. Once none of the job's processes is found on the host, by the same search that a stop makes, the poll notes that on the record, together with where the job's files are. A record that says that a stop was not confirmed, or why a submit was lost, keeps saying so instead. The poll does not judge: the job may have finished its work, and a host name can lead to several login nodes, each with its own processes. Cancelling a job that vanished settles its record as `failed` with `no_exit_code`, or as `cancelled` if an earlier cancel had stopped it without being confirmed, and frees its slot. A sandbox is one place, so for a job in there a poll does judge, as described above.
+`unknown` is not a synonym for failure — the job may well have succeeded. It means there is no evidence either way (the host was unreachable, the remote process was killed without writing an exit code, a helper blew its deadline, a `.phase` marker was unparseable, or, for a job from 1.0.4 or earlier, what lies in its sandbox may be another job's). Reconcile it against the remote before re-submitting; a blind retry may duplicate work that already completed. Nothing resolves `unknown` to success by default. However often an `ssh:*` job that vanished without an exit code is polled, the answer is `unknown` and its record stays open. Once none of the job's processes is found on the host, by the same search that a stop makes, the poll notes that on the record, together with where the job's files are. A record that says that a stop was not confirmed, or why a submit was lost, keeps saying so instead. The poll does not judge, because the job may have finished its work. Cancelling a job that vanished settles its record as `failed` with `no_exit_code`, or as `cancelled` if an earlier cancel had stopped it without being confirmed, and frees its slot. A sandbox is one place, so for a job in there a poll does judge, as described above.
 
 A poll over ssh can also learn nothing at all: the host cannot be reached, it refuses the sign-in, or something other than the probe runs there. The reply is then `unknown` with `host_answered: false`, and a live record that carries no other note gets one, which goes once the host answers. What `ssh` itself printed is only in the reply, because it can name users, hosts and local paths. Text that the account prints at sign-in is not an answer either: the scripts that submit, poll, stop and collect a job mark their answers with a tag, and the archive follows a line that gives its size. Without that answer a stop is not confirmed and files are asked for again, even when `ssh` itself exits 0.
 

@@ -2025,23 +2025,47 @@ def test_files_that_arrive_after_a_change_of_the_branch_are_listed(
 
 
 @EITHER_REQUEST
-def test_files_that_arrive_for_a_deleted_session_are_not_listed(
+def test_files_that_arrive_for_a_deleted_session_are_deleted_too(
     web, cloud, arrival, ask
 ):
-    """The page of its project showed them, with no session behind them."""
+    """The page of its project showed them, with no session behind them, and they
+    stayed on the disk for good."""
     job_id = web.submit()["job_id"]
     cloud.finish(0, answer_txt="42\n")
-    project = web.client.store.get_frame(web.frame)["project_id"]
-    arrival["before"] = lambda: web.client._call("DELETE", f"/frames/{web.frame}", None)
+    arrived = []
+    cloud.after["wait"] = lambda: web.client._call(
+        "DELETE", f"/frames/{web.frame}", None
+    )
+    arrival["after"] = lambda: arrived.extend(web.state.workspace.rglob("answer.txt"))
 
     ask(web.client, web.frame, job_id)
 
     assert web.client.store.get_frame(web.frame) is None
-    assert _registered(web.client, web.frame) == {}
-    assert "answer.txt" not in json.dumps(
-        web.client.get(f"/projects/{project}/artifacts")[1]
-    )
+    assert len(arrived) == 1 and not web.state.workspace.exists()
+    assert web.client.store.list_artifacts() == []
     assert web.frame not in web.client.runner._sessions
+
+
+@EITHER_REQUEST
+def test_only_what_has_arrived_is_deleted_with_a_session(web, cloud, arrival, ask):
+    """Whatever else is in its folder by then belongs to somebody."""
+    job_id = web.submit()["job_id"]
+    cloud.finish(0, answer_txt="42\n")
+    home = web.state.workspace
+
+    def also():
+        (home / "hpc" / "mine").mkdir(parents=True)
+        (home / "notes.txt").write_text("mine")
+
+    cloud.after["wait"] = lambda: web.client._call(
+        "DELETE", f"/frames/{web.frame}", None
+    )
+    arrival["after"] = also
+
+    ask(web.client, web.frame, job_id)
+
+    left = {path.relative_to(home).as_posix() for path in home.rglob("*")}
+    assert left == {"hpc", "hpc/mine", "notes.txt"}
 
 
 @EITHER_REQUEST

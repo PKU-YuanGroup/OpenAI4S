@@ -584,6 +584,40 @@ _NO_PROCESS = (
     "so its outcome is not known; its record says running until a cancel is "
     "confirmed; before submitting it again, look at what it left on the host in: "
 )
+# One ssh name can lead to several login nodes with one home directory. Another node than
+# the job's own has the job's directory and none of its processes, which does not mean
+# that the job is over. The note ends with the file that says where it was started, and
+# with what that says. A job without the file is judged by what is there, so deleting
+# it is the way out if that machine is gone for good.
+_OTHER_MACHINE = (
+    "the ssh name of its host led to another machine than the one on which this job "
+    "was started, so it may still be running there; make the name lead to that "
+    "machine, in ~/.ssh/config, and poll or cancel the job again; if that machine is "
+    "gone for good, delete this file on the host first: "
+)
+# On record for a job that was over when a stop came, and of which the host had nothing.
+_REMOVED_ON_HOST = (
+    "neither a process nor the directory of this job was found on the host, so its "
+    "exit code and its files are gone and its outcome is not known"
+)
+# How the reason of a job begins whose submit got no answer. What went wrong follows.
+_SUBMIT_UNANSWERED = (
+    "the host did not confirm that this job was started, so it may be running there: "
+)
+# On such a job after a poll that found no trace of it. The host may hang, and start it
+# as soon as it goes on.
+_NEVER_SEEN = (
+    "nothing on the host shows that this job was ever started, but its submit may "
+    "still arrive there; cancel it, which keeps it from starting, before you submit "
+    "it again"
+)
+# How the reason of a job begins that its host did not even get. The command that shows
+# what is wrong follows.
+_NOT_SENT = (
+    "its host was not reached or did not answer, so this job was not started; on the "
+    "computer that runs OpenAI4S, check in a terminal that this command prints ok "
+    "without asking for a password, then submit the job again: "
+)
 # A poll that got no usable answer out of the host leaves the state as it was, and
 # the row must not look as if the job had just been seen running. This one ends
 # with the command that shows what is wrong. ssh's own words are not in it: they
@@ -593,6 +627,12 @@ _NOT_ASKED = (
     "here is an older one and the job may have ended since; on the computer that "
     "runs OpenAI4S, check in a terminal that this command prints ok without asking "
     "for a password, then poll the job again: "
+)
+# Why the files of a job are not here when its host fell silent before they were asked
+# for. As above, the command stands for what ssh printed.
+_HOST_SILENT = (
+    "the host gave no usable answer; on the computer that runs OpenAI4S, this command "
+    "shows why: "
 )
 _NO_CODE_IN_SANDBOX = (
     "the sandbox reports this job as over, but no exit code can be read, so its "
@@ -654,8 +694,10 @@ _HARVEST_EXCLUDES = (
     ".pgid",
     ".pgid.tmp",
     ".timeout",
+    ".wrapper",
     ".cancel",
     ".cancel.tmp",
+    ".stopped",
 )
 
 _HARVEST_TAG = "OPENAI4S_HARVEST"
@@ -856,6 +898,17 @@ def _read_archive_size(stream: IO[bytes]) -> int | None:
 # or a motd cannot be mistaken for the job's identity — an untagged `echo $!`
 # meant the first line of any chatty profile became the "pid" we later signalled.
 _SSH_SUBMIT_TAG = "OPENAI4S_JOB"
+# The first thing that a submit makes the host say. The job is sent only after that. So
+# if the submit fails before, the job was not started, and it can be submitted again.
+# If the connection breaks later, a job may have been left behind.
+_SSH_SUBMIT_READY = "OPENAI4S_READY"
+
+
+def _no_ssh_answer(error: Exception) -> str:
+    """Why an ssh command has no answer. The error itself repeats the whole script."""
+    if isinstance(error, subprocess.TimeoutExpired):
+        return f"no answer within {error.timeout:g} seconds"
+    return str(error)
 
 
 def _parse_ssh_submit_ack(stdout: str) -> tuple[str, str]:
@@ -1004,10 +1057,23 @@ class _AlreadyOver(NamedTuple):
     ``exit_code`` is None when the job left none that can be read, because it
     was killed or its host restarted. Its outcome is then not known.
     ``time_limit`` is what :func:`_time_limit` made of a sandbox job.
+    ``removed`` says that not even its directory was found on the host.
     """
 
     exit_code: int | None
     time_limit: str = ""
+    removed: bool = False
+
+
+class _OtherMachine(ComputeError):
+    """The ssh name of a job's host led to a machine that does not run the job.
+
+    The text is what the record of the job says then.
+    """
+
+
+class _NoAnswer(ComputeError):
+    """A host did not say what became of a job that it was asked to stop."""
 
 
 #: On record for a job that was stopped because of the lifetime of its sandbox.
@@ -1053,6 +1119,8 @@ def _with_time_limit(
 def _parse_ssh_cancel_ack(stdout: str) -> _AlreadyOver | None:
     """What the stop script found, or None when the stop ended the job.
 
+    Raises ``LookupError`` when the script ran on another machine than the job, with
+    the name of that one.
     Raises ``ValueError`` when its answer is not there. That ssh exits 0 is no
     answer: something else may have run in the place of the script, such as a
     forced command, and the job may still be running.
@@ -1065,8 +1133,10 @@ def _parse_ssh_cancel_ack(stdout: str) -> _AlreadyOver | None:
         parts = found.split()
         if parts == ["stopped"]:
             return None
-        if parts == ["vanished"]:
-            return _AlreadyOver(None)
+        if parts in (["vanished"], ["removed"]):
+            return _AlreadyOver(None, removed=parts == ["removed"])
+        if parts[:1] == ["elsewhere"]:
+            raise LookupError(" ".join(parts[1:]))
         if parts[:1] == ["ended"] and re.fullmatch("[0-9]{1,3}", " ".join(parts[1:])):
             return _AlreadyOver(int(parts[1]))
         break
@@ -1079,7 +1149,9 @@ _SSH_WRAPPER_MARK = "_o4s_pg="
 
 #: What is left of a job, for whatever login shell the account has: sh, dash, ash,
 #: bash, ksh or zsh. A refresh and a stop share it, so that they cannot disagree.
-#: `_ssh_job_vars` sets `pid`, `pgid`, `dir`, `mark` and `tag` in front of it.
+#: `_ssh_job_vars` sets `pid`, `pgid`, `dir`, `mark` and `tag` in front of it. It also
+#: undoes what the account's start files may have set: `set -e` would end the script
+#: at the first file that is not there, and `set -f` would hide every process.
 #: `look` finds the job's processes, sends them the signal it was given, if any,
 #: and fails when there are none. What is easy to break:
 #:
@@ -1096,7 +1168,8 @@ _SSH_WRAPPER_MARK = "_o4s_pg="
 #:     the others may have gone anywhere. The one that has the number as its own
 #:     speaks for all: Linux gives nobody a number that a group still has. macOS
 #:     does not tell. There, a number counts that no process has as its pid, and
-#:     that of a `timeout` without a parent.
+#:     that of a `timeout` without a parent. The same is asked of a wrapper that has
+#:     the job's number, because those of all jobs begin alike.
 #:   * With hidepid, Linux keeps a process off the list that another account runs,
 #:     whose group id is not the login's, or that cannot be dumped, although a
 #:     signal may reach it. So the kernel is asked about each group the list does
@@ -1124,8 +1197,18 @@ _SSH_WRAPPER_MARK = "_o4s_pg="
 #:     nothing to do has the status of a command in its word.
 #:   * zsh splits an unquoted command substitution into words, not a variable.
 #:   * The awk program is in single quotes and cannot contain one.
+#:   * The job works in the directory that has its control files, and may write there
+#:     what it likes: a `.rc` of its own, or those of an earlier job that it goes on
+#:     from, with the rest of that one's directory. So `code` gives an exit code only
+#:     if the job's own wrapper wrote it, which adds the name of the job to `.wrapper`
+#:     first. Jobs of 1.0.4 and earlier have no such file, and any `.rc` counts.
+#:   * The record has no number if the submit was never answered. `.pgid` has them.
+#:   * `.wrapper` begins with the machine that the job was started on. After a restart
+#:     that has another boot id, and it can get another name, but hardly both.
 _SSH_LOOK = r"""
 LC_ALL=C; export LC_ALL
+set -- $(cat "$dir/.pgid" 2>/dev/null)
+[ -n "$pid$pgid" ] || { pid=${1:-}; pgid=${2:-}; }
 if [ -r /proc/self/stat ]; then
   table() { grep -a "" /dev/null /proc/[0-9]*/stat 2>/dev/null; }
   words=$(cat "/proc/$pid/cmdline" 2>/dev/null | tr "\000" " ")
@@ -1139,8 +1222,17 @@ else
 fi
 [ -n "$pgid" ] || pgid=$pid
 case "$words" in *" -c $mark"*) ;; *) pid= ;; esac
-set -- $(cat "$dir/.pgid" 2>/dev/null)
 record=$pgid,${2:-},${3:-} known=- last=-
+code() {
+  [ ! -f "$dir/.wrapper" ] ||
+    [ "$(tail -n 1 "$dir/.wrapper" 2>/dev/null)" = "${dir##*/}" ] || return 1
+  [ -f "$dir/.rc" ] && cat "$dir/.rc" 2>/dev/null
+}
+elsewhere() {
+  [ "$last" = - ] || return 1
+  set -- $(head -n 1 "$dir/.wrapper" 2>/dev/null)
+  [ $# -eq 2 ] && [ "$1" != "${boot:--}" ] && [ "$2" != "$(uname -n)" ] && where=$2
+}
 names_it() {
   case "$1" in *"/${dir##*/}"*) ;; *) return 1 ;; esac
 }
@@ -1152,6 +1244,7 @@ belongs() {
   done
   names_it "$(cat "/proc/$1/environ" 2>/dev/null | tr "\000" "\n")"
 }
+[ -z "$ask" ] || [ -z "$pid" ] || belongs "$pid" || [ -z "$at" ] || pid=
 refuses() {
   case "$(kill -0 "$1" 2>&1)" in *ermitted*|*enied*) return 0 ;; esac
   return 1
@@ -1278,7 +1371,7 @@ look() {
       *) theirs "$one" || unclear "$one" ;;
     esac
   done
-  [ ! -f "$dir/.rc" ] || hidden=-
+  ! code >/dev/null || hidden=-
   [ "$there" = - ] || { known=$there,$last; last=$there; }
   [ "$there$hidden" != -- ]
 }
@@ -1286,30 +1379,48 @@ look() {
 
 #: How the job is doing. What the wrapper left counts more than its number, which
 #: a zombie can still have, or by now a stranger. `.rc` is the last thing that it
-#: writes, but a command may write a file of that name too. So while a wrapper is
-#: there that belongs to the job, the job is running. (Without the file, and on
-#: macOS, any wrapper with the number is taken for this job's.) The file is looked
-#: for once more at the end: from bash 5.1 on, the wrapper ends as the `mv` that
-#: puts it in place.
+#: writes, but a command may write a file of that name too, and of a job of 1.0.4
+#: nobody can tell whose it is. So while a wrapper is there that belongs to the job,
+#: the job is running. (Without the file, and on macOS, any wrapper with the number
+#: is taken for this job's.) The file is looked for once more at the end: from bash
+#: 5.1 on, the wrapper ends as the `mv` that puts it in place.
 #: The `.timeout` marker rides back with the exit code: the wrapper writes it only
 #: when the deadline it was given is what ended the run, so the host never has to
 #: infer a walltime kill from the number 124, which a command is free to exit with
 #: on its own. `LEFT` says that something of the job is there without a wrapper to
 #: write its exit code: that can be killed on its own, and a stop ends it first
-#: while the rest still saves its files.
+#: while the rest still saves its files. `ELSEWHERE` says that nothing was found, but
+#: on another machine than the job's. `NEVER` says that not even a number of the job
+#: is known: its submit was not answered, and has left nothing on the host.
 _SSH_PROBE = r"""
 running() {
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
-  [ ! -f "$dir/.rc" ] || [ -z "$ask" ] || belongs "$pid"
+  ! code >/dev/null || [ -z "$ask" ] || belongs "$pid"
 }
 ended() {
-  [ -f "$dir/.rc" ] && printf "RC %s %s\n" "$(cat "$dir/.rc")" \
+  rc=$(code) && printf "RC %s %s\n" "$rc" \
     "$([ -f "$dir/.timeout" ] && echo TIMEOUT || echo -)"
 }
-if running; then echo RUNNING
+if running; then echo RUNNING "$pid" "$pgid"
 elif ended; then :
 elif look || look; then echo "NORC LEFT"
-else ended || echo NORC
+elif ended; then :
+elif elsewhere; then echo "NORC ELSEWHERE $where"
+elif [ "$record" = ,, ]; then echo "NORC NEVER"
+else echo NORC
+fi
+"""
+
+#: What a stop does first for a job whose submit was never answered, and which has no
+#: number on record. That submit may still be on its way, on a host that hangs. The
+#: wrapper writes `.pgid`, looks for `.stopped` and only then starts the command. This
+#: writes `.stopped` and then looks for `.pgid`. So one of them sees the other's file,
+#: and a job without that number never ran and never will.
+_SSH_LATE = r"""
+mkdir -p "$dir" && touch "$dir/.stopped"
+if [ ! -f "$dir/.pgid" ]; then
+  [ -f "$dir/.stopped" ] || exit 1
+  how=stopped
 fi
 """
 
@@ -1336,6 +1447,8 @@ fi
 #:     a subshell does the writing. A redirection that fails on a special builtin,
 #:     `:` for instance, ends dash. And zsh with `noclobber` appends to no file that
 #:     is not there, so `touch` makes it first.
+#:   * On another machine than the job's, nothing is confirmed, and the note that a stop
+#:     has left there has to stay as it is.
 _SSH_STOP = r"""
 left() {
   [ -f "$dir/.cancel" ] || return 1
@@ -1344,13 +1457,14 @@ left() {
   return 0
 }
 over() {
-  left && how=stopped
-  rc=$(cat "$dir/.rc" 2>/dev/null)
-  case "$rc" in [0-9]|[0-9][0-9]|[0-9][0-9][0-9]) how="ended $rc" ;; esac
+  rc=$(code)
+  case "$rc" in
+    [0-9]|[0-9][0-9]|[0-9][0-9][0-9]) left; how="ended $rc" ;;
+    *) if elsewhere; then how="elsewhere $where"; elif left; then how=stopped; fi ;;
+  esac
   echo "$tag $how"
   exit 0
 }
-how=vanished
 look || look || over
 look TERM || look TERM || over
 pid=
@@ -1373,6 +1487,7 @@ def _ssh_job_dir(job_id: str) -> str:
 def _ssh_job_vars(pgid: str, pid: str, workdir: str) -> str:
     """What the record has of a job, for the scripts above."""
     return (
+        f"set +e +f +u; "
         f"pgid={shlex.quote(str(pgid or ''))}; pid={shlex.quote(str(pid or ''))}; "
         f"dir={workdir}; mark={_SSH_WRAPPER_MARK}; tag={_SSH_CANCEL_TAG};"
     )
@@ -1415,9 +1530,9 @@ def _ssh_cancel_script(pgid: str, pid: str, workdir: str) -> str:
     deadline also if a ``timeout`` without a parent has it. A process that has the
     number of another group of the job, which an earlier stop has noted, is not
     signalled there either, and the stop is not confirmed. 0 is "my own group" and
-    1 is init's, so neither ever counts. All wrappers begin alike, though: one of
-    another job that has the number by now is taken for this job's, and that job is
-    stopped.
+    1 is init's, so neither ever counts. All wrappers begin alike, though: on macOS,
+    one of another job that has the number by now is taken for this job's, and that
+    job is stopped.
 
     Exit 0 says nothing about who ended the job: one that had finished an hour
     earlier was reported as cancelled, with its results still on the host. The
@@ -1430,9 +1545,21 @@ def _ssh_cancel_script(pgid: str, pid: str, workdir: str) -> str:
         signalled it (``.cancel`` is that note). The note is looked for once the
         job is seen to be gone, never before: a stop running beside this one
         leaves its note first and signals second;
-      * ``vanished``: it left none, and no stop had.
+      * ``vanished``: it left none, and no stop had;
+      * ``removed``: the same, and its directory was not there either;
+      * ``elsewhere <name>``: it left none, nothing of it was found, and it was started
+        on another machine: one that has neither this one's name nor its boot id. This
+        confirms nothing.
+
+    ``stopped`` is also the answer for a job without a number, on record or on the
+    host. It has not run, and from now on it cannot.
     """
-    return f"{_ssh_job_vars(pgid, pid, workdir)}{_SSH_LOOK}{_SSH_STOP}"
+    first = f"{_ssh_job_vars(pgid, pid, workdir)} how=vanished\n"
+    if pgid or pid:
+        first += '[ -d "$dir" ] || how=removed\n'
+    else:
+        first += _SSH_LATE
+    return f"{first}{_SSH_LOOK}{_SSH_STOP}"
 
 
 class _BoundedSink:
@@ -1491,17 +1618,67 @@ class _BoundedSink:
         return f"...({dropped} earlier stderr bytes discarded)\n".encode() + body
 
 
-def _drain(stream: Any, sink: _BoundedSink) -> None:
+def _drain(stream: Any, *sinks: Any) -> None:
     try:
         if stream is not None:
-            for chunk in iter(lambda: stream.read(65536), b""):
-                sink.feed(chunk)
+            # `read` would wait until there are as many bytes as it may return.
+            read = stream.read1 if hasattr(stream, "read1") else stream.read
+            for chunk in iter(lambda: read(65536), b""):
+                for sink in sinks:
+                    sink.feed(chunk)
     except Exception:  # noqa: BLE001 - draining is best-effort
         pass
 
 
+class _HeldInput:
+    """The input of a command, held back until the command has printed ``after``.
+
+    Input that is sent at once can arrive although the way back is gone, and then
+    nobody knows whether the command got it. Of this one it is known.
+    """
+
+    def __init__(self, after: bytes | None) -> None:
+        self._after = after
+        self._tail = b""
+        self._over = False
+        self._turn = threading.Condition()
+        #: Whether the command may have it.
+        self.sent = after is None
+
+    def feed(self, chunk: bytes) -> None:
+        """Hear a piece of what the command prints."""
+        if self._after is None or self.sent:
+            return
+        heard = self._tail + chunk
+        if self._after in heard:
+            with self._turn:
+                self.sent = not self._over
+                self._turn.notify_all()
+        self._tail = heard[-len(self._after) :]
+
+    def give_up(self) -> None:
+        """The command has ended, or says no more. What it has not got by now it never
+        gets."""
+        with self._turn:
+            self._over = True
+            self._turn.notify_all()
+
+    def wait(self) -> bool:
+        """Whether to send it, as soon as that is known."""
+        with self._turn:
+            self._turn.wait_for(lambda: self.sent or self._over)
+            return self.sent
+
+
+class CappedTimeout(subprocess.TimeoutExpired):
+    """A ``TimeoutExpired`` that says whether the command may have got its input."""
+
+    input_sent = True
+
+
 class CappedProcess(subprocess.CompletedProcess):
-    """A ``CompletedProcess`` that says whether its output was cut short."""
+    """A ``CompletedProcess`` that says whether its output was cut short, and whether
+    the command may have got its input."""
 
     def __init__(
         self,
@@ -1512,10 +1689,12 @@ class CappedProcess(subprocess.CompletedProcess):
         *,
         stdout_truncated: bool = False,
         stderr_truncated: bool = False,
+        input_sent: bool = True,
     ) -> None:
         super().__init__(args, returncode, stdout, stderr)
         self.stdout_truncated = stdout_truncated
         self.stderr_truncated = stderr_truncated
+        self.input_sent = input_sent
 
 
 def _run_capped(
@@ -1523,6 +1702,7 @@ def _run_capped(
     *,
     timeout: float,
     input: bytes | None = None,
+    input_after: bytes | None = None,
     stdout_cap: int | None = None,
     stderr_cap: int | None = None,
 ) -> CappedProcess:
@@ -1548,6 +1728,9 @@ def _run_capped(
     normally, because killing it would turn "the remote was noisy" into a
     corrupted protocol answer. The kill is reserved for the deadline.
 
+    With ``input_after``, the command gets ``input`` only once it has printed that.
+    ``input_sent``, on the result and on the timeout, says whether it came to that.
+
     The ceilings are read here rather than bound as default argument values, so
     the module constants stay a knob at runtime instead of being frozen into
     this signature at import.
@@ -1564,8 +1747,14 @@ def _run_capped(
 
     out = _BoundedSink(stdout_cap, keep="head")
     err = _BoundedSink(stderr_cap, keep="tail")
+    held = _HeldInput(input_after)
+
+    def _read_stdout() -> None:
+        _drain(proc.stdout, out, held)
+        held.give_up()
+
     workers = [
-        threading.Thread(target=_drain, args=(proc.stdout, out), daemon=True),
+        threading.Thread(target=_read_stdout, daemon=True),
         threading.Thread(target=_drain, args=(proc.stderr, err), daemon=True),
     ]
 
@@ -1574,7 +1763,7 @@ def _run_capped(
         # block here while the child is blocked writing output nobody is
         # reading yet.
         try:
-            if proc.stdin is not None:
+            if held.wait() and proc.stdin is not None:
                 proc.stdin.write(input or b"")
         except Exception:  # noqa: BLE001 - a closed stdin is the child's answer
             pass
@@ -1618,10 +1807,13 @@ def _run_capped(
         deadline = time.monotonic() + _DRAIN_JOIN_S
         for worker in workers:
             worker.join(timeout=max(0.0, deadline - time.monotonic()))
+        held.give_up()
     if timed_out["v"]:
-        raise subprocess.TimeoutExpired(
+        late = CappedTimeout(
             argv, timeout, output=out.value(), stderr=err.value(annotate=True)
         )
+        late.input_sent = held.sent
+        raise late
     return CappedProcess(
         argv,
         returncode,
@@ -1629,6 +1821,7 @@ def _run_capped(
         err.value(annotate=True),
         stdout_truncated=out.truncated,
         stderr_truncated=err.truncated,
+        input_sent=held.sent,
     )
 
 
@@ -2308,6 +2501,11 @@ class ComputeManager:
         for key in ("alias", "workdir", "pid", "pgid", "sandbox_id"):
             if record.get(key):
                 job[key] = record[key]
+        family, _, alias = str(record["provider"]).partition(":")
+        if family == "ssh":
+            # Nobody wrote these down if the submit was not answered.
+            job.setdefault("alias", alias)
+            job.setdefault("workdir", _ssh_job_dir(record["job_id"]))
         return job
 
     def adopt_record(self, record: dict) -> bool:
@@ -2392,12 +2590,49 @@ class ComputeManager:
         row = self._recorded(job)
         reason = str(row.get("reason") or "")
         if found:
-            if reason.startswith((_NO_PROCESS, _NOT_ASKED)):
+            if reason.startswith((_NO_PROCESS, _NOT_ASKED, _OTHER_MACHINE)):
                 self._note_live(job, "")
         elif row.get("status") == states.RUNNING and not reason.startswith(
             (_CANCEL_UNCONFIRMED, _CLOSE_UNCONFIRMED)
         ):
             self._note_live(job, f"{_NO_PROCESS}{job['workdir']}")
+
+    @staticmethod
+    def _other_machine(job: dict, name: str) -> str:
+        """What the record of an ssh job says when another machine was asked.
+
+        ``name`` is the job's own machine, as the host gave it. The job can write what
+        it likes there, so only something that can be a name is repeated.
+        """
+        known = f" ({name})" if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", name) else ""
+        return f"{_OTHER_MACHINE}{job['workdir']}/.wrapper{known}"
+
+    def _confirm_started(self, job: dict, numbers: list[str]) -> None:
+        """Put a job on record as running that a poll has found, but no submit confirmed.
+
+        The numbers are the ones that a submit writes down. They are on the host too,
+        but there the job itself can replace them.
+        """
+        pid, pgid = (*numbers, "", "")[:2]
+        status = self._recorded(job).get("status")
+        if job.get("pid") or not pid.isdigit() or self._being_submitted(job):
+            return
+        if status not in (states.STAGING, states.UNKNOWN):
+            return
+        now = {
+            "status": states.RUNNING,
+            "alias": job["alias"],
+            "workdir": job["workdir"],
+            "pid": pid,
+            "pgid": pgid if pgid.isdigit() and int(pgid) > 1 else None,
+            "receipt": pid,
+            "submitted_at": _now_ms(),
+            "reason": "",
+            "termination_reason": None,
+        }
+        if self._checked_update(job["job_id"], **now) and self._still_live(job):
+            job.update(now)
+            self._event(job["job_id"], "submit_confirmed", {"pid": pid})
 
     def _not_asked(self, job: dict, reason: str) -> dict:
         """The answer to a poll that the host did not answer.
@@ -4044,16 +4279,29 @@ class ComputeManager:
         # the only thing that makes the group we signal verifiable.
         inner = (
             f"{_SSH_WRAPPER_MARK}$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' \\t\\n'); "
+            # The machine, before anybody can learn that the job is there. In a
+            # subshell, because bash 3.2 puts what it could not write, on a full disk,
+            # into its next output.
+            "_o4s_boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || "
+            "sysctl -n kern.bootsessionuuid 2>/dev/null); "
+            '(echo "${_o4s_boot:--} $(uname -n)" > .wrapper); '
             # 0 for a group nobody could read: the deadline's comes third.
             'printf "%s %s" "$$" "${_o4s_pg:-0}" > .pgid.tmp; '
             "mv -f .pgid.tmp .pgid; "
+            # A stop came first: see `_SSH_LATE`.
+            "[ ! -e .stopped ] || exit; "
             # Wherever a process of the job goes, this goes with it. A stop tells
             # them by it from those of others that have the job's numbers today.
             'export _o4s_job="$PWD"; '
             "_o4s_t0=$(date +%s); "
             f"{body} > stdout.log 2> stderr.log; rc=$?; "
             "_o4s_wall=$(( $(date +%s) - _o4s_t0 )); "
+            # The command may have put some here, with the directory of another job.
+            "rm -f .rc .timeout; "
             f"{marker}"
+            # From here on `.rc` counts: see `code` in `_SSH_LOOK`. Without the file it
+            # always does.
+            '(echo "${PWD##*/}" >> .wrapper) 2>/dev/null || rm -f .wrapper; '
             # .rc last: a reader that sees an exit code can trust every marker
             # beside it is already settled.
             'printf "%s" "$rc" > .rc.tmp; mv -f .rc.tmp .rc'
@@ -4088,31 +4336,63 @@ class ComputeManager:
             'while [ ! -s .pgid ] && [ "$_o4s_n" -lt 10 ]; do '
             "sleep 1; _o4s_n=$(( _o4s_n + 1 )); done; "
             "set -- $(cat .pgid 2>/dev/null); "
+            # The command is at work by now, and may have put the numbers of another
+            # job there, with the rest of that one's directory. `$!` is the wrapper,
+            # unless `setsid` had to make a new process for it.
+            '[ "${1:-}" = "$_o4s_bg" ] || '
+            'case "$(ps -o args= -p "$_o4s_bg" 2>/dev/null)" in '
+            f'*" -c {_SSH_WRAPPER_MARK}"*) set -- "$_o4s_bg" '
+            """"$(ps -o pgid= -p "$_o4s_bg" 2>/dev/null | tr -d ' ')" ;; esac; """
             # On a line of its own, whatever the host printed before it.
             f'printf "\\n{_SSH_SUBMIT_TAG} %s %s\\n" "${{1:-$_o4s_bg}}" "${{2:-}}"'
         )
+        body_bytes = script.encode("utf-8")
         remote = (
+            f"echo; echo {_SSH_SUBMIT_READY}; "
             f"mkdir -p {workdir} && cd {workdir} && "
             f"{guard}"
             f"cat > run.sh && "
+            # What the connection carried until it broke is not the job.
+            f'[ "$(wc -c < run.sh)" -eq {len(body_bytes)} ] && '
             f"rm -f .rc .rc.tmp .pgid .pgid.tmp .timeout .cancel .cancel.tmp && "
             f"{{ {launch}; }}"
         )
+        # Whether the host may have the job, and how the connection ended. ssh ends
+        # with 255 if it broke, and no step of the script does.
+        sent, code, said = True, 255, b""
         try:
             proc = _run_capped(
                 self._ssh_argv(alias, remote),
-                input=script.encode("utf-8"),
+                input=body_bytes,
+                # On a line of its own: a forced command may print the whole script.
+                input_after=f"\n{_SSH_SUBMIT_READY}\n".encode(),
                 timeout=60,
             )
-        except (subprocess.TimeoutExpired, OSError) as e:
-            # We do not know whether the remote shell ran. The claim row stays
+            sent, code, said = proc.input_sent, proc.returncode, proc.stdout
+            failure = proc.stderr.decode("utf-8", "replace").strip()
+            what = "the connection was lost during the submit"
+        except subprocess.TimeoutExpired as e:
+            sent, said = getattr(e, "input_sent", True), e.output or b""
+            failure = _no_ssh_answer(e)
+            what = f"the submit got {failure}"
+        except OSError as e:
+            sent, failure = False, f"ssh could not be run: {e}"
+        text = said.decode("utf-8", "replace")
+        if code != 0:
+            # A line that broke off could name some other process.
+            text = text[: text.rfind("\n") + 1]
+        # Whatever came after it, an acknowledgement says that the job is there.
+        pid, pgid = _parse_ssh_submit_ack(text)
+        if not pid and sent and (code == 255 or code < 0):
+            # We do not know whether the host started it. The claim row stays
             # at `staging` with the workdir recorded, which is what makes this
             # reconcilable instead of an orphan.
+            unanswered = f"{_SUBMIT_UNANSWERED}{what}"
             self._persist(
                 job_id,
                 status=states.UNKNOWN,
                 workdir=workdir,
-                reason=str(e),
+                reason=unanswered,
                 termination_reason=states.REASON_SUBMIT_INDETERMINATE,
             )
             self._track_live(
@@ -4122,17 +4402,30 @@ class ComputeManager:
                 alias=alias,
                 workdir=workdir,
                 termination_reason=states.REASON_SUBMIT_INDETERMINATE,
-                reason=str(e),
+                reason=unanswered,
             )
-            self._event(job_id, "submit_indeterminate", {"error": str(e)})
+            self._event(job_id, "submit_indeterminate", {"error": what})
             raise ComputeError(
-                f"ssh submit failed: {e}", "unknown_state", indeterminate=True
+                f"ssh submit failed: {failure or what}; job {job_id} may be running "
+                f"on {alias} in {workdir}, so poll or cancel it before you submit it "
+                f"again",
+                "unknown_state",
+                indeterminate=True,
             )
-        if proc.returncode != 0:
+        if not pid and not (sent and code == 0):
+            if sent:
+                refusal = "ssh submit rejected"
+                failure = failure or "ssh submit failed"
+            else:
+                refusal = f"{_NOT_SENT}ssh {alias} echo ok"
+                failure = (
+                    f"ssh submit failed: {failure or 'no usable answer'}; {alias} did "
+                    f"not get the job, so nothing was started"
+                )
             landed = self._persist_terminal(
                 job_id,
                 status=states.FAILED,
-                reason="ssh submit rejected",
+                reason=refusal,
                 workdir=workdir,
                 termination_reason=states.REASON_SUBMIT_REJECTED,
                 terminal_at=_now_ms(),
@@ -4140,7 +4433,7 @@ class ComputeManager:
             if landed:
                 if admitted:
                     self._release_resource(job_id)
-                self._event(job_id, "submit_rejected", {"rc": proc.returncode})
+                self._event(job_id, "submit_rejected", {"rc": code, "sent": sent})
             else:
                 self._persist(
                     job_id,
@@ -4163,12 +4456,7 @@ class ComputeManager:
                     "unknown_state",
                     indeterminate=True,
                 )
-            raise ComputeError(
-                proc.stderr.decode("utf-8", "replace") or "ssh submit failed",
-                "transient",
-                indeterminate=False,
-            )
-        pid, pgid = _parse_ssh_submit_ack(proc.stdout.decode("utf-8", "replace"))
+            raise ComputeError(failure, "transient", indeterminate=False)
         if not pid:
             # The shell exited 0 but said nothing we can identify the job by.
             # Anything may be running out there under a pid we never learned.
@@ -4188,14 +4476,7 @@ class ComputeManager:
                 termination_reason=states.REASON_SUBMIT_INDETERMINATE,
                 reason="ssh submit produced no job acknowledgement",
             )
-            # `proc.stdout` is bytes. Passed as-is it made `json.dumps` raise
-            # inside `_event`, which swallows it, so this event -- the only
-            # record of what the remote printed -- was never written.
-            self._event(
-                job_id,
-                "submit_indeterminate",
-                {"stdout": proc.stdout[:200].decode("utf-8", "replace")},
-            )
+            self._event(job_id, "submit_indeterminate", {"stdout": text[:200]})
             raise ComputeError(
                 f"ssh submit to {alias} exited 0 without acknowledging a job "
                 f"id; something may be running in {workdir}",
@@ -4815,7 +5096,9 @@ class ComputeManager:
         try:
             check = _run_capped(self._ssh_argv(alias, probe), timeout=30)
         except (subprocess.TimeoutExpired, OSError) as e:
-            return self._not_asked(job, f"status probe failed to run: {e}")
+            return self._not_asked(
+                job, f"status probe failed to run: {_no_ssh_answer(e)}"
+            )
         if check.returncode != 0:
             # We never reached the host (network, auth, host down). The job's
             # real state is untouched by our inability to observe it, so this
@@ -4828,9 +5111,20 @@ class ComputeManager:
             )
         said = check.stdout.decode("utf-8", "replace")
         answer = _parse_ssh_probe(said)
-        if answer == ["RUNNING"]:
+        if answer[:1] == ["RUNNING"]:
             self._note_no_process(job, found=True)
+            self._confirm_started(job, answer[1:])
             return {"status": "running", "job_id": job["job_id"]}
+        if answer[:2] == ["NORC", "ELSEWHERE"]:
+            note = self._other_machine(job, " ".join(answer[2:]))
+            self._note_live(job, note)
+            return self._ssh_unknown(job, note)
+        if answer == ["NORC", "NEVER"]:
+            unconfirmed = (_CANCEL_UNCONFIRMED, _CLOSE_UNCONFIRMED)
+            said_before = str(self._recorded(job).get("reason") or "")
+            if not (self._being_submitted(job) or said_before.startswith(unconfirmed)):
+                self._note_live(job, _NEVER_SEEN)
+            return self._ssh_unknown(job, _NEVER_SEEN)
         if answer in (["NORC"], ["NORC", "LEFT"]):
             # The process is gone but left no exit code: OOM-killed, host
             # rebooted, or SIGKILLed. Reporting success here is exactly the
@@ -5130,7 +5424,12 @@ class ComputeManager:
         try:
             proc = _run_capped(self._ssh_argv(alias, script), timeout=300)
         except (subprocess.TimeoutExpired, OSError) as e:
-            return f"harvest failed to run on {alias}: {e}", [], [], True
+            return (
+                f"harvest failed to run on {alias}: {_no_ssh_answer(e)}",
+                [],
+                [],
+                True,
+            )
         if proc.returncode != 0:
             # 255 is ssh's own "I never reached the host"; every other code came
             # back *from* the staging script, which means the remote answered
@@ -5384,11 +5683,10 @@ class ComputeManager:
         """
         pgid = str(job.get("pgid") or "")
         pid = str(job.get("pid") or "")
-        if not (pgid or pid):
+        if not (pgid or pid) and self._being_submitted(job):
             raise ComputeError(
-                f"job {job['job_id']!r} has no recorded remote process to "
-                f"signal; inspect {job.get('workdir')} on {job.get('alias')} "
-                f"by hand",
+                "the job is still being submitted, so there is nothing to stop yet; "
+                "stop it again in a minute",
                 "receipt_unconfirmed",
                 indeterminate=True,
             )
@@ -5403,9 +5701,9 @@ class ComputeManager:
                 timeout=self._CANCEL_TIMEOUT_S,
             )
         except (subprocess.TimeoutExpired, OSError) as e:
-            raise ComputeError(
-                f"cancel could not reach {job['alias']}: {e}; the remote "
-                f"job may still be running",
+            raise _NoAnswer(
+                f"cancel could not reach {job['alias']}: {_no_ssh_answer(e)}; the "
+                f"remote job may still be running",
                 "remote_unreachable",
                 indeterminate=True,
             )
@@ -5413,8 +5711,9 @@ class ComputeManager:
             # A kill we could not deliver is not a cancellation. Claiming one
             # leaves the caller believing the allocation is freed. The script
             # exits non-zero when anything outlived SIGKILL too, so this also
-            # covers "signalled but still there".
-            raise ComputeError(
+            # covers "signalled but still there". 255 is ssh's own: no answer.
+            failure = _NoAnswer if proc.returncode == 255 else ComputeError
+            raise failure(
                 f"cancel failed on {job['alias']} (exit {proc.returncode}): "
                 f"{proc.stderr.decode('utf-8', 'replace').strip() or 'no stderr'}"
                 f"; the remote job may still be running",
@@ -5423,13 +5722,50 @@ class ComputeManager:
             )
         try:
             return _parse_ssh_cancel_ack(proc.stdout.decode("utf-8", "replace"))
+        except LookupError as e:
+            raise _OtherMachine(
+                self._other_machine(job, str(e)),
+                "receipt_unconfirmed",
+                indeterminate=True,
+            ) from None
         except ValueError:
-            raise ComputeError(
+            raise _NoAnswer(
                 f"cancel got no usable answer from {job['alias']}; the remote job "
                 f"may still be running",
                 "receipt_unconfirmed",
                 indeterminate=True,
             ) from None
+
+    def _being_submitted(self, job: dict) -> bool:
+        """Whether the submit of an ssh job without a pid is still under way.
+
+        One gives up after 60 seconds, and its row then says ``unknown``. A row that
+        says ``staging`` for longer is from a daemon that ended in the middle of it.
+        """
+        row = self._recorded(job)
+        age_ms = _now_ms() - int(row.get("created_at") or 0)
+        return row.get("status") == states.STAGING and age_ms < 120_000
+
+    def _stop_on_host(self, job: dict) -> None:
+        """Stop an ssh job, or record how it ended if it was over before.
+
+        Raises unless the host confirms it. But when an earlier poll has read the exit
+        code, the job is over whatever the host says now, and all that is missing is
+        its files. A host that does not answer any more is a second failure to fetch
+        them (see :meth:`_settle`).
+        """
+        try:
+            over = self._terminate_ssh_job(job)
+        except _NoAnswer:
+            seen = self._seen_over(job)
+            if seen is None:
+                raise
+            self._settle(job, seen, ask_again=False)
+            return
+        # The host has answered, and a stopped job keeps no note that it did not.
+        self._note_no_process(job, found=True)
+        if over is not None:
+            self._settle(job, over)
 
     def _look_in_sandbox(
         self, pid: str, job: dict, timeout_s: float
@@ -5470,7 +5806,7 @@ class ComputeManager:
         except Exception:  # noqa: BLE001 - nobody can tell
             return False
 
-    def _settle(self, job: dict, over: _AlreadyOver) -> None:
+    def _settle(self, job: dict, over: _AlreadyOver, *, ask_again: bool = True) -> None:
         """Record how a job ended that a stop found already over.
 
         Nothing was cancelled, so the record must not say so. With an exit code
@@ -5501,7 +5837,7 @@ class ComputeManager:
             if states.is_terminal(job.get("status")):
                 return
             if exit_code is not None:
-                error = self._collect_ended(job, over)
+                error = self._collect_ended(job, over) if ask_again else ""
                 if error is not None:
                     self._give_up_files(job, over, whereabouts, error)
                 return
@@ -5516,7 +5852,9 @@ class ComputeManager:
                 event_payload={"exit_code": None},
                 terminal_at=_now_ms(),
                 reason=(
-                    "the job had already ended and left no exit code (it was "
+                    _REMOVED_ON_HOST
+                    if over.removed
+                    else "the job had already ended and left no exit code (it was "
                     "killed, or its host restarted), so its outcome is not known; "
                     f"its files were not collected, {whereabouts}"
                 ),
@@ -5578,13 +5916,11 @@ class ComputeManager:
         job_id = job["job_id"]
         failed_before = self._files_pending(self._recorded(job))
         kind = states.REASON_CANCEL_UNCONFIRMED
+        missing = ""
         try:
             result = self._collect(job)
         except Exception as exc:  # noqa: BLE001 - whatever it was, they are not here
-            error = str(exc) or type(exc).__name__
-            self._note_live(job, _HARVEST_PENDING + error)
-            # The stop that gives the files up may not be able to ask again.
-            self._event(job_id, "harvest_pending", over._asdict())
+            error = missing = str(exc) or type(exc).__name__
         else:
             if states.is_terminal(result.get("status")):
                 if not result.get("cached"):
@@ -5596,13 +5932,21 @@ class ComputeManager:
                         self._stopped.harvests.append(harvest)
                 return None
             error = str(result.get("reason") or "the job is reported as running")
-            if result.get("error_kind") == "harvest_pending":
+            if result.get("host_answered") is False:
+                kind = "remote_unreachable"
+                missing = f"{_HOST_SILENT}ssh {job['alias']} echo ok"
+            elif result.get("error_kind") == "harvest_pending":
                 kind = "remote_unreachable"
             else:
                 # Asked again, the remote did not say that the job is over.
                 failed_before = False
+        if missing:
+            # The stop had read the exit code just before, so the job is over all the same.
+            self._note_live(job, _HARVEST_PENDING + missing)
+            # The stop that gives the files up may not be able to ask again.
+            self._event(job_id, "harvest_pending", over._asdict())
         if failed_before:
-            return error
+            return missing or error
         raise ComputeError(
             f"job {job_id!r} had already ended (exit {over.exit_code}), but its files "
             f"could not be collected: {error}. Nothing was cancelled. Poll it "
@@ -5751,6 +6095,8 @@ class ComputeManager:
         Read from the event, because every other note on a live job may have taken the
         place of this one.
         """
+        if self._told(job, "submit_confirmed"):
+            return ""
         told = self._told(job, "submit_indeterminate")
         return str(told.get("error") or told.get("reason") or "")
 
@@ -5853,7 +6199,11 @@ class ComputeManager:
             return
         self._note_live(
             job,
-            f"{_CANCEL_UNCONFIRMED}; the job may still be running and billing",
+            (
+                str(error)
+                if isinstance(error, _OtherMachine)
+                else f"{_CANCEL_UNCONFIRMED}; the job may still be running and billing"
+            ),
         )
         self._event(
             job["job_id"],
@@ -5885,9 +6235,7 @@ class ComputeManager:
         collected: list[dict] = []
         try:
             if fam == "ssh":
-                over = self._terminate_ssh_job(job)
-                if over is not None:
-                    self._settle(job, over)
+                self._stop_on_host(job)
             else:
                 if not sandbox_id:
                     raise ComputeError(
@@ -6051,11 +6399,7 @@ class ComputeManager:
                 continue
             try:
                 if job_fam == "ssh":
-                    over = self._terminate_ssh_job(job)
-                    # The host has answered, and a closed job keeps its reason.
-                    self._note_no_process(job, found=True)
-                    if over is not None:
-                        self._settle(job, over)
+                    self._stop_on_host(job)
                 else:
                     sandbox_id = str(job.get("sandbox_id") or "")
                     if not sandbox_id:

@@ -160,8 +160,8 @@ What else changes:
   because it was killed or its host restarted, is recorded as failed with an
   unknown outcome; its files stay on the host. If the files cannot be fetched,
   the cancel is not confirmed and the job stays open; a second cancel tries once
-  more, and then records the outcome without them. `cancel()` and `close()` in a
-  Cell do the same. It also holds for sandbox providers: the sandbox is asked
+  more, and then records the outcome without them, even if the host does not
+  answer any more. `cancel()` and `close()` in a Cell do the same. It also holds for sandbox providers: the sandbox is asked
   before it is destroyed, and files that are given up go with it. If the
   provider does not confirm that the sandbox is gone, the page says that it may
   still be billing, with how the job ended. Jobs that 1.0.4 recorded as
@@ -226,6 +226,24 @@ What else changes:
   for a part of the answer, so a job on such a host said running for good and
   its files never came back. Refresh a job that is still listed as running
   there: if it has ended, its files are brought back now.
+- **Submitting a job over SSH.** When the connection broke just after a job had
+  started, 1.0.4 recorded that the host had refused it, and submitting it again
+  ran the work twice. When no answer came within a minute, or OpenAI4S was closed
+  in the middle of a submit, the job could be neither refreshed nor cancelled and
+  held a slot for good. Now a job is sent only once its host has answered. If the
+  host does not answer, nothing was started: the page says so, and names the
+  `ssh` command to try in a terminal. If the connection is lost after that, the
+  job says that it may be running there. A refresh looks for it on the host. A
+  cancel ends it or, if it has not arrived there yet, keeps it from starting.
+  Refresh or cancel such jobs that 1.0.4 has left as well.
+- **SSH names that lead to several machines.** On many clusters, one host name
+  leads to one login node today and to another tomorrow. They share the home
+  directory, but each has its own processes. When a cancel reached another node
+  than the job's, 1.0.4 recorded the job as cancelled while it went on. Now a job
+  notes the machine that it was started on. On another one, a refresh and a
+  cancel say so and name the job's machine, and the job stays open. Make the name
+  lead to that machine, in `~/.ssh/config`, and cancel again. A job that 1.0.4
+  submitted has no such note: cancel it only while the name leads to its node.
 - **New jobs after a sandbox is gone.** The jobs of a sandbox provider
   (`byoc:*`) share one sandbox, and cancelling a job destroys it. In 1.0.4 the
   agent could not submit to that provider afterwards. Each attempt was refused
