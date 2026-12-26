@@ -42,6 +42,20 @@ const COPY: CopyTable = {
       "The cancellation was not confirmed; the job may still be running and billing.",
     "compute.reason.requested": "Cancelled on request.",
     "compute.reason.released": "Cancelled when the session released its remote compute.",
+    "compute.reason.noCodeHost":
+      "The job was already gone and had left no exit code: it was killed, or its host restarted. How it ended is not known. Its files were not collected; they are still in its directory on the host.",
+    "compute.reason.noCodeSandbox":
+      "The job was already gone and had left no exit code: it was killed, or its host restarted. How it ended is not known. Its files were not collected and go with its sandbox.",
+    "compute.reason.noProcess":
+      "No process of this job was found on the host, and no exit code can be read: it may have been killed, or the host restarted. How it ended is not known. Anything it left is on the host in {0}; look there before you submit it again. The job stays listed as running until a cancel is confirmed.",
+    "compute.reason.noCodeInSandbox":
+      "The sandbox reports that this job is over, but no exit code can be read. How it ended is not known, and its files were not collected. The sandbox may still be billing. The job stays listed as running until a cancel is confirmed. A cancel destroys the sandbox: the files of this job are lost, and any other job in it ends too.",
+    "compute.reason.filesPending":
+      "The job has ended on the remote, but its files are not here yet. Refreshing tries again. Cancelling tries once more and then gives them up. ({0})",
+    "compute.reason.filesOnHost":
+      "Its files could not be collected; they are still in its directory on the host. ({0})",
+    "compute.reason.filesInSandbox":
+      "Its files could not be collected and go with its sandbox. ({0})",
     "compute.cancel": "Cancel remote job",
     "compute.cancelConfirm":
       "Cancel this remote job? If the remote does not confirm, it may still be running and billing.",
@@ -98,6 +112,18 @@ const COPY: CopyTable = {
     "compute.reason.unconfirmed": "取消未获确认，任务可能仍在运行并计费。",
     "compute.reason.requested": "已按请求取消。",
     "compute.reason.released": "会话释放远程计算资源时一并取消。",
+    "compute.reason.noCodeHost":
+      "任务的进程此前就已经不在了，也没有留下退出码：可能被终止，或主机重启过，结局未知。文件没有收回，仍在那台主机的任务目录里。",
+    "compute.reason.noCodeSandbox":
+      "任务的进程此前就已经不在了，也没有留下退出码：可能被终止，或主机重启过，结局未知。文件没有收回，会随沙箱一起销毁。",
+    "compute.reason.noProcess":
+      "那台主机上没有找到这个任务的进程，也读不到退出码：它可能被终止了，或主机重启过，结局未知。它留下的文件在那台主机的 {0} 里，重新提交前先去看看。取消得到确认之前，它会一直显示为运行中。",
+    "compute.reason.noCodeInSandbox":
+      "沙箱报告这个任务已经结束，但读不到退出码：结局未知，文件也没有收回。沙箱可能仍在计费。取消得到确认之前，它会一直显示为运行中。取消会销毁沙箱：这个任务的文件会丢失，沙箱里的其他任务也会结束。",
+    "compute.reason.filesPending":
+      "任务在远端已经结束，但文件还没有收回。刷新会重试；取消会再试一次，仍收不回就放弃这些文件。（{0}）",
+    "compute.reason.filesOnHost": "文件没能收回，仍在那台主机的任务目录里。（{0}）",
+    "compute.reason.filesInSandbox": "文件没能收回，会随沙箱一起销毁。（{0}）",
     "compute.cancel": "取消远程任务",
     "compute.cancelConfirm": "要取消这个远程任务吗？如果远端没有确认，任务可能仍在运行并计费。",
     "compute.cancelled": "远端已确认远程任务 {0} 不再运行，记录为已取消。",
@@ -131,7 +157,7 @@ export function computeStatusText(status: string): string {
   return word === key ? status : word;
 }
 
-/** What the service itself writes on a job that was, or could not be, cancelled. */
+/** What the service itself writes on a job that a cancel or a refresh was for. */
 const SERVICE_REASONS: ReadonlyMap<string, string> = new Map([
   [
     "cancel could not be confirmed; the job may still be running and billing",
@@ -139,12 +165,41 @@ const SERVICE_REASONS: ReadonlyMap<string, string> = new Map([
   ],
   ["user_cancelled", "compute.reason.requested"],
   ["handle_closed", "compute.reason.released"],
+  [
+    "the job had already ended and left no exit code (it was killed, or its host restarted), so its outcome is not known; its files were not collected, they are still in its directory on the host",
+    "compute.reason.noCodeHost",
+  ],
+  [
+    "the job had already ended and left no exit code (it was killed, or its host restarted), so its outcome is not known; its files were not collected, they go with its sandbox",
+    "compute.reason.noCodeSandbox",
+  ],
+  [
+    "the sandbox reports this job as over, but no exit code can be read, so its outcome is not known and its files were not collected; the sandbox may still be billing; its record says running until a cancel is confirmed, and a cancel destroys the sandbox with everything in it, other jobs included",
+    "compute.reason.noCodeInSandbox",
+  ],
 ]);
+
+/** How its notes begin that go on with something about the one job: its folder, or an error. */
+const SERVICE_REASON_STARTS: readonly (readonly [string, string])[] = [
+  [
+    "no process of this job was found on the host, and no exit code that can be read (it may have been killed, or its host restarted), so its outcome is not known; its record says running until a cancel is confirmed; before submitting it again, look at what it left on the host in: ",
+    "compute.reason.noProcess",
+  ],
+  ["harvest pending: ", "compute.reason.filesPending"],
+  [
+    "its files could not be collected, they are still in its directory on the host: ",
+    "compute.reason.filesOnHost",
+  ],
+  ["its files could not be collected, they go with its sandbox: ", "compute.reason.filesInSandbox"],
+];
 
 /** A record's reason in the UI language; a provider's own text is shown as sent. */
 export function computeReasonText(reason: string): string {
   const key = SERVICE_REASONS.get(reason);
-  return key ? computeRecordsT(key) : reason;
+  if (key) return computeRecordsT(key);
+  for (const [start, note] of SERVICE_REASON_STARTS)
+    if (reason.startsWith(start)) return computeRecordsT(note, reason.slice(start.length));
+  return reason;
 }
 
 /**

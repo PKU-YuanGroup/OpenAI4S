@@ -93,6 +93,38 @@ What else changes:
   goes. A job's state and what a cancel achieved are said in the interface's
   language, and a cancel that is not confirmed still warns that the job may be
   running and billing.
+- **Cancelling a remote job that had already ended.** A job's record says
+  running until you refresh it, even when the job finished an hour ago. 1.0.4
+  recorded a cancel of such a job as cancelled, with no exit code, and left its
+  results on the other machine. A cancel now asks the remote first. If the job
+  had ended, the page says so, with how it ended, and its files are brought
+  back and listed as after a refresh. A job that is gone and left no exit code,
+  because it was killed or its host restarted, is recorded as failed with an
+  unknown outcome; its files stay on the host. If the files cannot be fetched,
+  the cancel is not confirmed and the job stays open; a second cancel tries once
+  more, and then records the outcome without them. `cancel()` and `close()` in a
+  Cell do the same. It also holds for sandbox providers: the sandbox is asked
+  before it is destroyed, and files that are given up go with it. Jobs that
+  1.0.4 recorded as cancelled are not looked at again. If one of them had in
+  fact finished, its results are still on the host, in
+  `~/.openai4s-jobs/<job_id>/`.
+- **Refreshing a remote job.** When no process of a job is left and the job
+  wrote no exit code, a refresh now says so on the job: its outcome is not
+  known, and its files are on the host, in `~/.openai4s-jobs/<job_id>/`. The
+  job goes on saying running until a cancel is confirmed, because it may have
+  finished its work. A job that its sandbox reports as over without an exit
+  code gets a note as well, because the sandbox may still be billing. A refresh
+  also lists only the files that it brought back. 1.0.4 listed whatever had
+  changed in the workspace meanwhile, such as a file that a Cell was still
+  writing. And when a Cell that was running at the time ended, 1.0.4 listed the
+  job's files again, as that Cell's own. Now a Cell lists them only if it wrote
+  to them itself. Files that a cancel brings back are treated in the same way.
+- **Where a fold or a score was computed.** When a Cell has called
+  `host.fold` or `host.score_mutations`, Provenance names the machine and the
+  engine for the files that the Cell wrote. In 1.0.4, refreshing a remote job
+  before that Cell ended put this on the job's files instead, and the Cell's
+  own files had none. Now neither a refresh nor a cancel takes it. What 1.0.4
+  already recorded is not corrected.
 - **Stopping a kernel.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
@@ -121,14 +153,17 @@ What else changes:
   `already_terminal`, with how the job ended in `task`, for a job of this
   session that had already ended, and 503 `compute_record_unavailable` when the
   daemon could not load the job and its record cannot be read or does not show
-  an end. 1.0.4 answered 404 `not_found` in both cases. It is also 409 when the
-  job ends while a cancel is on its way that the remote then does not confirm;
-  1.0.4 answered 202. A job of another session, or one that does not exist, is
-  still 404. In `GET /diagnostics/status`, `security.resolved.kernel_network`
-  answers `state` `no_cells`, with one of four new reasons, where a new kernel
-  would not start or would refuse every Cell; 1.0.4 answered as if its Cells
-  ran. It now always carries `if_self_test_fails`, the `state` if the sandbox
-  fails the self-test that a new kernel runs.
+  an end. 1.0.4 answered 404 `not_found` in both cases. It is also 409 when only
+  the remote knew that the job had ended; 1.0.4 answered 200 `cancel_confirmed`.
+  The files are fetched before that answer, so it can take as long as a refresh.
+  And it is 409 when the job ends while a cancel is on its way that the remote
+  then does not confirm; 1.0.4 answered 202. A job of another session, or one
+  that does not exist, is still 404. In `GET /diagnostics/status`,
+  `security.resolved.kernel_network` answers `state` `no_cells`, with one of
+  four new reasons, where a new kernel would not start or would refuse every
+  Cell; 1.0.4 answered as if its Cells ran. It now always carries
+  `if_self_test_fails`, the `state` if the sandbox fails the self-test that a
+  new kernel runs.
 
 ## Upgrading to 1.0.4 (schema 52, no migration)
 

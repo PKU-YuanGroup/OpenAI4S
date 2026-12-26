@@ -346,7 +346,11 @@ def test_close_terminates_a_sandbox_it_only_knows_from_the_job_row(
     def terminate_ok(op, stage):
         import json
 
-        terminated.append(json.loads((stage / "req.json").read_text())["sandbox_id"])
+        # Asked first, the sandbox says that its job is not over yet.
+        if op == "terminate":
+            terminated.append(
+                json.loads((stage / "req.json").read_text())["sandbox_id"]
+            )
         _reply(stage, {"ok": True})
         return 0
 

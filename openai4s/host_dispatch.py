@@ -642,6 +642,8 @@ NATIVE_ARTIFACT_RECEIPT_METHODS = frozenset(
     {
         "science_search",
         "compute_result",
+        "compute_cancel",
+        "compute_close",
         "science_import_dataset",
         "project_import_file",
     }
@@ -4487,10 +4489,41 @@ class HostDispatcher:
         return result
 
     def _m_compute_cancel(self, kw: dict) -> Any:
-        return self._compute_guard(lambda: self.compute.cancel(kw))
+        return self._with_stop_receipts(
+            self._compute_guard(lambda: self.compute.cancel(kw))
+        )
 
     def _m_compute_close(self, kw: dict) -> Any:
-        return self._compute_guard(lambda: self.compute.close(kw))
+        return self._with_stop_receipts(
+            self._compute_guard(lambda: self.compute.close(kw))
+        )
+
+    def _with_stop_receipts(self, result: dict) -> dict:
+        """Attach the receipts of what a stop collected, as `compute_result` does.
+
+        A stop collects a job only when that turns out to have ended before it.
+        Unlike a harvest it is never refused for want of a capture scope. Without
+        one, the gateway registers what the agent's own call collected, and what
+        a background Cell collected is registered when that Cell ends.
+        """
+        if not self._artifact_capture_bound():
+            return result
+        harvests = self.compute.take_stop_harvests()
+        if not self.cfg.roadmap_features.stage11_durable_remote_compute:
+            return result
+        from openai4s.compute.stage11 import harvest_artifact_receipts
+
+        receipts: list[dict[str, Any]] = []
+        for harvest in harvests:
+            try:
+                receipts += harvest_artifact_receipts(
+                    harvest, workspace=self._workspace()
+                )
+            except ValueError:
+                continue  # a file nobody could verify: no origin to claim
+        if not receipts:
+            return result
+        return {**result, "_openai4s_artifact_captures": receipts}
 
     def _m_compute_reconcile(self, kw: dict) -> Any:
         return self._compute_guard(lambda: self.compute.reconcile(kw))

@@ -164,6 +164,10 @@ class CancelRemoteComputeJobTool(Tool):
     name = "compute_cancel"
     host_method = "compute_cancel"
     description = "Cancel one exact running remote-compute job."
+    # A job that turns out to have ended already is collected, exactly as
+    # `compute_result` collects it, so its files have to be registered too.
+    writes_files = True
+    derived_write_path = True
     parameters = {
         "properties": {
             "provider": {
@@ -206,6 +210,9 @@ class CloseRemoteComputeTool(Tool):
     description = (
         "Release a remote-compute provider handle and close its listed job handles."
     )
+    # As for `compute_cancel`: jobs that had already ended are collected.
+    writes_files = True
+    derived_write_path = True
     parameters = {
         "properties": {
             "provider": {

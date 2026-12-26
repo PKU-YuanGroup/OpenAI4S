@@ -128,6 +128,17 @@ runs under job control, so it owns a process group and `cancel` signals the
 whole tree — `run.sh` and everything it started — then escalates to SIGKILL
 and confirms the group is gone before reporting the cancellation.
 
+A job's row says `running` until something contacts the remote, so `cancel`
+and `close` first find out whether the job had already ended. If it had,
+nothing is cancelled: its files are harvested as a poll would harvest them,
+its own outcome is recorded, and that is what the call reports. If the files
+cannot be fetched, the stop counts as not confirmed and the job stays open.
+Poll it again, or stop it a second time: that tries once more and then records
+the outcome without them (`outputs_unverified`). On `ssh:*` they stay in the
+job's directory on the host, on `byoc:*` they go with the sandbox. A `byoc:*`
+sandbox that has been given another job since is not asked, because what is in
+it belongs to that job.
+
 ### Job states
 
 Terminal states are mutually exclusive and never optimistic:
@@ -135,7 +146,7 @@ Terminal states are mutually exclusive and never optimistic:
 | state | meaning |
 |---|---|
 | `succeeded` | the exit code was read and was 0, **and** every declared output was harvested and hashed |
-| `failed` | the exit code was read and was non-zero, or it was 0 but the outputs could not be accounted for — `termination_reason` says which |
+| `failed` | the exit code was read and was non-zero, or it was 0 but the outputs could not be accounted for (`termination_reason: outputs_unverified`), or a cancel or `close` found the job gone with no exit code to read (`termination_reason: no_exit_code`): its outcome is then not known |
 | `timed_out` | a deadline or per-job timeout sentinel fired |
 | `cancelled` | a cancel was delivered and confirmed, or the handle was closed over live work (`termination_reason: handle_closed`) |
 | `unknown` | **the outcome could not be established** |
@@ -150,7 +161,7 @@ a transfer that stopped halfway while its exit code stayed 0.
 `incomplete` and `done` were earlier spellings. Migration 2 renamed `done` to
 `succeeded` and folded `incomplete` into `failed` with the reason above.
 
-`unknown` is not a synonym for failure — the job may well have succeeded. It means there is no evidence either way (the host was unreachable, the remote process was killed without writing an exit code, a helper blew its deadline, or a `.phase` marker was unparseable). Reconcile it against the remote before re-submitting; a blind retry may duplicate work that already completed. Nothing resolves `unknown` to success by default.
+`unknown` is not a synonym for failure — the job may well have succeeded. It means there is no evidence either way (the host was unreachable, the remote process was killed without writing an exit code, a helper blew its deadline, or a `.phase` marker was unparseable). Reconcile it against the remote before re-submitting; a blind retry may duplicate work that already completed. Nothing resolves `unknown` to success by default. However often a job that vanished without an exit code is polled, the answer is `unknown` and its record stays open. Once no process of the job is found on the host, the poll notes that on the record, together with where the job's files are. It does not judge: the job may have finished its work, and a host name can lead to several login nodes, each with its own processes. Cancelling it settles the record as `failed` with `no_exit_code`, or as `cancelled` if an earlier cancel had stopped it without being confirmed, and frees its slot.
 
 ### Durability
 

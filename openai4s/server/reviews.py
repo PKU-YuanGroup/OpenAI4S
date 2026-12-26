@@ -383,7 +383,7 @@ REVIEW_HOST_CALLS: dict[str, str] = {
     "compute_submit": "submitted a remote compute job",
     "compute_status": "checked a remote compute job",
     "compute_result": "fetched a remote compute job's result",
-    "compute_cancel": "cancelled a remote compute job",
+    "compute_cancel": "asked to cancel a remote compute job",
     "compute_ssh": "ran a command on a remote compute host",
     "compute_scp": "copied files to or from a remote compute host",
     "llm": "asked a language model from inside a Cell",
