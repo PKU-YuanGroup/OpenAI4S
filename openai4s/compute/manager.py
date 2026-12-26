@@ -5180,6 +5180,16 @@ class ComputeManager:
             return None
         # In this order: a stop has noted the end of the sandbox before it leaves.
         if self._is_destroyed(pid, sandbox_id):
+            if states.is_terminal(job.get("status")):
+                # Known to this manager alone: the row could not be written when the job
+                # was submitted. Another cancel would only say again that it is over.
+                return {
+                    "status": job["status"],
+                    "job_id": job["job_id"],
+                    "exit_code": job.get("exit_code"),
+                    "reason": job.get("reason") or "",
+                    "left_on_remote": False,
+                }
             self._note_live(job, _NOT_WRITTEN_DOWN)
             return {
                 "status": states.UNKNOWN,

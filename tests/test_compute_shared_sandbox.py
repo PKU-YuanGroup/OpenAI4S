@@ -236,6 +236,22 @@ def test_a_job_that_could_not_be_recorded_has_its_own_files_too(
         assert _collected_for(agent, job_id) == {"answer.txt": f"{which}'s\n"}
 
 
+def test_a_job_that_could_not_be_recorded_is_over_once_it_was_stopped(
+    agent, cloud, monkeypatch
+):
+    """A poll said to cancel it once more, and the cancel to poll it, in turn."""
+    with monkeypatch.context() as patched:
+        patched.setattr(get_store(agent.cfg.db_path), "create_compute_job", _locked)
+        job_id = _rent(agent)
+    cloud.finish(3, job_id, answer_txt="42\n")
+
+    assert agent.cancel({"job_id": job_id})["status"] == states.FAILED
+    assert cloud.running == [] and _row(agent, job_id) is None
+
+    told = agent.result({"job_id": job_id})
+    assert (told["status"], told["exit_code"]) == (states.FAILED, 3)
+
+
 @pytest.mark.parametrize("kept", ["the record", "only memory"])
 def test_a_submit_that_got_through_is_followed_up_without_its_receipt(
     agent, cloud, monkeypatch, kept

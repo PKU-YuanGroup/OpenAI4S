@@ -672,9 +672,10 @@ class ByocResident:
                 "invalid_request",
                 f"untar to {work} failed (rc={rc}; rc=127 -> image missing "
                 f"tar/bash, rc=1 or 2 -> {WORK} not writable, corrupt input archive, "
-                f"or no room left on the disk of the sandbox). What earlier jobs left "
-                f"in {WORK} stays there until `c.close()`, which destroys the sandbox; "
-                f"the next job then gets a new one",
+                f"or no room left on the disk of the sandbox). What an earlier job left "
+                f"in {WORK} stays there until its files have been collected, so call its "
+                f"`.result()` first. Whatever nobody can collect goes with `c.close()`, "
+                f"which destroys the sandbox; the next job then gets a new one",
             )
         # Not before it has arrived: if the sandbox has ended, the host sends the
         # same archive to another one.
