@@ -462,6 +462,10 @@ _NO_CODE_IN_SANDBOX = (
     "destroys the sandbox with everything in it, other jobs included"
 )
 
+# How the reason of a live row begins after a stop that was not confirmed.
+_CANCEL_UNCONFIRMED = "cancel could not be confirmed"
+_CLOSE_UNCONFIRMED = "close could not confirm"
+
 
 def harvest_dir_name(job_id: str) -> str:
     """The folder that a job's files are brought into, under the workspace's ``hpc``."""
@@ -1964,11 +1968,21 @@ class ComputeManager:
         One host name can stand for several login nodes, and each poll reaches
         one of them. So the process can be missing today and there tomorrow,
         which is one more reason why a poll must not call the job failed.
+
+        Two rows keep what they say. After a stop that was not confirmed, that
+        something may still be running is the more careful of the two, and the
+        next stop settles it. A row that does not say running has no submit on
+        record that went through, and its reason tells why.
         """
-        if not found:
+        row = self._recorded(job)
+        reason = str(row.get("reason") or "")
+        if found:
+            if reason.startswith(_NO_PROCESS):
+                self._note_live(job, "")
+        elif row.get("status") == states.RUNNING and not reason.startswith(
+            (_CANCEL_UNCONFIRMED, _CLOSE_UNCONFIRMED)
+        ):
             self._note_live(job, f"{_NO_PROCESS}{job['workdir']}")
-        elif str(self._recorded(job).get("reason") or "").startswith(_NO_PROCESS):
-            self._note_live(job, "")
 
     @staticmethod
     def _files_pending(row: dict) -> bool:
@@ -4823,8 +4837,7 @@ class ComputeManager:
             return
         self._note_live(
             job,
-            "cancel could not be confirmed; the job may still be running and "
-            "billing",
+            f"{_CANCEL_UNCONFIRMED}; the job may still be running and billing",
         )
         self._event(
             job["job_id"],
@@ -5037,7 +5050,7 @@ class ComputeManager:
                         "error": str(exc),
                     }
                 )
-                self._note_live(job, f"close could not confirm: {exc}")
+                self._note_live(job, f"{_CLOSE_UNCONFIRMED}: {exc}")
                 self._event(jid, "close_unconfirmed", {"error": str(exc)})
                 continue
             if not self._still_live(job):

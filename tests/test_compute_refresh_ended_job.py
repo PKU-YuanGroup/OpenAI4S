@@ -25,6 +25,7 @@ import os
 import shutil
 import signal
 import sqlite3
+import subprocess
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,7 +33,7 @@ from types import SimpleNamespace
 import pytest
 
 from openai4s.compute import registry, states
-from openai4s.compute.manager import ComputeManager
+from openai4s.compute.manager import ComputeError, ComputeManager
 from openai4s.server import compute_tasks
 from openai4s.server.artifacts import ArtifactManager, BackgroundCaptureLifetime
 from openai4s.tools.registry import execute_tool_call
@@ -219,8 +220,14 @@ def test_a_job_that_left_a_process_behind_is_over_all_the_same(client, lab):
     assert _registered(client, frame) == _results_of(job_id)
 
 
-def _stopped_without_a_word(client, lab, frame) -> str:
-    """A job that a cancel ended, while the answer to the cancel was lost.
+def _agent(client, frame) -> ComputeManager:
+    """The session's jobs, as the agent of that session reaches them."""
+    workspace = client.runner.active_workspace_for(frame)
+    return ComputeManager(client.cfg, store=client.store, workspace=workspace)
+
+
+def _stopped_without_a_word(client, lab, frame, how="cancel") -> str:
+    """A job that a stop ended, while the answer to the stop was lost.
 
     The page then says that the cancel was not confirmed, and to refresh later.
     """
@@ -233,30 +240,72 @@ def _stopped_without_a_word(client, lab, frame) -> str:
         return _Failed()
 
     lab.answer = lose_the_answer
-    assert _cancel(client, frame, job_id)[0] == 202
+    if how == "cancel":
+        assert _cancel(client, frame, job_id)[0] == 202
+    else:
+        named = {"provider": "ssh:lab", "job_ids": [job_id]}
+        reply = _agent(client, frame).close(named)
+        assert [left["job_id"] for left in reply["unreleased"]] == [job_id]
     lab.answer = lambda script, run: None
     return job_id
 
 
-@pytest.mark.parametrize(
-    "end, answer",
-    [
-        (_vanished, (409, states.FAILED)),
-        (_stopped_without_a_word, (200, states.CANCELLED)),
-    ],
-    ids=["killed by somebody else", "stopped by an unconfirmed cancel"],
-)
-def test_the_note_does_not_promise_what_a_cancel_will_record(client, lab, end, answer):
-    """The probe cannot tell these two apart, and a cancel can."""
+def test_the_note_does_not_promise_what_a_cancel_will_record(client, lab):
+    """The probe cannot tell a job that somebody killed from one that a stop
+    ended, and a cancel can."""
     frame = client.session()
-    job_id = end(client, lab, frame)
+    job_id = _vanished(client, lab, frame)
 
     task = _refresh(client, frame, job_id)[1]
     assert _says_that_nobody_knows(task), task
     assert "failed" not in task["reason"]
 
     status, reply = _cancel(client, frame, job_id)
-    assert (status, reply["task"]["status"]) == answer
+    assert (status, reply["task"]["status"]) == (409, states.FAILED)
+
+
+@pytest.mark.parametrize("how", ["cancel", "close"])
+def test_a_stop_that_was_not_confirmed_keeps_its_warning(client, lab, how):
+    """What such a stop has left can be out of a poll's sight. So the row goes on
+    saying that the job may still run and cost money. The next cancel can tell."""
+    frame = client.session()
+    job_id = _stopped_without_a_word(client, lab, frame, how)
+    warning = client.store.get_compute_job(job_id)["reason"]
+    assert warning.startswith(f"{how} could not ")
+
+    for _attempt in range(2):
+        status, task = _refresh(client, frame, job_id)
+        assert (status, task["status"]) == (200, states.RUNNING)
+        assert task["reason"] == warning
+
+    status, reply = _cancel(client, frame, job_id)
+    assert (status, reply["task"]["status"]) == (200, states.CANCELLED)
+
+
+@pytest.mark.parametrize("lost", ["the answer", "the number"])
+def test_a_job_that_perhaps_never_started_is_not_called_lost(client, lab, lost):
+    """Its submit was not confirmed, so no process is on record that could be
+    missing, and no cancel can ever be confirmed. The row says what went wrong."""
+    frame = client.session()
+    manager = _agent(client, frame)
+
+    def lose(script, run):
+        if lost == "the answer":
+            raise subprocess.TimeoutExpired("ssh", 60)
+        return _Failed(returncode=0, stderr=b"")
+
+    lab.answer = lose
+    with pytest.raises(ComputeError) as error:
+        manager.submit({"provider": "ssh:lab", "command": "sleep 600"})
+    assert error.value.indeterminate is True
+    lab.answer = lambda script, run: None
+    [before] = client.store.list_compute_jobs()
+    assert before["status"] == states.UNKNOWN and before["reason"]
+
+    assert manager.result({"job_id": before["job_id"]})["status"] == states.UNKNOWN
+
+    after = client.store.get_compute_job(before["job_id"])
+    assert (after["status"], after["reason"]) == (before["status"], before["reason"])
 
 
 def test_an_exit_code_that_turns_up_later_still_settles_the_job(client, lab):
