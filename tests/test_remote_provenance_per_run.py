@@ -69,6 +69,7 @@ UNKNOWN = {
         "pathlib.Path('.copy').write_text(folded)\n"
         "subprocess.run(['cp', '.copy', {0!r}], check=True)\n"
     ),
+    "rename": "pathlib.Path('.part').write_text(folded)\nos.replace('.part', {0!r})\n",
 }
 
 
