@@ -137,8 +137,9 @@ describe("H-92 library table card column types", () => {
 
   it.each([
     ["a name in brackets", "[Na+]\t[Cl-]\tconc\n", "140\t103\t7.4\n", [["[Na+]", "number"], ["[Cl-]", "number"], ["conc", "number"]]],
+    ["a number in brackets", "[18F]FDG\tSUV\n", "7.1\t2.5\n", [["[18F]FDG", "number"], ["SUV", "number"]]],
     ["a list in a name", 'group ("low, mid, high")\tn\n', "A\t3\n", [['group ("low, mid, high")', "text"], ["n", "number"]]],
-  ])("reads a tab-separated table saved as text/tsv whatever its first name is: %s", async (_form, head, line, expected) => {
+  ])("reads a tab-separated table saved as text/tsv with %s", async (_form, head, line, expected) => {
     for (const rows of [2, 70_000]) {
       const tile = await tableTile("tsv" + rows, head + line.repeat(rows), "ions.txt", "text/tsv");
       expect(partial(tile)).toBe(rows > 2);

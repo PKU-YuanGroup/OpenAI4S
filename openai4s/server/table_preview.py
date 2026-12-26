@@ -312,7 +312,7 @@ def _delimiter(name: str, content_type: str, sample: str) -> str | None:
         if lower.endswith(suffix):
             return delimiter
     declared = content_type.lower()
-    if "tab-separated" in declared:
+    if "tab-separated" in declared or "tsv" in declared:
         return "\t"
     if "csv" in declared:
         return ","

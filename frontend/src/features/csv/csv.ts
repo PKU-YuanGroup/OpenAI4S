@@ -28,8 +28,12 @@ function cellEnd(text: string, from: number, delimiters: string): number {
 
 const withoutCr = (text: string): string => (text.includes("\r") ? text.replace(/\r/g, "") : text);
 
-/** A text without any LF ends its lines with CR alone, as Excel's "CSV (Macintosh)" does. */
-const withLf = (text: string): string => (text.includes("\n") ? text : text.replace(/\r/g, "\n"));
+/**
+ * Lines that end with CR alone, as Excel's "CSV (Macintosh)" writes them, end
+ * with LF. The first line tells: a quoted cell further down may hold an LF.
+ */
+const withLf = (text: string): string =>
+  text.includes("\n") && !/^[^\r\n]*\r(?![\r\n])/.test(text) ? text : text.replace(/\r\n?/g, "\n");
 
 type Cell = {
   text: string;
@@ -69,14 +73,29 @@ function readCell(text: string, from: number, delimiters: string): Cell {
   return { text: withoutCr(text.slice(from, open)) + quoted + withoutCr(tail), end: last };
 }
 
-/** The characters a spreadsheet cell can hold (Excel). */
-const LONGEST_CELL = 32767;
+/** What an Excel cell takes in a file at most: 32,767 characters, each quote doubled. */
+const LONGEST_CELL = 65536;
+
+/**
+ * Whether the quote at `at`, which nothing closes in this beginning of a file, is
+ * text, as it is in a whole file. If not, its cell ends behind the cut. `before`
+ * are the cells to its left. It is text if the cell would be longer by now than
+ * any is, and rows go on behind it: its line and the next 20 have as many cells
+ * as the header, or all one more, as R writes them. The lines of a long answer or
+ * of a JSON document in a cell do not come out equal.
+ */
+function isStray(text: string, at: number, sep: string, before: string[], header?: string[]): boolean {
+  if (text.length - at <= LONGEST_CELL) return false;
+  const lines = text.slice(at).split("\n", 22);
+  const [own = 0, ...next] = parseDelimited(lines.slice(0, 21).join("\n"), sep).map((row) => row.length);
+  const width = before.length + own;
+  const more = header ? width - header.length : 0;
+  return lines.length === 22 && width > 1 && (more === 0 || more === 1) && next.every((cells) => cells === width);
+}
 
 /**
  * The rows of a delimited text, a blank line as `[""]`. `cut` says that the
- * text is the beginning of a longer file: the row it was cut in is left out. A
- * quoted cell that nothing closes there may end behind the cut, unless it is
- * longer by then than a cell can be: its quote is text, as in a whole file.
+ * text is the beginning of a longer file: the row it was cut in is left out.
  */
 export function parseDelimited(text: string, sep: string, cut = false): string[][] {
   const src = withLf(String(text == null ? "" : text));
@@ -85,7 +104,7 @@ export function parseDelimited(text: string, sep: string, cut = false): string[]
   for (let at = 0; at <= src.length; ) {
     const cell = readCell(src, at, sep);
     const atEnd = cell.end === src.length;
-    if (cut && (atEnd || (cell.unclosed && src.length - at <= LONGEST_CELL))) break;
+    if (cut && (atEnd || (cell.unclosed && !isStray(src, at, sep, row, rows.find((r) => !isBlankRow(r)))))) break;
     row.push(cell.text);
     at = cell.end + 1;
     if (!atEnd && src.charAt(cell.end) !== "\n") continue;
@@ -107,8 +126,9 @@ export function delimiterFor(
 ): string {
   const name = String(filename || "").toLowerCase();
   const type = String(contentType || "").toLowerCase();
-  if (/\.tsv$/.test(name) || /tab-separated|\btsv\b/.test(type)) return "\t";
+  if (/\.tsv$/.test(name) || /tab-separated/.test(type)) return "\t";
   if (/\.csv$/.test(name) || /\bcsv\b/.test(type)) return ",";
+  if (/\btsv\b/.test(type)) return "\t";
   // Counted where they end a cell: a quoted name may hold any of them. The first
   // line decides if it holds one. If its only name is quoted and runs on to the
   // next line, the delimiter stands behind the closing quote. What follows is not
@@ -204,12 +224,14 @@ const parseJson = (text: string, cut: boolean): unknown => JSON.parse(cut ? whol
 /**
  * Whether undeclared text opens as JSON does: a bracket after white space, and
  * behind it what can stand there in JSON (Python writes `NaN`, too), but not the
- * rest of a name (`[Na+]`, `{x}`). A tab before the bracket on its own line can
- * also be the delimiter behind a blank first header cell (`\t[1]\t[2]`, a matrix
- * with its row names), so there the text has to parse.
+ * rest of a name (`[Na+]`, `[18F]FDG`, `{x}`). Only a number or a word of JSON
+ * alone in brackets, such as `[1]`, is taken for JSON all the same. A tab before
+ * the bracket on its own line can also be the delimiter behind a blank first
+ * header cell (`\t[1]\t[2]`, a matrix with its row names), so there the text has
+ * to parse.
  */
 function opensAsJson(text: string, cut: boolean): boolean {
-  const lead = /^\s*(?=\{\s*["}]|\[\s*(?:["{[\]\d-]|true|false|null|NaN|Infinity))/.exec(text);
+  const lead = /^\s*(?=\{\s*["}]|\[\s*(?:["{[\]]|(?:-?(?:\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|Infinity)|true|false|null|NaN)\s*(?:[,\]]|$)))/.exec(text);
   if (!lead) return false;
   if (!lead[0].slice(lead[0].lastIndexOf("\n") + 1).includes("\t")) return true;
   try {

@@ -144,6 +144,13 @@ def test_delimiter_follows_the_name_then_a_sniff(tmp_path):
     tabs = _write(tmp_path / "counts.txt", b"gene\tS1\tS2\nTP53\t5\t7\n")
     assert preview_table(tabs, filename="counts.txt")["format"] == "tsv"
 
+    # The type says it where the name does not; the commas are more than the tabs.
+    groups = _write(tmp_path / "groups.txt", b"Dose (low, mid, high)\tn\nA\t3\n")
+    typed = preview_table(groups, filename="groups.txt", content_type="text/tsv")
+    assert typed["columns"] == ["Dose (low, mid, high)", "n"]
+    named = preview_table(semicolons, filename="eu.csv", content_type="text/tsv")
+    assert named["delimiter"] == ","
+
     prose = _write(tmp_path / "readme.txt", b"just some words\nnothing tabular\n")
     assert _refusal(prose).code == "not_tabular"
 

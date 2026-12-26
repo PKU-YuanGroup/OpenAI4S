@@ -52,12 +52,14 @@ _FILES = {
     "plain.csv": "gene,dose\nTP53,5\n",
     "chars_200000.txt": "ab" * 100_000,
     "chars_200001.txt": "ab" * 100_000 + "c",
+    "curve.png": "not read here",
 }
 #: The others are saved as "text/csv".
 _TYPES = {
     "plain.csv": "text/plain",
     "chars_200000.txt": "text/plain",
     "chars_200001.txt": "text/plain",
+    "curve.png": "image/png",
 }
 
 # A DOM just large enough for the page. Text is only ever text here: a cell
@@ -92,7 +94,7 @@ const all = (node, tag) =>
 (async () => {
   await settle();
   const cards = byId("artifact-grid").childNodes;
-  const name = (card) => card.childNodes[0].text;
+  const name = (card) => card.childNodes.find((node) => node.className === "art-name").text;
   const preview = async () => {
     await settle();
     const body = byId("preview-body");
@@ -101,6 +103,7 @@ const all = (node, tag) =>
       rows: all(body, "tr").map((tr) => tr.childNodes.map((cell) => [cell.tag, cell.text])),
       texts: all(body, "pre").map((pre) => pre.text),
       notes: all(body, "p").map((note) => note.text),
+      images: all(body, "img").length,
     };
   };
   const shown = {};
@@ -234,8 +237,10 @@ def test_a_click_opens_the_preview(previews):
 
 
 def test_a_file_that_comes_late_is_not_drawn_into_the_next_one(visit):
+    assert "curve.png" in {opened for opened, _ in visit["next"].values()}
     for late, (opened, preview) in visit["next"].items():
         assert preview == visit["shown"][opened], f"{late} came after {opened}"
+        assert preview["images"] == (opened == "curve.png")
 
 
 def test_a_quoted_cell_is_one_cell(previews):

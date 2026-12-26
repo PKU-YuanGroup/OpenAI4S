@@ -429,6 +429,15 @@ describe("a finished answer's files (G-114)", () => {
     expect(made[2]?.querySelector(".af-thumb")?.classList.contains("af-dark")).toBe(true);
   });
 
+  it("draws no type beside a column of which no whole row was read", async () => {
+    BYTES[V("v-long")] = "contig,length\nc1," + "4".repeat(300_000);
+    const md = renderAnswer(`Artifacts:\n- [contigs.csv](${V("v-long")})`);
+    await settle();
+    const table = cards(md)[0]?.querySelector(".af-table") as FakeEl;
+    expect(table.querySelector(".af-shape")?.textContent).toBe("at least 0 rows × 2 columns");
+    expect(table.querySelectorAll(".af-col").map((col) => col.textContent)).toEqual(["contig", "length"]);
+  });
+
   it("opens the file from its picture as its link does", () => {
     const md = renderAnswer();
     const card = cards(md)[3] as FakeEl;

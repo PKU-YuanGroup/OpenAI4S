@@ -101,9 +101,10 @@ What else changes:
   right covers the whole page. The status line under the composer, which says
   what a stop, a cancel or a refresh achieved, is now repeated at the foot of
   that panel.
-- **The page of a shared session takes clicks again.** Since 0.2.0 its closed
-  preview covered the page, so a mouse reached neither the files nor "Run
-  locally" nor the language button. Sessions that are already shared get the new
+- **The page of a shared session now takes clicks.** Since 0.2.0, the first
+  release with this page, the closed preview covered it, so a mouse reached
+  neither the files nor "Run locally" nor the language button. Escape closes the
+  preview as well as its button. Sessions that are already shared get the new
   page when the daemon has been upgraded and restarted; a browser may keep the
   old one for up to an hour. In the preview of a CSV, a comma or a line break
   inside a quoted cell no longer splits it. A note says when only the first 200

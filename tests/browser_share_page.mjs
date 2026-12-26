@@ -23,6 +23,10 @@ const csp = source("share_router.py")
   .map((part) => part.slice(1, -1))
   .join("");
 const json = (value) => ["application/json", JSON.stringify(value)];
+// 150 rows and 60 columns: longer and wider than the window.
+const large = Array.from({ length: 151 }, (_, row) =>
+  Array.from({ length: 60 }, (_, column) => (row ? `r${row}c${column}` : `column_${column}`)).join(","),
+).join("\n");
 const answers = {
   "/": ["text/html", source("webui/share/share.html")],
   "/static/share.css": ["text/css", source("webui/share/share.css")],
@@ -33,9 +37,13 @@ const answers = {
     session: { name: "Dose response" },
     messages: [],
     cells: [],
-    artifacts: [{ filename: "dose.csv", content_type: "text/csv", size_bytes: 24, sha256: "0a" }],
+    artifacts: [
+      { filename: "dose.csv", content_type: "text/csv", size_bytes: 24, sha256: "0a" },
+      { filename: "large.csv", content_type: "text/csv", size_bytes: large.length, sha256: "0b" },
+    ],
   }),
   "/api/artifacts/0a": ["text/csv", "gene,padj\nTP53,0.01\n"],
+  "/api/artifacts/0b": ["text/csv", large],
 };
 
 const browser = await chromium.launch({
@@ -65,8 +73,11 @@ try {
   await page.click("#lang-btn");
   assert.equal(await page.locator("#artifacts h2").textContent(), "产物", "the language changes");
 
-  await page.click(".art");
-  await page.waitForSelector("table.csv");
+  const open = async (filename) => {
+    await page.locator(".art", { hasText: filename }).click();
+    await page.waitForSelector("table.csv");
+  };
+  await open("dose.csv");
   assert.deepEqual(await page.locator("table.csv th, table.csv td").allTextContents(), ["gene", "padj", "TP53", "0.01"]);
   const box = (selector) => page.locator(selector).last().boundingBox();
   const [close, name] = [await box("#preview-close"), await box("table.csv th")];
@@ -74,10 +85,24 @@ try {
 
   await page.click("#preview-close");
   assert.equal(await page.locator("#preview-overlay").isVisible(), false, "the preview closes");
-  await page.click(".art");
-  await page.waitForSelector("table.csv");
+  await open("dose.csv");
   await page.mouse.click(5, 5);
   assert.equal(await page.locator("#preview-overlay").isVisible(), false, "a click beside the preview closes it");
+
+  await open("large.csv");
+  await page.mouse.move(550, 400);
+  await page.mouse.wheel(20_000, 20_000);
+  await page.waitForFunction(() => {
+    const last = document.querySelector("table.csv tr:last-child td:last-child").getBoundingClientRect();
+    return last.right <= innerWidth && last.bottom <= innerHeight;
+  });
+  // Not `click`, which would scroll the button back into view first.
+  const button = await box("#preview-close");
+  await page.mouse.click(button.x + button.width / 2, button.y + button.height / 2);
+  assert.equal(await page.locator("#preview-overlay").isVisible(), false, "the close button stays in reach of the mouse");
+  await open("large.csv");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("#preview-overlay").isVisible(), false, "Escape closes the preview");
   assert.deepEqual(problems, []);
   console.log("shared page: ok");
 } finally {

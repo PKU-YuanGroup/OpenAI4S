@@ -249,7 +249,8 @@
   }
   /* The first `most` rows that hold anything. */
   function csvRows(txt, most) {
-    if (txt.indexOf("\n") < 0) txt = txt.replace(/\r/g, "\n"); // lines ended by CR alone
+    // Lines that end with CR alone, as the first one tells; a cell may hold an LF.
+    if (txt.indexOf("\n") < 0 || /^[^\r\n]*\r(?![\r\n])/.test(txt)) txt = txt.replace(/\r\n?/g, "\n");
     var rows = [], row = [];
     for (var at = 0; at <= txt.length && rows.length < most;) {
       var cell = readCell(txt, at);
@@ -302,6 +303,9 @@
     };
     document.getElementById("preview-overlay").onclick = function (ev) {
       if (ev.target.id === "preview-overlay") ev.currentTarget.hidden = true;
+    };
+    document.onkeydown = function (ev) {
+      if (ev.key === "Escape") document.getElementById("preview-overlay").hidden = true;
     };
 
     applyI18n();

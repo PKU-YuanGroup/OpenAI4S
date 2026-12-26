@@ -91,7 +91,8 @@ footer { margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--line);
  * the closed preview covers the page, and no click reaches it. */
 #preview-overlay[hidden] { display: none; }
 #preview-box { background: var(--panel); border-radius: 12px; max-width: 90vw; max-height: 90vh;
-               overflow: auto; padding: 16px; position: relative; }
-#preview-close { position: absolute; top: 10px; right: 10px; }
-#preview-body { margin-top: 36px; } /* below the close button */
+               display: flex; flex-direction: column; padding: 16px; }
+/* The button stands above the part that scrolls, so it stays in reach. */
+#preview-close { align-self: flex-end; }
+#preview-body { margin-top: 8px; overflow: auto; }
 #preview-body img { max-width: 100%; }

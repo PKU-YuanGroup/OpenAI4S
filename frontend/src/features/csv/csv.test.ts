@@ -43,11 +43,16 @@ describe("CSV quoted-newline: the paths agree", () => {
   });
 
   it("reads lines that end with CR alone, as Excel's CSV (Macintosh) and Python's csv do", () => {
-    const text = 'id,gene,note\r1,TP53,"two\rlines"\r2,TP53,b\r';
     const rows = [["id", "gene", "note"], ["1", "TP53", "two\nlines"], ["2", "TP53", "b"]];
-    expect(parseDelimited(text, ",")).toEqual(rows);
-    expect(tableShape(text, { filename: "mac.csv" })).toEqual({ rows: 2, columns: rows[0], head: rows.slice(1) });
-    expect(parseTable(text, { filename: "mac.csv" })).toHaveLength(2);
+    // The line break inside a cell can be another one than the lines end with.
+    for (const inside of ["\r", "\n", "\r\n"]) {
+      const text = `id,gene,note\r1,TP53,"two${inside}lines"\r2,TP53,b\r`;
+      expect(parseDelimited(text, ",")).toEqual(rows);
+      expect(tableShape(text, { filename: "mac.csv" })).toEqual({ rows: 2, columns: rows[0], head: rows.slice(1) });
+      expect(parseTable(text, { filename: "mac.csv" })).toHaveLength(2);
+    }
+    // Written twice through a text mode on Windows: this ends one line, not two.
+    expect(parseDelimited("a,b\r\r\n1,2\r\r\n", ",")).toEqual([["a", "b"], ["1", "2"]]);
   });
 });
 
@@ -117,19 +122,54 @@ describe("a table read from a prefix of its file", () => {
     }
   });
 
-  it("takes an opening quote for text where nothing closes it for longer than a cell can be", () => {
+  it("takes an opening quote for text where nothing closes it and rows go on behind it", () => {
     const line = (i: number) => `${i},text ${i},5\n`;
-    const text = "id,note,value\n1,a,5\n" + '2,"see below,5\n' + Array.from({ length: 6_000 }, (_, i) => line(i + 3)).join("");
+    const rows = Array.from({ length: 6_000 }, (_, i) => line(i + 3)).join("");
+    const text = "id,note,value\n1,a,5\n" + '2,"see below,5\n' + rows;
     const whole = parseDelimited(text, ",");
     expect(whole).toHaveLength(6_003);
     // The last row is whole, too, but a cut text does not tell.
     expect(parseDelimited(text, ",", true)).toEqual(whole);
     expect(parseDelimited(text.slice(0, -3), ",", true)).toEqual(whole.slice(0, -1));
     expect(whole[2]).toEqual(["2", '"see below', "5"]);
-    // 32,767 characters are what a cell can hold, so this one may end behind the cut.
+    // A cell takes up to 65,536 characters in a file, so this one may end behind the cut.
     const start = text.indexOf('"see');
-    expect(parseDelimited(text.slice(0, start + 32_767), ",", true)).toEqual(whole.slice(0, 2));
-    expect(parseDelimited(text.slice(0, start + 32_768), ",", true).length).toBeGreaterThan(2_000);
+    expect(parseDelimited(text.slice(0, start + 65_536), ",", true)).toEqual(whole.slice(0, 2));
+    expect(parseDelimited(text.slice(0, start + 65_537), ",", true).length).toBeGreaterThan(3_000);
+    // The quote in a name; rows with one cell more than the header, as R writes them; a blank first line.
+    for (const [head, first] of [
+      ['id,"size,value\n', "1,a,5\n"],
+      ["note,value\n", '1,"see below,5\n'],
+      ["\nid,note,value\n", '1,"see below,5\n'],
+    ]) {
+      const table = head! + first + rows;
+      expect(parseDelimited(table, ",", true)).toEqual(parseDelimited(table, ","));
+    }
+  });
+
+  it("makes no rows of a long cell that the prefix ends in", () => {
+    const answer = "Step 1: we mixed 5 mM NaCl, 5 mM Tris, and water, then waited.\n".repeat(2_000);
+    const json = JSON.stringify(Array.from({ length: 4_000 }, (_, i) => ({ gene: "G" + i, up: i % 2 === 0 })), null, 1).replace(/"/g, '""');
+    const log = Array.from({ length: 3_000 }, (_, i) => `2026-12-26 10:00:00,${100 + (i % 900)} INFO step ${i}\n`).join("");
+    for (const [header, long, end] of [
+      ["id,score,answer", answer, ""],
+      ["id,params", json, ""],
+      ["id,params,state", json, ",ok"],
+      ["id,log", log, ""],
+      ["note", answer, ""],
+    ] as const) {
+      const before = header === "note" ? "" : "7,".repeat(header.split(",").length - (end ? 2 : 1));
+      const row = `${before}"${long}"${end}\n`;
+      expect(row.length, header).toBeGreaterThan(80_000);
+      const text = header + "\n" + row + row;
+      const whole = parseDelimited(text, ",");
+      expect(whole, header).toHaveLength(3);
+      // Cut at every length of the second cell: only the header and the first row are whole.
+      const second = header.length + 1 + row.length;
+      for (let cut = second + 60; cut < text.length; cut += 9_973) {
+        expect(parseDelimited(text.slice(0, cut), ",", true), `${header} ${cut - second}`).toEqual(whole.slice(0, 2));
+      }
+    }
   });
 
   it("names the columns where no row under them is whole", () => {
@@ -164,6 +204,8 @@ describe("delimiterFor", () => {
     expect(delimiterFor("x.csv", "", "a\tb\tc")).toBe(",");
     // `save_artifact("table.txt", content_type="text/tsv")`: there are more commas than tabs.
     expect(delimiterFor("table.txt", "text/tsv", 'Treatment ("low, mid, high")\tn')).toBe("\t");
+    // The share page, the card and the server go by the name.
+    expect(delimiterFor("de.csv", "text/tsv", "id,gene,padj")).toBe(",");
   });
 
   it("sniffs the widest split when the name is not csv/tsv", () => {
@@ -259,10 +301,10 @@ describe("undeclared tables, as pandas writes them", () => {
   });
 
   it("reads a header whose first name stands in brackets, unless JSON could open so", () => {
-    for (const name of ["[Na+]", "{x}", "[mean]", "[ %]", "{1}", "[.5]"]) {
+    for (const name of ["[Na+]", "{x}", "[mean]", "[ %]", "{1}", "[.5]", "[18F]FDG", "[3H]thymidine", "[1-13C]pyruvate", "[NaN3]", "[2E]", "[true mean]"]) {
       expect(parseTable(name + "\tconc\n1\t2\n", undeclared), name).toEqual([{ [name]: "1", conc: "2" }]);
     }
-    for (const text of ['["a"]', "[ [1]]", "[{}]", "[-1]", "[null]", "[NaN, 1]", '{ "a":1}', "{}"]) {
+    for (const text of ['["a"]', "[ [1]]", "[{}]", "[]", "[-1]", "[1.5e-3 ]", "[null]", "[NaN, 1]", "[-Infinity]", '{ "a":1}', "{}"]) {
       expect(parseTable(text + "\nx\ty\n", undeclared), text).toBeNull();
     }
   });

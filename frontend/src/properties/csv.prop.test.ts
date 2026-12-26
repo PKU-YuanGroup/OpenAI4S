@@ -135,6 +135,8 @@ describe("reading a delimited table", () => {
           });
         });
       }),
+      // A bracketed first name of an undeclared table is drawn once in some 200 runs.
+      { examples: [[{ header: ["[Na+]", "conc"], rows: [["140", "7.4"]], sep: "\t", declared: "none", eol: "\n", leadingBlank: false, trailingEol: true }]] },
     );
   });
 
@@ -158,9 +160,8 @@ describe("reading a delimited table", () => {
   });
 
   /**
-   * Rule: the first record is the header as written, the line breaks of its
-   * quoted cells included, and nothing of the rows below. A quote inside a
-   * cell written without quoting (`12" pipe`) is text wherever it stands.
+   * Rule: where the first name runs over a line break, the character behind its
+   * closing quote separates the columns, whatever the names behind it hold.
    */
   it("finds an undeclared delimiter behind a first name with a line break", async () => {
     // As pandas writes a table: a name that holds another delimiter is not quoted for it.
@@ -175,6 +176,11 @@ describe("reading a delimited table", () => {
     );
   });
 
+  /**
+   * Rule: the first record is the header as written, the line breaks of its
+   * quoted cells included, and nothing of the rows below. A quote inside a
+   * cell written without quoting (`12" pipe`) is text wherever it stands.
+   */
   it("ends the header's record where the header ends", async () => {
     const row = fc.array(fc.oneof(cellText.map((cell) => writeCell(cell, ",", true)), inch), { minLength: 1, maxLength: 5 });
     await fc.assert(
