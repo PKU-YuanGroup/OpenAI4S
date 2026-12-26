@@ -42,6 +42,8 @@ const COPY: CopyTable = {
       "The cancellation was not confirmed; the job may still be running and billing.",
     "compute.reason.requested": "Cancelled on request.",
     "compute.reason.released": "Cancelled when the session released its remote compute.",
+    "compute.reason.sandboxDestroyed":
+      "Ended when its sandbox was destroyed: another job in it was cancelled, or the session released its remote compute.",
     "compute.reason.noCodeHost":
       "The job was already gone and had left no exit code: it was killed, or its host restarted. How it ended is not known. Its files were not collected; they are still in its directory on the host.",
     "compute.reason.noCodeSandbox":
@@ -112,6 +114,8 @@ const COPY: CopyTable = {
     "compute.reason.unconfirmed": "取消未获确认，任务可能仍在运行并计费。",
     "compute.reason.requested": "已按请求取消。",
     "compute.reason.released": "会话释放远程计算资源时一并取消。",
+    "compute.reason.sandboxDestroyed":
+      "沙箱被销毁，任务随之结束：可能是取消了同一沙箱里的另一个任务，也可能是会话释放了远程计算资源。",
     "compute.reason.noCodeHost":
       "任务的进程此前就已经不在了，也没有留下退出码：可能被终止，或主机重启过，结局未知。文件没有收回，仍在那台主机的任务目录里。",
     "compute.reason.noCodeSandbox":
@@ -165,6 +169,7 @@ const SERVICE_REASONS: ReadonlyMap<string, string> = new Map([
   ],
   ["user_cancelled", "compute.reason.requested"],
   ["handle_closed", "compute.reason.released"],
+  ["sandbox_destroyed", "compute.reason.sandboxDestroyed"],
   [
     "the job had already ended and left no exit code (it was killed, or its host restarted), so its outcome is not known; its files were not collected, they are still in its directory on the host",
     "compute.reason.noCodeHost",

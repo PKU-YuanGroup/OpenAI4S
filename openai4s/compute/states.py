@@ -94,6 +94,9 @@ REASON_USER_CANCELLED = "user_cancelled"
 #: code: it was killed, or its host restarted. Recorded on ``failed``, which
 #: then claims neither an outcome nor that the stop is what ended the job.
 REASON_NO_EXIT_CODE = "no_exit_code"
+#: The sandbox it shared was destroyed to stop something else in there. The job
+#: ended with that, though nobody had asked for this one to stop.
+REASON_SANDBOX_DESTROYED = "sandbox_destroyed"
 
 # --- the transition table -------------------------------------------------
 
@@ -211,6 +214,7 @@ __all__ = [
     "REASON_HANDLE_CLOSED",
     "REASON_NO_EXIT_CODE",
     "REASON_OUTPUTS_UNVERIFIED",
+    "REASON_SANDBOX_DESTROYED",
     "REASON_SUBMIT_INDETERMINATE",
     "REASON_SUBMIT_REJECTED",
     "REASON_USER_CANCELLED",

@@ -217,8 +217,11 @@ GPU needed).
 throttle. Back off ~60s and stagger fan-out submissions; closing containers
 frees nothing here.
 
-`not_found` — the container was already gone (a preemption or a prior
-terminate). The submit cold-starts a fresh one; nothing to do beyond noting it.
+`not_found` — from `submit_job()`: the container it had just created exited
+before the job could start. For `self_hosted` that is the NIM server failing to
+start, and its log says why (`docker logs`, with the id in the message). A
+resubmit runs into the same thing. A container that ended after earlier jobs
+ran in it is no error: the submit replaces it, see "Warm reuse and `close()`".
 
 A plain non-zero `exit_code` with logs is the NIM tool failing on inputs —
 inspect `stdout_tail`/`stderr_tail`. A `4xx`/`5xx` in the curl output means the
@@ -236,10 +239,15 @@ a warmed container rather than a fetch inside every job.
 
 ## Warm reuse and `close()`
 
-One handle = one container. The first `submit_job()` creates it; subsequent
-calls reuse it warm (weights stay hot in the NIM server). A `.result()` harvest
-does **not** terminate the container — it runs until `c.close()`. Every handle
-ends with `c.close()` after its last job, which is what tears the container
-down (`docker rm -f`). **Sequential only**: each submit wipes `/work`, so call
-job N+1's `submit_job()` only after `.result()` has reported job N terminal;
-for parallel jobs use separate handles.
+The first `submit_job()` creates a container; subsequent calls reuse it warm
+(weights stay hot in the NIM server), from another handle too. A `.result()`
+harvest does **not** terminate the container — it runs until `c.close()`. Call
+that after the last job: it tears the container down (`docker rm -f`), and
+whatever still runs in there ends. **Sequential only**: each submit wipes
+`/work`, so call job N+1's `submit_job()` only after `.result()` has reported
+job N terminal. A second handle does not get a container of its own.
+
+`job.cancel()` removes the container as well, and every job in it ends. The next
+`submit_job()` creates a new one, as it does when the container was removed or
+has stopped. The NIM server starts cold there, and nothing that earlier jobs
+installed is in it. Unless you cancelled yourself, a `[note]` says so.

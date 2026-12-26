@@ -1296,19 +1296,32 @@ describe("a refresh or a cancel updates the row it was for", () => {
     expect(textOf(rowOf("job-8"))).toContain("会话释放远程计算资源时一并取消。");
     await speak("en");
     expect(textOf(rowOf("job-8"))).toContain("Cancelled when the session released its remote compute.");
+    // Nobody cancelled this one: it ended with the sandbox it shared.
+    service.write("job-8", { termination_reason: "sandbox_destroyed" });
+    await loadComputeTasks("f");
+    expect(textOf(rowOf("job-8"))).toContain("another job in it was cancelled");
+    await speak("zh");
+    expect(textOf(rowOf("job-8"))).toContain("取消了同一沙箱里的另一个任务");
   });
 
   it("a released job says that it was released, not what was written on it before", async () => {
-    const service = fakeService({ f: jobs(["job-1", "job-2"]) });
-    // Releasing writes only `termination_reason`; `reason` stays from before.
+    const service = fakeService({ f: jobs(["job-1", "job-2", "job-3"]) }, 20);
+    // A record keeps what its submit ran into, and an old one any other note.
     service.write("job-1", { reason: CANCEL_NOTE });
     service.write("job-1", { status: "cancelled", termination_reason: "handle_closed" });
     // A failure writes both, and there the reason is the one to read.
     service.write("job-2", { status: "failed", reason: "exit code 137", termination_reason: "outputs_unverified" });
+    service.write("job-3", {
+      status: "cancelled",
+      reason: "the provider did not answer",
+      termination_reason: "sandbox_destroyed",
+    });
     await open("all");
     expect(textOf(rowOf("job-1"))).toContain("Cancelled when the session released its remote compute.");
     expect(textOf(rowOf("job-1"))).not.toContain("may still be running");
     expect(textOf(rowOf("job-2"))).toContain("exit code 137");
+    expect(textOf(rowOf("job-3"))).toContain("Ended when its sandbox was destroyed");
+    expect(textOf(rowOf("job-3"))).not.toContain("did not answer");
   });
 
   it("words what the service writes on a job that was already over when it was stopped", async () => {

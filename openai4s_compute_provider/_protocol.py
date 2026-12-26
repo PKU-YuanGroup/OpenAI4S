@@ -26,6 +26,8 @@ class ByocProvider(Protocol):
     """The full provider surface. ``list_dir`` / ``list_volumes`` /
     ``read_file`` are optional — a provider without a browsable persistent
     store simply omits them and the matching op surfaces ``invalid_request``.
+    ``has_ended`` is optional too: without it, a submit that fails because the
+    sandbox is over looks like any other failure.
     """
 
     secret_env_prefixes: tuple[str, ...]
@@ -64,6 +66,14 @@ class ByocProvider(Protocol):
 
     def terminate(self, sandbox_id: str) -> None: ...
 
+    def has_ended(self, sandbox_id: str) -> bool:
+        """Whether this sandbox has ended and will never run anything again:
+        its lifetime ran out, its main process exited, or it was removed.
+        Asked only after an upload into it failed. Answer True only on the
+        provider's word, and raise when it cannot be asked: on a True the host
+        gives the sandbox up and sends the job to a new one."""
+        ...
+
     def list_dir(
         self, root: str, path: str, *, limit: int | None = None
     ) -> list[dict[str, Any]]:
@@ -91,6 +101,11 @@ class ByocError(Exception):
     """A structured provider failure. ``kind`` is one of
     ``BASE_ERROR_KINDS``; anything else is coerced to ``transient`` before it
     reaches the host."""
+
+    #: A ``transient`` failure of ``create_sandbox`` may have left a sandbox
+    #: behind, so the host keeps a record of it. A provider that knows better sets
+    #: this to False on the error: nothing was started, or it is gone again.
+    may_have_started = True
 
     def __init__(self, kind: str, msg: str = ""):
         self.kind = kind

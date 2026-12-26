@@ -26,7 +26,7 @@ back ``unauthorized``); a maintainer with an account should still run one job:
   modal.Sandbox.create(*cmd, app=, image=, timeout=, tags=, gpu=, cpu=, memory=, client=)
   modal.Sandbox.from_id(sandbox_id, client=...)
   modal.Sandbox.list(app_id=..., tags=..., client=...)
-  Sandbox.object_id · Sandbox.get_tags() · Sandbox.terminate()
+  Sandbox.object_id · Sandbox.get_tags() · Sandbox.poll() · Sandbox.terminate()
   Sandbox.exec(*argv, text=False, timeout=, env=) -> ContainerProcess
   ContainerProcess.stdout / .stderr (iterated for bytes) · .stdin.write/.drain/.write_eof · .wait()
   modal.exception.{AuthError, PermissionDeniedError, NotFoundError,
@@ -155,12 +155,16 @@ class ModalProvider:
         # Owner stamped LAST so an incoming tag can never override it.
         merged[OWNER_TAG] = install_id
         modal = self._sdk()
-        app = self._call(
-            modal.App.lookup,
-            self._app_name,
-            create_if_missing=True,
-            client=self._client,
-        )
+        try:
+            app = self._call(
+                modal.App.lookup,
+                self._app_name,
+                create_if_missing=True,
+                client=self._client,
+            )
+        except ByocError as e:
+            e.may_have_started = False  # no sandbox was asked for yet
+            raise
         if "image" in opts:
             image_kwargs = {}
             if "add_python" in opts:
@@ -280,6 +284,19 @@ class ModalProvider:
             raise
         finally:
             self._handles.pop(sandbox_id, None)
+
+    def has_ended(self, sandbox_id: str) -> bool:
+        """Whether the sandbox's lifetime ran out, or something terminated it.
+
+        Its tags can still be read then, and `exec` is refused as a conflict,
+        which Modal also answers for other reasons. The exit status is what
+        tells: there is none while the sandbox runs."""
+        try:
+            return self._call(self._sandbox(sandbox_id).poll) is not None
+        except ByocError as e:
+            if e.kind == "not_found":
+                return True
+            raise
 
     # ── internals ─────────────────────────────────────────────────────────
     def _sdk(self) -> Any:

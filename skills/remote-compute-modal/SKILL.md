@@ -12,7 +12,7 @@ capabilities:
 
 ---
 
-You're dispatching to **Modal**: each handle is one Modal Sandbox, a
+You're dispatching to **Modal**: the jobs run in one Modal Sandbox, a
 container on the user's own Modal account, created on the first
 `submit_job()` and torn down by `c.close()`. Inputs are untarred into
 `/work`, the job wrapper runs there, and `/work/out.tar.gz` is harvested
@@ -138,10 +138,16 @@ back as `kind` instead:
 
 ## Warm reuse and `close()`
 
-One handle = one sandbox. The first `submit_job()` creates it, later ones reuse
-it, and a harvest does not stop it: it runs, and bills, until `c.close()` or
-its lifetime ends. End every handle with `c.close()` after its last job.
-**Sequential only**: each submit wipes `/work`, so submit job N+1 only after
-`.result()` reported job N terminal; use separate handles for parallel jobs.
+The first `submit_job()` creates a sandbox, later ones reuse it, from another
+handle too, and a harvest does not stop it: it runs, and bills, until
+`c.close()` or its lifetime ends. Call `c.close()` after the last job; whatever
+still runs in there ends. **Sequential only**: each submit wipes `/work`, so
+submit job N+1 only after `.result()` reported job N terminal. A second handle
+does not get a sandbox of its own.
 `host.compute.set_concurrency_limit(k)` holds the whole session, sub-agents
 included, to the user's ceiling; this provider's own ceiling is 8 live jobs.
+
+`job.cancel()` destroys the sandbox as well, and every job in it ends. The next
+`submit_job()` creates a new one, as it does when the lifetime of the old one ran
+out. Nothing that earlier jobs installed is in it. Unless you cancelled yourself,
+a `[note]` says so.

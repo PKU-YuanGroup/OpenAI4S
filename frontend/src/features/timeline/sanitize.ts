@@ -1108,9 +1108,10 @@ function optionalCount(value: unknown): number | undefined {
 function sanitizeComputeTask(raw: unknown): ComputeTask {
   const task = asRecord(raw);
   const outputs = asRecord(task.outputs);
-  // Releasing a job writes only `termination_reason`. Its `reason` is still
-  // the last one from before, such as a cancel that was not confirmed.
-  const released = task.termination_reason === "handle_closed";
+  // What ended these is in `termination_reason`. A `reason` beside it is from
+  // before, such as a submit that got no answer.
+  const released =
+    task.termination_reason === "handle_closed" || task.termination_reason === "sandbox_destroyed";
   return {
     job_id: publicText(task.job_id, 120),
     provider: publicText(task.provider, 64),

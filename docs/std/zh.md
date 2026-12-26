@@ -795,7 +795,7 @@ JSON 响应会被完整解析后放在 `result["json"]` 下（响应体最多 2 
 用 `create()` 绑定一次即可；每个方法的审批弹窗仍会把关实际的远程执行。对 `byoc:*` 提供方，请向 `create()` 传入 `provider_params`，例如 `create('byoc:nvidia', provider_params={'nvidia': {'model': 'boltz2', 'gpu': 'A100'}})`。`timeout`（容器存活时间，单位秒）可选；省略时取该提供方在设置中的默认值。
 
 ## host.ComputeInstance.submit_job
-<!-- en: d5fe8e6fca -->
+<!-- en: cbf04b917a -->
 
 暂存输入、写出作业脚本并分派作业。
 
@@ -803,7 +803,7 @@ JSON 响应会被完整解析后放在 `result["json"]` 下（响应体最多 2 
 
 打印返回的 Job（它的 repr 就是恢复用的句柄），然后结束该 Cell。在之后的 Cell 中调用 `.result()` 轮询；正是这次调用去探查远端并收取输出。Host 不会在后台代为执行任何操作，所以从未被轮询的作业永远不会被收取。
 
-对 byoc 提供方，同一句柄上的第一次 `submit_job()` 会创建容器，之后的调用复用该容器（权重和缓存保持预热）。只能顺序提交：必须等 `.result()` 报告作业 N 已到终态后，再提交作业 N+1，因为每次提交都会清空 `/work`。
+对 byoc 提供方，第一次 `submit_job()` 会创建容器，之后的调用复用该容器（权重和缓存保持预热），换一个句柄也一样。只能顺序提交：必须等 `.result()` 报告作业 N 已到终态后，再提交作业 N+1，因为每次提交都会清空 `/work`。
 
 - `intent` —— 必填，审批弹窗中的一行标题；写明工具、目标和规模，例如 `intent='run boltz2 on 3 seqs (A100, ~8min)'`。
 - `command` —— 作业脚本。调度器指令写在开头；当前目录是为每个作业新建的工作目录；用 `'./<dst_filename>'` 引用输入。
@@ -891,13 +891,15 @@ JSON 响应会被完整解析后放在 `result["json"]` 下（响应体最多 2 
 作业仍在运行时返回 `{'status': 'running', ...}`。到达终态后返回 `{status, exit_code, output_files, featured_files, left_on_remote, left_on_remote_files?, remote_workdir, stdout_tail?, stderr_tail?, job_wall_s?, ...}`。在 `status='failed'` 或 `status='timed_out'` 时不会抛出异常——请读取 `exit_code` / `error_kind`。
 
 ## host.ComputeJob.cancel
-<!-- en: fcf957c800 -->
+<!-- en: 52eccf8b49 -->
 
 终止正在运行的作业（调度器取消 / 进程组 `SIGTERM` / 沙箱终止）。
 
 这是唯一能杀掉作业的操作——用户的 Stop 按钮、内核崩溃或退出 `repl` Cell 都不会自动取消作业；远程工作会继续运行并持续计费，直到你轮询到它的终态或取消它。当你确实想停止远程工作并释放资源分配时，调用它（或 `c.close()`）。
 
 已经结束的作业不会被取消，而是先收取它的输出：`status` 是它的真实结局，并带有 `conflict`，之后 `.result()` 会返回这些文件。没有留下退出码的作业记为 `failed`，结局未知。
+
+对 byoc，取消会销毁沙箱，其中的作业全部随之结束：`released` 列出一起停止的其他作业，`already_terminal` 列出此前已经结束、先收取了输出的作业。下一次 `submit_job()` 会在新的沙箱里运行。
 
 抛出的错误若带有 `.indeterminate is True`（或其 `error_kind` 属于封闭的“取消结果不确定”集合），表示远端没有确认已停止。不要把这种情况当作已取消。
 
@@ -1339,9 +1341,9 @@ Web 会话在工作进程启动前写入一条持久回执（记录代码的 SHA
 读取一个远程作业当前或最终的结果，并收取已就绪的输出。
 
 ## tools.compute_cancel
-<!-- en: 9ee9ae24c6 -->
+<!-- en: beded124f1 -->
 
-取消一个指定的、正在运行的远程计算作业。
+取消一个指定的、正在运行的远程计算作业。对沙箱类提供方（`byoc:*`），这会销毁沙箱，其中的其他作业也全部随之结束。
 
 ## tools.compute_close
 <!-- en: 66bb92d6cf -->

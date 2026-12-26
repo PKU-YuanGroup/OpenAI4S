@@ -4064,10 +4064,10 @@ class SessionRunner:
             record_diagnostic(
                 error, surface="compute:cancel", request_id=correlation_id()
             )
+            self._register_stop_harvests(root_frame_id, manager)
             record = self.store.get_compute_job(job_id) or {"job_id": job_id}
             if is_terminal(record.get("status")):
                 # It ended while this cancel was on its way.
-                self._register_stop_harvests(root_frame_id, manager)
                 return compute_tasks.already_terminal(compute_tasks.public_task(record))
             # `ComputeManager.cancel` already maps every failure onto the
             # closed cancel-reason set (`_cancel_failure`); anything that
@@ -4086,13 +4086,15 @@ class SessionRunner:
                 "task": compute_tasks.public_task(record),
             }
 
+        # Whatever became of this job: another one may have finished in the
+        # sandbox that was destroyed for it, and been collected first.
+        self._register_stop_harvests(root_frame_id, manager)
         record = self.store.get_compute_job(job_id) or {
             "job_id": job_id,
             **(outcome or {}),
         }
         task = compute_tasks.public_task(record)
         if isinstance(outcome, Mapping) and outcome.get("conflict"):
-            self._register_stop_harvests(root_frame_id, manager)
             actual = str(
                 (outcome.get("conflict") or {}).get("actual")
                 or outcome.get("status")

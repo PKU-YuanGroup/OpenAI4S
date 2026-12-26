@@ -89,6 +89,9 @@ class ByocResident:
         self._creds: dict[str, str] = {}
         self._scrub: list[str] = []
         self._install_id: str = ""
+        # Whether a create or a submit has come to the call that starts the
+        # sandbox or the job.
+        self._starting = False
 
     # ── lifecycle ────────────────────────────────────────────────────────────
 
@@ -151,6 +154,9 @@ class ByocResident:
         except Exception as e:  # noqa: BLE001
             sys.stderr.write(self._redact(traceback.format_exc()))
             reply = {"ok": False, "kind": "transient", "msg": self._redact(repr(e))}
+        if op in ("create", "submit") and not reply["ok"] and not self._starting:
+            # Certain, although `transient` alone would mean that it may be there.
+            reply["indeterminate"] = False
         fd = os.open(
             os.path.join(stage, "reply.json"),
             os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
@@ -330,11 +336,16 @@ class ByocResident:
     )
 
     def _op_create(self, req: dict[str, Any]) -> dict[str, Any]:
-        sid = self._p.create_sandbox(
-            req["spec"],
-            req["install_id"],
-            tags=req.get("tags") or {},
-        )
+        self._starting = True
+        try:
+            sid = self._p.create_sandbox(
+                req["spec"],
+                req["install_id"],
+                tags=req.get("tags") or {},
+            )
+        except ByocError as e:
+            self._starting = e.may_have_started
+            raise
         # Write sid to stage/sandbox_id IMMEDIATELY so the host can terminate
         # it if an abort (Stop -> SIGTERM) lands between here and reply.json
         # being written. SIGTERM -> os._exit (see _prologue), so use
@@ -355,7 +366,9 @@ class ByocResident:
         try:
             owner = self._p.read_owner(sid)
         except Exception:
-            self._best_effort_terminate(sid, stage=self._stage(req))
+            self._starting = not self._best_effort_terminate(
+                sid, stage=self._stage(req)
+            )
             raise
         if owner != req["install_id"]:
             gone = self._best_effort_terminate(sid, stage=self._stage(req))
@@ -384,11 +397,16 @@ class ByocResident:
         except Exception:
             return False
         if stage:
-            try:
-                os.unlink(os.path.join(stage, "sandbox_id"))
-            except OSError:
-                pass
+            self._nothing_left(stage)
         return True
+
+    @staticmethod
+    def _nothing_left(stage: str) -> None:
+        """Take the sandbox's id back out of the stage directory: it is gone."""
+        try:
+            os.unlink(os.path.join(stage, "sandbox_id"))
+        except OSError:
+            pass
 
     @staticmethod
     def _drain_wait(r) -> int:
@@ -396,6 +414,26 @@ class ByocResident:
         for _ in r.stdout:
             pass
         return r.wait()
+
+    def _refuse_if_ended(self, sid: str, stage: str) -> None:
+        """Raise ``not_found`` when an upload failed because the sandbox is over.
+
+        Providers word that differently: `docker exec` exits 1, Modal reports a
+        conflict. The host has to tell it from every other failure, since only
+        then may it send the job to a new sandbox. So this is asked before the
+        job is launched, never after. A provider without the optional hook, or
+        one that cannot answer now, leaves the failure as it was.
+        """
+        has_ended = getattr(self._p, "has_ended", None)
+        try:
+            ended = callable(has_ended) and has_ended(sid)
+        except Exception:
+            return
+        if ended:
+            self._nothing_left(stage)
+            raise ByocError(
+                "not_found", f"sandbox {sid} has ended; the job was not started"
+            )
 
     def _op_submit(self, req: dict[str, Any]) -> dict[str, Any]:
         sid = req["sandbox_id"]
@@ -476,14 +514,11 @@ class ByocResident:
                 )
             rc = self._drain_wait(r)
         except Exception:
+            self._refuse_if_ended(sid, stage)
             _disarm_keepalive()
             raise
-        finally:
-            try:
-                os.unlink(in_tgz)
-            except OSError:
-                pass
         if rc != 0:
+            self._refuse_if_ended(sid, stage)
             _disarm_keepalive()
             raise ByocError(
                 "invalid_request",
@@ -491,6 +526,12 @@ class ByocResident:
                 f"tar/bash, rc=2 -> corrupt input archive, rc=1 -> {WORK} not "
                 f"writable)",
             )
+        # Not before it has arrived: if the sandbox has ended, the host sends the
+        # same archive to another one.
+        try:
+            os.unlink(in_tgz)
+        except OSError:
+            pass
         # POST-upload recompute of the relative watchdog anchor: fresh
         # remaining life from the absolute deadline on this clock. The wrapper
         # re-anchors it on the SANDBOX clock within the launch exec's dispatch
@@ -523,6 +564,12 @@ class ByocResident:
         # wrapper-owned: timeout(1) lives INSIDE the wrapper wrapping
         # `bash run.sh` only, so a job/deadline kill can never take the
         # tar->.phase staging down with it.
+        #
+        # From here on the job may be running, or have run until its sandbox
+        # ended, whatever comes back. An exit code proves no more than an error:
+        # `docker exec` exits 255 when it loses the daemon behind a job that goes
+        # on. The host takes any kind but `transient` for a job that did not start.
+        self._starting = True
         try:
             r2 = self._p.exec(
                 sid,
@@ -534,18 +581,15 @@ class ByocResident:
                 ],
             )
             rc2 = self._drain_wait(r2)
+            unconfirmed = f"exit code {rc2}" if rc2 != 0 else ""
+        except ByocError as e:
+            unconfirmed = f"{e.kind}: {e.msg}"
         except Exception:
             _disarm_keepalive()
             raise
-        if rc2 != 0:
-            # Practically only a cd/parse failure can land here ({ cmd & }
-            # forks before it can fail) — definitive, so no resubmit hint.
+        if unconfirmed:
             _disarm_keepalive()
-            raise ByocError(
-                "invalid_request",
-                f"wrapper launch failed (rc={rc2}; inputs were staged to "
-                f"{WORK} but the job did not start)",
-            )
+            raise ByocError("transient", f"the launch was not confirmed: {unconfirmed}")
         # Additive diagnostics field (old hosts ignore it): which launch form
         # ran — selftests pin the vintage-detection arms on it.
         return {"ok": True, "wrapper_deadline_aware": wrapper_new}
