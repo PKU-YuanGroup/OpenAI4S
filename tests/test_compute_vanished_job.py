@@ -174,6 +174,7 @@ def test_a_job_that_was_killed_is_over(lab, who):
     assert (reply["status"], reply["exit_code"]) == (states.FAILED, None)
     assert _over_without_a_code(session, killed.id, "killed")
     assert f"/work/{killed.id}" in _row(session, killed.id)["reason"]
+    assert f"/work/{killed.id}" in reply["hint"]
     assert _page(session).status({})["live"] == 1
     assert session.result({"job_id": beside.id})["status"] == states.RUNNING
     # What it had done by then is there for the next one.

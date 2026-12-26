@@ -29,7 +29,12 @@ from pathlib import Path
 import pytest
 
 from openai4s.compute import states
-from openai4s.compute.manager import ComputeError, ComputeManager
+from openai4s.compute.manager import (
+    HARVEST_MARGIN_S,
+    MIN_RUN_S,
+    ComputeError,
+    ComputeManager,
+)
 from openai4s.compute.stage11 import harvest_artifact_receipts
 from openai4s.store import get_store
 from openai4s_compute_provider import (
@@ -717,6 +722,57 @@ def test_files_that_did_not_arrive_are_there_for_the_next_job(folders, command, 
     assert _collected_for(session, second)["answer.txt"] == "42\n"
     session.close({"provider": "byoc:folders"})
     assert "hint" not in session.result({"job_id": first}), "they went with the sandbox"
+
+
+def test_what_a_job_had_saved_when_its_time_ran_out_is_kept(folders):
+    """Beside `out/`, to go on from. Its record says that the command was stopped and
+    nothing went wrong, and the submit of the job that was to go on deleted it."""
+    session = folders("ws")
+    first = _send(session, "echo 42 > checkpoint; sleep 60", timeout_seconds=2)
+    work = _work(folders, session, first)
+    _wait_for(work, first)
+    reply = session.result({"job_id": first})
+    assert reply["status"] == states.TIMED_OUT
+    assert f"/work/{first}" in reply["hint"]
+
+    second = _send(session, f"cp ../{first}/checkpoint out/")
+
+    _wait_for(work, second)
+    assert session.result({"job_id": second})["status"] == states.SUCCEEDED
+    assert _collected_for(session, second)["checkpoint"] == "42\n"
+
+
+@pytest.mark.parametrize(
+    "who, left, way_out",
+    [
+        ("the agent", None, "another job there can copy what you need"),
+        ("the agent", 600, "if it is submitted within 9 min"),
+        ("the agent", -10, "the next job is likely to destroy that"),
+        ("the agent, after a restart", None, "no other job of yours is sent there"),
+    ],
+)
+def test_the_way_to_what_did_not_arrive_does_not_destroy_it(
+    agent, cloud, who, left, way_out
+):
+    """Each time the advice was to copy it with another job. If that job destroys the
+    sandbox first, the files are lost, and to one in a new sandbox they are nowhere."""
+    job = {"provider": "byoc:fake", "command": "train.py"}
+    first = agent.submit({**job, "outputs": ["*.txt"]})["job_id"]
+    cloud.finish(0, first)
+    if left:
+        agent._sandbox_deadlines["fake"] = (
+            time.time() + HARVEST_MARGIN_S + MIN_RUN_S + left
+        )
+    if who != "the agent":
+        agent = _page(agent)
+
+    hint = agent.result({"job_id": first})["hint"]
+
+    assert way_out in hint and f"in /work/{first}" in hint
+    second = agent.submit(job)["job_id"]
+    same = _row(agent, second)["sandbox_id"] == "sbx-1"
+    assert same is ("another job there can copy" in hint)
+    assert ("sbx-1" in cloud.running) is ("likely to destroy that" not in hint)
 
 
 def test_a_job_that_fails_again_and_again_does_not_fill_the_sandbox(folders):

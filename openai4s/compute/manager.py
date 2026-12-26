@@ -528,7 +528,7 @@ _NOTHING_LEFT = {
     "processes": (
         "none of its processes is in its sandbox any more, and no exit code that can be "
         "read (it may have been killed), so its outcome is not known; its files were not "
-        "collected; as long as the sandbox runs, a later job there can copy them from: "
+        "collected; for as long as the sandbox runs, they are in there, in: "
     ),
     "directory": (
         "its directory in the sandbox was deleted, with its exit code and its files, so "
@@ -3680,29 +3680,58 @@ class ComputeManager:
         """Whether a job that is over may have done work that nobody has got.
 
         It left no exit code. Or nothing of it arrived, not even its logs, because its
-        archive could not be made or was refused. Or its command exited with 0 and what
-        it had promised was not in there: that may lie beside ``out/``. If the command
-        failed, a missing file is no surprise, and a script may fail many times until
-        it works. Its directories are not kept.
+        archive could not be made or was refused. Or a time limit stopped it, and what
+        it had saved to go on from may lie beside ``out/``. Or its command exited with 0
+        and what it had promised was not in there: that may lie beside it too. If the
+        command failed, a missing file is no surprise, and a script may fail many times
+        until it works. Its directories are not kept.
         """
         if row["exit_code"] is None:
             return row["termination_reason"] == states.REASON_NO_EXIT_CODE
-        if not row["artifact_manifest"]:
+        if not row["artifact_manifest"] or row["status"] == states.TIMED_OUT:
             return True
         unverified = row["termination_reason"] == states.REASON_OUTPUTS_UNVERIFIED
         return row["exit_code"] == 0 and unverified
 
     def _say_where_it_is(self, result: dict, row: dict) -> None:
         """Tell whoever asks for a sandbox job how to get what did not arrive."""
-        if not row.get("workdir") or result["exit_code"] is None:
-            return  # one that left no exit code has it in its reason
+        if not row.get("workdir") or not self._unfetched(row | result):
+            return
+        if result["exit_code"] is None and not str(result.get("reason")).startswith(
+            _NOTHING_LEFT["processes"]
+        ):
+            return  # nothing is left there, or nobody knows
         pid, sandbox_id = row["provider"].split(":", 1)[1], row["sandbox_id"]
-        if self._unfetched(row | result) and not self._is_destroyed(pid, sandbox_id):
-            result["hint"] = (
-                f"what the job wrote is still in its sandbox, in {row['workdir']}, for "
-                f"as long as that runs: another job there can copy it into its own "
-                f"out/, with `cp -rL`, since an archive with a link in it is refused"
+        if self._is_destroyed(pid, sandbox_id):
+            return
+        # Only a job that gets in there can fetch it. The next one does not once this
+        # manager has no sandbox to reuse, or one without time, which it destroys first.
+        time_left = self._time_for_jobs(pid) - MIN_RUN_S
+        if self._sandboxes.get(pid) != sandbox_id:
+            way_out = (
+                "no other job of yours is sent there, so copy it with the provider's own "
+                "tools (`docker cp`)"
             )
+        elif time_left < 60:
+            way_out = (
+                "the next job is likely to destroy that, because hardly any time is left "
+                "in there, so copy it before with the provider's own tools (`docker cp`)"
+            )
+        else:
+            by_then = (
+                f", if it is submitted within {int(time_left // 60)} min"
+                if time_left < math.inf
+                else ""
+            )
+            way_out = (
+                f"another job there can copy what you need of it into its own "
+                f"out/{by_then}; use `cp -rL`, since an archive with a link in it is "
+                f"refused, as is one that is too large"
+            )
+        result["hint"] = (
+            f"what the job wrote is still in its sandbox, in {row['workdir']}, for as "
+            f"long as that runs: {way_out}"
+        )
 
     def _create_sandbox(
         self, prov: dict, job_id: str, spec: Any, creds: dict, stage: Path
@@ -4609,7 +4638,7 @@ class ComputeManager:
         )
         if conflict is not None:
             return self._terminal_conflict_result(job, states.FAILED, conflict, [])
-        return {
+        result = {
             "status": states.FAILED,
             "exit_code": None,
             "output_files": [],
@@ -4618,6 +4647,8 @@ class ComputeManager:
             "left_on_remote": False,
             "hint": "submit it again if its results are still wanted",
         }
+        self._say_where_it_is(result, job | {"termination_reason": termination})
+        return result
 
     def _doubt(self, job: dict) -> tuple[str, str] | None:
         """Why the exit code and the files that a poll would find may not be the job's.

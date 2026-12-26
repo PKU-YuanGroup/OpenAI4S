@@ -65,7 +65,7 @@ const COPY: CopyTable = {
     "compute.reason.noCodeInSandbox":
       "The sandbox reports that this job is over, but no exit code can be read. How it ended is not known, and its files were not collected. The sandbox may still be billing. The job stays listed as running until a cancel is confirmed. A cancel destroys the sandbox: the files of this job are lost, and any other job in it ends too.",
     "compute.reason.noProcessInSandbox":
-      "None of this job's processes is in its sandbox any more, and no exit code can be read: it may have been killed. How it ended is not known, and its files were not collected. As long as the sandbox runs, a later job there can copy them from {0}.",
+      "None of this job's processes is in its sandbox any more, and no exit code can be read: it may have been killed. How it ended is not known, and its files were not collected. For as long as the sandbox runs, they are in there, in {0}.",
     "compute.reason.directoryDeleted":
       "This job's directory in the sandbox was deleted, and its exit code and files with it. How the job ended is not known.",
     "compute.reason.sandboxEnded":
@@ -166,7 +166,7 @@ const COPY: CopyTable = {
     "compute.reason.noCodeInSandbox":
       "沙箱报告这个任务已经结束，但读不到退出码：结局未知，文件也没有收回。沙箱可能仍在计费。取消得到确认之前，它会一直显示为运行中。取消会销毁沙箱：这个任务的文件会丢失，沙箱里的其他任务也会结束。",
     "compute.reason.noProcessInSandbox":
-      "这个任务的进程都已不在沙箱里，退出码也读不到：它可能被终止了，结局未知，文件也没有收回。只要沙箱还在运行，之后的任务可以从 {0} 复制它留下的文件。",
+      "这个任务的进程都已不在沙箱里，退出码也读不到：它可能被终止了，结局未知，文件也没有收回。只要沙箱还在运行，它们就留在里面的 {0}。",
     "compute.reason.directoryDeleted":
       "这个任务在沙箱里的目录被删除了，退出码和文件也随之丢失，结局未知。",
     "compute.reason.sandboxEnded":
@@ -270,7 +270,7 @@ const SERVICE_REASON_STARTS: readonly (readonly [string, string])[] = [
     "compute.reason.clearedBy",
   ],
   [
-    "none of its processes is in its sandbox any more, and no exit code that can be read (it may have been killed), so its outcome is not known; its files were not collected; as long as the sandbox runs, a later job there can copy them from: ",
+    "none of its processes is in its sandbox any more, and no exit code that can be read (it may have been killed), so its outcome is not known; its files were not collected; for as long as the sandbox runs, they are in there, in: ",
     "compute.reason.noProcessInSandbox",
   ],
   [
