@@ -115,15 +115,31 @@ lifetime, which is a different clock from the job's. The host stamps when the
 sandbox was created and sends the resulting absolute deadline with each
 submit, so the wrapper's watchdog stops the job with a harvest margin to spare
 rather than letting the container be reclaimed mid-run and take the outputs
-with it. A reused warm container therefore inherits the time it has already
-spent — the second job into a one-hour sandbox created forty minutes ago gets
-twenty minutes, not another hour. Declare no lifetime and the watchdog stays
-unarmed, because a guessed deadline would kill jobs early.
+with it. That margin is the last ten minutes of the lifetime. A reused warm
+container therefore inherits the time it has already spent — the second job into
+a one-hour sandbox created forty minutes ago gets ten minutes, not another hour.
+Declare no lifetime and the watchdog stays unarmed, because a guessed deadline
+would kill jobs early.
+
+A job that this clock stopped is `timed_out` with `termination_reason:
+sandbox_deadline`, and its `reason` says that the command did not fail. Its files
+are harvested as usual, and the `reason` goes on with what is missing. A longer
+`timeout_seconds` would not have helped it, a longer lifetime would.
+
+A job that its sandbox has no time for is not started. A lifetime that leaves a
+job less than a minute beside the margin, or less than its `timeout_seconds` if
+that is shorter, is refused with `invalid_request` before a sandbox is created.
+In a warm sandbox that has less than half of that left, the submit is refused
+once its inputs are there (`submit_rejected`); `close()` the handle, and the next
+job gets a new sandbox.
 
 `timeout_seconds` is enforced on the remote, by wrapping the job body in
 `timeout(1)` (or `gtimeout`). A host with neither refuses the submit rather
 than running an unbounded job while you believe a limit applies. On expiry the
-job reports `timed_out` with exit code 124. On the `ssh:*` path the job also
+job reports `timed_out` with exit code 124, or 137 if it had to be killed. The
+state comes from a marker that the job's wrapper leaves, never from the exit
+code: a command that exits with 124 by itself is `failed`. A poll, a `cancel` and
+a `close` read the same marker. On the `ssh:*` path the job also
 runs under job control, so it owns a process group and `cancel` signals the
 whole tree — `run.sh` and everything it started — then escalates to SIGKILL
 and confirms the group is gone before reporting the cancellation.
@@ -182,7 +198,7 @@ Terminal states are mutually exclusive and never optimistic:
 |---|---|
 | `succeeded` | the exit code was read and was 0, **and** every declared output was harvested and hashed |
 | `failed` | the exit code was read and was non-zero, or it was 0 but the outputs could not be accounted for (`termination_reason: outputs_unverified`), or a cancel or `close` found the job gone with no exit code to read (`termination_reason: no_exit_code`): its outcome is then not known |
-| `timed_out` | a deadline or per-job timeout sentinel fired |
+| `timed_out` | the job reached its own `timeout_seconds`, or its sandbox was near the end of its lifetime (`termination_reason: sandbox_deadline`) |
 | `cancelled` | a cancel was delivered and confirmed, or the handle was closed over live work (`termination_reason: handle_closed`), or the job's sandbox was destroyed to stop another job in it (`termination_reason: sandbox_destroyed`) |
 | `unknown` | **the outcome could not be established** |
 

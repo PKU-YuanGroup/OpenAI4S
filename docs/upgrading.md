@@ -59,7 +59,7 @@ cp -a ~/.openai4s-before-upgrade-from-1.0.4 ~/.openai4s
 Install 1.0.4 again before anything opens the restored copy: for PyPI,
 `python -m pip install "openai4s[science]==1.0.4"`.
 
-One change can need an edit in your own scripts:
+Two changes can need an edit in your own scripts:
 
 - **An empty list of child agents.** `host.collect([])` returns an empty
   result at once. In 1.0.4 an empty list meant every direct child, and without
@@ -67,6 +67,21 @@ One change can need an edit in your own scripts:
   relied on that now calls `host.collect()` or passes `None`; the native tool
   `collect_children` leaves `child_ids` out. A list that names children, and
   the check of `timeout`, work as before.
+- **Sandbox jobs that run out of time.** A job of a sandbox provider (`byoc:*`)
+  that reached its own `timeout_seconds` is now recorded as timed out, as an ssh
+  job is. 1.0.4 recorded it as failed, with exit code 124. A script that looks
+  for `failed` now has to look for `timed_out` as well. A sandbox with a declared
+  lifetime (`timeout` in `provider_params`) has a clock of its own, and its last
+  ten minutes are kept for collecting files. A job that this clock stopped was
+  recorded as failed too, with exit code 143 and no reason. It is now timed out
+  as well, and its record says that the sandbox was near the end of its lifetime
+  and that the command did not fail (`termination_reason: sandbox_deadline`).
+  Cancelling or closing such a job records the same as refreshing it. A command
+  that itself exits with 124 or 143 has still failed, and what 1.0.4 has recorded
+  is not changed. A job is no longer sent to a sandbox that would stop it at once.
+  For this reason a declared lifetime has to be at least eleven minutes now, or
+  ten and the job's `timeout_seconds` if that is less than a minute. A shorter one
+  is refused.
 
 What else changes:
 

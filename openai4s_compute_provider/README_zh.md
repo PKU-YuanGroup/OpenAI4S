@@ -19,7 +19,7 @@ runtime 还实现了一个长驻的 REPL 模式，用 fd-3 作为控制/认证�
 | [`_channel.py`](_channel.py) | 底层传输管道，不认识 provider，也不认识具体操作：带上限的、按换行分帧的 fd-3 ready/event/auth 消息，从 stdin 或 fd-3 读取的认证握手，字节数格式化，以及一个防止 token 被顺手打印出去的 stdout/stderr scrubber。 |
 | [`_constants.py`](_constants.py) | 把 resident、控制通道和各个 shim 必须取得一致的数值集中在一处：流与回收的字节上限、空闲超时、stage 与 work 路径、协议退出码、fd 与行长上限、已识别的凭据命名模式、provider secret 前缀，以及规范化后的错误类别。 |
 | [`_protocol.py`](_protocol.py) | `ByocProvider` 与运行中 `ExecResult` 的结构化契约，外加带类型的 `ByocError`。没有可浏览持久存储的 provider，直接不实现那几个可选的浏览方法即可。`has_ended` 也是可选的：有了它，因沙箱已经结束而失败的提交就能与其他失败区分开，由 Host 把 job 改送到新沙箱。provider 如果知道失败的 `create_sandbox` 什么都没有启动，或者已经清掉了它启动的东西，就在抛出的错误上设 `may_have_started = False`。 |
-| [`_resident.py`](_resident.py) | 承载 provider 的受限进程：先跑强化 prologue，再进入 oneshot 或 REPL 生命周期。创建、提交、等待/回收、批量探测、对账、tail、浏览/读取、终止都由它处理，一路带着所有者标签检查、有界传输、脱敏、超时期限和结构化回复。 |
+| [`_resident.py`](_resident.py) | 承载 provider 的受限进程：先跑强化 prologue，再进入 oneshot 或 REPL 生命周期。创建、提交、等待/回收、批量探测、对账、tail、浏览/读取、终止都由它处理，一路带着所有者标签检查、有界传输、脱敏、超时期限和结构化回复。每次等待都会说明任务是否被两个时限之一停掉、是哪一个；输入传完之后沙箱已经没有时间运行的任务，不会启动。 |
 
 ## 生命周期与信任边界
 
