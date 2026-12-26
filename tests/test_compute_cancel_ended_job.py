@@ -132,6 +132,10 @@ class _Lab:
     def job_dir(self, job_id: str) -> Path:
         return self.home / ".openai4s-jobs" / job_id
 
+    def own(self, job_id: str) -> Path:
+        """Where the host keeps what it has to know about a job."""
+        return self.home / ".openai4s-jobs/.state" / job_id
+
 
 def _until(condition, what: str, seconds: float = 20.0):
     deadline = time.monotonic() + seconds
@@ -158,7 +162,7 @@ def lab(tmp_path_factory, monkeypatch):
     monkeypatch.setattr("openai4s.compute.manager.subprocess.Popen", host)
     yield host
     # No test may leave a job behind on the machine that runs it.
-    for marker in host.home.glob(".openai4s-jobs/*/.pgid"):
+    for marker in host.home.glob(".openai4s-jobs/.state/*/pgid"):
         for pgid in marker.read_text().split()[1:]:
             if int(pgid) > 1 and not _group_is_gone(pgid):
                 os.killpg(int(pgid), signal.SIGKILL)
@@ -183,7 +187,7 @@ def _submit(client, frame, command, **spec) -> str:
 def _ended(client, lab, frame, command, **spec) -> str:
     """A job that has ended on the remote while its record still says running."""
     job_id = _submit(client, frame, command, **spec)
-    _until((lab.job_dir(job_id) / ".rc").exists, "the job to end")
+    _until((lab.own(job_id) / "rc").exists, "the job to end")
     row = client.store.get_compute_job(job_id)
     _until(lambda: _group_is_gone(row["pgid"]), "the job's processes to go")
     assert row["status"] == states.RUNNING
@@ -198,7 +202,7 @@ def _vanished(client, lab, frame, command="echo half > partial.txt; sleep 600") 
     assert int(pgid) not in (0, 1, os.getpgid(0))
     os.killpg(int(pgid), signal.SIGKILL)
     _until(lambda: _group_is_gone(pgid), "the job's processes to go")
-    assert not (lab.job_dir(job_id) / ".rc").exists()
+    assert not (lab.own(job_id) / "rc").exists()
     return job_id
 
 
@@ -382,7 +386,7 @@ def test_an_exit_code_that_cannot_be_read_is_not_an_exit_code(client, lab, left)
     """A full disk can leave `.rc` empty. That proves an end and no outcome."""
     frame = client.session()
     job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
-    (lab.job_dir(job_id) / ".rc").write_text(left)
+    (lab.own(job_id) / "rc").write_text(left)
     status, body = _cancel(client, frame, job_id)
     assert status == 409, body
     assert body["task"]["status"] == states.FAILED
@@ -429,7 +433,7 @@ def test_a_job_that_ends_while_it_is_being_stopped_keeps_its_own_outcome(client,
     """
     frame = client.session()
     job_id = _submit(client, frame, "echo 42 > answer.txt; sleep 600 >/dev/null 2>&1 &")
-    _until((lab.job_dir(job_id) / ".rc").exists, "the job to end")
+    _until((lab.own(job_id) / "rc").exists, "the job to end")
     pgid = client.store.get_compute_job(job_id)["pgid"]
     assert not _group_is_gone(pgid), "the child should still hold the group"
 
@@ -502,7 +506,7 @@ def test_the_note_a_stop_leaves_on_the_remote_is_not_a_result(client, lab):
     """Whatever the stop writes beside the job is protocol, like `.rc`."""
     frame = client.session()
     job_id = _submit(client, frame, "echo 42 > answer.txt; sleep 600 >/dev/null 2>&1 &")
-    _until((lab.job_dir(job_id) / ".rc").exists, "the job to end")
+    _until((lab.own(job_id) / "rc").exists, "the job to end")
     before = {p.name for p in lab.job_dir(job_id).iterdir()}
     assert _cancel(client, frame, job_id)[0] == 409
     left = {p.name for p in lab.job_dir(job_id).iterdir()} - before
@@ -770,7 +774,7 @@ def test_an_exit_code_that_was_read_outlives_the_files(client, lab, first):
         assert _cancel(client, frame, job_id)[0] == 202
     else:
         assert _refresh(client, frame, job_id)[0] == 200
-    shutil.rmtree(lab.job_dir(job_id))
+    shutil.rmtree(lab.home / ".openai4s-jobs")
     lab.answer = lambda script, run: None
 
     status, body = _cancel(client, frame, job_id)
@@ -1030,7 +1034,7 @@ def test_the_reply_keeps_its_shape(manager, lab):
     job_id = manager.submit({"provider": "ssh:lab", "command": "echo 42 > a.txt"})[
         "job_id"
     ]
-    _until((lab.job_dir(job_id) / ".rc").exists, "the job to end")
+    _until((lab.own(job_id) / "rc").exists, "the job to end")
 
     for _attempt in range(2):
         reply = manager.cancel({"job_id": job_id})
@@ -1051,7 +1055,7 @@ def test_close_records_the_end_it_finds_and_releases_the_rest(manager, lab):
     vanished = manager.submit({"provider": "ssh:lab", "command": "sleep 600"})
     running = manager.submit({"provider": "ssh:lab", "command": "sleep 600"})
     ids = [item["job_id"] for item in (finished, vanished, running)]
-    _until((lab.job_dir(ids[0]) / ".rc").exists, "the job to end")
+    _until((lab.own(ids[0]) / "rc").exists, "the job to end")
     gone = manager._jobs[ids[1]]["pgid"]
     os.killpg(int(gone), signal.SIGKILL)
     _until(lambda: _group_is_gone(gone), "the killed job to go")
@@ -1073,7 +1077,7 @@ def test_close_leaves_a_job_whose_files_did_not_come_back(manager, lab):
     job_id = manager.submit({"provider": "ssh:lab", "command": "echo 42 > a.txt"})[
         "job_id"
     ]
-    _until((lab.job_dir(job_id) / ".rc").exists, "the job to end")
+    _until((lab.own(job_id) / "rc").exists, "the job to end")
     lab.answer = _broken_transfer
     reply = manager.close({"provider": "ssh:lab", "job_ids": [job_id]})
     assert reply["released"] == []
@@ -1382,7 +1386,7 @@ def test_the_reproduction_from_the_report(lab, tmp_path):
                 "outputs": ["answer.txt"],
             }
         )["job_id"]
-        _until((lab.job_dir(job_id) / ".rc").exists, "the job to end")
+        _until((lab.own(job_id) / "rc").exists, "the job to end")
         if refresh_first:
             _until(
                 lambda: manager.result({"job_id": job_id})["status"] != "running",

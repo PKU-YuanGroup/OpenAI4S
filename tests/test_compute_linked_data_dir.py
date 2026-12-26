@@ -113,7 +113,7 @@ def _submit(client, frame, command="sleep 600", **spec) -> str:
 def _over(client, lab, frame) -> str:
     """A job that ended, was refreshed, and is on record as finished."""
     job_id = _submit(client, frame, "echo 42 > answer.txt")
-    _until((lab.job_dir(job_id) / ".rc").exists, "the job to end")
+    _until((lab.own(job_id) / "rc").exists, "the job to end")
     status, task = _refresh(client, frame, job_id)
     assert (status, task["status"]) == (200, states.SUCCEEDED), task
     return job_id
@@ -171,7 +171,7 @@ def test_the_page_shows_what_a_cell_submitted(client, lab):
     ran = client.runner._execute_and_log(state, code, "agent", lambda event: None)
     assert not ran["result"]["error"], ran
     ends, runs = ran["result"]["stdout"].split("JOBS ")[1].split()
-    _until((lab.job_dir(ends) / ".rc").exists, "the job to end")
+    _until((lab.own(ends) / "rc").exists, "the job to end")
 
     body = _listing(client, frame)
     assert sorted(_page_ids(body)) == sorted([ends, runs])

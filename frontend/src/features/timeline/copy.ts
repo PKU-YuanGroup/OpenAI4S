@@ -113,8 +113,11 @@ const COPY: CopyTable = {
       "The ssh name of the host led to another machine than the one this job was started on, where it may still be running and billing. Make the name lead to that machine, in ~/.ssh/config, then refresh or cancel the job again. If that machine is gone for good, first delete this file on the host: {0}",
     "compute.reason.hostSilent":
       'the host gave no usable answer; to see why, run "{0}" in a terminal on the computer that runs OpenAI4S',
+    "compute.reason.notRun":
+      "This job was not started: its host answered but could not run the submit. The login shell of the account there has to be sh, bash, dash, ksh or zsh, and has to run the command that ssh gives it.",
     "compute.reason.removedOnHost":
-      "Neither a process nor the directory of this job was found on the host. How it ended is not known, and its exit code and files are gone.",
+      "Neither a process nor the directory of this job was found on the host. How it ended is not known, and its exit code and files are gone. If its ssh name leads to another machine now, the job may still be running on the old one.",
+    "compute.reason.hostDirectoryDeleted": "its directory on the host was deleted",
     "compute.cancel": "Cancel remote job",
     "compute.cancelConfirm":
       "Cancel this remote job? If the remote does not confirm, it may still be running and billing.",
@@ -243,8 +246,11 @@ const COPY: CopyTable = {
       "这次 ssh 主机名连到的不是启动这个任务的那台机器，任务可能仍在那台机器上运行并计费。请在 ~/.ssh/config 里让这个名字连到那台机器，再刷新或取消。如果那台机器已经永久停用，请先在主机上删除这个文件：{0}",
     "compute.reason.hostSilent":
       "主机没有给出可用的回答，要知道原因，请在运行 OpenAI4S 的电脑上打开终端执行「{0}」",
+    "compute.reason.notRun":
+      "这个任务没有启动：它的主机有回应，但没能执行提交。那台主机上，账号的登录 shell 必须是 sh、bash、dash、ksh 或 zsh，并且要能执行 ssh 传去的命令。",
     "compute.reason.removedOnHost":
-      "在主机上既没有找到这个任务的进程，也没有找到它的目录：结局未知，退出码和文件已经丢失。",
+      "在主机上既没有找到这个任务的进程，也没有找到它的目录：结局未知，退出码和文件已经丢失。如果这个 ssh 主机名现在连到了另一台机器，任务可能仍在原来那台上运行。",
+    "compute.reason.hostDirectoryDeleted": "它在主机上的目录已被删除",
     "compute.cancel": "取消远程任务",
     "compute.cancelConfirm": "要取消这个远程任务吗？如果远端没有确认，任务可能仍在运行并计费。",
     "compute.cancelSandboxConfirm":
@@ -307,9 +313,14 @@ const SERVICE_REASONS: ReadonlyMap<string, string> = new Map([
     "compute.reason.neverSeen",
   ],
   [
-    "neither a process nor the directory of this job was found on the host, so its exit code and its files are gone and its outcome is not known",
+    "its host answered but could not run the submit, so this job was not started; the login shell of the account there has to be sh, bash, dash, ksh or zsh, and has to run the command that ssh gives it",
+    "compute.reason.notRun",
+  ],
+  [
+    "neither a process nor the directory of this job was found on the host, so its exit code and its files are gone and its outcome is not known; if its ssh name leads to another machine now, the job may still be running on the old one",
     "compute.reason.removedOnHost",
   ],
+  ["its directory on the host was deleted", "compute.reason.hostDirectoryDeleted"],
   ["handle_closed", "compute.reason.released"],
   ["sandbox_destroyed", "compute.reason.sandboxDestroyed"],
   [

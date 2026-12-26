@@ -522,8 +522,10 @@ _HARVEST_PENDING = "harvest pending: "
 _FILES_GONE = "and what it had left was not found any more"
 
 # How the reason of a job begins that a poll ends without its files. The error follows.
-# The page has words for this too, and for the notes about declared outputs.
+# The page has words for this too, for the one error that follows here, and for the notes
+# about declared outputs.
 _NOT_COLLECTED = "its files could not be collected: "
+_DIRECTORY_GONE = "its directory on the host was deleted"
 
 # What the record of a sandbox job says when its results are not to be had. It is one
 # from before each job had a directory of its own: all those of a provider worked in
@@ -630,7 +632,8 @@ _OTHER_MACHINE = (
 # On record for a job that was over when a stop came, and of which the host had nothing.
 _REMOVED_ON_HOST = (
     "neither a process nor the directory of this job was found on the host, so its "
-    "exit code and its files are gone and its outcome is not known"
+    "exit code and its files are gone and its outcome is not known; if its ssh name "
+    "leads to another machine now, the job may still be running on the old one"
 )
 # How the reason of a job begins whose submit got no answer. What went wrong follows.
 _SUBMIT_UNANSWERED = (
@@ -649,6 +652,13 @@ _NOT_SENT = (
     "its host was not reached or did not answer, so this job was not started; on the "
     "computer that runs OpenAI4S, check in a terminal that this command prints ok "
     "without asking for a password, then submit the job again: "
+)
+# On a job whose host did answer, but not from the script: with tcsh, for instance, that
+# ends at its first line, and the command above prints ok.
+_NOT_RUN = (
+    "its host answered but could not run the submit, so this job was not started; the "
+    "login shell of the account there has to be sh, bash, dash, ksh or zsh, and has to "
+    "run the command that ssh gives it"
 )
 # A poll that got no usable answer out of the host leaves the state as it was, and
 # the row must not look as if the job had just been seen running. This one ends
@@ -726,10 +736,6 @@ _HARVEST_EXCLUDES = (
     ".pgid",
     ".pgid.tmp",
     ".timeout",
-    ".wrapper",
-    ".cancel",
-    ".cancel.tmp",
-    ".stopped",
 )
 
 _HARVEST_TAG = "OPENAI4S_HARVEST"
@@ -737,6 +743,7 @@ _HARVEST_TAG = "OPENAI4S_HARVEST"
 #: chatty login profile, cannot be confused for one another.
 _HARVEST_SKIPPED_TAG = "OPENAI4S_HARVEST_SKIPPED"
 _HARVEST_STAYED_TAG = "OPENAI4S_HARVEST_STAYED"
+_HARVEST_NO_DIRECTORY = "openai4s: work directory is gone"
 
 
 def _find_stay_clause(patterns: list[str]) -> tuple[str, str]:
@@ -797,12 +804,13 @@ def _ssh_harvest_script(
     stay_scan = (
         f"find . -type f {excludes} {stay_selection} -print > {stayed} 2>/dev/null; "
         if stay_selection
-        else f": > {stayed}; "
+        # Not `: >`, which ends a POSIX shell where it cannot write.
+        else f"touch {stayed} 2>/dev/null; "
     )
     return (
         # Whatever the host printed before this may lack an end of line.
         f"echo; cd {workdir} 2>/dev/null || "
-        f"{{ echo 'openai4s: work directory is gone' >&2; exit 3; }}; "
+        f"{{ echo '{_HARVEST_NO_DIRECTORY}' >&2; exit 3; }}; "
         f"rm -f {_HARVEST_ARCHIVE} {_HARVEST_ARCHIVE}.tmp {listing} {skipped} "
         f"{stayed}; "
         f"{stay_scan}"
@@ -832,6 +840,11 @@ def _ssh_harvest_script(
         f'$(wc -c < {_HARVEST_ARCHIVE} 2>/dev/null || echo 0)"; '
         f"else rm -f {_HARVEST_ARCHIVE}.tmp; "
         f"echo 'openai4s: tar failed' >&2; exit 4; fi; "
+        # A full disk leaves the list empty too, and so does a job that has closed its
+        # directory. Its files are still there then.
+        f'elif [ -n "$(find . -type f {excludes} {stay_exclusion} ! {size_test} '
+        f'-print 2>/dev/null | head -n 1)" ]; then '
+        f"echo 'openai4s: the list of its files could not be written' >&2; exit 4; "
         f"else echo '{_HARVEST_TAG} empty'; fi; "
         # The paths left behind, one per line, with find's leading "./" removed
         # so they read the same as the manifest's relative paths.
@@ -1193,11 +1206,18 @@ def _parse_ssh_cancel_ack(stdout: str) -> _AlreadyOver | None:
 #: 0.2.0. The stop recognises the wrapper by it, so the two must not drift apart.
 _SSH_WRAPPER_MARK = "_o4s_pg="
 
+#: What a machine has only until it is started again. Containers on one machine have the
+#: same boot id, but each has a list of processes of its own.
+_SSH_BOOT = (
+    "$({ cat /proc/sys/kernel/random/boot_id && { readlink /proc/self/ns/pid; :; } || "
+    "sysctl -n kern.bootsessionuuid; } 2>/dev/null | tr -cd '0-9A-Za-z-')"
+)
+
 #: What is left of a job, for whatever login shell the account has: sh, dash, ash,
 #: bash, ksh or zsh. A refresh and a stop share it, so that they cannot disagree.
-#: `_ssh_job_vars` sets `pid`, `pgid`, `dir`, `mark` and `tag` in front of it. It also
-#: undoes what the account's start files may have set: `set -e` would end the script
-#: at the first file that is not there, and `set -f` would hide every process.
+#: `_ssh_job_vars` sets its variables in front of it. It also undoes what the account's
+#: start files may have set: `set -e` would end the script at the first file that is not
+#: there, and `set -f` would hide every process.
 #: `look` finds the job's processes, sends them the signal it was given, if any,
 #: and fails when there are none. What is easy to break:
 #:
@@ -1235,13 +1255,12 @@ _SSH_WRAPPER_MARK = "_o4s_pg="
 #:     still be there.
 #:   * What led the groups on record was of this account. So where another one has
 #:     the number as its own now, the group is a stranger's. That is not certain of
-#:     the job's other groups, which a stop notes in `.cancel`: `sudo` may lead one.
+#:     the job's other groups, which a stop notes in `cancel`: `sudo` may lead one.
 #:     macOS cannot tell whether a process that leads one of these is still the
 #:     same. Each look reads the note afresh, because a stop may be at work beside
 #:     this one. It heeds only what stops have noted since the machine was started,
 #:     if the machine tells: a restart ends the job and gives its numbers to others.
-#:     The job itself can write a file of that name too, and not every awk takes a
-#:     line break in what `-v` gives it.
+#:     Not every awk takes a line break in what `-v` gives it.
 #:   * `known` gets all numbers that turn out to be the job's before it looks again,
 #:     because a job can have a session for each of many workers.
 #:   * A process of any user can have a line break in its name, and so write
@@ -1251,27 +1270,27 @@ _SSH_WRAPPER_MARK = "_o4s_pg="
 #:     nothing to do has the status of a command in its word.
 #:   * zsh splits an unquoted command substitution into words, not a variable.
 #:   * The awk program is in single quotes and cannot contain one.
-#:   * The job works in the directory that has its control files, and may write there
-#:     what it likes: a `.rc` of its own, or those of an earlier job that it goes on
-#:     from, with the rest of that one's directory. So `code` gives an exit code only
-#:     if the job's own wrapper wrote it, which adds the name of the job to `.wrapper`
-#:     first. Jobs of 1.0.4 and earlier have no such file, and any `.rc` counts.
-#:   * The record has no number if the submit was never answered. `.pgid` has them.
-#:   * `.wrapper` begins with the machine that the job was started on. After a restart
-#:     that has another boot id, and it can get another name, but hardly both.
+#:   * A command does what it likes with its directory: it may empty that, or bring all
+#:     of an earlier job there that it goes on from. So what the wrapper and the stops
+#:     write down is in `own`. Of a job of 1.0.4 or earlier it is in the job's directory,
+#:     under names that begin with a dot, and nobody can tell whose a `.rc` there is.
+#:   * The record has no number if the submit was never answered. `pgid` has them. The
+#:     wrapper writes it before the command starts, so without it any other file there
+#:     is of 1.0.4 or earlier.
+#:   * `machine` says where the job was started. After a restart a machine has another
+#:     boot id, and it can get another name, but hardly both.
 _SSH_LOOK = r"""
 LC_ALL=C; export LC_ALL
-set -- $(cat "$dir/.pgid" 2>/dev/null)
+kept=$own/; [ -f "${kept}pgid" ] || kept=$dir/.
+set -- $(cat "${kept}pgid" 2>/dev/null)
 [ -n "$pid$pgid" ] || { pid=${1:-}; pgid=${2:-}; }
 if [ -r /proc/self/stat ]; then
   table() { grep -a "" /dev/null /proc/[0-9]*/stat 2>/dev/null; }
   words=$(cat "/proc/$pid/cmdline" 2>/dev/null | tr "\000" " ")
-  boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)
   ask=yes others=
 else
   table() { ps -A -o pid= -o ppid= -o pgid= -o stat= -o comm= 2>/dev/null; }
   words=$(ps -o args= -p "$pid" 2>/dev/null)
-  boot=$(sysctl -n kern.bootsessionuuid 2>/dev/null)
   others=$(ps -A -o pid= -o args= 2>/dev/null |
     awk -v mark=" -c $mark" -v own="${dir##*/};" '
       $0 ~ (mark "(job-|[$][(])") && !index($0, mark own) { printf ",%s", $1 }')
@@ -1280,13 +1299,10 @@ fi
 [ -n "$pgid" ] || pgid=$pid
 record=$pgid,${2:-},${3:-} known=- last=-
 code() {
-  [ ! -f "$dir/.wrapper" ] ||
-    [ "$(tail -n 1 "$dir/.wrapper" 2>/dev/null)" = "${dir##*/}" ] || return 1
-  [ -f "$dir/.rc" ] && cat "$dir/.rc" 2>/dev/null
+  [ -f "${kept}rc" ] && cat "${kept}rc" 2>/dev/null
 }
 elsewhere() {
-  [ "$last" = - ] || return 1
-  set -- $(head -n 1 "$dir/.wrapper" 2>/dev/null)
+  set -- $(cat "$own/machine" 2>/dev/null)
   [ $# -eq 2 ] && [ "$1" != "${boot:--}" ] && [ "$2" != "$(uname -n)" ] && where=$2
 }
 names_it() {
@@ -1321,14 +1337,14 @@ unclear() {
 }
 send() {
   how=stopped
-  touch "$dir/.cancel" 2>/dev/null
-  (echo "groups $boot $there") 2>/dev/null >> "$dir/.cancel"
+  mkdir -p "$own" 2>/dev/null; touch "$own/cancel" 2>/dev/null
+  (echo "groups $boot $there") 2>/dev/null >> "$own/cancel"
   kill "$@" 2>/dev/null
 }
 look() {
   noted=
   for one in $(sed -n "s/^groups ${boot:-[^ ]*} //p;s/^groups  //p" \
-    "$dir/.cancel" 2>/dev/null | tr -cs "0-9" " ")
+    "$own/cancel" 2>/dev/null | tr -cs "0-9" " ")
   do
     case ",$record$noted," in *",$one,"*) ;; *) noted=$noted,$one ;; esac
   done
@@ -1451,20 +1467,21 @@ look() {
 """
 
 #: How the job is doing. What the wrapper left counts more than its number, which
-#: a zombie can still have, or by now a stranger. `.rc` is the last thing that it
-#: writes, but a command may write a file of that name too, and of a job of 1.0.4
-#: nobody can tell whose it is. So while a wrapper is there that belongs to the job,
-#: the job is running. (Without the file, one of which nobody can tell is taken for
-#: this job's, and so is any nameless one on macOS.) The file is looked for once more
-#: at the end: from bash 5.1 on, the wrapper ends as the `mv` that puts it in place.
-#: The `.timeout` marker rides back with the exit code: the wrapper writes it only
+#: a zombie can still have, or by now a stranger. `rc` is the last thing that it
+#: writes. But the command of a job of 1.0.4 may have written its `.rc`. So while a
+#: wrapper is there that belongs to the job, the job is running. (Without the file, one
+#: of which nobody can tell is taken for this job's, and so is any nameless one on
+#: macOS.) The file is looked for once more at the end: from bash 5.1 on, the wrapper
+#: ends as the `mv` that puts it in place.
+#: The `timeout` marker rides back with the exit code: the wrapper writes it only
 #: when the deadline it was given is what ended the run, so the host never has to
 #: infer a walltime kill from the number 124, which a command is free to exit with
 #: on its own. `LEFT` says that something of the job is there without a wrapper to
 #: write its exit code: that can be killed on its own, and a stop ends it first
 #: while the rest still saves its files. `ELSEWHERE` says that nothing was found, but
 #: on another machine than the job's. `NEVER` says that not even a number of the job
-#: is known: its submit was not answered, and has left nothing on the host.
+#: is known, or that a stop has kept it from starting: its submit was not answered.
+#: `LEFT` and `GONE` come with the job's numbers, which show that it was started.
 _SSH_PROBE = r"""
 running() {
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || return 1
@@ -1472,27 +1489,28 @@ running() {
 }
 ended() {
   rc=$(code) && printf "RC %s %s\n" "$rc" \
-    "$([ -f "$dir/.timeout" ] && echo TIMEOUT || echo -)"
+    "$([ -f "${kept}timeout" ] && echo TIMEOUT || echo -)"
 }
 if running; then echo RUNNING "$pid" "$pgid"
 elif ended; then :
-elif look || look; then echo "NORC LEFT"
+elif look || look; then echo NORC LEFT $(cat "$own/pgid" 2>/dev/null)
 elif ended; then :
 elif elsewhere; then echo "NORC ELSEWHERE $where"
-elif [ "$record" = ,, ]; then echo "NORC NEVER"
-else echo NORC
+elif [ "$record" = ,, ] || [ -s "$own/stopped" ]; then echo "NORC NEVER"
+else echo NORC GONE $(cat "$own/pgid" 2>/dev/null)
 fi
 """
 
 #: What a stop does first for a job whose submit was never answered, and which has no
 #: number on record. That submit may still be on its way, on a host that hangs. The
-#: wrapper writes `.pgid`, looks for `.stopped` and only then starts the command. This
-#: writes `.stopped` and then looks for `.pgid`. So one of them sees the other's file,
-#: and a job without that number never ran and never will.
+#: wrapper writes `pgid`, looks for `stopped` and only then starts the command. This
+#: makes `stopped` and then looks for `pgid`. So one of them sees the other's file,
+#: and a job without that number never ran and never will. A wrapper that sees `stopped`
+#: writes something into it and ends, so that a later stop knows what became of it.
 _SSH_LATE = r"""
-mkdir -p "$dir" && touch "$dir/.stopped"
-if [ ! -f "$dir/.pgid" ]; then
-  [ -f "$dir/.stopped" ] || exit 1
+mkdir -p "$own" && touch "$own/stopped"
+if [ ! -s "$own/pgid" ] && [ ! -s "$dir/.pgid" ]; then
+  [ -f "$own/stopped" ] || exit 1
   how=stopped
 fi
 """
@@ -1505,12 +1523,12 @@ fi
 #:   * `timeout` is not sent SIGTERM. It would pass the signal on, and the work
 #:     would be interrupted a second time while it saves. It ends with its child.
 #:   * The wrapper is signalled first. If it saw its command die, it would write
-#:     that exit code to `.rc`, and the job would seem to have ended by itself.
+#:     that exit code to `rc`, and the job would seem to have ended by itself.
 #:     After that its number is free for others and `pid` is dropped; while it
 #:     lives it is in one of the groups that are `known` by then.
 #:   * The wrapper dies of the first signal, and nothing else on record leads to a
 #:     process with a session of its own. So `send` notes the job's groups in
-#:     `.cancel` before it signals them: another stop or a refresh may come at any
+#:     `cancel` before it signals them: another stop or a refresh may come at any
 #:     moment, and this stop may be cut short. It only adds to the note, because
 #:     two stops may be at work. In the end `left` replaces the note by what is
 #:     still there, so that a number is not asked about once its group has gone.
@@ -1524,16 +1542,17 @@ fi
 #:     has left there has to stay as it is.
 _SSH_STOP = r"""
 left() {
-  [ -f "$dir/.cancel" ] || return 1
-  (echo "groups $boot $1") 2>/dev/null >| "$dir/.cancel.tmp" &&
-    mv -f "$dir/.cancel.tmp" "$dir/.cancel" 2>/dev/null
+  [ -f "$own/cancel" ] || return 1
+  (echo "groups $boot $1") 2>/dev/null >| "$own/cancel.tmp" &&
+    mv -f "$own/cancel.tmp" "$own/cancel" 2>/dev/null
   return 0
 }
 over() {
   rc=$(code)
   case "$rc" in
     [0-9]|[0-9][0-9]|[0-9][0-9][0-9]) left; how="ended $rc" ;;
-    *) if elsewhere; then how="elsewhere $where"; elif left; then how=stopped; fi ;;
+    *) if elsewhere; then how="elsewhere $where"
+       elif left || [ -s "$own/stopped" ]; then how=stopped; fi ;;
   esac
   echo "$tag $how"
   exit 0
@@ -1557,12 +1576,19 @@ def _ssh_job_dir(job_id: str) -> str:
     return f"~/.openai4s-jobs/{job_id}"
 
 
+def _ssh_own_dir(workdir: str) -> str:
+    """Where the host keeps what it has to know about a job that works in ``workdir``."""
+    jobs, _, job_id = workdir.rpartition("/")
+    return f"{jobs}/.state/{job_id}"
+
+
 def _ssh_job_vars(pgid: str, pid: str, workdir: str) -> str:
     """What the record has of a job, for the scripts above."""
     return (
         f"set +e +f +u; "
         f"pgid={shlex.quote(str(pgid or ''))}; pid={shlex.quote(str(pid or ''))}; "
-        f"dir={workdir}; mark={_SSH_WRAPPER_MARK}; tag={_SSH_CANCEL_TAG};"
+        f"dir={workdir}; own={_ssh_own_dir(workdir)}; boot={_SSH_BOOT}; "
+        f"mark={_SSH_WRAPPER_MARK}; tag={_SSH_CANCEL_TAG};"
     )
 
 
@@ -1587,7 +1613,7 @@ def _ssh_cancel_script(pgid: str, pid: str, workdir: str) -> str:
     session of the same number, every descendant of the wrapper, and all the
     groups these are in. That also finds a job an earlier release submitted.
     macOS lists no sessions, so once the wrapper is gone there, the deadline's
-    group is known only because ``.pgid`` names it. A process that left its
+    group is known only because ``pgid`` names it. A process that left its
     parent, its group and its session, as a daemon does, is not found. Nor is
     one that another service runs for the job, such as a container.
 
@@ -1615,9 +1641,9 @@ def _ssh_cancel_script(pgid: str, pid: str, workdir: str) -> str:
 
       * ``ended <code>``: the job left an exit code of its own, before the
         stop or during it. One killed by the signal leaves none, because the
-        shell that writes ``.rc`` is signalled too;
+        shell that writes ``rc`` is signalled too;
       * ``stopped``: it left none, and this stop or an earlier one had
-        signalled it (``.cancel`` is that note). The note is looked for once the
+        signalled it (``cancel`` is that note). The note is looked for once the
         job is seen to be gone, never before: a stop running beside this one
         leaves its note first and signals second;
       * ``vanished``: it left none, and no stop had;
@@ -1627,7 +1653,8 @@ def _ssh_cancel_script(pgid: str, pid: str, workdir: str) -> str:
         confirms nothing.
 
     ``stopped`` is also the answer for a job without a number, on record or on the
-    host. It has not run, and from now on it cannot.
+    host, and for one that an earlier stop has kept from starting. It has not run, and
+    from now on it cannot.
     """
     first = f"{_ssh_job_vars(pgid, pid, workdir)} how=vanished\n"
     if pgid or pid:
@@ -2687,13 +2714,13 @@ class ComputeManager:
         it likes there, so only something that can be a name is repeated.
         """
         known = f" ({name})" if re.fullmatch(r"[A-Za-z0-9._-]{1,64}", name) else ""
-        return f"{_OTHER_MACHINE}{job['workdir']}/.wrapper{known}"
+        return f"{_OTHER_MACHINE}{_ssh_own_dir(job['workdir'])}/machine{known}"
 
     def _confirm_started(self, job: dict, numbers: list[str]) -> None:
         """Put a job on record as running that a poll has found, but no submit confirmed.
 
-        The numbers are the ones that a submit writes down. They are on the host too,
-        but there the job itself can replace them.
+        The numbers are the ones that a submit writes down. A job that is over by now has
+        left them on the host as well, and its record then says what is known of it.
         """
         pid, pgid = (*numbers, "", "")[:2]
         status = self._recorded(job).get("status")
@@ -3110,9 +3137,12 @@ class ComputeManager:
     def _duplicate(idempotency_key: str, first: dict) -> ComputeError:
         """The refusal of a second submit under one key, which names the ``first``."""
         way_out = "reconcile it instead of submitting again"
+        # Of these two there is nothing to reconcile, and what they say on record is to
+        # submit the job again.
         if first.get("termination_reason") == states.REASON_SUBMIT_REJECTED:
-            # Then there is nothing to reconcile, and its own refusal said to resubmit.
             way_out = "it was never started, so submit this one under another key"
+        elif first.get("status") == states.CANCELLED:
+            way_out = "it was cancelled, so submit this one under another key"
         return ComputeError(
             f"a job for idempotency key {idempotency_key!r} already exists "
             f"({first['job_id']}, status {first.get('status')!r}); {way_out}",
@@ -4355,19 +4385,23 @@ class ComputeManager:
         if admitted:
             self._admit_resource(job_id, kw)
         workdir = _ssh_job_dir(job_id)
+        own = _ssh_own_dir(workdir)
         script = kw["command"]
         # The job body runs under a wrapper whose only added responsibility is
-        # to record the terminal exit code. Without a .rc on disk a finished
+        # to record the terminal exit code. Without an rc on disk a finished
         # job is indistinguishable from a killed one, and _result_ssh has no
         # honest state to report — so this write is what makes a *failed* ssh
-        # job observable at all. It lands via .rc.tmp + mv so a reader never
+        # job observable at all. It lands via rc.tmp + mv so a reader never
         # sees a half-written code (mv is atomic within one filesystem).
         # A deadline the job actually carries. `timeout_seconds` was accepted
         # and then never read, so an ssh job ran until the host reclaimed it.
         # `timeout` is asked for by name rather than assumed: a host without it
         # would otherwise silently run an unbounded job while the caller
         # believes a limit is in force.
-        body = "bash run.sh"
+        # `.` reads the whole script before it starts. `bash run.sh` reads it bit by bit,
+        # and a command that brings the files of an earlier job, with the run.sh of that
+        # one, went on in the middle of the other's text.
+        body = "bash -c '. ./run.sh' ./run.sh"
         marker = ""
         if timeout_s > 0:
             # -k gives the job a grace period to flush before SIGKILL.
@@ -4379,8 +4413,8 @@ class ComputeManager:
             # needs it once the wrapper is gone (see `_ssh_cancel_script`).
             body = (
                 "_o4s_to=$(command -v timeout || command -v gtimeout); "
-                """sh -c 'printf " %s" "$$" 2>/dev/null >> .pgid; exec "$@"' sh """
-                f'"$_o4s_to" -k 10 -s TERM {timeout_s} bash run.sh'
+                """sh -c 'printf " %s" "$$" 2>/dev/null >> "$0"; exec "$@"' """
+                f'"$_o4s_own/pgid" "$_o4s_to" -k 10 -s TERM {timeout_s} {body}'
             )
             # The deadline writes its OWN marker, and the host reads that
             # marker rather than sniffing the exit code. `timeout` reports
@@ -4396,7 +4430,7 @@ class ComputeManager:
             marker = (
                 f'if {{ [ "$rc" -eq {_TIMEOUT_EXIT_CODE} ] || [ "$rc" -eq 137 ]; }} '
                 f'&& [ "$_o4s_wall" -ge {max(timeout_s - 1, 0)} ]; '
-                f"then : > .timeout; fi; "
+                f'then : > .timeout; : > "$_o4s_own/timeout"; fi; '
             )
         # The job records its own identity before it does anything else.
         # `$!` is a pid, and in the non-interactive login shell that `ssh host
@@ -4411,32 +4445,34 @@ class ComputeManager:
             # Every process list shows it, so nobody takes this for another job's.
             f"{_SSH_WRAPPER_MARK}{job_id}; "
             f"{_SSH_WRAPPER_MARK}$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' \\t\\n'); "
+            f"_o4s_own={own}; _o4s_boot={_SSH_BOOT}; "
             # The machine, before anybody can learn that the job is there. In a
             # subshell, because bash 3.2 puts what it could not write, on a full disk,
             # into its next output.
-            "_o4s_boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || "
-            "sysctl -n kern.bootsessionuuid 2>/dev/null); "
-            '(echo "${_o4s_boot:--} $(uname -n)" > .wrapper); '
+            '(echo "${_o4s_boot:--} $(uname -n)" > "$_o4s_own/machine"); '
             # 0 for a group nobody could read: the deadline's comes third.
-            'printf "%s %s" "$$" "${_o4s_pg:-0}" > .pgid.tmp; '
-            "mv -f .pgid.tmp .pgid; "
+            'printf "%s %s" "$$" "${_o4s_pg:-0}" > "$_o4s_own/pgid.tmp"; '
+            'mv -f "$_o4s_own/pgid.tmp" "$_o4s_own/pgid"; '
+            # Nothing starts that a stop could not find.
+            '[ -s "$_o4s_own/pgid" ] || exit; '
             # A stop came first: see `_SSH_LATE`.
-            "[ ! -e .stopped ] || exit; "
+            '[ ! -e "$_o4s_own/stopped" ] || '
+            '{ echo "not started" > "$_o4s_own/stopped"; exit; }; '
             # Wherever a process of the job goes, this goes with it. A stop tells
             # them by it from those of others that have the job's numbers today.
             'export _o4s_job="$PWD"; '
             "_o4s_t0=$(date +%s); "
             f"{body} > stdout.log 2> stderr.log; rc=$?; "
             "_o4s_wall=$(( $(date +%s) - _o4s_t0 )); "
-            # The command may have put some here, with the directory of another job.
+            # Here 1.0.4 and earlier look for them, if somebody goes back to one. The
+            # command may have put some here, with the directory of another job.
             "rm -f .rc .timeout; "
             f"{marker}"
-            # From here on `.rc` counts: see `code` in `_SSH_LOOK`. Without the file it
-            # always does.
-            '(echo "${PWD##*/}" >> .wrapper) 2>/dev/null || rm -f .wrapper; '
-            # .rc last: a reader that sees an exit code can trust every marker
+            'printf "%s" "$rc" > .rc.tmp; mv -f .rc.tmp .rc; '
+            # rc last: a reader that sees an exit code can trust every marker
             # beside it is already settled.
-            'printf "%s" "$rc" > .rc.tmp; mv -f .rc.tmp .rc'
+            'printf "%s" "$rc" > "$_o4s_own/rc.tmp"; '
+            'mv -f "$_o4s_own/rc.tmp" "$_o4s_own/rc"'
         )
         # setsid puts the job in a session of its own, so the group we signal
         # contains the job and nothing else. It is absent on stock macOS, which
@@ -4465,28 +4501,20 @@ class ComputeManager:
             "_o4s_ss=; command -v setsid >/dev/null 2>&1 && _o4s_ss=setsid; "
             f"nohup $_o4s_ss bash -c {shlex.quote(inner)} >/dev/null 2>&1 & "
             "_o4s_bg=$!; _o4s_n=0; "
-            'while [ ! -s .pgid ] && [ "$_o4s_n" -lt 10 ]; do '
+            f'while [ ! -s {own}/pgid ] && [ "$_o4s_n" -lt 10 ]; do '
             "sleep 1; _o4s_n=$(( _o4s_n + 1 )); done; "
-            "set -- $(cat .pgid 2>/dev/null); "
-            # The command is at work by now, and may have put the numbers of another
-            # job there, with the rest of that one's directory. `$!` is the wrapper,
-            # unless `setsid` had to make a new process for it.
-            '[ "${1:-}" = "$_o4s_bg" ] || '
-            'case "$(ps -o args= -p "$_o4s_bg" 2>/dev/null)" in '
-            f'*" -c {_SSH_WRAPPER_MARK}"*) set -- "$_o4s_bg" '
-            """"$(ps -o pgid= -p "$_o4s_bg" 2>/dev/null | tr -d ' ')" ;; esac; """
+            f"set -- $(cat {own}/pgid 2>/dev/null); "
             # On a line of its own, whatever the host printed before it.
             f'printf "\\n{_SSH_SUBMIT_TAG} %s %s\\n" "${{1:-$_o4s_bg}}" "${{2:-}}"'
         )
         body_bytes = script.encode("utf-8")
         remote = (
             f"echo; echo {_SSH_SUBMIT_READY}; "
-            f"mkdir -p {workdir} && cd {workdir} && "
+            f"mkdir -p {workdir} {own} && cd {workdir} && "
             f"{guard}"
             f"cat > run.sh && "
             # What the connection carried until it broke is not the job.
             f'[ "$(wc -c < run.sh)" -eq {len(body_bytes)} ] && '
-            f"rm -f .rc .rc.tmp .pgid .pgid.tmp .timeout .cancel .cancel.tmp && "
             f"{{ {launch}; }}"
         )
         # Whether the host may have the job, and how the connection ended. ssh ends
@@ -4548,6 +4576,11 @@ class ComputeManager:
             if sent:
                 refusal = "ssh submit rejected"
                 failure = failure or "ssh submit failed"
+            elif 0 <= code < 255:
+                refusal = _NOT_RUN
+                failure = (
+                    f"ssh submit failed: {failure or 'no usable answer'}; {refusal}"
+                )
             else:
                 refusal = f"{_NOT_SENT}ssh {alias} echo ok"
                 failure = (
@@ -5318,21 +5351,25 @@ class ComputeManager:
             self._note_no_process(job, found=True)
             self._confirm_started(job, answer[1:])
             return {"status": "running", "job_id": job["job_id"]}
-        if answer[:2] == ["NORC", "ELSEWHERE"]:
-            note = self._other_machine(job, " ".join(answer[2:]))
-            self._note_live(job, note)
-            return self._ssh_unknown(job, note)
-        if answer == ["NORC", "NEVER"]:
+        if answer[1:2] in (["ELSEWHERE"], ["NEVER"]):
+            elsewhere = answer[1] == "ELSEWHERE"
+            note = _NEVER_SEEN
+            if elsewhere:
+                note = self._other_machine(job, " ".join(answer[2:]))
+            # As in `_note_no_process`, that a stop was not confirmed tells more.
             unconfirmed = (_CANCEL_UNCONFIRMED, _CLOSE_UNCONFIRMED)
             said_before = str(self._recorded(job).get("reason") or "")
-            if not (self._being_submitted(job) or said_before.startswith(unconfirmed)):
-                self._note_live(job, _NEVER_SEEN)
-            return self._ssh_unknown(job, _NEVER_SEEN)
-        if answer in (["NORC"], ["NORC", "LEFT"]):
+            if not said_before.startswith(unconfirmed) and (
+                elsewhere or not self._being_submitted(job)
+            ):
+                self._note_live(job, note)
+            return self._ssh_unknown(job, note)
+        if answer[:1] == ["NORC"]:
             # The process is gone but left no exit code: OOM-killed, host
             # rebooted, or SIGKILLed. Reporting success here is exactly the
             # false-success this state exists to prevent.
-            left = answer != ["NORC"]
+            left = answer[1:2] == ["LEFT"]
+            self._confirm_started(job, answer[2:])
             self._note_no_process(job, found=left)
             return self._ssh_unknown(
                 job,
@@ -5636,17 +5673,15 @@ class ComputeManager:
         if proc.returncode != 0:
             # 255 is ssh's own "I never reached the host"; every other code came
             # back *from* the staging script, which means the remote answered
-            # and gave its verdict (3 is its "the work directory is gone"). Only
-            # the former is worth retrying.
-            return (
-                (
-                    f"harvest staging exited {proc.returncode} on {alias}: "
-                    f"{proc.stderr.decode('utf-8', 'replace').strip() or 'no stderr'}"
-                ),
-                [],
-                [],
-                proc.returncode == 255,
+            # and gave its verdict. Only the former is worth retrying.
+            said = proc.stderr.decode("utf-8", "replace").strip()
+            error = (
+                f"harvest staging exited {proc.returncode} on {alias}: "
+                f"{said or 'no stderr'}"
             )
+            if proc.returncode == 3 and _HARVEST_NO_DIRECTORY in said:
+                error = _DIRECTORY_GONE
+            return error, [], [], proc.returncode == 255
         marker, oversized, stayed, archive_bytes = _parse_harvest_ack(
             proc.stdout.decode("utf-8", "replace")
         )
@@ -6716,7 +6751,10 @@ class ComputeManager:
                 )
                 if not isinstance(exc, _InUse):  # nobody asked that one to stop
                     unconfirmed = True
-                    self._note_live(job, f"{_CLOSE_UNCONFIRMED}: {exc}")
+                    # As in `_record_unconfirmed_cancel`: this one says all by itself.
+                    whole = isinstance(exc, _OtherMachine)
+                    note = str(exc) if whole else f"{_CLOSE_UNCONFIRMED}: {exc}"
+                    self._note_live(job, note)
                     self._event(jid, "close_unconfirmed", {"error": str(exc)})
                 continue
             if not self._still_live(job):

@@ -7,9 +7,10 @@ any moment, and the record then said something that nobody knew:
     this job". Submitted again, as it was told to be, the work ran twice;
   * a submit that nobody answered, or whose daemon had ended before the answer came,
     left a row that no refresh and no cancel could ever settle. It held a slot;
-  * a stop believed any exit code that it found in the job's directory. The command
-    works there too. So a job that had written a `.rc` of its own, or had copied the
-    directory of the job that it goes on from, was stopped and recorded as `succeeded`;
+  * what the host has to know about a job was in the directory that the command works
+    in. So a job that had written a `.rc` of its own, or had brought the directory of
+    the job that it goes on from, was stopped and recorded as `succeeded`. One that had
+    emptied its directory was not found again once its submit had got no answer;
   * a host name can lead to several login nodes that share a home directory. A stop on
     another one than the job's found no process, and recorded that the job was gone;
   * a job whose files had not arrived could not be given up when its host was gone.
@@ -219,13 +220,14 @@ def test_a_job_whose_submit_got_no_answer_is_found_by_a_refresh(
     job_id = _lost(client, lab, frame, command, lost, idempotency_key="the one run")
     here = lab.job_dir(job_id)
     _until((here / "log.txt").exists, "the job to start")
+    numbers = (lab.own(job_id) / "pgid").read_text().split()
 
     status, task = _refresh(client, frame, job_id)
 
     assert (status, task["status"], task["live"]) == (200, states.RUNNING, True)
     assert "reason" not in task
     row = client.store.get_compute_job(job_id)
-    assert [row["pid"], row["pgid"]] == (here / ".pgid").read_text().split()[:2]
+    assert [row["pid"], row["pgid"]] == numbers[:2]
     assert (row["alias"], row["termination_reason"]) == ("lab", None)
     # Whoever tries again under the same key does not start it twice.
     with pytest.raises(ComputeError, match=job_id):
@@ -269,7 +271,7 @@ def test_a_job_whose_submit_got_no_answer_is_collected_when_it_has_ended(
 ):
     frame = client.session()
     job_id = _lost(client, lab, frame, "echo 42 > answer.txt; exit 3")
-    _until((lab.job_dir(job_id) / ".rc").exists, "the job to end")
+    _until((lab.own(job_id) / "rc").exists, "the job to end")
 
     status, body = ask(client, frame, job_id)
 
@@ -278,6 +280,38 @@ def test_a_job_whose_submit_got_no_answer_is_collected_when_it_has_ended(
     assert (task["status"], task["exit_code"]) == (states.FAILED, 3)
     assert "reason" not in task
     assert _collected(client, frame, job_id) == THREE_FILES
+
+
+@LOST
+def test_a_job_whose_submit_got_no_answer_is_lost_like_any_other(
+    client, lab, later, lost
+):
+    """Somebody had killed it. The record went on with what it said about its submit."""
+    frame = client.session()
+    command = "echo half > partial.txt; sleep 600"
+    job_id = _lost(client, lab, frame, command, lost)
+    _until((lab.job_dir(job_id) / "partial.txt").exists, "the job to start")
+    wrapper, group = map(int, (lab.own(job_id) / "pgid").read_text().split()[:2])
+    os.killpg(group, signal.SIGKILL)
+    _until(lambda: not _still_there({wrapper}), "the job's processes to go")
+    assert _says_that_nobody_knows(_refresh(client, frame, job_id)[1])
+    status, body = _cancel(client, frame, job_id)
+    assert (status, body["task"]["status"]) == (409, states.FAILED)
+    assert body["task"]["termination_reason"] == states.REASON_NO_EXIT_CODE
+
+
+def test_a_job_whose_numbers_cannot_be_written_does_not_start(client, lab):
+    """Nobody could stop it. (The disk is full once the host has its script.)"""
+    first = "_o4s_ss=; "
+    full = f"trap '' XFSZ; ulimit -f 0; {first}"
+    lab.changes.append(
+        lambda script: script.replace(first, full).replace("-lt 10 ", "-lt 1 ")
+    )
+    frame = client.session()
+    job_id = _submit(client, frame, "touch started; sleep 600")
+    lab.changes.pop()
+    assert _says_that_nobody_knows(_refresh(client, frame, job_id)[1])
+    assert not (lab.job_dir(job_id) / "started").exists()
 
 
 def _hangs(script, run):
@@ -322,20 +356,36 @@ def test_a_host_that_never_said_that_it_is_ready_has_started_nothing(
         _submit(client, frame, "echo once >> log.txt")
 
     assert (error.value.error_kind, error.value.indeterminate) == ("transient", False)
-    assert "lab did not get the job, so nothing was started" in str(error.value)
     assert "cat > run.sh" not in str(error.value)
     [row] = client.store.list_compute_jobs()
     assert row["status"] == states.FAILED
     assert row["termination_reason"] == states.REASON_SUBMIT_REJECTED
-    assert _has_words(row["reason"]) and row["reason"].endswith(": ssh lab echo ok")
+    assert _has_words(row["reason"])
+    if answer in (_something_else, _no_shell, _forced):
+        # `ssh lab echo ok` may well print ok there.
+        assert "its host answered but could not run the submit" in row["reason"]
+        assert row["reason"] in str(error.value)
+    else:
+        assert row["reason"].endswith(": ssh lab echo ok")
+        assert "lab did not get the job, so nothing was started" in str(error.value)
     assert not any(word in row["reason"] for word in PRIVATE)
     for line in lines:
         if isinstance(line, _Line):
             assert line.sent == b""
             line.host.wait(timeout=20)
-    assert not (lab.job_dir(row["job_id"]) / ".pgid").exists()
+    assert not (lab.own(row["job_id"]) / "pgid").exists()
     assert not (lab.job_dir(row["job_id"]) / "log.txt").exists()
     assert _manager(client, frame).status({})["live"] == 0
+
+
+@pytest.mark.skipif(not shutil.which("tcsh"), reason="needs tcsh")
+def test_a_login_shell_that_cannot_run_the_submit_is_named(client, lab):
+    """The record said that the host was not reached, and asked for a check that is fine."""
+    lab.shell = "tcsh"
+    with pytest.raises(ComputeError, match="so this job was not started"):
+        _submit(client, client.session(), "echo once >> log.txt")
+    [row] = client.store.list_compute_jobs()
+    assert "has to be sh, bash, dash, ksh or zsh" in row["reason"]
 
 
 def test_a_refusal_of_the_host_is_still_called_one(client, lab):
@@ -370,6 +420,19 @@ def test_a_job_that_was_not_started_says_how_to_submit_it_again(client, lab):
     assert _refresh(client, frame, job_id)[1]["status"] == states.SUCCEEDED
     with pytest.raises(ComputeError, match=f"{job_id}.*; reconcile it instead of"):
         _submit(client, frame, "echo once >> log.txt", idempotency_key="fold-2")
+
+
+def test_a_job_that_was_cancelled_says_how_to_submit_it_again(client, lab, later):
+    """The note on one that was never seen asks to cancel it and to submit it again."""
+    frame = client.session()
+    lab.answer = _timed_out
+    with pytest.raises(ComputeError):
+        _submit(client, frame, "echo once >> log.txt", idempotency_key="fold")
+    lab.answer = lambda script, run: None
+    [row] = client.store.list_compute_jobs()
+    assert _stop(client, frame, row["job_id"]) is True
+    with pytest.raises(ComputeError, match="was cancelled.* another key$"):
+        _submit(client, frame, "echo once >> log.txt", idempotency_key="fold")
 
 
 @pytest.mark.parametrize("silent", [False, True], ids=["breaks", "hangs"])
@@ -413,7 +476,8 @@ def test_half_a_job_is_not_run(client, lab):
     [row] = client.store.list_compute_jobs()
     here = lab.job_dir(row["job_id"])
     assert (here / "run.sh").read_text() == "echo once >> log.txt\nrm -rf results"
-    assert not (here / ".pgid").exists() and not (here / "log.txt").exists()
+    assert not (lab.own(row["job_id"]) / "pgid").exists()
+    assert not (here / "log.txt").exists()
 
 
 # --------------------------------------------------------------------------
@@ -458,6 +522,44 @@ def test_a_stop_keeps_a_late_submit_from_starting_the_job(client, lab, how):
 
     here = lab.job_dir(job_id)
     assert (here / "log.txt").exists() is (here / ".rc").exists() is (how is None)
+
+
+@EITHER_STOP
+@pytest.mark.parametrize("refreshed", [False, True], ids=["", "refreshed"])
+def test_a_job_that_a_stop_kept_from_starting_never_ran(client, lab, how, refreshed):
+    """The first stop worked, but its answer was lost. The second one found the numbers
+    that the late submit had left, and said that somebody had killed the job."""
+    frame = client.session()
+    command, held = "echo once >> log.txt", []
+
+    def hold(script, run):
+        held.append(script)
+        raise subprocess.TimeoutExpired("ssh", 60)
+
+    def answer_is_lost(script, run):
+        run().communicate(timeout=30)
+        return _says(b"", 255)
+
+    lab.answer = hold
+    with pytest.raises(ComputeError):
+        _submit(client, frame, command)
+    [row] = client.store.list_compute_jobs()
+    job_id = row["job_id"]
+    lab.answer = answer_is_lost
+    assert _stop(client, frame, job_id, how) is False
+    lab.answer = lambda script, run: None
+    late = lab(["ssh", "lab", held[0]], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    said = late.communicate(command.encode(), timeout=30)[0].split()
+    wrapper = int(said[said.index(b"OPENAI4S_JOB") + 1])
+    _until(lambda: not _still_there({wrapper}), "the wrapper to go")
+    if refreshed:
+        assert _refresh(client, frame, job_id)[1]["status"] == states.UNKNOWN
+        reason = _manager(client, frame).result({"job_id": job_id})["reason"]
+        assert "nothing on the host shows that this job was ever started" in reason
+
+    assert _stop(client, frame, job_id, how) is True
+    assert client.store.get_compute_job(job_id)["status"] == states.CANCELLED
+    assert not (lab.job_dir(job_id) / "log.txt").exists()
 
 
 @EITHER_STOP
@@ -521,23 +623,25 @@ BRINGS = pytest.mark.parametrize(
     [
         "echo 0 > .rc",
         "cp -a ../{earlier}/. .",
+        "rm -rf -- ./* .[!.]*",
         pytest.param(
-            "rsync -a ../{earlier}/ .",
+            "rsync -a --delete ../{earlier}/ .",
             marks=pytest.mark.skipif(not shutil.which("rsync"), reason="needs rsync"),
         ),
     ],
-    ids=["an exit code", "cp", "rsync"],
+    ids=["an exit code", "cp", "nothing", "rsync"],
 )
 
 
 def _earlier(client, lab, frame) -> str:
-    """A job that its deadline has ended, with every file that this leaves."""
+    """A job that its deadline has ended, with every file that 1.0.4 leaves there."""
     job_id = _ended(
         client, lab, frame, "echo 1 > epoch.txt; sleep 30", timeout_seconds=1
     )
     assert _refresh(client, frame, job_id)[1]["status"] == states.TIMED_OUT
-    left = {path.name for path in lab.job_dir(job_id).iterdir()}
-    assert left >= {".pgid", ".rc", ".timeout", ".wrapper"}
+    here = lab.job_dir(job_id)
+    shutil.copy(lab.own(job_id) / "pgid", here / ".pgid")
+    assert {".pgid", ".rc", ".timeout"} <= {path.name for path in here.iterdir()}
     return job_id
 
 
@@ -553,7 +657,6 @@ def test_a_job_is_stopped_whatever_it_has_put_into_its_directory(
     brings = brings.format(earlier=_earlier(client, lab, frame))
     command = f"{brings}; {worker('one')}"
     job_id, processes = _started(client, lab, frame, command, "one", **spec)
-    assert (lab.job_dir(job_id) / ".rc").exists()
     assert int(client.store.get_compute_job(job_id)["pid"]) in _still_there(processes)
     status, task = _refresh(client, frame, job_id)
     assert (task["status"], task.get("reason")) == (states.RUNNING, None)
@@ -568,23 +671,68 @@ def test_a_job_is_stopped_whatever_it_has_put_into_its_directory(
 @needs_timeout
 @BRINGS
 def test_a_job_is_judged_by_its_own_end(client, lab, brings):
-    """Not by the exit code, or by the deadline, of the one that it goes on from."""
+    """Not by the exit code, or by the deadline, of the one that it goes on from. Nor does
+    it go on with the rest of that one's script, which has replaced its own by then."""
     frame = client.session()
     brings = brings.format(earlier=_earlier(client, lab, frame))
-    job_id = _ended(client, lab, frame, f"{brings}; echo 42 > answer.txt; exit 3")
+    job_id = _ended(client, lab, frame, f"{brings}\necho 42 > answer.txt\nexit 3\n")
     task = _refresh(client, frame, job_id)[1]
     assert (task["status"], task["exit_code"]) == (states.FAILED, 3)
-    assert set(THREE_FILES) <= set(_collected(client, frame, job_id))
+    assert "answer.txt" in _collected(client, frame, job_id)
 
 
-def test_a_job_can_protect_its_files_and_still_leave_an_exit_code(client, lab):
-    """The wrapper cannot say then that the exit code is its own."""
+@needs_timeout
+@BRINGS
+@EITHER_STOP
+def test_a_job_that_nobody_confirmed_is_found_whatever_is_in_its_directory(
+    client, lab, worker, later, brings, how
+):
+    """All that led to it then was there: it was called over while it ran."""
     frame = client.session()
-    command = "echo 42 > answer.txt; chmod 400 answer.txt .wrapper; exit 3"
-    job_id = _ended(client, lab, frame, command)
+    brings = brings.format(earlier=_earlier(client, lab, frame))
+    job_id = _lost(client, lab, frame, f"{brings}; {worker('one')}")
+    _until((lab.job_dir(job_id) / "one.pid").exists, "the job to start")
+    one = int((lab.job_dir(job_id) / "one.pid").read_text())
     task = _refresh(client, frame, job_id)[1]
-    assert (task["status"], task["exit_code"]) == (states.FAILED, 3)
-    assert _collected(client, frame, job_id) == THREE_FILES
+    assert (task["status"], task.get("reason")) == (states.RUNNING, None)
+    assert _stop(client, frame, job_id, how) is True
+    assert _still_there({one}) == set()
+    assert client.store.get_compute_job(job_id)["status"] == states.CANCELLED
+
+
+@EITHER_STOP
+@pytest.mark.parametrize("answered", [True, False], ids=["", "no answer"])
+def test_a_stop_leaves_the_job_alone_whose_directory_was_brought(
+    client, lab, worker, later, how, answered
+):
+    """That one still runs, and the numbers of its processes came with the rest."""
+    frame = client.session()
+    other, others = _started(client, lab, frame, worker("two"), "two")
+    shutil.copy(lab.own(other) / "pgid", lab.job_dir(other) / ".pgid")  # as of 1.0.4
+    command = f"cp -a ../{other}/. .; rm two.*; {worker('one')}"
+    submit = _submit if answered else (lambda *what: _lost(client, lab, *what[1:]))
+    job_id = submit(client, frame, command)
+    _until((lab.job_dir(job_id) / "one.pid").exists, "the job to start")
+    one = int((lab.job_dir(job_id) / "one.pid").read_text())
+    assert _refresh(client, frame, job_id)[1]["status"] == states.RUNNING
+    assert _stop(client, frame, job_id, how) is True
+    assert _still_there({one}) == set()
+    assert _still_there(others) == others
+    assert not (lab.job_dir(other) / "two.asked").exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write everywhere")
+def test_a_job_that_closes_its_directory_has_files_there(client, lab):
+    """No list of them could be made, which read as if it had left none: `succeeded`."""
+    frame = client.session()
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt; chmod 500 .")
+    try:
+        task = _refresh(client, frame, job_id)[1]
+        assert (task["status"], task["exit_code"]) == (states.FAILED, 0)
+        assert "list of its files could not be written" in task["reason"]
+        assert _has_words(task["reason"])
+    finally:
+        lab.job_dir(job_id).chmod(0o700)
 
 
 @needs_timeout
@@ -596,9 +744,7 @@ def test_a_killed_job_leaves_no_exit_code_whatever_is_there(
     brings = brings.format(earlier=_earlier(client, lab, frame))
     command = f"{brings}; {worker('one')}"
     job_id, processes = _started(client, lab, frame, command, "one")
-    (lab.job_dir(job_id) / ".rc").rename(lab.job_dir(job_id) / ".hidden")
     _killed_by_hand(client, lab, job_id, processes)
-    (lab.job_dir(job_id) / ".hidden").rename(lab.job_dir(job_id) / ".rc")
 
     assert _says_that_nobody_knows(_refresh(client, frame, job_id)[1])
     status, body = _cancel(client, frame, job_id)
@@ -645,7 +791,7 @@ def test_a_job_is_not_called_ended_by_another_login_node(
 
     status, task = _refresh(client, frame, job_id)
     assert (status, task["status"], task["live"]) == (200, states.RUNNING, True)
-    file = f"~/.openai4s-jobs/{job_id}/.wrapper (login1)"
+    file = f"~/.openai4s-jobs/.state/{job_id}/machine (login1)"
     assert task["reason"].endswith(f": {file}") and _has_words(task["reason"])
     assert "led to another machine" in task["reason"]
     answer = _manager(client, frame).result({"job_id": job_id})
@@ -656,7 +802,7 @@ def test_a_job_is_not_called_ended_by_another_login_node(
     assert row["status"] == states.RUNNING
     assert row["reason"].endswith(f": {file}") and _has_words(row["reason"])
     assert _still_there(processes) == processes
-    assert not (lab.job_dir(job_id) / ".cancel").exists()
+    assert not (lab.own(job_id) / "cancel").exists()
 
     # As soon as the name leads to the job again, it is as before.
     leads_to("login1", "1a2b-01")
@@ -667,15 +813,33 @@ def test_a_job_is_not_called_ended_by_another_login_node(
 
 
 @EITHER_STOP
-def test_a_job_that_was_seen_here_is_not_said_to_be_elsewhere(client, lab, worker, how):
-    """It goes on from a job of another login node, and has brought its directory."""
+def test_a_note_about_another_machine_goes_when_the_job_is_seen(
+    client, lab, worker, leads_to, how
+):
+    """A close left one of its own, which no later look took away."""
     frame = client.session()
-    command = f"echo 3c4d-01 login2 > .wrapper; {worker('one')}"
-    job_id, processes = _started(client, lab, frame, command, "one")
-    assert _refresh(client, frame, job_id)[1]["status"] == states.RUNNING
-    assert _stop(client, frame, job_id, how) is True
-    assert _still_there(processes) == set()
-    assert client.store.get_compute_job(job_id)["status"] == states.CANCELLED
+    job_id, processes = _started(client, lab, frame, worker("one"), "one")
+    leads_to("login2", "3c4d-01")
+    lab.changes.append(_on_another_machine(*processes))
+    assert _stop(client, frame, job_id, how) is False
+    leads_to("login1", "1a2b-01")
+    lab.changes.pop()
+    task = _refresh(client, frame, job_id)[1]
+    assert (task["status"], task.get("reason")) == (states.RUNNING, None)
+
+
+def test_another_machine_leaves_the_warning_about_a_stop(client, lab, worker, leads_to):
+    """That a stop was not confirmed tells more, and holds as long as the job runs."""
+    frame = client.session()
+    job_id, processes = _started(client, lab, frame, worker("one"), "one")
+    lab.answer = _refused
+    assert _stop(client, frame, job_id) is False
+    lab.answer = lambda script, run: None
+    said = client.store.get_compute_job(job_id)["reason"]
+    assert said.startswith("cancel could not be confirmed")
+    leads_to("login2", "3c4d-01")
+    lab.changes.append(_on_another_machine(*processes))
+    assert _refresh(client, frame, job_id)[1]["reason"] == said
 
 
 @pytest.mark.parametrize("ask", [_refresh, _cancel], ids=["refresh", "cancel"])
@@ -718,13 +882,13 @@ def test_another_login_node_keeps_the_note_of_a_stop(client, lab, worker, leads_
     one = int((lab.job_dir(job_id) / "one.pid").read_text())
     lab.changes += [_in_a_hurry, _stuck(one)]
     assert _stop(client, frame, job_id) is False
-    note = (lab.job_dir(job_id) / ".cancel").read_text()
+    note = (lab.own(job_id) / "cancel").read_text()
     assert str(one) in note and _still_there(processes) == {one}
 
     leads_to("login2", "3c4d-01")
     lab.changes[-1] = _on_another_machine(*processes)
     assert _stop(client, frame, job_id) is False
-    assert (lab.job_dir(job_id) / ".cancel").read_text() == note
+    assert (lab.own(job_id) / "cancel").read_text() == note
 
     leads_to("login1", "1a2b-01")
     lab.changes.pop()
@@ -735,13 +899,17 @@ def test_another_login_node_keeps_the_note_of_a_stop(client, lab, worker, leads_
 
 
 def test_a_machine_that_is_gone_for_good_can_be_forgotten(client, lab, leads_to):
-    """The note on the record names the file to delete for that."""
+    """The note on the record names the file to delete for that. An exit code that the
+    command has put into its directory did not count before, and does not then."""
     frame = client.session()
-    job_id = _vanished(client, lab, frame)
+    command = "echo 0 > .rc; echo half > partial.txt; sleep 600"
+    job_id = _submit(client, frame, command)
+    _until((lab.job_dir(job_id) / "partial.txt").exists, "the job to start")
+    os.killpg(int(client.store.get_compute_job(job_id)["pgid"]), signal.SIGKILL)
     leads_to("login2", "3c4d-01")
     named = _refresh(client, frame, job_id)[1]["reason"].rpartition(": ")[2]
     file = lab.home / named.split()[0].removeprefix("~/")
-    assert file == lab.job_dir(job_id) / ".wrapper"
+    assert file == lab.own(job_id) / "machine"
     assert _stop(client, frame, job_id) is False
     file.unlink()
     assert _says_that_nobody_knows(_refresh(client, frame, job_id)[1])
@@ -754,11 +922,11 @@ def test_only_what_can_be_a_name_is_repeated(client, lab, leads_to, text):
     """A job can write what it likes into that file, and the note is on a page."""
     frame = client.session()
     job_id = _vanished(client, lab, frame)
-    (lab.job_dir(job_id) / ".wrapper").write_text(f"{text}\n")
+    (lab.own(job_id) / "machine").write_text(f"{text}\n")
     leads_to("login2", "3c4d-01")
     reason = _refresh(client, frame, job_id)[1]["reason"]
     assert _has_words(reason) and "login1" not in reason
-    assert reason.endswith((job_id, ".wrapper"))
+    assert reason.endswith((job_id, f"{job_id}/machine"))
 
 
 # --------------------------------------------------------------------------
@@ -766,11 +934,25 @@ def test_only_what_can_be_a_name_is_repeated(client, lab, leads_to, text):
 # --------------------------------------------------------------------------
 
 
-def test_a_job_whose_directory_was_deleted_has_nothing_left_there(client, lab):
-    """The record promised files that were still in its directory on the host."""
+@pytest.mark.parametrize("ask", [_refresh, _cancel], ids=["refresh", "cancel"])
+def test_a_job_whose_directory_was_deleted_keeps_its_exit_code(client, lab, ask):
+    """That is not in there. The record promised files that were still on the host."""
+    frame = client.session()
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt; exit 3")
+    shutil.rmtree(lab.job_dir(job_id))
+    status, body = ask(client, frame, job_id)
+    task = body.get("task", body)
+    assert (task["status"], task["exit_code"]) == (states.FAILED, 3), body
+    assert task["termination_reason"] == states.REASON_OUTPUTS_UNVERIFIED
+    assert task["reason"].endswith(": its directory on the host was deleted")
+    assert _has_words(task["reason"])
+
+
+def test_a_job_of_which_everything_was_deleted_has_nothing_left_there(client, lab):
     frame = client.session()
     job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
     shutil.rmtree(lab.job_dir(job_id))
+    shutil.rmtree(lab.own(job_id))
     status, body = _cancel(client, frame, job_id)
     assert (status, body["task"]["status"]) == (409, states.FAILED)
     reason = body["task"]["reason"]

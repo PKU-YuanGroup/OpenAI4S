@@ -377,7 +377,7 @@ def test_ssh_a_vanished_workdir_is_a_harvest_failure(mgr, monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", fake_run, raising=True)
     out = mgr._result_ssh(_ssh_job(mgr))
     assert out["status"] == "failed"
-    assert "work directory is gone" in out["harvest_error"]
+    assert out["harvest_error"] == "its directory on the host was deleted"
 
 
 def test_ssh_unknown_is_not_cached_onto_the_job(mgr, monkeypatch):
@@ -413,10 +413,7 @@ def test_ssh_submit_records_exit_code_atomically(mgr, monkeypatch):
     # rc is captured, staged, and moved into place — never written in situ,
     # so a concurrent reader cannot observe a half-written code.
     assert "rc=$?" in remote
-    assert ".rc.tmp" in remote
-    assert "mv -f .rc.tmp .rc" in remote
-    # A reused workdir must not leave a stale code behind.
-    assert "rm -f .rc .rc.tmp" in remote
+    assert 'mv -f "$_o4s_own/rc.tmp" "$_o4s_own/rc"' in remote
 
 
 def _alive(pid: int) -> bool:

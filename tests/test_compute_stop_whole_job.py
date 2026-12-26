@@ -227,6 +227,8 @@ class _Machine(_Lab):
                 (proc / one / "stat").touch()
             (proc / "sys/kernel/random").mkdir(parents=True)
             (proc / "sys/kernel/random/boot_id").write_text("5a1e-01\n")
+            (proc / "self/ns").mkdir()
+            (proc / "self/ns/pid").symlink_to("pid:[4026531836]")
             self.install("setsid", SETSID)
             self.install("timeout", TIMEOUT)
             where = f"BIN, PROC = {str(self.bin)!r}, {str(proc)!r}"
@@ -259,8 +261,9 @@ class _Machine(_Lab):
         """No test may leave a process behind on the computer that runs it."""
         for file in self.home.glob(".openai4s-jobs/*/*.pid"):
             self.seen.add(int(file.read_text()))
-        for file in self.home.glob(".openai4s-jobs/*/.pgid"):
-            self.seen.update(int(number) for number in file.read_text().split())
+        for place in (".openai4s-jobs/.state/*/pgid", ".openai4s-jobs/*/.pgid"):
+            for file in self.home.glob(place):
+                self.seen.update(int(number) for number in file.read_text().split())
         for pid in _still_there(self.seen):
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
@@ -386,14 +389,12 @@ def _killed_by_hand(client, lab, job_id, processes) -> None:
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, signal.SIGKILL)
     _until(lambda: not _still_there(processes), "the killed job to go")
-    assert not (lab.job_dir(job_id) / ".rc").exists()
+    assert not (lab.own(job_id) / "rc").exists()
 
 
 def _exit_code_arrives(lab, job_id, code) -> None:
-    """The last that a wrapper does. The name comes first and vouches for the code."""
-    with (lab.job_dir(job_id) / ".wrapper").open("a") as wrapper:
-        wrapper.write(f"{job_id}\n")
-    (lab.job_dir(job_id) / ".rc").write_text(str(code))
+    """The last that a wrapper does."""
+    (lab.own(job_id) / "rc").write_text(str(code))
 
 
 def _in_a_hurry(script: str) -> str:
@@ -469,7 +470,10 @@ def _given_the_number(client, lab, job_id, number, group=None) -> None:
     """The job's record names a process of today, as after a restart of its host."""
     group = group or number
     client.store.update_compute_job(job_id, pid=str(number), pgid=str(group))
-    (lab.job_dir(job_id) / ".pgid").write_text(f"{number} {group}")
+    file = lab.own(job_id) / "pgid"
+    if not file.exists():  # 1.0.4 has started it
+        file = lab.job_dir(job_id) / ".pgid"
+    file.write_text(f"{number} {group}")
 
 
 def _asked_once(lab, job_id, *names) -> None:
@@ -538,7 +542,8 @@ def _started_by_1_0_4(client, lab, frame, command, *names, **spec):
             return script
         parts = WITH_A_DEADLINE if spec else WITHOUT_ONE
         # That release did not wait for a word of the host before it sent the job.
-        ready, directory = re.match(r"(echo; .*?)mkdir -p (\S+) &&", script).groups()
+        start = re.match(r"(echo; .*?)mkdir -p (\S+) \S+ &&", script)
+        ready, directory = start.groups()
         return ready + SUBMITTED_BY_1_0_4.format(dir=directory, **parts)
 
     lab.changes.insert(0, as_1_0_4)
@@ -652,7 +657,7 @@ def test_the_group_of_the_deadline_leads_to_the_work(client, lab, worker):
         client, lab, frame, command, "one", timeout_seconds=600
     )
     session = os.getsid(int((lab.job_dir(job_id) / "one.pid").read_text()))
-    assert str(session) not in (lab.job_dir(job_id) / ".pgid").read_text().split()
+    assert str(session) not in (lab.own(job_id) / "pgid").read_text().split()
     _stopped_without_its_wrapper(client, lab, frame, job_id, processes)
 
 
@@ -722,7 +727,7 @@ def test_a_stop_on_a_full_disk_knows_what_it_did(client, lab, worker):
     name stands in for a disk on which no file can be made.)"""
     frame = client.session()
     job_id, processes = _started(client, lab, frame, worker("one"), "one")
-    (lab.job_dir(job_id) / ".cancel").mkdir()
+    (lab.own(job_id) / "cancel").mkdir()
     assert _stop(client, frame, job_id) is True
     assert _still_there(processes) == set()
     assert client.store.get_compute_job(job_id)["status"] == states.CANCELLED
@@ -1028,12 +1033,12 @@ def test_a_shell_that_does_not_append_to_a_new_file_leaves_a_note(client, lab, w
     command = f"{IN_A_SESSION}{worker('one')}; true"
     job_id, processes = _started(client, lab, frame, command, "one")
     one = int((lab.job_dir(job_id) / "one.pid").read_text())
-    (lab.job_dir(job_id) / ".cancel.tmp").touch()  # from a time without room
+    (lab.own(job_id) / "cancel.tmp").touch()  # from a time without room
     lab.changes.append(_stuck(one))
     for _ in range(2):
         assert _stop(client, frame, job_id) is False
         assert _still_there(processes) == {one}
-        [note] = (lab.job_dir(job_id) / ".cancel").read_text().splitlines()
+        [note] = (lab.own(job_id) / "cancel").read_text().splitlines()
         assert re.findall("[0-9]+", note.split(" ")[2]) == [str(one)]
 
 
@@ -1055,21 +1060,6 @@ def test_many_sessions_do_not_need_many_lists(client, lab, worker):
     assert len(lists.read_text()) == 2
 
 
-def test_a_job_may_write_a_file_with_the_name_of_the_note(client, lab, worker):
-    """What is in it is no number of the job, and no reason not to find the job."""
-    frame = client.session()
-    of_somebody = f"printf 'by\\n{os.getpid()}\\n' > .cancel"
-    command = f"{of_somebody}; {worker('one')}; true"
-    job_id, processes = _started(client, lab, frame, command, "one")
-    assert _refresh(client, frame, job_id)[1]["status"] == states.RUNNING
-    wrapper = int(client.store.get_compute_job(job_id)["pid"])
-    os.kill(wrapper, signal.SIGKILL)
-    _until(lambda: not _still_there({wrapper}), "the wrapper to go")
-    assert _says(client, frame, job_id) == (states.RUNNING, False)
-    assert _stop(client, frame, job_id) is True
-    assert _still_there(processes) == set()
-
-
 def _another_accounts(*pids):
     """Nothing of these can be read, and they take no signal."""
     theirs = "|".join(f"{pid}|-{pid}" for pid in pids)
@@ -1085,7 +1075,8 @@ def test_a_stop_notes_which_start_of_the_machine_it_was(client, lab, worker):
     """Both systems have a number for that."""
     if lab.kind == "linux":
         proc = Path("/proc") if ON_LINUX else lab.bin / "proc"
-        started = (proc / "sys/kernel/random/boot_id").read_text()
+        started = (proc / "sys/kernel/random/boot_id").read_text().strip()
+        started += re.sub("[^0-9a-z]", "", os.readlink(proc / "self/ns/pid"))
     elif ON_LINUX:
         pytest.skip("needs a Mac")
     else:
@@ -1095,7 +1086,7 @@ def test_a_stop_notes_which_start_of_the_machine_it_was(client, lab, worker):
     job_id, _processes = _started(client, lab, frame, worker("one"), "one")
     lab.changes.append(_cut_off)
     assert _stop(client, frame, job_id) is False
-    [note] = (lab.job_dir(job_id) / ".cancel").read_text().splitlines()
+    [note] = (lab.own(job_id) / "cancel").read_text().splitlines()
     assert started.strip()
     assert note.split(" ")[:2] == ["groups", started.strip()]
 
@@ -1105,7 +1096,7 @@ def _started_as(file):
 
     def change(script):
         script, places = re.subn(r"boot=\$\([^)]*\)", f"boot=$(cat {file})", script)
-        assert places in ((1,) if "cat > run.sh" in script else (0, 2))
+        assert places == 1 or "cat > run.sh" not in script
         return script
 
     return change
@@ -1154,14 +1145,14 @@ def test_a_stop_leaves_no_number_that_may_be_somebody_elses(
     else:
         broken = [_cut_off]
     if ended == "a group on record":
-        free = int((here / ".pgid").read_text().split()[1])
+        free = int((lab.own(job_id) / "pgid").read_text().split()[1])
     lab.changes += broken
     assert _stop(client, frame, job_id) is False
     del lab.changes[-len(broken) :]
     if ended == "a part of it":
         os.kill(one, signal.SIGKILL)
     elif ended == "with the machine":
-        assert re.search(rf"\b{free}\b", (here / ".cancel").read_text())
+        assert re.search(rf"\b{free}\b", (lab.own(job_id) / "cancel").read_text())
         for pid in _still_there(processes):
             with contextlib.suppress(ProcessLookupError):  # it was on its way out
                 os.kill(pid, signal.SIGKILL)
@@ -1169,7 +1160,7 @@ def test_a_stop_leaves_no_number_that_may_be_somebody_elses(
     _until(lambda: not _still_there(processes), "the job to go")
 
     with _somebody_else(lab, worker, tmp_path, "the leader") as (number, others):
-        note = here / ".cancel"
+        note = lab.own(job_id) / "cancel"
         note.write_text(re.sub(rf"\b{free}\b", str(number), note.read_text()))
         if ended == "a group on record":
             assert f",{number}," in note.read_text()
@@ -1677,7 +1668,7 @@ def test_a_stop_leaves_a_group_alone_that_another_job_has_made(
     if where == "on record":
         _given_the_number(client, lab, gone, group)
     else:
-        (lab.job_dir(gone) / ".cancel").write_text(f"groups  -,{group}\n")
+        (lab.own(gone) / "cancel").write_text(f"groups  -,{group}\n")
     lab.changes.append(_in_a_hurry)
 
     status, body = _cancel(client, frame, gone)
@@ -1767,7 +1758,7 @@ def test_a_command_may_write_a_file_with_the_name_of_the_exit_code(client, lab, 
 #: The mv(1) that puts the exit code in place, on a file server that takes its time.
 SLOW_MV = """
 import os, sys, time
-if sys.argv[-1] == ".rc":
+if sys.argv[-1].endswith("/rc"):
     open("renaming", "w").close()
     while not os.path.exists("go"):
         time.sleep(0.01)
@@ -1780,20 +1771,21 @@ def test_a_job_is_not_called_lost_in_its_last_moment(client, lab, ends):
     """bash 5.1 and later does the last command of the wrapper without a process of
     its own. The number is that of `mv` then, and the exit code is not there yet."""
     lab.install("mv", SLOW_MV)
-    last = "mv -f .rc.tmp .rc'"
+    last = """mv -f "$_o4s_own/rc.tmp" "$_o4s_own/rc"'"""
     lab.changes.insert(0, lambda script: script.replace(last, f"exec {last}"))
     frame = client.session()
     job_id = _submit(client, frame, "echo 42 > answer.txt")
     here = lab.job_dir(job_id)
     _until((here / "renaming").exists, "the wrapper to come to its end")
     wrapper = int(client.store.get_compute_job(job_id)["pid"])
-    assert _still_there({wrapper}) and not (here / ".rc").exists()
+    rc = lab.own(job_id) / "rc"
+    assert _still_there({wrapper}) and not rc.exists()
     if ends == "afterwards":
         assert _says(client, frame, job_id) == (states.RUNNING, False)
         (here / "go").touch()
-        _until((here / ".rc").exists, "the exit code")
+        _until(rc.exists, "the exit code")
     else:
-        ended = f"touch {here}/go; until [ -f {here}/.rc ]; do sleep 0.01; done"
+        ended = f"touch {here}/go; until [ -f {rc} ]; do sleep 0.01; done"
         lab.changes.append(
             lambda script: (
                 f'ps() {{ [ "$1" != -A ] || {{ {ended}; }}; command ps "$@"; }}; '
@@ -1915,7 +1907,7 @@ def test_numbers_that_now_belong_to_somebody_else(client, lab, worker, tmp_path,
         lab.seen |= {somebody.pid, child}
         number = str(somebody.pid)
         client.store.update_compute_job(job_id, pid=number, pgid=number)
-        (lab.job_dir(job_id) / ".pgid").write_text(f"{number} {number} {number}")
+        (lab.own(job_id) / "pgid").write_text(f"{number} {number} {number}")
 
         status, body = _cancel(client, frame, job_id)
 
@@ -2133,11 +2125,9 @@ def test_a_number_that_another_jobs_deadline_has_now(client, lab, worker):
     other, theirs = _started(
         client, lab, frame, worker("two"), "two", timeout_seconds=600
     )
-    numbers = [
-        (lab.job_dir(job) / ".pgid").read_text().split() for job in (ours, other)
-    ]
+    numbers = [(lab.own(job) / "pgid").read_text().split() for job in (ours, other)]
     assert [len(three) for three in numbers] == [3, 3]
-    (lab.job_dir(ours) / ".pgid").write_text(" ".join(numbers[0][:2] + numbers[1][2:]))
+    (lab.own(ours) / "pgid").write_text(" ".join(numbers[0][:2] + numbers[1][2:]))
 
     status, body = _cancel(client, frame, ours)
 
@@ -2227,7 +2217,7 @@ def test_what_a_finished_job_left_running_is_stopped_and_its_outcome_kept(
         "while [ ! -f left.pid ]; do sleep 0.02; done"
     )
     job_id = _submit(client, frame, command, **spec)
-    _until((lab.job_dir(job_id) / ".rc").exists, "the job to end")
+    _until((lab.own(job_id) / "rc").exists, "the job to end")
     left = int((lab.job_dir(job_id) / "left.pid").read_text())
     lab.seen.add(left)
     assert _still_there({left})
@@ -2252,13 +2242,13 @@ def test_what_a_stop_leaves_beside_the_files_of_a_job_is_not_collected(
         "while [ ! -f left.pid ]; do sleep 0.02; done"
     )
     job_id = _submit(client, frame, command)
-    here = lab.job_dir(job_id)
-    _until((here / ".rc").exists, "the job to end")
+    own = lab.own(job_id)
+    _until((own / "rc").exists, "the job to end")
     lab.changes.append(_on_a_full_disk)
 
     assert _cancel(client, frame, job_id)[0] == 409
 
-    assert (here / ".cancel").exists() and (here / ".cancel.tmp").exists()
+    assert (own / "cancel").exists() and (own / "cancel.tmp").exists()
     collected = _collected(client, frame, job_id)
     assert [name for name in collected if not name.startswith("left")] == [
         "answer.txt",
@@ -2307,11 +2297,13 @@ def test_a_deadline_ends_a_job_as_it_always_has(
     job_id = _submit(
         client, frame, command.format(worker=worker("one")), timeout_seconds=seconds
     )
-    job_dir = lab.job_dir(job_id)
-    _until((job_dir / ".rc").exists, "the job to end")
+    job_dir, own = lab.job_dir(job_id), lab.own(job_id)
+    _until((own / "rc").exists, "the job to end")
 
-    assert (job_dir / ".rc").read_text() == str(exit_code)
-    assert (job_dir / ".timeout").exists() == (ended_as == states.TIMED_OUT)
+    for file in (own / "rc", job_dir / ".rc"):  # 1.0.4 looks for the second
+        assert file.read_text() == str(exit_code)
+    for file in (own / "timeout", job_dir / ".timeout"):
+        assert file.exists() == (ended_as == states.TIMED_OUT)
     if ended_as == states.TIMED_OUT:
         one = int((job_dir / "one.pid").read_text())
         _until(lambda: not _still_there({one}), "the worker to go")

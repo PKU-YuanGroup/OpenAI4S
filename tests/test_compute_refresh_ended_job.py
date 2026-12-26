@@ -180,7 +180,7 @@ def test_a_job_that_outlived_its_wrapper_is_still_running(client, lab, known_to)
     _until(lambda: _is_gone(row["pid"]), "the wrapper to go")
     assert not _group_is_gone(row["pgid"])
     if known_to == "the record":
-        (lab.job_dir(job_id) / ".pgid").unlink()
+        (lab.own(job_id) / "pgid").unlink()
     elif known_to == "the host":
         # A submit gives up on reading it back after ten seconds.
         client.store.update_compute_job(job_id, pgid="")
@@ -223,7 +223,7 @@ def test_a_number_that_names_no_group_does_not_keep_a_job_running(client, lab, n
     """To `kill`, 0 is the group that asks and 1 is every process there is."""
     frame = client.session()
     job_id = _vanished(client, lab, frame)
-    on_the_host = lab.job_dir(job_id) / ".pgid"
+    on_the_host = lab.own(job_id) / "pgid"
     on_the_host.write_text(f"{number}\n")
     client.store.update_compute_job(job_id, pgid=number)
 
@@ -236,7 +236,7 @@ def test_a_job_that_left_a_process_behind_is_over_all_the_same(client, lab):
     """A daemon that a job started must not keep the job running for ever."""
     frame = client.session()
     job_id = _submit(client, frame, "echo 42 > answer.txt; sleep 600 &")
-    _until((lab.job_dir(job_id) / ".rc").exists, "the job to end")
+    _until((lab.own(job_id) / "rc").exists, "the job to end")
     row = client.store.get_compute_job(job_id)
     _until(lambda: _is_gone(row["pid"]), "the wrapper to go")
     assert not _group_is_gone(row["pgid"])
@@ -342,7 +342,7 @@ def test_an_exit_code_that_turns_up_later_still_settles_the_job(client, lab):
     """A shared home directory can show `.rc` a while after it was written."""
     frame = client.session()
     job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
-    exit_code = lab.job_dir(job_id) / ".rc"
+    exit_code = lab.own(job_id) / "rc"
     exit_code.rename(exit_code.with_name(".hidden"))
     assert _says_that_nobody_knows(_refresh(client, frame, job_id)[1])
 
@@ -403,7 +403,7 @@ def test_an_exit_code_that_cannot_be_read_gets_the_same_note(client, lab, left):
     """A full disk can leave `.rc` empty. It proves an end and no outcome."""
     frame = client.session()
     job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
-    (lab.job_dir(job_id) / ".rc").write_text(left)
+    (lab.own(job_id) / "rc").write_text(left)
     status, task = _refresh(client, frame, job_id)
     assert (status, task["live"]) == (200, True)
     assert _says_that_nobody_knows(task), task
@@ -867,7 +867,7 @@ def test_a_run_that_ends_between_two_collected_jobs_leaves_both_alone(client, la
     spec = {"provider": "ssh:lab", "command": "echo 42 > answer.txt"}
     jobs = [state.dispatcher.compute.submit(spec)["job_id"] for _ in range(2)]
     for job_id in jobs:
-        _until((lab.job_dir(job_id) / ".rc").exists, "the job to end")
+        _until((lab.own(job_id) / "rc").exists, "the job to end")
     before = artifacts.snapshot(state.workspace)
     took = []
 
@@ -898,7 +898,7 @@ def _collect_under_a_poll(client, lab, monkeypatch, state, ask, run, broken=Fals
     # Submitted by the agent, since its manager only knows the jobs that it saw.
     spec = {"provider": "ssh:lab", "command": "echo 42 > answer.txt"}
     job_id = manager.submit(spec)["job_id"]
-    _until((lab.job_dir(job_id) / ".rc").exists, "the job to end")
+    _until((lab.own(job_id) / "rc").exists, "the job to end")
     collecting, polled, over = (threading.Event() for _ in range(3))
     result, collected = ComputeManager.result, ArtifactManager.capture_collected
 

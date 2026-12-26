@@ -356,7 +356,7 @@ def test_the_note_makes_way_for_what_the_host_answers(client, lab, then):
     else:
         job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
     if then == "unreadable":
-        (lab.job_dir(job_id) / ".rc").write_text("")
+        (lab.own(job_id) / "rc").write_text("")
     lab.answer = _refused
     assert _says_that_nobody_was_asked(_refresh(client, frame, job_id)[1])
     meanwhile = []
