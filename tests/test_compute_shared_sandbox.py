@@ -645,12 +645,57 @@ def test_only_the_directories_of_jobs_that_are_over_go(folders):
     assert _collected_for(session, second)["answer.txt"] == "42\n"
 
 
+@pytest.mark.parametrize(
+    "command, there",
+    [
+        ("mkdir results; echo 42 > results/answer.txt", "results/answer.txt"),
+        # An archive with a link in it is refused as a whole.
+        ("echo 42 > out/42.txt; ln -s 42.txt out/answer.txt", "out/answer.txt"),
+        ("echo 42 > answer.txt; rm -r out", "answer.txt"),
+    ],
+    ids=["beside out", "a link", "no archive"],
+)
+def test_files_that_did_not_arrive_are_there_for_the_next_job(folders, command, there):
+    """The command had done its work. To look for the files takes another job, and the
+    submit of that one was what deleted them."""
+    session = folders("ws")
+    first = _send(session, command, outputs=["*.txt"])
+    work = _work(folders, session, first)
+    _wait_for(work, first)
+    reply = session.result({"job_id": first})
+    assert (reply["status"], reply["exit_code"]) == (states.FAILED, 0)
+    assert f"/work/{first}" in reply["hint"]
+    assert not (work / first / "out.tar.gz.tmp").exists(), "it takes up room"
+
+    for wrong_path in ("no/", ""):
+        copy = f"cp ../{first}/{wrong_path}{there} out/"
+        second = _send(session, copy, outputs=["*.txt"])
+        _wait_for(work, second)
+        end = session.result({"job_id": second})["status"]
+        assert end == (states.FAILED if wrong_path else states.SUCCEEDED)
+
+    assert _collected_for(session, second)["answer.txt"] == "42\n"
+
+
+def test_a_job_that_fails_again_and_again_does_not_fill_the_sandbox(folders):
+    """None of what it promised ever arrives. But its command says itself that it did
+    not get there."""
+    session = folders("ws")
+    for _ in range(3):
+        job_id = _send(session, "exit 1", outputs=["*.txt"])
+        work = _work(folders, session, job_id)
+        _wait_for(work, job_id)
+        reply = session.result({"job_id": job_id})
+        assert reply["unharvested_outputs"] == ["*.txt"] and "hint" not in reply
+        assert [entry.name for entry in work.iterdir()] == [job_id]
+
+
 def test_a_directory_that_does_not_go_does_not_stop_the_next_job(folders, monkeypatch):
     """Nobody reads what `rm` prints while the upload is fed to it. With a line for
     each file that stays, it would fill the pipe, and nothing would go on."""
     session = folders("ws")
     monkeypatch.setattr(session, "_HELPER_TIMEOUT_S", 60)
-    names = "$(seq -f a-file-that-stays-%g 2000)"
+    names = "a-file-that-stays-{1..2000}"
     first = _send(session, f"mkdir kept && cd kept && touch {names} && chmod a-w .")
     work = _work(folders, session, first)
     _wait_for(work, first)

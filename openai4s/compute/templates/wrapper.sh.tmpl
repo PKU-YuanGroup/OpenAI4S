@@ -157,6 +157,9 @@ if env -u TAR_OPTIONS -u GZIP tar -czf out.tar.gz.tmp out stdout.log stderr.log 
   staged=0
 else
   staged=1
+  # The disk may be full: make room for .phase, and for a job that comes to
+  # fetch what is in here.
+  rm -f out.tar.gz.tmp
 fi
 # Sentinel derivation/scrub runs AFTER staging so the forgeable window is the
 # two adjacent statements below (anything written after .phase reads as newer

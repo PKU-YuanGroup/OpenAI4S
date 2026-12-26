@@ -175,6 +175,11 @@ def test_a_job_that_was_killed_is_over(lab, who):
     assert f"/work/{killed.id}" in _row(session, killed.id)["reason"]
     assert _page(session).status({})["live"] == 1
     assert session.result({"job_id": beside.id})["status"] == states.RUNNING
+    # What it had done by then is there for the next one.
+    after = _send(session, f"cp ../{killed.id}/out/half.txt out/")
+    _until((killed.directory.parent / after / ".phase").exists, "the job to end")
+    assert session.result({"job_id": after})["status"] == states.SUCCEEDED
+    assert _collected_for(session, after)["half.txt"] == "1\n"
 
 
 def test_a_job_runs_as_long_as_its_command_does(lab):
@@ -450,6 +455,43 @@ def test_a_provider_that_cannot_be_asked_decides_nothing(lab):
 
     (job.directory.parents[1] / "stopped").unlink()
     assert session.result({"job_id": job.id})["status"] == states.RUNNING
+
+
+# --------------------------------------------------------------------------
+# files that did not get here
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("asks", ["result", "cancel"])
+def test_a_download_that_broke_off_is_tried_again(lab, asks):
+    """What had arrived was taken for the archive, and could not be read. That went on
+    record as the end of a job that had done all its work."""
+    session = lab("ws")
+    job_id = _send(session, "echo 42 > out/answer.txt")
+    _until((_work(lab, session, job_id) / job_id / ".phase").exists, "the job to end")
+    lab.fault("is cut off", _FILES)
+
+    with pytest.raises(ComputeError, match="broke off"):
+        getattr(session, asks)({"job_id": job_id})
+
+    assert _row(session, job_id)["status"] == states.RUNNING
+    assert session.result({"job_id": job_id})["status"] == states.SUCCEEDED
+    assert _collected_for(session, job_id)["answer.txt"] == "42\n"
+
+
+def test_an_archive_that_is_not_there_is_not_waited_for(lab):
+    session = lab("ws")
+    job_id = _send(session, "echo 42 > out/answer.txt")
+    directory = _work(lab, session, job_id) / job_id
+    _until((directory / ".phase").exists, "the job to end")
+    (directory / "out.tar.gz").unlink()
+
+    reply = session.result({"job_id": job_id})
+
+    assert (reply["status"], reply["exit_code"]) == (states.FAILED, 0)
+    assert (
+        _row(session, job_id)["termination_reason"] == states.REASON_OUTPUTS_UNVERIFIED
+    )
 
 
 # --------------------------------------------------------------------------

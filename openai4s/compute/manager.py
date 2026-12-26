@@ -3405,7 +3405,8 @@ class ComputeManager:
 
         One is kept until its job is over on record: until then, whoever asks about
         the job next collects its files from there. After that the next submit clears
-        it away, or a sandbox that is used all day would fill up.
+        it away, or a sandbox that is used all day would fill up. Except for one with
+        :meth:`_unfetched` work in it, which only another job can fetch.
         """
         if self._store is None:
             return {}
@@ -3421,7 +3422,20 @@ class ComputeManager:
             if row["workdir"]
             and states.is_terminal(row["status"])
             and row["job_id"] not in self._cleared
+            and not self._unfetched(row)
         }
+
+    @staticmethod
+    def _unfetched(row: dict) -> bool:
+        """Whether a job that is over may have done work that nobody has got.
+
+        Its command exited with 0 and its files are not all here: they could not be
+        brought back, or are not where they were looked for. Or it left no exit code.
+        One that failed by its own account does not count, whatever it had promised.
+        """
+        if row["exit_code"] == 0:
+            return row["termination_reason"] == states.REASON_OUTPUTS_UNVERIFIED
+        return row["termination_reason"] == states.REASON_NO_EXIT_CODE
 
     def _create_sandbox(
         self, prov: dict, job_id: str, spec: Any, creds: dict, stage: Path
@@ -4090,6 +4104,12 @@ class ComputeManager:
             result["reason"] = reason
         if status == states.TIMED_OUT and termination:
             result["termination_reason"] = termination
+        left = {"exit_code": exit_code, "termination_reason": termination}
+        if job.get("workdir") and self._unfetched(left):
+            result["hint"] = (
+                f"what the job wrote stays in the sandbox, in {job['workdir']}, as long "
+                f"as that runs; another job there can copy it into its own out/"
+            )
         if phase_err:
             result["phase_read_error"] = phase_err
         if harvest_error:

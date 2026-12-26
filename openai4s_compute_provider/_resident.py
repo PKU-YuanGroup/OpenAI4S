@@ -922,6 +922,16 @@ class ByocResident:
                 rc = r.wait()
             except Exception:
                 pass
+            # Part of an archive can only be recorded as one that cannot be read,
+            # and that is final. The whole one is still in the sandbox, unless the
+            # wrapper could not make it, or somebody has deleted it since.
+            if (
+                rc != 0
+                and not stream_err
+                and not phase_err
+                and self._is_there(sid, f"{work}/out.tar.gz")
+            ):
+                stream_err = ("transient", f"the download broke off (exit code {rc})")
         except Exception as e:
             if stream_err is None:
                 stream_err = (
@@ -953,6 +963,14 @@ class ByocResident:
         if phase_err:
             out["phase_read_error"] = phase_err
         return out
+
+    def _is_there(self, sid: str, path: str) -> bool:
+        """Whether this file is in the sandbox. No answer is a yes."""
+        try:
+            asked = self._p.exec(sid, ["bash", "-c", f"[ -e {path} ] || exit 3"])
+            return self._drain_wait(asked) != 3
+        except Exception:
+            return True
 
     def _op_probe_many(self, req: dict[str, Any]) -> dict[str, Any]:
         """Batched probe-only for the host's statusBatch(): probe N sandboxes
