@@ -125,6 +125,7 @@ const COPY: CopyTable = {
     "compute.alreadyEnded": "Job {0} had already ended ({1}), so it was not cancelled.",
     "compute.sandboxUnconfirmed":
       "Job {0} had already ended ({1}), but it was not confirmed that its sandbox is gone. The sandbox may still be billing. If another job of the same provider is under In flight, cancel that one. Otherwise, stop the sandbox in the provider's own console.",
+    "compute.overOnRecordOnly": "Job {0} is now over on record only. {1}",
     "compute.filesPending":
       "Job {0} has ended on the remote, but its files could not be fetched, so nothing was cancelled. Refresh it to try again, or cancel it again to give the files up. ({1})",
     "compute.ended": "Job {0} has ended: {1}.",
@@ -253,6 +254,7 @@ const COPY: CopyTable = {
     "compute.alreadyEnded": "远程任务 {0} 此前已结束（{1}），所以没有被取消。",
     "compute.sandboxUnconfirmed":
       "远程任务 {0} 此前已结束（{1}），但没有确认它的沙箱已经销毁，沙箱可能仍在计费。如果「进行中」里还有同一个计算服务的其他任务，请取消那个任务；没有的话，请到该计算服务自己的控制台停止这个沙箱。",
+    "compute.overOnRecordOnly": "远程任务 {0} 只在记录上了结了。{1}",
     "compute.filesPending":
       "远程任务 {0} 在远端已经结束，但文件没能收回，所以没有取消。刷新会重试；再取消一次则放弃这些文件。（{1}）",
     "compute.ended": "远程任务 {0} 已结束：{1}。",
@@ -422,14 +424,17 @@ const SERVICE_REASON_STARTS: readonly (readonly [string, string])[] = [
   ],
 ];
 
+const serviceReasonStart = (reason: string): readonly [string, string] | undefined =>
+  SERVICE_REASON_STARTS.find(([start]) => reason.startsWith(start));
+
 /** A record's reason in the UI language; a provider's own text is shown as sent. */
 export function computeReasonText(reason: string): string {
   const key = SERVICE_REASONS.get(reason);
   if (key) return computeRecordsT(key);
-  for (const [start, note] of SERVICE_REASON_STARTS)
-    if (reason.startsWith(start))
-      return computeRecordsT(note, computeReasonText(reason.slice(start.length)));
-  return reason;
+  const known = serviceReasonStart(reason);
+  if (!known) return reason;
+  const [start, note] = known;
+  return computeRecordsT(note, computeReasonText(reason.slice(start.length)));
 }
 
 /** The job had ended, but nobody confirmed that its sandbox is gone: it may still cost money. */
@@ -442,6 +447,8 @@ export const sandboxMayBill = (outcome: unknown, reason: unknown): boolean =>
  * job that ended by itself, or was cancelled before, is not this cancel's doing.
  * `note` is what its record says. A job that waits for its files is over, so
  * nothing here may say that it still runs, although the cancel did not go through.
+ * And if nobody could ask about its sandbox, this cancel has ended it, on record
+ * only. Another job of that provider is in another sandbox then.
  */
 export function computeCancelText(
   job: string,
@@ -458,8 +465,12 @@ export function computeCancelText(
     const text = computeRecordsT(key, job);
     return text === key ? computeRecordsT("compute.cancelUnconfirmed", job) : text;
   }
-  if (sandboxMayBill(outcome, reason))
+  if (sandboxMayBill(outcome, reason)) {
+    const why = String(note ?? "");
+    if (serviceReasonStart(why)?.[1] === "compute.reason.sandboxUnknown")
+      return computeRecordsT("compute.overOnRecordOnly", job, computeReasonText(why));
     return computeRecordsT("compute.sandboxUnconfirmed", job, computeStatusText(ended));
+  }
   if (ended === "cancelled" && outcome === "cancel_confirmed")
     return computeRecordsT("compute.cancelled", job);
   if (ended === "cancelled" && outcome === "already_terminal")

@@ -1752,6 +1752,31 @@ def test_a_sandbox_that_may_still_bill_is_told_though_its_job_had_ended(
     assert cloud.running == []
 
 
+@pytest.mark.parametrize("ended_as", [states.FAILED, states.SUCCEEDED])
+def test_a_sandbox_that_the_provider_does_not_know_may_still_bill_too(
+    web, cloud, ended_as
+):
+    """A second cancel ends the job on record only, unless it was over by itself. The
+    page said that it "had already ended", and nothing of the sandbox."""
+    job_id = web.submit()["job_id"]
+    if ended_as == states.SUCCEEDED:
+        cloud.finish(0, answer_txt="42\n")
+        cloud.refuse["terminate"] = "not_found"
+    else:
+        cloud.refuse["wait"] = "not_found"
+        first = web.press_cancel(job_id)[1]
+        assert first["reason"] == states.REASON_CANCEL_UNCONFIRMED
+        assert "does not know the sandbox" in first["task"]["reason"]
+
+    status, body = web.press_cancel(job_id)
+
+    assert (status, body["outcome"]) == (202, "cancel_indeterminate")
+    assert body["reason"] == states.REASON_SANDBOX_UNCONFIRMED
+    assert "sandbox may still be billing" in body["hint"]
+    assert body["task"]["status"] == ended_as
+    assert cloud.running == ["sbx-1"]
+
+
 def test_a_sandbox_that_somebody_else_destroyed_is_no_loose_end(web, cloud):
     """The agent closes its handle while the page cancels the job. The page's request
     comes second, and the provider refuses it."""

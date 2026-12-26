@@ -1150,6 +1150,29 @@ describe("a refresh or a cancel updates the row it was for", () => {
       zh: `远程任务 job-1 此前已结束（${status === "succeeded" ? "已完成" : "已取消"}），但没有确认它的沙箱已经销毁，沙箱可能仍在计费。如果「进行中」里还有同一个计算服务的其他任务，请取消那个任务；没有的话，请到该计算服务自己的控制台停止这个沙箱。`,
     })),
     {
+      // Another job of that provider would be in another sandbox.
+      name: "202, over on record only, for nobody could ask about its sandbox",
+      verb: "cancel",
+      reply: (service) => ({
+        status: 202,
+        body: {
+          outcome: "cancel_indeterminate",
+          reason: "sandbox_unconfirmed",
+          hint: "its sandbox may still be billing",
+          task: service.write("job-1", {
+            status: "failed",
+            reason:
+              "the provider does not know the sandbox of this job; either it was removed, or it was " +
+              "created with other credentials or on another Docker than the provider uses now, and " +
+              "then it may still be running and billing: sbx-1",
+          }),
+        },
+      }),
+      warning: true,
+      en: "Job job-1 is now over on record only. The provider does not know this job's sandbox. Either it was removed, or it was created with other credentials or on another Docker than the provider uses now. Then it may still be running and billing. (sbx-1)",
+      zh: "远程任务 job-1 只在记录上了结了。提供方不认识这个任务所在的沙箱。它可能已被删除；也可能是用别的凭据、或在另一个 Docker 上创建的，那样它可能仍在运行并计费。（sbx-1）",
+    },
+    {
       name: "202, the job is over and its files did not come",
       verb: "cancel",
       reply: (service) => ({

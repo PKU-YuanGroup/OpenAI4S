@@ -72,7 +72,8 @@ CANCEL_INDETERMINATE_REASONS: frozenset[str] = frozenset(
 
 #: Why a cancel is ``cancel_indeterminate`` although the job is over: it had ended
 #: before, and nobody confirmed the end of its sandbox. HTTP alone says this, because
-#: a 409 "already ended" would read as if there was nothing left that may bill.
+#: a 409 "already ended" would read as if there was nothing left that may bill. A
+#: cancel that ended the job on record only names its sandbox by this in the answer.
 REASON_SANDBOX_UNCONFIRMED = "sandbox_unconfirmed"
 
 #: Error kinds that, by themselves, mean "the remote may or may not have

@@ -6536,7 +6536,9 @@ class ComputeManager:
         answer: dict[str, Any] = {"status": "cancelled"}
         if states.is_terminal(job.get("status")):
             answer = self._not_cancelled(job["status"])
-            answer["hint"] = out_of_reach or answer["hint"]
+            if out_of_reach:
+                answer["hint"] = out_of_reach
+                answer[states.REASON_SANDBOX_UNCONFIRMED] = sandbox_id
         else:
             conflict = self._commit_terminal(
                 job,

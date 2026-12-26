@@ -4049,7 +4049,11 @@ class SessionRunner:
             ) from error
 
         from openai4s.compute.manager import CANCEL_INDETERMINATE_REASONS, ComputeError
-        from openai4s.compute.states import REASON_CANCEL_UNCONFIRMED, is_terminal
+        from openai4s.compute.states import (
+            REASON_CANCEL_UNCONFIRMED,
+            REASON_SANDBOX_UNCONFIRMED,
+            is_terminal,
+        )
 
         # Before the files arrive: the person may change the branch meanwhile, and
         # they are in the workspace of this one.
@@ -4121,6 +4125,8 @@ class SessionRunner:
             )
             task = dict(task)
             task.setdefault("status", actual)
+            if outcome.get(REASON_SANDBOX_UNCONFIRMED):
+                return compute_tasks.sandbox_unconfirmed(task)
             return compute_tasks.already_terminal(task)
         return {"outcome": "cancel_confirmed", "task": task}
 

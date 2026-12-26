@@ -267,7 +267,8 @@ These jobs hold their slots until a person decides. The first `cancel` or `close
 ends none of them: it writes the case on the record of every job in that sandbox,
 and says so. A second one ends them all on record, by the same rules. It also
 destroys a sandbox that was only stopped. One that the provider does not know cannot
-be destroyed from here: its jobs are then over on record only.
+be destroyed from here: its jobs are then over on record only, and the answer of
+`cancel` names it under `sandbox_unconfirmed`.
 
 A sub-agent rents a sandbox of its own. When it closes a handle, it releases that
 one, and the one of a job that it attached to, unless another job is in there by
