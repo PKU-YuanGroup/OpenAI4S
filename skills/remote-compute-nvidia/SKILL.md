@@ -248,6 +248,9 @@ whatever still runs in there ends. **Sequential only**: each submit wipes
 job N terminal. A second handle does not get a container of its own.
 
 `job.cancel()` removes the container as well, and every job in it ends. The next
-`submit_job()` creates a new one, as it does when the container was removed or
-has stopped. The NIM server starts cold there, and nothing that earlier jobs
-installed is in it. Unless you cancelled yourself, a `[note]` says so.
+`submit_job()` creates a new one, as it does when the container was removed, has
+stopped, or has under a minute of N left beside the 600 s. The NIM server starts
+cold there, and nothing that earlier jobs installed is in it. Unless you
+cancelled yourself, a `[note]` says so. A container near its end that holds a job
+you have not polled to its end is not replaced: the submit fails with
+`reuse_window_exhausted` and names the job. Poll or cancel that, then resubmit.

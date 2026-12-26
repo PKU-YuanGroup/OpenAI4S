@@ -79,9 +79,12 @@ Two changes can need an edit in your own scripts:
   Cancelling or closing such a job records the same as refreshing it. A command
   that itself exits with 124 or 143 has still failed, and what 1.0.4 has recorded
   is not changed. A job is no longer sent to a sandbox that would stop it at once.
-  For this reason a declared lifetime has to be at least eleven minutes now, or
-  ten and the job's `timeout_seconds` if that is less than a minute. A shorter one
-  is refused.
+  If the one in use has no time left for the next job, that job gets a new one:
+  the old one is destroyed first, and the agent is told. While a job in the old
+  one has not been collected, the submit is refused instead, and names that job.
+  For the same reason a declared lifetime has to be at least eleven minutes now,
+  or ten and the job's `timeout_seconds` if that is less than a minute. A shorter
+  one is refused.
 
 What else changes:
 

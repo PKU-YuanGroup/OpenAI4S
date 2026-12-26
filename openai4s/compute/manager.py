@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import errno
 import json
+import math
 import os
 import re
 import shlex
@@ -1615,12 +1616,13 @@ class ComputeManager:
         # When each warm sandbox expires, as an absolute epoch. Kept beside
         # `_sandboxes` rather than derived per submit because a *reused*
         # container has already spent part of its life: the second job into a
-        # one-hour sandbox created forty minutes ago has twenty minutes, not
-        # another hour. Only an absolute deadline can express that.
+        # one-hour sandbox created forty minutes ago has ten minutes, not another
+        # hour (HARVEST_MARGIN_S). Only an absolute deadline can express that.
         self._sandbox_deadlines: dict[str, float] = {}
-        # Providers whose sandbox is gone though nobody here asked for that. The
-        # next job that gets a new one says so.
-        self._lost_sandbox: set[str] = set()
+        # What became of the last sandbox of a provider, if that is gone though nobody
+        # here asked for it. The next job that gets a new one says so. With its id, if
+        # a submit destroyed it to make room: the others wait for the new one by that.
+        self._lost_sandbox: dict[str, tuple[str, str]] = {}
         self._lock = threading.RLock()
         self._limit: int | None = None
         # What a cancel or a close collected, until the caller that registers
@@ -3204,7 +3206,7 @@ class ComputeManager:
             trusted_version_paths=trusted_version_paths,
         )
         # 2. put the job on record, once it may go in.
-        job_id, warm = self._claim_and_enter(pid, kw, input_versions, stage)
+        job_id, warm = self._claim_and_enter(pid, kw, input_versions, stage, min_run_s)
         if admitted:
             self._admit_resource(job_id, kw)
         # 3. create the sandbox, unless there is one, then submit.
@@ -3255,7 +3257,7 @@ class ComputeManager:
                             "error": str(exc),
                         },
                     )
-                    self._lost_sandbox.add(pid)
+                    self._lost_sandbox[pid] = "", "is gone"
                     sid = warm = None
                     gone = False
         except BaseException as exc:
@@ -3282,12 +3284,11 @@ class ComputeManager:
             if sid is not None:
                 self._ended_with_sandbox(pid, sid, job_id)
             raise
-        if pid in self._lost_sandbox:
-            self._lost_sandbox.discard(pid)
+        lost = self._lost_sandbox.pop(pid, None)
+        if lost is not None:
             extra["system_note"] = (
-                "The sandbox that earlier jobs ran in is gone, so this job "
-                "runs in a new one. Nothing that was installed or left in "
-                "the old one is there."
+                f"The sandbox that earlier jobs ran in {lost[1]}, so this job runs in "
+                f"a new one. Nothing that was installed or left in the old one is there."
             )
         # The sandbox id is the receipt — what reconcile/terminate need to reach
         # this work after a restart, and what stops an orphaned sandbox from
@@ -3399,7 +3400,12 @@ class ComputeManager:
         return (self._install_id, pid, sandbox_id) in _DESTROYED_SANDBOXES
 
     def _claim_and_enter(
-        self, pid: str, kw: dict, input_versions: list[str], stage: Path
+        self,
+        pid: str,
+        kw: dict,
+        input_versions: list[str],
+        stage: Path,
+        min_run_s: int,
     ) -> tuple[str, str | None]:
         """Put the job on record, and name the sandbox that it may reuse, if any.
 
@@ -3407,6 +3413,9 @@ class ComputeManager:
         stop is at work on it, only its end tells: until then the sandbox may be
         there, and one beside it would be paid for as well. So the job waits, as
         it does for another one that is on its way in.
+
+        Nor one with less than ``min_run_s`` left until the wrapper would stop the
+        job. That one is destroyed first, see :meth:`_destroy_worn_out`.
 
         It is on no record until then. Whoever stops the turn stops it too, and
         nothing of it is left when it has waited in vain, its key included.
@@ -3423,12 +3432,20 @@ class ComputeManager:
                 sandbox_id = self._sandboxes.get(pid)
                 if sandbox_id and self._is_destroyed(pid, sandbox_id):
                     self._forget_sandbox(pid, sandbox_id)
-                    self._lost_sandbox.add(pid)
+                    self._lost_sandbox.setdefault(pid, ("", "is gone"))
                     sandbox_id = None
-                there = (self._install_id, pid, sandbox_id or "")
-                if there not in _AT_WORK.values():
+                lost = self._lost_sandbox.get(pid, ("", ""))[0]
+                there = (self._install_id, pid, sandbox_id or lost)
+                free = there not in [at for who, at in _AT_WORK.items() if who != stage]
+                worn_out = sandbox_id and self._time_for_jobs(pid) < min_run_s
+                if free:
                     # Asked again: the job it waited for counts too.
                     self._refuse_if_full()
+                    if there[2]:
+                        # Said before the lock is given up. Another job that comes
+                        # now waits, also for the sandbox that is still to come.
+                        _AT_WORK[stage] = there
+                if free and not worn_out:
                     job_id = self._claim(
                         f"byoc:{pid}",
                         kw.get("idempotency_key"),
@@ -3436,19 +3453,72 @@ class ComputeManager:
                         input_versions,
                     )
                     if sandbox_id:
-                        # Said before the lock is given up. The next stop has to
-                        # know whose files it will find in there.
+                        # The next stop has to know whose files it finds in there.
                         _SENT_TO[job_id] = sandbox_id
-                        _AT_WORK[stage] = there
                     return job_id, sandbox_id
+            if free and sandbox_id:
+                self._destroy_worn_out(pid, sandbox_id)
+                continue
             if time.monotonic() > patience:
                 raise ComputeError(
-                    f"sandbox {sandbox_id!r} is being stopped, or another job is "
+                    f"sandbox {there[2]!r} is being stopped, or another job is "
                     f"being sent to it, and that is not over yet; nothing was "
                     f"submitted, try again later",
                     indeterminate=False,
                 )
             time.sleep(0.2)
+
+    def _time_for_jobs(self, pid: str) -> float:
+        """How long a job could run in the warm sandbox of a provider, in seconds."""
+        deadline = self._sandbox_deadlines.get(pid)
+        return deadline - HARVEST_MARGIN_S - time.time() if deadline else math.inf
+
+    def _destroy_worn_out(self, pid: str, sandbox_id: str) -> None:
+        """Destroy a sandbox that has no time left for the next job.
+
+        Before the new one is created, or both would be paid for. If a job in there
+        has not been collected, its files would go with the sandbox, and that is not
+        for the submit of another job to decide. Then, and if the provider does not
+        confirm, this raises, and nothing was submitted.
+        """
+        from openai4s_compute_provider._constants import SANDBOX_GONE_KINDS
+
+        def refused(why: str) -> ComputeError:
+            return ComputeError(
+                f"sandbox {sandbox_id!r} is near the end of its lifetime and has no "
+                f"time for this job, but {why}. Nothing was submitted",
+                "reuse_window_exhausted",
+                indeterminate=False,
+            )
+
+        waiting = [job["job_id"] for job in self._live_jobs_in(pid, sandbox_id)]
+        if waiting:
+            raise refused(
+                f"what {', '.join(waiting)} does or did in there has not been "
+                f"collected. Call .result() until that job has ended, or cancel it, "
+                f"then submit this one again"
+            )
+        # Said while the sandbox still has its place, see `_claim_and_enter`.
+        self._lost_sandbox[pid] = (
+            sandbox_id,
+            "was near the end of its lifetime and has been destroyed",
+        )
+        try:
+            self._terminate_sandbox(pid, sandbox_id)
+        except Exception as exc:  # noqa: BLE001 - whatever it was, no confirmation
+            gone = isinstance(exc, ComputeError) and (
+                not exc.indeterminate and exc.error_kind in SANDBOX_GONE_KINDS
+            )
+            if not gone and not self._is_destroyed(pid, sandbox_id):
+                raise refused(
+                    f"the provider did not confirm that it was destroyed, and a new "
+                    f"one beside it would be paid for as well: {exc}. Submit this "
+                    f"job again, or call close()"
+                ) from exc
+            self._forget_sandbox(pid, sandbox_id)
+        finally:
+            if self._sandboxes.get(pid) == sandbox_id:
+                self._lost_sandbox.pop(pid, None)
 
     def _forget_sandbox(self, pid: str, sandbox_id: str) -> None:
         """Stop reusing this sandbox, unless a later one has taken its place."""
