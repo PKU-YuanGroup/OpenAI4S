@@ -259,6 +259,24 @@ def test_a_manager_that_saw_the_submit_under_way_learns_where_it_went(
     assert _collected_for(agent, job_id) == {"answer.txt": "42\n"}
 
 
+@pytest.mark.parametrize("stop", ["cancel", "close"])
+@pytest.mark.parametrize("built", ["create", "submit"])
+def test_such_a_manager_can_stop_the_job_too(agent, cloud, built, stop):
+    """It knew of no sandbox, so it refused each time, and the job went on billing."""
+    others = []
+    cloud.before[built] = lambda: others.append(_page(agent))
+    job_id = _rent(agent)
+
+    if stop == "cancel":
+        others[0].cancel({"job_id": job_id})
+    else:
+        closed = others[0].close({"provider": "byoc:fake", "job_ids": [job_id]})
+        assert closed["sandbox_released"] is True
+
+    assert cloud.running == []
+    assert _row(agent, job_id)["status"] == states.CANCELLED
+
+
 def test_the_record_says_where_a_job_works_before_it_is_sent(agent, cloud):
     """A restart in the middle of the submit leaves it to look there."""
     seen = []

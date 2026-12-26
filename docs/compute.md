@@ -137,6 +137,9 @@ refused and names that job, with `reuse_window_exhausted`; poll the job until it
 has ended, or cancel it, and submit again. Without the provider's confirmation
 the submit is refused the same way. Nothing goes on record in either case. If it
 is the upload that uses up the time, the job is not launched (`submit_rejected`).
+A sandbox that was created for that job is destroyed at once, because no job has
+time to run in it. If the provider does not confirm that, the job stays `unknown`,
+and a cancel tries again.
 
 `timeout_seconds` is enforced on the remote, by wrapping the job body in
 `timeout(1)` (or `gtimeout`). A host with neither refuses the submit rather
