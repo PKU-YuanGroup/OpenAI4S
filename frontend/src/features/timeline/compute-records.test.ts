@@ -1241,8 +1241,25 @@ describe("a refresh or a cancel updates the row it was for", () => {
     expect(said().join(" ")).not.toMatch(/没有取消任何任务|可能是取消了/);
   });
 
-  it("asks in the UI language before cancelling", async () => {
-    fakeService({ f: jobs(ORIGINAL) });
+  it.each([
+    {
+      provider: "ssh:lab",
+      asks: [
+        "Cancel this remote job? If the remote does not confirm, it may still be running and billing.",
+        "要取消这个远程任务吗？如果远端没有确认，任务可能仍在运行并计费。",
+      ],
+    },
+    {
+      // The provider's jobs share a sandbox, and the page does not know which others are in it.
+      provider: "byoc:modal",
+      asks: [
+        "Cancel this remote job? This destroys its sandbox, so any other job in there ends too. Jobs that have already finished are collected first. If the remote does not confirm, the sandbox may still be running and billing.",
+        "要取消这个远程任务吗？取消会销毁它所在的沙箱，里面的其他任务也会随之结束；已经跑完的任务会先收回结果。如果远端没有确认，沙箱可能仍在运行并计费。",
+      ],
+    },
+  ])("asks in the UI language before cancelling a job on $provider", async ({ provider, asks }) => {
+    const service = fakeService({ f: jobs(ORIGINAL) });
+    service.write("job-1", { provider });
     dialog.answer = () => false;
     await open("all");
     click(buttonOf("cancel", "job-1"));
@@ -1250,10 +1267,7 @@ describe("a refresh or a cancel updates the row it was for", () => {
     await speak("zh");
     click(buttonOf("cancel", "job-1"));
     await settle();
-    expect(dialog.asked).toEqual([
-      "Cancel this remote job? If the remote does not confirm, it may still be running and billing.",
-      "要取消这个远程任务吗？如果远端没有确认，任务可能仍在运行并计费。",
-    ]);
+    expect(dialog.asked).toEqual(asks);
     expect(buttonOf("cancel", "job-1")!.title).toBe("取消远程任务");
   });
 

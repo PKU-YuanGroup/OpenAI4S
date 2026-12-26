@@ -3961,16 +3961,19 @@ async function refreshComputeTask(jobId: string, button: HTMLButtonElement): Pro
 
 type ComputeCancelAnswer = { outcome?: unknown; reason?: unknown; task?: unknown };
 
-async function cancelComputeTask(jobId: string, button: HTMLButtonElement): Promise<void> {
+async function cancelComputeTask(asked: ComputeTask, button: HTMLButtonElement): Promise<void> {
   const id = S.currentId;
+  const jobId = asked.job_id;
   if (!id || !jobId) return;
   // An open question counts too: a double click would ask twice, and each
   // "yes" would send a cancel of its own.
   if (computeCancelInFlight.has(jobId) || computeCancelAsking.has(jobId)) return;
   computeCancelAsking.add(jobId);
   let confirmed = false;
+  // The jobs on a sandbox provider share a sandbox, and a cancel destroys it.
+  const question = asked.provider.startsWith("byoc:") ? "compute.cancelSandboxConfirm" : "compute.cancelConfirm";
   try {
-    confirmed = await askConfirm(computeRecordsT("compute.cancelConfirm"), { danger: true });
+    confirmed = await askConfirm(computeRecordsT(question), { danger: true });
   } finally {
     computeCancelAsking.delete(jobId);
   }
@@ -4056,7 +4059,7 @@ function computeTaskRow(task: ComputeTask): HTMLElement {
     );
     cancel.className += " compute-task-cancel";
     cancel.disabled = computeCancelInFlight.has(task.job_id);
-    cancel.onclick = () => cancelComputeTask(task.job_id, cancel);
+    cancel.onclick = () => cancelComputeTask(task, cancel);
     row.appendChild(cancel);
   }
   return row;

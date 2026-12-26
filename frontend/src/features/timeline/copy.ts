@@ -69,6 +69,8 @@ const COPY: CopyTable = {
     "compute.cancel": "Cancel remote job",
     "compute.cancelConfirm":
       "Cancel this remote job? If the remote does not confirm, it may still be running and billing.",
+    "compute.cancelSandboxConfirm":
+      "Cancel this remote job? This destroys its sandbox, so any other job in there ends too. Jobs that have already finished are collected first. If the remote does not confirm, the sandbox may still be running and billing.",
     "compute.cancelled": "The remote confirmed that job {0} is no longer running. It is recorded as cancelled.",
     "compute.alreadyCancelled": "Job {0} had already been cancelled earlier.",
     "compute.alreadyEnded": "Job {0} had already ended ({1}), so it was not cancelled.",
@@ -146,6 +148,8 @@ const COPY: CopyTable = {
     "compute.reason.filesInSandbox": "文件没能收回，会随沙箱一起销毁。（{0}）",
     "compute.cancel": "取消远程任务",
     "compute.cancelConfirm": "要取消这个远程任务吗？如果远端没有确认，任务可能仍在运行并计费。",
+    "compute.cancelSandboxConfirm":
+      "要取消这个远程任务吗？取消会销毁它所在的沙箱，里面的其他任务也会随之结束；已经跑完的任务会先收回结果。如果远端没有确认，沙箱可能仍在运行并计费。",
     "compute.cancelled": "远端已确认远程任务 {0} 不再运行，记录为已取消。",
     "compute.alreadyCancelled": "远程任务 {0} 此前已经取消。",
     "compute.alreadyEnded": "远程任务 {0} 此前已结束（{1}），所以没有被取消。",
