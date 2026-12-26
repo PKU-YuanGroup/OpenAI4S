@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { firstFilledRecord, parseTable, tableShape } from "../features/csv/csv";
+import { firstFilledRecord, parseDelimited, parseTable, tableShape } from "../features/csv/csv";
 import { fc } from "./fc";
 
 /** Properties of the table reader behind the viewer, the Files tiles and the Notebook (`features/csv`). */
@@ -17,6 +17,9 @@ const cellText = fc.oneof(
   fc.stringMatching(/^[A-Za-z0-9 .+\-_]{0,8}$/),
   fc.constantFrom("", " ", "[Na+]", "{x}", "mean", "sd", "数据", "a,b", "a\tb", "x;y", "p|q", 'say "hi"', '"', "line1\nline2", "1e-3", "  padded  "),
 );
+
+/** A cell written without quoting though it holds a quote, as R's `quote = FALSE` does. */
+const inch = fc.constantFrom('OD (")', '12" pipe', '5"', '6" x 4"', '3\'4"');
 
 const header = fc
   .array(fc.oneof(cellText, fc.constantFrom("mean", "mean", "mean.1", "3", "0")), { minLength: 1, maxLength: 6 })
@@ -105,7 +108,6 @@ describe("reading a delimited table", () => {
    * cell written without quoting (`12" pipe`) is text wherever it stands.
    */
   it("ends the header's record where the header ends", async () => {
-    const inch = fc.constantFrom('OD (")', '12" pipe', '5"', '6" x 4"', '3\'4"');
     const row = fc.array(fc.oneof(cellText.map((cell) => writeCell(cell, ",", true)), inch), { minLength: 1, maxLength: 5 });
     await fc.assert(
       fc.property(
@@ -118,6 +120,50 @@ describe("reading a delimited table", () => {
           expect(firstFilledRecord(text)).toBe(head.join(sep));
         },
       ),
+    );
+  });
+
+  /**
+   * Rule: rows whose cells are quoted as a CSV writer quotes them, or hold a
+   * quote without being quoted (`12" pipe`), read back cell for cell. From
+   * the beginning of such a file, the rows that are whole in it and no more.
+   */
+  it("reads a quote inside a cell as text, and only whole rows of a prefix", async () => {
+    const cell = fc.oneof(
+      fc.record({ value: cellText, bare: fc.constant(false) }),
+      fc.record({ value: inch, bare: fc.constant(true) }),
+    );
+    await fc.assert(
+      fc.property(
+        fc.array(fc.array(cell, { minLength: 1, maxLength: 5 }), { minLength: 1, maxLength: 6 }),
+        fc.constantFrom(...DELIMITERS),
+        fc.double({ min: 0, max: 1, noNaN: true }),
+        (cells, sep, at) => {
+          const lines = cells.map((row) => row.map((c) => (c.bare ? c.value : writeCell(c.value, sep, true))).join(sep) + "\n");
+          const text = lines.join("");
+          const values = cells.map((row) => row.map((c) => c.value));
+          expect(parseDelimited(text, sep)).toEqual(values);
+          const cut = Math.floor(at * text.length);
+          let whole = 0;
+          for (let end = 0; whole < lines.length && (end += lines[whole]!.length) <= cut; ) whole++;
+          expect(parseDelimited(text.slice(0, cut), sep, true)).toEqual(values.slice(0, whole));
+        },
+      ),
+    );
+  });
+
+  /**
+   * Rule: a quote that opens a cell and is never closed as one takes no row
+   * into that cell. Where no cell ends with a quote, each line is a row and
+   * reads as it does alone.
+   */
+  it("keeps the rows apart below a stray opening quote", async () => {
+    const cell = fc.array(fc.constantFrom('"', '""', "12", " "), { maxLength: 4 }).map((parts) => parts.join("") + "x");
+    const line = fc.array(cell, { minLength: 1, maxLength: 4 }).map((cells) => cells.join(","));
+    await fc.assert(
+      fc.property(fc.array(line, { minLength: 1, maxLength: 6 }), (lines) => {
+        expect(parseDelimited(lines.join("\n"), ",")).toEqual(lines.map((one) => parseDelimited(one, ",")[0]));
+      }),
     );
   });
 

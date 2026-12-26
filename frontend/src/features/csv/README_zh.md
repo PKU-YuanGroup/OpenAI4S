@@ -2,11 +2,13 @@
 
 [English](README.md)
 
-CSV/TSV 解析。`scientific_renderers.js` 一个字都不改；事实源是 app.js `parseDelimited` 的 RFC-4180 循环。`csvFields` 与 `parseTable` 共用该引擎，引号内换行不会再分叉。
+CSV/TSV 解析。`scientific_renderers.js` 一个字都不改。凡是要知道单元格在哪里结束的地方都由 `readCell` 回答，所以表格的行、首条记录和猜出的分隔符不会各读各的。
+
+引号的读法与 Python 的 `csv` 一致，服务端预览 `.csv.gz` 用的就是它：只有在单元格开头，引号才开始引用；其他位置的引号是普通字符（`12" pipe`）。有两处不同：开头的引号前可以有空白；以引号开头、却没有规范闭合的单元格在本行结束，而 Python 会一直读下去，把下面的行藏起来。
 
 ## 文件
 
 | 文件 | 职责 |
 | --- | --- |
-| [`csv.ts`](csv.ts) | `parseDelimited`、`csvFields`/`csv`、`delimiterFor`、`parseTable`，以及 `tableShape`（一次扫描得出行数与列名，供缩略图用）。 |
-| [`csv.test.ts`](csv.test.ts) | 引号内换行样本：三路径同一张表；声明为 CSV 的文件不再被当作 JSON 嗅探；未声明类型的表格，左上角为空或表头单元格内有换行时也能读出；引号只是英寸符号时，首条记录在本行结束；重复表头和表头之外的单元格各自保留一列；`tableShape` 与 `parseTable` 结果一致。 |
+| [`csv.ts`](csv.ts) | `parseDelimited`、`delimiterFor`、`firstFilledRecord`、`parseTable`，以及 `tableShape`（行数与列名，供缩略图用）。 |
+| [`csv.test.ts`](csv.test.ts) | 引号内换行样本：各条路径读出同一张表；单元格里的引号是普通字符，对照 Python `csv` 给出的行，并固定两处不同的读法；只有前缀时，被截断的那一行不算；声明为 CSV 的文件不再被当作 JSON 嗅探；未声明类型的表格，左上角为空、表头单元格内有换行或英寸符号时也能读出；引号只是英寸符号时，首条记录在本行结束；重复表头和表头之外的单元格各自保留一列；`tableShape` 与 `parseTable` 结果一致。 |

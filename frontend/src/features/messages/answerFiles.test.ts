@@ -341,6 +341,17 @@ describe("the pieces of a file card (G-114)", () => {
     expect(tableShapeText(prefix!)).toBe("at least 2 rows × 2 columns");
   });
 
+  it("counts the rows of a table that writes inch marks in its cells", () => {
+    const table = tableSummary('id,name,OD\n1,12" pipe,8.6\n2,elbow,6.6\n3,5" tee,5.5\n4,cap,4.5\n', "fittings_small.csv", false);
+    expect(tableShapeText(table!)).toBe("4 rows × 3 columns");
+    expect(table?.columns.map((column) => column.type)).toEqual(["number", "text", "number"]);
+  });
+
+  it("counts no line of the cell a prefix was cut in as a row", () => {
+    const prefix = tableSummary('id,note\n1,plain\n2,"first line\nsecond line\nthird li', "notes.csv", true);
+    expect(prefix).toMatchObject({ rows: 1, atLeast: true });
+  });
+
   it("words the shape in the UI language", async () => {
     await setLang("zh");
     expect(tableShapeText({ rows: 1204, atLeast: false, columns: [{ name: "a", type: "text" }] })).toBe("1,204 行 × 1 列");
