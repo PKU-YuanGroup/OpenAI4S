@@ -40,6 +40,8 @@ const COPY: CopyTable = {
     "compute.mayStillBill": "This job may still be running and billing.",
     "compute.reason.unconfirmed":
       "The cancellation was not confirmed; the job may still be running and billing.",
+    "compute.reason.closeUnconfirmed":
+      "The stop was not confirmed; the job may still be running and billing. ({0})",
     "compute.reason.requested": "Cancelled on request.",
     "compute.reason.released": "Cancelled when the session released its remote compute.",
     "compute.reason.sandboxDestroyed":
@@ -120,6 +122,7 @@ const COPY: CopyTable = {
     "compute.status.cancelled": "已取消",
     "compute.mayStillBill": "任务可能仍在运行并计费。",
     "compute.reason.unconfirmed": "取消未获确认，任务可能仍在运行并计费。",
+    "compute.reason.closeUnconfirmed": "停止未获确认，任务可能仍在运行并计费。（{0}）",
     "compute.reason.requested": "已按请求取消。",
     "compute.reason.released": "会话释放远程计算资源时一并取消。",
     "compute.reason.sandboxDestroyed":
@@ -218,6 +221,7 @@ const SERVICE_REASON_STARTS: readonly (readonly [string, string])[] = [
     "none of the processes recorded for this job was found on the host, and no exit code that can be read (it may have been killed, or its host restarted), so its outcome is not known; its record says running until a cancel is confirmed; before submitting it again, look at what it left on the host in: ",
     "compute.reason.noProcess",
   ],
+  ["close could not confirm: ", "compute.reason.closeUnconfirmed"],
   ["harvest pending: ", "compute.reason.filesPending"],
   [
     "its files could not be collected, they are still in its directory on the host: ",

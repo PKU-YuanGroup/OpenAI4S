@@ -1394,7 +1394,7 @@ describe("a refresh or a cancel updates the row it was for", () => {
       "so its outcome is not known; its files were not collected, ";
     const left = "they are still in its directory on the host";
     const lost = "they go with its sandbox";
-    const service = fakeService({ f: jobs(["job-1", "job-2", "job-3", "job-4", "job-5"]) }, 20);
+    const service = fakeService({ f: jobs(["job-1", "job-2", "job-3", "job-4", "job-5", "job-6"]) }, 20);
     service.write("job-1", { reason: "harvest pending: scp: {0} connection reset" });
     const ended = (reason: string, termination_reason: string) => ({ status: "failed", reason, termination_reason });
     service.write("job-2", ended(gone + left, "no_exit_code"));
@@ -1402,9 +1402,11 @@ describe("a refresh or a cancel updates the row it was for", () => {
     const uncollected = "its files could not be collected, ";
     service.write("job-4", ended(`${uncollected}${left}: scp: connection reset`, "outputs_unverified"));
     service.write("job-5", ended(`${uncollected}${lost}: stream reset`, "outputs_unverified"));
+    // One that nobody could stop: a refresh leaves this note as it is.
+    service.write("job-6", { reason: "close could not confirm: ssh: no route to host" });
     await open("all");
     const notes = () =>
-      ["job-1", "job-2", "job-3", "job-4", "job-5"].map(
+      ["job-1", "job-2", "job-3", "job-4", "job-5", "job-6"].map(
         (id) => every(rowOf(id)!, (node) => node.classList.contains("compute-task-message"))[0]!.text,
       );
     expect(notes()).toEqual([
@@ -1413,6 +1415,7 @@ describe("a refresh or a cancel updates the row it was for", () => {
       "The job was already gone and had left no exit code: it was killed, or its host restarted. How it ended is not known. Its files were not collected and go with its sandbox.",
       "Its files could not be collected; they are still in its directory on the host. (scp: connection reset)",
       "Its files could not be collected and go with its sandbox. (stream reset)",
+      "The stop was not confirmed; the job may still be running and billing. (ssh: no route to host)",
     ]);
     await speak("zh");
     // Only the error itself is still the remote's own words.
@@ -1422,6 +1425,7 @@ describe("a refresh or a cancel updates the row it was for", () => {
       "任务的进程此前就已经不在了，也没有留下退出码：可能被终止，或主机重启过，结局未知。文件没有收回，会随沙箱一起销毁。",
       "文件没能收回，仍在那台主机的任务目录里。（scp: connection reset）",
       "文件没能收回，会随沙箱一起销毁。（stream reset）",
+      "停止未获确认，任务可能仍在运行并计费。（ssh: no route to host）",
     ]);
   });
 

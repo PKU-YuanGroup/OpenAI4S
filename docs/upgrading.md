@@ -168,16 +168,17 @@ What else changes:
   its record, as after such a cancel. `kill -TERM -<pid>`, with the first number
   of that line after the minus sign, ends its work.
 - **Refreshing a remote job.** When a refresh finds no process of a job and no
-  exit code on the host, it now says so on the job: its outcome is not known,
-  and its files are on the host, in `~/.openai4s-jobs/<job_id>/`. The job goes
-  on saying running until a cancel is confirmed, because it may have finished
-  its work. A job that its sandbox reports as over without an exit code gets a
-  note as well, because the sandbox may still be billing. A refresh also lists
-  only the files that it brought back. 1.0.4 listed whatever had changed in the
-  workspace meanwhile, such as a file that a Cell was still writing. And when a
-  Cell that was running at the time ended, 1.0.4 listed the job's files again,
-  as that Cell's own. Now a Cell lists them only if it wrote to them itself.
-  Files that a cancel brings back are treated in the same way.
+  exit code on the host, it now says so on the job, unless the job already
+  says that a stop was not confirmed: its outcome is not known, and its files
+  are on the host, in `~/.openai4s-jobs/<job_id>/`. The job goes on saying
+  running until a cancel is confirmed, because it may have finished its work.
+  A job that its sandbox reports as over without an exit code gets a note as
+  well, because the sandbox may still be billing. A refresh also lists only
+  the files that it brought back. 1.0.4 listed whatever had changed in the
+  workspace meanwhile, such as a file that a Cell was still writing. And when
+  a Cell that was running at the time ended, 1.0.4 listed the job's files
+  again, as that Cell's own. Now a Cell lists them only if it wrote to them
+  itself. Files that a cancel brings back are treated in the same way.
 - **Where a fold or a score was computed.** When a Cell has called
   `host.fold` or `host.score_mutations`, Provenance names the machine and the
   engine for the files that the Cell wrote. In 1.0.4, refreshing a remote job
@@ -202,9 +203,9 @@ What else changes:
   reach the provider, for instance because Docker is not running, is recorded as
   failed and holds no slot; in 1.0.4 it held one.
 - **Sub-agents and sandboxes.** In 1.0.4 a sub-agent that closed its handle on a
-  sandbox provider destroyed every sandbox that the session had there, and so
-  ended the running jobs of its parent and of other sub-agents. Now it releases
-  the one that it rented, and one whose job it attached to.
+  sandbox provider also destroyed the sandboxes in which its parent and other
+  sub-agents had jobs there, and so ended these. Now it releases the one that it
+  rented, and the one of a job that it attached to if no other job is in there.
 - **Results of jobs that shared a sandbox.** Every submit to a sandbox provider
   clears what the job before it had left in the sandbox. In 1.0.4 a refresh or a
   `.result()` of the earlier job then took the exit code and the files of the
