@@ -2122,6 +2122,52 @@ def test_files_that_arrive_for_a_deleted_session_are_deleted_too(
 
 
 @EITHER_REQUEST
+def test_files_that_are_listed_while_their_session_is_deleted_go_with_it(
+    web, cloud, monkeypatch, ask
+):
+    """There was one look whether the session is still there, before the first of them.
+    One that was listed after the deletion had taken the others off stayed on the list
+    of the project, and to delete it was answered with "session not found"."""
+    job_id = web.submit()["job_id"]
+    cloud.finish(0, answer_txt="42\n")
+    store, artifacts = web.client.store, web.client.runner.artifacts
+    take_off, put_on = store.delete_frame, artifacts.register_file
+    taken_off, listed = threading.Event(), threading.Event()
+    answers = []
+
+    def delete():
+        answers.append(web.client._call("DELETE", f"/frames/{web.frame}", None)[0])
+
+    def then_wait(*args, **kwargs):
+        rows = take_off(*args, **kwargs)
+        taken_off.set()
+        assert listed.wait(30)
+        return rows
+
+    def first_delete(*args, **kwargs):
+        deletion.start()
+        assert taken_off.wait(30)
+        record = put_on(*args, **kwargs)
+        assert [row["filename"] for row in store.list_artifacts()] == [
+            f"hpc/{job_id}/answer.txt"
+        ]
+        listed.set()
+        return record
+
+    deletion = threading.Thread(target=delete)
+    monkeypatch.setattr(store, "delete_frame", then_wait)
+    monkeypatch.setattr(artifacts, "register_file", first_delete)
+
+    ask(web.client, web.frame, job_id)
+    deletion.join(30)
+
+    assert answers == [200] and store.get_frame(web.frame) is None
+    assert store.list_artifacts() == []
+    assert [*artifacts.versions_dir().iterdir()] == []
+    assert not web.state.workspace.exists()
+
+
+@EITHER_REQUEST
 def test_only_what_has_arrived_is_deleted_with_a_session(web, cloud, arrival, ask):
     """Whatever else is in its folder by then belongs to somebody."""
     job_id = web.submit()["job_id"]

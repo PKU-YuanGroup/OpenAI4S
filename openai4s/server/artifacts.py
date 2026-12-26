@@ -3756,8 +3756,21 @@ class ArtifactManager:
             trusted_roots.append(self.workspace_for(root_frame_id))
         else:
             trusted_roots.append(self.data_dir / "uploads")
+        self._unlink_stored(stale_paths, trusted_roots)
+        self._notify(
+            root_frame_id,
+            {
+                "type": "artifact_created",
+                "root_frame_id": root_frame_id,
+            },
+            broadcast,
+        )
+        return {"ok": True}
+
+    def _unlink_stored(self, paths: Iterable[str], trusted_roots: list[Path]) -> None:
+        """Delete files that no version refers to any more, if they are in one of these."""
         versions_root = self.versions_dir().resolve()
-        for path in stale_paths:
+        for path in paths:
             try:
                 candidate = Path(os.path.abspath(Path(path).expanduser()))
                 if lstat_is_symlink(candidate):
@@ -3797,15 +3810,6 @@ class ArtifactManager:
                                 pass
             except OSError:
                 pass
-        self._notify(
-            root_frame_id,
-            {
-                "type": "artifact_created",
-                "root_frame_id": root_frame_id,
-            },
-            broadcast,
-        )
-        return {"ok": True}
 
     def capture_background(
         self,
@@ -5004,7 +5008,9 @@ class ArtifactManager:
 
         Nothing is registered for a session that was deleted while they were on their
         way. They would be on its project's list without a session to belong to. They
-        are deleted as well, because nothing else would ever do it.
+        are deleted as well, because nothing else would ever do it. If it is deleted
+        while they are being registered, what comes after its own rows had gone is taken
+        off the list again.
         """
         if self.store.get_frame(session.root_frame_id) is None:
             for path in paths:
@@ -5025,15 +5031,26 @@ class ArtifactManager:
             language="native",
             only=collected,
         )
-        with self._kept_from_runs(session.workspace, collected):
-            try:
-                return register(artifact_receipts=artifact_receipts)
-            except ArtifactOperationError as error:
-                if not artifact_receipts:
-                    raise
-                unproven = error
-                register()
+        try:
+            with self._kept_from_runs(session.workspace, collected):
+                try:
+                    return register(artifact_receipts=artifact_receipts)
+                except ArtifactOperationError as error:
+                    if not artifact_receipts:
+                        raise
+                    unproven = error
+                    register()
+        finally:
+            if self.store.get_frame(session.root_frame_id) is None:
+                self._unregister_deleted(session.root_frame_id)
         raise unproven
+
+    def _unregister_deleted(self, root_frame_id: str) -> None:
+        """Take what was registered for a session that is gone off the list, with the
+        stored copies. Its workspace went with it."""
+        for artifact in self.store.list_artifacts({"root_frame_id": root_frame_id}):
+            stale_paths = self.store.delete_artifact(artifact["artifact_id"])
+            self._unlink_stored(stale_paths, [self.versions_dir()])
 
     @staticmethod
     def _delete_arrived(path: str, workspace: Path) -> None:
