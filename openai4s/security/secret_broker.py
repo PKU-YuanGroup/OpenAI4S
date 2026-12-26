@@ -67,6 +67,7 @@ makes, not a default they inherit.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import shutil
@@ -621,12 +622,20 @@ class SecretBroker:
         mode: str | None = None,
         backends: list[_Backend] | None = None,
     ) -> None:
-        self._lock = threading.RLock()
         self._mode = _mode(mode)
         self._store = store
         self._namespace = store_namespace(store) if store is not None else None
         self._detail = ""
         self._backend = self._resolve(backends)
+        # Plaintext values are rows of the Store, which locks each read and write
+        # itself. A second lock, taken here before the Store's and after it by a
+        # caller that saves a key inside a transaction (`mutate_model_profiles`),
+        # let the two wait for each other for good.
+        self._lock: contextlib.AbstractContextManager = (
+            contextlib.nullcontext()
+            if isinstance(self._backend, PlaintextBackend)
+            else threading.RLock()
+        )
 
     def _resolve(self, backends: list[_Backend] | None) -> _Backend:
         if self._mode == "plaintext":

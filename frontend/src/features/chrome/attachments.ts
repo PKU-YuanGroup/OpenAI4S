@@ -25,6 +25,7 @@ import { effProject } from "../customize/host";
 import { api, apiErrorText } from "./api";
 import { $, el, hint, iconEl } from "./dom";
 import { hostFn, isReady } from "./host";
+import { sessionBusyText } from "./session-busy";
 
 const COPY: CopyTable = {
   zh: {
@@ -186,7 +187,7 @@ async function removeFromSession(entry: ComposerAttachment): Promise<void> {
   } catch (error) {
     entry.discarded = false;
     renderAttachments();
-    hint(attachT("attach.removeFailed", entry.name, apiErrorText(error)), true);
+    hint(attachT("attach.removeFailed", entry.name, sessionBusyText(error) ?? apiErrorText(error)), true);
     return;
   }
   drop(entry);

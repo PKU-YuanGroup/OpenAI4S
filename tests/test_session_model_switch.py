@@ -23,6 +23,7 @@ import pytest
 from openai4s.config import Config, LLMConfig
 from openai4s.server import gateway as gateway_mod
 from openai4s.server import local_auth
+from tests._timing import RENDEZVOUS_TIMEOUT
 from tests.test_team_auth_routes import (  # noqa: F401  (fixture reuse)
     _fast_pbkdf2,
     _get,
@@ -500,7 +501,7 @@ def test_an_item_admitted_unpinned_is_not_moved_by_a_later_pin(api, monkeypatch)
     monkeypatch.setattr(runner, "_spawn_title_summary", lambda *a, **k: None)
     first = call("POST", f"/frames/{frame}/message", {"request": "1", "wait": False})
     assert first["code"] == 202, first
-    assert entered.wait(10)
+    assert entered.wait(RENDEZVOUS_TIMEOUT)
     queued = call("POST", f"/frames/{frame}/message", {"request": "2", "wait": False})
     assert queued["code"] == 202, queued
     assert queued["body"]["model_binding"] == {
@@ -652,7 +653,7 @@ def test_a_queued_item_runs_on_the_pin_it_was_admitted_under(api, monkeypatch):
     seen, entered, release = _hold_first_turn(runner, monkeypatch)
     first = call("POST", f"/frames/{frame}/message", {"request": "1", "wait": False})
     assert first["code"] == 202, first
-    assert entered.wait(10)
+    assert entered.wait(RENDEZVOUS_TIMEOUT)
     queued = call("POST", f"/frames/{frame}/message", {"request": "2", "wait": False})
     assert queued["code"] == 202, queued
     assert queued["body"]["model_binding"]["model_profile_id"] == a

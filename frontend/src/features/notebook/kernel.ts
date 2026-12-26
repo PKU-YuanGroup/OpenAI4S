@@ -31,6 +31,7 @@ import { activeTab, dock } from "../../stores/ui";
 import { t } from "../../i18n/runtime";
 import { copyFailedText, copyText } from "../chrome/clipboard";
 import { askConfirm } from "../chrome/dialog";
+import { sessionBusyText } from "../chrome/session-busy";
 import {
   askToStop,
   noteStart,
@@ -1305,6 +1306,6 @@ export async function promoteNotebookCell(cell: NotebookCell): Promise<void> {
     notifyLoadArtifacts(currentId.value);
     hint(nbLabelT("nb.action.promoted", (art && art.filename) || ""));
   } catch (error) {
-    hint(t("nb.action.failed", apiErrorText(error)), true);
+    hint(t("nb.action.failed", sessionBusyText(error) ?? apiErrorText(error)), true);
   }
 }

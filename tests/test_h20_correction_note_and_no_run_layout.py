@@ -20,6 +20,7 @@ import pytest
 from openai4s.server import gateway as gateway_mod
 from openai4s.server.completions import completion_message, turn_ran_nothing
 from openai4s.server.gateway import _GATEWAY_PROMPT_EXTRA
+from tests._timing import RENDEZVOUS_TIMEOUT
 from tests.test_review import _review_context
 
 _FINDINGS = [
@@ -122,7 +123,7 @@ def test_what_counts_as_running_nothing():
     assert "writes no file (a plan, a formula, an explanation)" in _GATEWAY_PROMPT_EXTRA
 
 
-def _wait(predicate, timeout=20.0):
+def _wait(predicate, timeout=RENDEZVOUS_TIMEOUT):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():

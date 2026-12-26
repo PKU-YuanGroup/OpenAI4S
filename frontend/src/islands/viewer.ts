@@ -40,6 +40,7 @@ import { edacTeardown } from "../features/autocomplete/editor";
 import { copyFailedText, copyText } from "../features/chrome/clipboard";
 import { openModalEl } from "../features/chrome/modal";
 import { askConfirm, askText } from "../features/chrome/dialog";
+import { sessionBusyText } from "../features/chrome/session-busy";
 import { hint, openMenu, type MenuItem } from "../features/sessions/chrome";
 import { ago } from "../features/sessions/dom";
 import { $, el, ghostIconBtn, icon } from "./dom";
@@ -291,7 +292,7 @@ async function renameArtifact(a: ArtifactRow): Promise<void> {
       hint(filesT("artifact.rename.exists", name), true);
       return;
     }
-    hint(translate("toast.renameFailed", apiErrorText(e)), true);
+    hint(translate("toast.renameFailed", sessionBusyText(e) ?? apiErrorText(e)), true);
   }
 }
 
@@ -307,7 +308,7 @@ async function deleteArtifact(a: ArtifactRow): Promise<void> {
     if (currentId.value) void loadArtifacts(currentId.value);
     hint(translate("artifact.deleted", a.filename || ""));
   } catch (e) {
-    hint(translate("toast.deleteFailed", apiErrorText(e)), true);
+    hint(translate("toast.deleteFailed", sessionBusyText(e) ?? apiErrorText(e)), true);
   }
 }
 
@@ -524,7 +525,10 @@ export async function showVersions(a: ArtifactRow): Promise<void> {
       }
       if (!v.is_latest) {
         const rb = el("button", "solid-btn small", translate("versions.restore"));
+        let refusal: HTMLElement | null = null;
         rb.onclick = async () => {
+          if (refusal) refusal.remove();
+          refusal = null;
           rb.disabled = true;
           rb.textContent = translate("versions.restoring");
           try {
@@ -544,7 +548,14 @@ export async function showVersions(a: ArtifactRow): Promise<void> {
           } catch (e) {
             rb.disabled = false;
             rb.textContent = translate("versions.restore");
-            hint(translate("versions.restore.err", apiErrorText(e)), true);
+            const why = translate("versions.restore.err", sessionBusyText(e) ?? apiErrorText(e));
+            // This dialog covers the session's status line, so while it is open
+            // the reason goes beside the button that was pressed.
+            if (row.isConnected && !$("#modal")?.classList.contains("hidden")) {
+              refusal = el("div", "ver-meta ver-refusal", why);
+              refusal.setAttribute("role", "alert");
+              info.appendChild(refusal);
+            } else hint(why, true);
           }
         };
         acts.appendChild(rb);

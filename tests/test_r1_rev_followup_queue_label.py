@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from openai4s.server import gateway as gateway_mod
+from tests._timing import RENDEZVOUS_TIMEOUT
 from tests.test_r1_rev_followup_dropped import _ISSUES
 from tests.test_review import _hold_turn_end, _review_context
 
@@ -83,7 +84,7 @@ def test_the_queued_follow_up_previews_as_its_label(
 
     monkeypatch.setattr(runner, "submit_message", submit)
     runner.submit_message(fid, "default", request_text)
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + RENDEZVOUS_TIMEOUT
     while not queued and time.monotonic() < deadline:
         time.sleep(0.05)
 

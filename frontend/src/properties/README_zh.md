@@ -32,7 +32,7 @@
 | [`onboarding.prop.test.ts`](onboarding.prop.test.ts) | 首次向导只勾选已决定的步骤；测试过的模型不显示为未测试。 |
 | [`dismiss.prop.test.ts`](dismiss.prop.test.ts) | 对话框只在背景上按下并点击时才关闭。 |
 | [`filesPanel.prop.test.ts`](filesPanel.prop.test.ts) | 文件面板只统计并列出当前列表匹配的文件。 |
-| [`editor.prop.test.ts`](editor.prop.test.ts) | 编辑器草稿不含 BOM、读取有上限、不留失效草稿。 |
+| [`editor.prop.test.ts`](editor.prop.test.ts) | 编辑器草稿不含 BOM、读取有上限、不留失效草稿，会话正忙时草稿仍可编辑。 |
 | [`reads.prop.test.ts`](reads.prop.test.ts) | 产物读取如实标注前缀、保留状态码、按内容判断二进制。 |
 | [`notebookKernel.prop.test.ts`](notebookKernel.prop.test.ts) | 内核描述一致；Cell 回执；按会话读取内核；沙箱写入。 |
 | [`notebookCells.prop.test.ts`](notebookCells.prop.test.ts) | 单元格涉及的每个文件只显示一次。 |

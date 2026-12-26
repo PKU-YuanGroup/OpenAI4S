@@ -22,6 +22,7 @@ from openai4s.agent.finalize import validate_finalize_arguments
 from openai4s.server import gateway as gateway_mod
 from openai4s.server import review_followup as followup_mod
 from openai4s.server.gateway import make_handler
+from tests._timing import RENDEZVOUS_TIMEOUT
 from tests.test_review import _Hub, _review_cards, _review_context
 
 _ISSUES = [
@@ -133,7 +134,7 @@ def test_it_is_switchable_off_per_session_and_for_the_instance(tmp_path):
     assert plan is None
 
 
-def _wait(predicate, timeout=20.0):
+def _wait(predicate, timeout=RENDEZVOUS_TIMEOUT):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():

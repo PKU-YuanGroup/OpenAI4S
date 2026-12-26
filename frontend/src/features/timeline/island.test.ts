@@ -2046,6 +2046,10 @@ describe("a branch or recovery action's failure is said by its code (R1-UIA-16)"
     expect(actionErrorText({ code: "conflict", status: 409, message: "checkpoint is stale" })).toBe(
       "checkpoint is stale",
     );
+    // A turn, a Cell, a background job or another change holds the session's files.
+    expect(actionErrorText({
+      code: "trusted_capture_busy", status: 409, message: "session workspace is busy with another execution",
+    })).toMatch(/^(The session is busy; try again when|会话正忙；请等)/);
     expect(actionErrorText(new Error("offline"))).toBe("offline");
   });
 

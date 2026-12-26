@@ -523,7 +523,7 @@
       "tests": "tests/test_public_exception_projector.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "ec1b98d0cf1d339f8f7e5ac0a3ce218e4f130ee7f69850325cbc21798a61804c"
+      "evidence_digest": "cb3a4f67c55954a8b361f788467ba181b5689ac5db356237f004d9013444d6f1"
     },
     {
       "source": "R5",
@@ -717,7 +717,7 @@
       "tests": "tests/test_public_exception_projector.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "ec1b98d0cf1d339f8f7e5ac0a3ce218e4f130ee7f69850325cbc21798a61804c"
+      "evidence_digest": "cb3a4f67c55954a8b361f788467ba181b5689ac5db356237f004d9013444d6f1"
     },
     {
       "source": "R7",

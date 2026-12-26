@@ -23,6 +23,7 @@ import { addAttachment, bindAttachment, settleAttachment } from "./attachments";
 import { $, hint } from "./dom";
 import { carryDraftTo } from "./drafts";
 import { hostFn, isReady } from "./host";
+import { sessionBusy, sessionBusyText } from "./session-busy";
 import { askUploadConflict, uploadT, type UploadConflictBatch } from "./upload-conflict";
 
 export interface UploadResult {
@@ -248,13 +249,13 @@ export function uploadFailureMatches(
 /** Feature-local copy: `i18n/en.ts` / `zh.ts` are generated extracts of app.js. */
 const UPLOAD_COPY: Record<"en" | "zh", Record<string, string>> = {
   en: {
-    queued: "The session is busy; {0} will upload as soon as the current run finishes…",
+    queued: "The session is busy; {0} will upload as soon as the current run or background job finishes…",
     progress: "Uploading {0} of {1}: {2}",
     allDone: "Uploaded {0} files",
     partial: "Uploaded {0} of {1} files. Not uploaded: {2}",
   },
   zh: {
-    queued: "会话正在运行，{0} 会在当前任务结束后自动上传…",
+    queued: "会话正忙，{0} 会在当前任务或后台任务结束后自动上传…",
     progress: "正在上传 {0}/{1}：{2}",
     allDone: "已上传 {0} 个文件",
     partial: "已上传 {0}/{1} 个文件。未上传：{2}",
@@ -294,11 +295,6 @@ function inSeries<T>(job: () => Promise<T>): Promise<T> {
   const next = uploadChain.then(job, job);
   uploadChain = next.catch(() => undefined);
   return next;
-}
-
-function sessionBusy(error: unknown): boolean {
-  const e = error as { status?: unknown; code?: unknown } | null;
-  return !!e && e.status === 409 && e.code === "trusted_capture_busy";
 }
 
 /** Poll the cheap status route, not the upload itself, until the run ends. */
@@ -457,7 +453,7 @@ export function uploadFiles(
             /* the creation itself failed; the failure stays frame-less */
           }
         }
-        if (!several) hint(t("upload.failed", apiErrorText(error)), true);
+        if (!several) hint(t("upload.failed", sessionBusyText(error) ?? apiErrorText(error)), true);
         settleAttachment(attachment, { ok: false, frameId: targetFrame });
         return { ok: false, frameId: targetFrame, filename: file.name, error };
       }
@@ -477,7 +473,7 @@ export function uploadFiles(
               String(uploaded.length),
               String(results.length),
               failed
-                .map((result) => `${result.filename} (${apiErrorText(result.error)})`)
+                .map((result) => `${result.filename} (${sessionBusyText(result.error) ?? apiErrorText(result.error)})`)
                 .join("; "),
             ),
             true,

@@ -37,8 +37,10 @@ from openai4s.tools.registry import execute_tool_call
 #: frozen-shape recorder installed: that is where it failed, having passed
 #: locally three times in a row and in the CI run before it. A longer wait
 #: weakens nothing, because an event that never fires still fails the
-#: test — it just stops failing when the machine is busy.
-_RENDEZVOUS_TIMEOUT = 30
+#: test — it just stops failing when the machine is busy. 30 was not enough
+#: either: with every process held ten times slower, the first two children of
+#: a process needed 41 seconds to start.
+_RENDEZVOUS_TIMEOUT = 120
 
 
 def _submitted(output=None):

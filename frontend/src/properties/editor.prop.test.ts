@@ -22,10 +22,12 @@ const smallFile = fc
   .tuple(fc.boolean(), fc.string({ maxLength: 8 }))
   .map(([bom, body]) => (bom ? BOM : "") + body);
 
+/** `busy`: the session gate refused the write because a run holds the workspace. */
+type Outcome = "ok" | "conflict" | "lost" | "busy";
 type Op =
   | { op: "open"; file: number }
   | { op: "change"; editor: number; text: string }
-  | { op: "save"; editor: number; outcome: "ok" | "conflict" | "lost" }
+  | { op: "save"; editor: number; outcome: Outcome }
   | { op: "check"; editor: number }
   | { op: "discard"; editor: number }
   | { op: "bump"; file: number; text: string };
@@ -38,7 +40,7 @@ const op: fc.Arbitrary<Op> = fc.oneof(
   fc
     .tuple(
       fc.nat({ max: 3 }),
-      fc.constantFrom("ok" as const, "conflict" as const, "lost" as const),
+      fc.constantFrom<Outcome>("ok", "conflict", "lost", "busy"),
     )
     .map(([editor, outcome]): Op => ({ op: "save", editor, outcome })),
   fc.nat({ max: 3 }).map((editor): Op => ({ op: "check", editor })),
@@ -55,13 +57,15 @@ async function settle(): Promise<void> {
 
 describe("the artifact editor", () => {
   /**
-   * Rule: over any sequence of opens, edits, saves (applied, conflicting or
-   * lost in transit), checks and discards, (a) the editor never shows a
-   * file's byte-order mark and every save writes it back first, before
-   * exactly the text shown; (b) no load reads more than half the room the
-   * committed drafts leave, and no check reads more than the version
-   * declares; (c) a draft that holds nothing read is not kept registered,
-   * so a load refused for size does not take a slot.
+   * Rule: over any sequence of opens, edits, saves (applied, conflicting,
+   * lost in transit or refused by a busy session), checks and discards,
+   * (a) the editor never shows a file's byte-order mark and every save
+   * writes it back first, before exactly the text shown; (b) no load reads
+   * more than half the room the committed drafts leave, and no check reads
+   * more than the version declares; (c) a draft that holds nothing read is
+   * not kept registered, so a load refused for size does not take a slot;
+   * (d) a save refused by a busy session reads nothing and leaves the draft
+   * as it was, still open for editing and for another save.
    * Generalises: 14a8a4f86, 24cea5cce, 0b3360399, e1d4310f0
    */
   it("keeps a file's BOM out of the draft, bounds every read and keeps no dead draft", async () => {
@@ -96,9 +100,11 @@ describe("the artifact editor", () => {
           const overReads: string[] = [];
           const saves: string[] = [];
           let lastWrite = "";
-          let pending: "ok" | "conflict" | "lost" | null = null;
+          let pending: Outcome | null = null;
+          let reads = 0;
           const io: EditorIO = {
             head: async (id, versionId) => {
+              reads++;
               const f = fileOf(id);
               const v = versionId ? byId.get(versionId)! : latest(f);
               return {
@@ -124,6 +130,8 @@ describe("the artifact editor", () => {
             save: async (id, versionId, content) => {
               const f = fileOf(id);
               saves.push(content);
+              if (pending === "busy")
+                throw new ApiError({ code: "trusted_capture_busy" }, 409);
               if (pending === "conflict" || latest(f).id !== versionId) {
                 throw new ApiError({ code: "artifact_version_conflict" }, 409);
               }
@@ -172,11 +180,21 @@ describe("the artifact editor", () => {
                 pending = step.outcome;
                 checking = true; // a failed save reconciles through check()
                 const before = saves.length;
+                const readsBefore = reads;
                 await ed.save();
                 checking = false;
                 pending = null;
                 expect(saves.length).toBe(before + 1);
                 expect(saves[before]).toBe((bom ? BOM : "") + shown);
+                if (step.outcome === "busy") {
+                  // (d) nothing was written, so there is nothing to go and read
+                  expect([ed.problem, ed.canSave, ed.text]).toEqual([
+                    "busy",
+                    true,
+                    shown,
+                  ]);
+                  expect(reads).toBe(readsBefore);
+                }
                 if (step.outcome === "lost" && ed.problem === "unknown") {
                   // The write landed; reading it back finds the draft, as saved.
                   expect(ed.observed).toEqual({

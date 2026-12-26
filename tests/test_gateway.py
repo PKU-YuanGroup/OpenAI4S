@@ -20,6 +20,7 @@ from openai4s.server.artifacts import ArtifactOperationError
 from openai4s.server.contract import API_ROOT
 from openai4s.server.urls import artifact_version_url
 from openai4s.store import get_store
+from tests._timing import RENDEZVOUS_TIMEOUT
 
 
 class _Hub:
@@ -4275,7 +4276,9 @@ def test_stage1_delivery_pin_rejects_delete_between_commit_and_link_emit(
     turn_thread = threading.Thread(target=run_turn)
     try:
         turn_thread.start()
-        assert commit_reached.wait(5), "turn never committed its delivery"
+        assert commit_reached.wait(
+            RENDEZVOUS_TIMEOUT
+        ), "turn never committed its delivery"
         version_id = captured["record"]["version_id"]
         version = runner.store.version_meta(version_id)
         assert version is not None

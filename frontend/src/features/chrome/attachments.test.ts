@@ -24,6 +24,7 @@ type Node = {
   attrs: Record<string, string>;
   dataset: Record<string, string>;
   title: string;
+  style: Record<string, string>;
   type?: string;
   disabled?: boolean;
   onclick: ((e: { preventDefault(): void; stopPropagation(): void }) => void) | null;
@@ -50,6 +51,7 @@ function node(tag: string): Node {
     attrs: {},
     dataset: {},
     title: "",
+    style: {},
     onclick: null,
     get firstChild() {
       return n.children[0] || null;
@@ -81,6 +83,8 @@ function text(n: Node): string {
 }
 
 let tray: Node;
+/** The composer's notice line, where a refusal is reported. */
+let notice: Node;
 
 function chips(): Node[] {
   return tray.children.filter((c) => c.classList.contains("attach"));
@@ -108,9 +112,11 @@ describe("M-10 composer attachment chips", () => {
     _resetAttachments();
     tray = node("div");
     tray.className = "composer-attach hidden";
+    notice = node("div");
     vi.stubGlobal("document", {
       createElement: (tag: string) => node(tag),
-      querySelector: (sel: string) => (sel === "#composer-attachments" ? tray : null),
+      querySelector: (sel: string) =>
+        sel === "#composer-attachments" ? tray : sel === "#composer-hint" ? notice : null,
       getElementById: (id: string) => (id === "composer-attachments" ? tray : null),
     });
     vi.stubGlobal("window", {});
@@ -186,6 +192,8 @@ describe("M-10 composer attachment chips", () => {
     await removeAttachment(entry);
     expect(composerAttachments()).toEqual([entry]);
     expect(chips()).toHaveLength(1);
+    // A run holds the workspace: waiting is all it takes, so the line says that.
+    expect(text(notice)).toMatch(/x\.csv: the session is busy; try again when the current run or background job finishes$/);
   });
 
   it("× while uploading hides the chip now and removes the file once it lands", async () => {

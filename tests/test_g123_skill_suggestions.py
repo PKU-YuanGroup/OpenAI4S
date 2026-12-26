@@ -9,6 +9,7 @@ one line. Nothing is loaded; a skill that cannot run here is left out.
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -213,3 +214,29 @@ def test_a_member_of_a_bundled_collection_is_never_suggested_unasked():
     )
     for name in collection_members:
         assert name not in note
+
+
+def test_one_very_long_word_costs_no_time(cfg):
+    """A DNA sequence is one word of any length. The search for hyphenated words began
+    again at each of its letters: ten seconds for this one, minutes for a longer one,
+    and nothing else ran meanwhile."""
+    sequence = "acgt" * 10_000
+
+    before = time.thread_time()
+    assert loader_mod._tokenize(sequence) == {sequence}
+    request = f"Fit dose-response curves to {sequence}"
+    assert "dose-response" in skill_suggestion_note(SkillLoader(cfg=cfg), request)
+    assert time.thread_time() - before < 5
+
+
+@pytest.mark.parametrize(
+    "text, compounds",
+    [
+        ("chia-pet and hi-c", {"chia-pet", "hi-c"}),
+        ("x-ray--like, a-b-c-", {"x-ray", "a-b-c"}),
+        ("-seq rna- 5-", set()),
+        ("图rna-seq图", {"rna-seq"}),
+    ],
+)
+def test_a_hyphenated_word_is_found_whole(text, compounds):
+    assert {word for word in loader_mod._tokenize(text) if "-" in word} == compounds

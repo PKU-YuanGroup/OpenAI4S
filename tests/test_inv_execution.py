@@ -53,6 +53,7 @@ from openai4s.kernel.background import BackgroundExecutor
 from openai4s.kernel.errors import KernelRestartFailed
 from openai4s.sdk import host as sdk_host
 from openai4s.storage import background_execs as receipts_mod
+from tests._timing import RENDEZVOUS_TIMEOUT
 
 _DEPTH = int(os.environ.get("OPENAI4S_INV_DEPTH", "0") or 0)
 
@@ -484,7 +485,7 @@ def _run_background(
             job.stop_requested = True
     finally:
         kernel.release.set()
-        assert job.finished.wait(5)
+        assert job.finished.wait(RENDEZVOUS_TIMEOUT)
         job._thread.join(5)
     return log, job
 

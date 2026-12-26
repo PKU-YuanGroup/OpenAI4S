@@ -90,6 +90,44 @@ export async function editorChecks(page, api, frameId, { artifact: provided } = 
     assert.equal(observed[0].expected_version_id, baseline);
     const old = await page.request.get(new URL(`/api/v1/artifacts/versions/${baseline}`, page.url()).toString());
     assert.equal(await old.text(), original);
+    // A running Cell holds the workspace, so the server refuses a person's save
+    // before it writes anything. The page has to say why, and the draft has to
+    // stay open: it used to close for good, even after the Cell had finished.
+    await edit(); await ready();
+    const cell = `editor-busy-${Date.now()}`;
+    const started = await api(`/frames/${frameId}/kernel/execute`, { method: "POST", data: {
+      execution_id: cell, language: "python", code: `import time\n# ${cell}\ntime.sleep(300)\n`, wait: false,
+    } });
+    assert.equal(started.status, 202, "running a Cell needs OPENAI4S_NOTEBOOK_REPL=1");
+    const owner = async () => (await api(`/frames/${frameId}/execution-queue`)).body.owner;
+    try {
+      await waitUntil("a running Cell", async () => {
+        const current = await owner();
+        return current?.execution_id === cell && current.status === "running";
+      }, 60000);
+      const beforeRefusal = await versions();
+      await area.fill(edited + "Typed while a Cell runs\n");
+      const refusal = page.waitForResponse((response) =>
+        response.request().method() === "POST" && response.url().endsWith(`/artifacts/${id}/edit`));
+      await save.click();
+      assert.equal((await refusal).status(), 409);
+      await ready();
+      assert.match(await viewer.locator(".edit-status").textContent(), /session was busy|会话正忙/);
+      assert.equal(await viewer.locator(".edit-recovery button").nth(2).isVisible(), false, "there is nothing to read again");
+      assert.deepEqual(await versions(), beforeRefusal);
+      await area.fill(edited + "Typed while a Cell runs, and after the refusal\n");
+    } finally {
+      const stopped = await api(`/frames/${frameId}/cancel`, { method: "POST", data: {
+        execution_id: cell, owner: started.body.owner, reason: "conditional editor check",
+      } });
+      assert.equal(stopped.body.ok, true, JSON.stringify(stopped.body));
+      await waitUntil("the Cell to end", async () => !(await owner()));
+    }
+    const beforeRetry = await versions();
+    await save.click();
+    await waitUntil("the same draft saves once the Cell has ended", async () => await area.count() === 0);
+    assert.equal(await liveText(), edited + "Typed while a Cell runs, and after the refusal\n");
+    assert.equal((await versions()).length, beforeRetry.length + 1);
     await edit(); await ready();
     const currentBase = (await head()).version_id;
     const draft = edited + "Retained local draft\n";

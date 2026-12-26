@@ -32,7 +32,7 @@ Vitest property tests for the workbench, written with fast-check. Each one state
 | [`onboarding.prop.test.ts`](onboarding.prop.test.ts) | First-run ticks only for decided steps; tested models are never called untested. |
 | [`dismiss.prop.test.ts`](dismiss.prop.test.ts) | A dialog closes from its backdrop only for a press and click there. |
 | [`filesPanel.prop.test.ts`](filesPanel.prop.test.ts) | Files panel counts and lists only what the open listing matches. |
-| [`editor.prop.test.ts`](editor.prop.test.ts) | The editor keeps a BOM out of the draft, bounds reads, keeps no dead draft. |
+| [`editor.prop.test.ts`](editor.prop.test.ts) | The editor keeps a BOM out of the draft, bounds reads, keeps no dead draft, and leaves one open when the session was busy. |
 | [`reads.prop.test.ts`](reads.prop.test.ts) | Artifact reads are honest prefixes, keep their status, sniff binary by content. |
 | [`notebookKernel.prop.test.ts`](notebookKernel.prop.test.ts) | Kernel descriptions agree; Cell receipts; per-session kernel reads; sandbox writes. |
 | [`notebookCells.prop.test.ts`](notebookCells.prop.test.ts) | A cell shows each file it touched once. |

@@ -17,6 +17,7 @@ import pytest
 from openai4s.server import gateway as gateway_mod
 from openai4s.server import message_origin
 from openai4s.server.review_policy import person_request
+from tests._timing import RENDEZVOUS_TIMEOUT
 from tests.test_review import _review_context
 
 _PLAN_SEED = 'Plan "IC50" is approved; start executing it automatically now.'
@@ -43,7 +44,7 @@ def test_person_request_skips_harness_rows():
     assert person_request(_PLAN_SEED, None, []) == ""
 
 
-def _wait(predicate, timeout=20.0):
+def _wait(predicate, timeout=RENDEZVOUS_TIMEOUT):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():
