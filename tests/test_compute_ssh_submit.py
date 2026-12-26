@@ -301,17 +301,24 @@ def test_a_job_whose_submit_got_no_answer_is_lost_like_any_other(
 
 
 def test_a_job_whose_numbers_cannot_be_written_does_not_start(client, lab):
-    """Nobody could stop it. (The disk is full once the host has its script.)"""
+    """Nobody could stop it. (The disk is full once the host has its script.) The submit
+    said that it runs, and the next refresh that nobody knew how it had ended."""
     first = "_o4s_ss=; "
     full = f"trap '' XFSZ; ulimit -f 0; {first}"
-    lab.changes.append(
-        lambda script: script.replace(first, full).replace("-lt 10 ", "-lt 1 ")
-    )
+    lab.changes.append(lambda script: script.replace(first, full))
     frame = client.session()
-    job_id = _submit(client, frame, "touch started; sleep 600")
-    lab.changes.pop()
-    assert _says_that_nobody_knows(_refresh(client, frame, job_id)[1])
-    assert not (lab.job_dir(job_id) / "started").exists()
+
+    with pytest.raises(ComputeError, match="its disk may be full") as refused:
+        _submit(client, frame, "touch started; sleep 600")
+
+    assert refused.value.indeterminate is False
+    [row] = client.store.list_compute_jobs()
+    assert (row["status"], row["termination_reason"]) == (
+        states.FAILED,
+        states.REASON_SUBMIT_REJECTED,
+    )
+    assert _has_words(row["reason"])
+    assert not (lab.job_dir(row["job_id"]) / "started").exists()
 
 
 def _hangs(script, run):
@@ -378,6 +385,16 @@ def test_a_host_that_never_said_that_it_is_ready_has_started_nothing(
     assert _manager(client, frame).status({})["live"] == 0
 
 
+@pytest.fixture
+def _as_from_sshd():
+    """Whatever a script starts with `&` ignores SIGINT, and passes that on. A tcsh that
+    does so waits for good once it has found an error in its command."""
+    former = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, former)
+
+
+@pytest.mark.usefixtures("_as_from_sshd")
 @pytest.mark.skipif(not shutil.which("tcsh"), reason="needs tcsh")
 def test_a_login_shell_that_cannot_run_the_submit_is_named(client, lab):
     """The record said that the host was not reached, and asked for a check that is fine."""
@@ -1011,6 +1028,8 @@ def test_nobody_is_shown_the_script_that_got_no_answer(client, lab):
     for text in said:
         assert "no answer within 30 seconds" in text
         assert "openai4s-jobs" not in text and "10.20.30.40" not in text
+    lab.answer = lambda script, run: None
+    assert _stop(client, frame, job_id) is True
 
 
 # --------------------------------------------------------------------------

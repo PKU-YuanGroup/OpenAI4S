@@ -4501,8 +4501,12 @@ class ComputeManager:
             "_o4s_ss=; command -v setsid >/dev/null 2>&1 && _o4s_ss=setsid; "
             f"nohup $_o4s_ss bash -c {shlex.quote(inner)} >/dev/null 2>&1 & "
             "_o4s_bg=$!; _o4s_n=0; "
-            f'while [ ! -s {own}/pgid ] && [ "$_o4s_n" -lt 10 ]; do '
+            f'while [ ! -e {own}/pgid ] && [ "$_o4s_n" -lt 10 ]; do '
             "sleep 1; _o4s_n=$(( _o4s_n + 1 )); done; "
+            # Empty, it is all that the wrapper could do. It has ended then.
+            f"if [ -e {own}/pgid ] && [ ! -s {own}/pgid ]; then "
+            "echo 'openai4s: this host could not write down the numbers of the job "
+            "(its disk may be full), so the job was not started' >&2; exit 1; fi; "
             f"set -- $(cat {own}/pgid 2>/dev/null); "
             # On a line of its own, whatever the host printed before it.
             f'printf "\\n{_SSH_SUBMIT_TAG} %s %s\\n" "${{1:-$_o4s_bg}}" "${{2:-}}"'
