@@ -3942,10 +3942,8 @@ class SessionRunner:
                             before, self.artifacts.files_in(workspace, folder), outcome
                         ),
                         emit,
-                        # The legacy remote-environment drain remains per capture;
-                        # exact harvest identity comes only from the scoped receipts
-                        # below, never from a later post-event row update.
-                        drain_remote_provenance=self._remote_provenance_drain(st),
+                        # Exact harvest identity comes only from the scoped receipts,
+                        # never from a later post-event row update.
                         artifact_receipts=artifact_receipt_map(artifact_receipts),
                     )
                 except Exception as error:  # noqa: BLE001
@@ -4140,7 +4138,6 @@ class SessionRunner:
                 session,
                 [path for harvest in harvests for path in harvest["output_files"]],
                 emit or self.hub.emitter(root_frame_id),
-                drain_remote_provenance=self._remote_provenance_drain(session),
                 artifact_receipts=artifact_receipt_map(receipts),
             )
             if emit is not None and captured.artifacts:
