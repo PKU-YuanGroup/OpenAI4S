@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from openai4s.server import gateway as gateway_mod
+from tests._timing import RENDEZVOUS_TIMEOUT
 from tests.test_review import _hold_turn_end, _review_cards, _review_context
 
 _ISSUES = [
@@ -31,7 +32,7 @@ _ISSUES = [
 ]
 
 
-def _wait(predicate, timeout=20.0):
+def _wait(predicate, timeout=RENDEZVOUS_TIMEOUT):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():

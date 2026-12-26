@@ -27,6 +27,7 @@ from openai4s.llm.usage import measured_total
 from openai4s.server import gateway as gateway_mod
 from openai4s.server.execution_views import ExecutionViewService
 from openai4s.storage.snapshots import revert_recovery_setting_key
+from tests._timing import RENDEZVOUS_TIMEOUT
 
 
 class _Hub:
@@ -2386,7 +2387,7 @@ def test_cancel_blocked_llm_releases_running_state_and_drops_late_output(
         job = runner.submit_message(frame_id, "default", "Run a slow request")
         # Admission, checkpoint/ledger writes and thread startup precede the
         # provider. Their setup budget is separate from Stop's deadline below.
-        assert entered.wait(10), (
+        assert entered.wait(RENDEZVOUS_TIMEOUT), (
             "provider call did not start: "
             f"job_done={job.done.is_set()}, result={job.result!r}, "
             f"error={job.error!r}, recent_events={hub.events[-5:]!r}"

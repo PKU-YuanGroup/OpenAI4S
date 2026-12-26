@@ -15,6 +15,7 @@ import pytest
 
 from openai4s.server import gateway as gateway_mod
 from openai4s.server.review_policy import turn_did_work
+from tests._timing import RENDEZVOUS_TIMEOUT
 from tests.test_review import _review_context
 
 
@@ -29,7 +30,7 @@ def test_what_counts_as_work():
     assert turn_did_work(None, 0, False) is True
 
 
-def _wait(predicate, timeout=20.0):
+def _wait(predicate, timeout=RENDEZVOUS_TIMEOUT):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():
