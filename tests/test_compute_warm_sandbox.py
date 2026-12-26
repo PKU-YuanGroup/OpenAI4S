@@ -869,42 +869,40 @@ def _submit_op(provider) -> ByocError:
     return refused.value
 
 
-@pytest.mark.parametrize("gone", ["not_found", "ownership_mismatch"])
-@pytest.mark.parametrize(
-    "ended, kind",
-    [
-        ([True], "not_found"),
-        ([False], "transient"),
-        ([ByocError("transient", "no answer")], "transient"),
-        ([], "transient"),
-    ],
-    ids=["ended", "running", "cannot tell", "no such hook"],
+#: What the provider answers, if anything, when it is asked about a sandbox that
+#: has not ended, as far as anybody knows.
+NOT_ENDED = pytest.mark.parametrize(
+    "answer",
+    [[False], [ByocError("transient", "no answer")], []],
+    ids=["running", "cannot tell", "no such hook"],
 )
+GONE = ["not_found", "ownership_mismatch"]
+
+
+@pytest.mark.parametrize("gone", GONE)
+@NOT_ENDED
 def test_an_upload_that_finds_nothing_does_not_say_that_the_sandbox_is_gone(
-    gone, ended, kind
+    gone, answer
 ):
     """Its owner was read a moment before, so the words are about something else:
     a program that is not installed, or a connection that was refused."""
-    refusal = _submit_op(_Failing("upload", ByocError(gone, "no such task"), *ended))
-    assert refusal.kind == kind
-    assert "no such task" in refusal.msg or kind == "not_found"
+    refusal = _submit_op(_Failing("upload", ByocError(gone, "no such task"), *answer))
+    assert refusal.kind == "transient"
+    assert f"{gone}: no such task" in refusal.msg
 
 
 @pytest.mark.parametrize("failure", [1, ByocError("invalid_request", "conflict")])
-@pytest.mark.parametrize(
-    "ended, kind",
-    [
-        ([True], "not_found"),
-        ([False], "invalid_request"),
-        ([ByocError("transient", "no answer")], "invalid_request"),
-        ([], "invalid_request"),
-    ],
-    ids=["ended", "running", "cannot tell", "no such hook"],
-)
-def test_a_failed_upload_says_when_the_sandbox_had_ended(failure, ended, kind):
-    """Only the provider's word makes it so. Taken for ended while it runs, the
-    sandbox would be paid for beside a new one."""
-    assert _submit_op(_Failing("upload", failure, *ended)).kind == kind
+@NOT_ENDED
+def test_a_failed_upload_does_not_say_that_the_sandbox_has_ended(failure, answer):
+    """Taken for ended while it runs, it would be paid for beside a new one."""
+    assert _submit_op(_Failing("upload", failure, *answer)).kind == "invalid_request"
+
+
+@pytest.mark.parametrize("failure", [1, "invalid_request", *GONE])
+def test_a_failed_upload_says_when_the_sandbox_had_ended(failure):
+    if failure != 1:
+        failure = ByocError(failure, "no such task")
+    assert _submit_op(_Failing("upload", failure, True)).kind == "not_found"
 
 
 @pytest.mark.parametrize(
@@ -1818,6 +1816,38 @@ def test_a_run_that_changes_a_file_meanwhile_gets_a_version_of_its_own(
         "cell-1" if end_the_run is _in_a_cell else "exec-1"
     )
     assert ours["checksum"] == hashlib.sha256(b"normalised by the run\n").hexdigest()
+
+
+def test_a_tool_call_that_ends_meanwhile_leaves_the_files_alone(web, cloud):
+    """The agent writes a file while a person cancels the job on the page."""
+    job_id = web.submit()["job_id"]
+    cloud.finish(0, answer_txt="42\n")
+    begun, go_on = threading.Event(), threading.Event()
+
+    def write():
+        begun.set()
+        assert go_on.wait(60)
+        (web.state.workspace / "notes.txt").write_text("the agent's own\n")
+
+    call = {"id": "call-1", "name": "write_file", "arguments": {}}
+    tool = threading.Thread(
+        target=web.client.runner._invoke_control_with_artifacts,
+        args=(web.state, call, _nothing, write),
+        daemon=True,
+    )
+    tool.start()
+    assert begun.wait(60)
+
+    def meanwhile():
+        go_on.set()
+        tool.join(60)
+
+    cloud.before["terminate"] = meanwhile
+    web.press_cancel(job_id)
+
+    assert not tool.is_alive()
+    answer = f"hpc/{job_id}/answer.txt"
+    assert _registered(web.client, web.frame) == {answer: 1, "notes.txt": 1}
 
 
 @pytest.mark.parametrize("named", ["itself", "another"])
