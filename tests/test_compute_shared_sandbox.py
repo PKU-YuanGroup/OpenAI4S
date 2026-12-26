@@ -470,8 +470,8 @@ def hangs(monkeypatch):
     return about
 
 
-#: For one question, and for all of them together.
-_ONE, _ALL = ComputeManager._CANCEL_TIMEOUT_S, 2 * ComputeManager._CANCEL_TIMEOUT_S
+#: All the time that there is, for two questions.
+_TWICE = [ComputeManager._CANCEL_TIMEOUT_S] * 2
 
 
 def _was_not_asked_about(agent, job_id) -> bool:
@@ -488,7 +488,7 @@ def test_a_provider_that_hangs_is_not_asked_about_each_job(agent, cloud, hangs):
 
     assert agent.cancel({"job_id": jobs[3]})["released"] == jobs[:3]
 
-    assert sum(hangs[None]) == _ALL
+    assert hangs[None] == _TWICE
     assert all(_was_not_asked_about(agent, job_id) for job_id in jobs)
     assert cloud.running == []
 
@@ -501,7 +501,7 @@ def test_a_job_that_is_alone_has_all_the_time_there_is_for_one(agent, hangs):
 
     assert agent.cancel({"job_id": job_id}) == {"status": "cancelled"}
 
-    assert hangs[None] == [_ONE, _ONE]
+    assert hangs[None] == _TWICE
     assert _was_not_asked_about(agent, job_id)
 
 
