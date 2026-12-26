@@ -910,6 +910,15 @@ jobs:
         env:
           OPENAI4S_KERNEL_SANDBOX: enforce
         run: uv run python -m harness.smoke.linux_sandbox
+      # The remote-compute helper runs in a bubblewrap of its own. The runners of
+      # the offline suite have none, so there these tests see only the mount list
+      # it would be given. They come after the smoke because without a boundary
+      # they have nothing to say, and the first line fails where there is none:
+      # the tests themselves would go on without it, as `auto` does.
+      - name: Run sandbox jobs through the helper inside a real boundary
+        run: |
+          uv run python -c 'from openai4s.security import byoc_confinement as b; ok, how = b.available(); print(how); raise SystemExit(not ok)'
+          uv run python -m pytest tests/test_byoc_confinement.py tests/test_compute_exchange_dir.py
 
   linux-bundle-smoke:
     name: Linux app bundle builds and imports (nightly)

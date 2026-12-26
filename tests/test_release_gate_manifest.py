@@ -1526,6 +1526,15 @@ def test_linux_sandbox_full_is_an_independent_enforce_job_without_raw_network():
     assert smoke.get("env") == {"OPENAI4S_KERNEL_SANDBOX": "enforce"}
     assert "OPENAI4S_KERNEL_ALLOW_RAW_NETWORK" not in (smoke.get("env") or {})
 
+    # The remote-compute helper's own bubblewrap runs for real only here. The
+    # probe goes first: the tests pass without a boundary too.
+    helper = steps[steps.index(smoke) + 1]
+    probe, tests = str(helper.get("run") or "").strip().splitlines()
+    assert "byoc_confinement" in probe and "raise SystemExit(not ok)" in probe
+    assert "tests/test_byoc_confinement.py" in tests
+    assert "tests/test_compute_exchange_dir.py" in tests
+    assert "env" not in helper
+
     from harness.smoke.sandbox_boundary import EXPECTED, LATER_EXPECTED
     from scripts import release_gates
 

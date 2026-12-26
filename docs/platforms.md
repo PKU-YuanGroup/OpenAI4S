@@ -157,7 +157,8 @@ both. The tiers differ in what has been *proven*:
   really is bubblewrap, and now runs as an independent Ubuntu 24.04 CI job
   (`linux-sandbox-full`) under `OPENAI4S_KERNEL_SANDBOX=enforce` with the
   packaged AppArmor profile loaded. A raw-network override is a hard failure
-  there. The narrower interrupt smoke still allows raw networking so its
+  there. The job then runs sandbox jobs through the remote-compute helper inside
+  that bubblewrap. The narrower interrupt smoke still allows raw networking so its
   private-PID evidence does not depend on network-namespace setup. The release
   workflow's `platform-checks` matrix does **not** re-execute the full smoke
   until multiple scheduled greens plus a candidate SHA have passed
