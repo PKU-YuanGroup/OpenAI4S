@@ -128,18 +128,30 @@ job reports `timed_out` with exit code 124.
 On the `ssh:*` path, `cancel` and `close` stop every process of the job:
 `run.sh` and everything it started, whatever process groups these are in. The
 group recorded at submit is not the whole job, because `timeout(1)` makes one of
-its own. The work is sent SIGTERM once, and SIGKILL ten seconds later if any of
-it is left. The job is reported as cancelled only when the host's own process
-list shows none of it and nothing answers in its process groups, because a host
-may keep some processes off that list; otherwise the stop is unconfirmed and the
-job stays live. A process that detached itself from the job, as a daemon does, is
-not found, and neither is one that another service runs for it, such as a
-container.
+its own. Each stop sends the work SIGTERM once, and SIGKILL ten seconds later if
+any of it is left. The job is reported as cancelled only when the host's own
+process list shows none of it and nothing answers in its process groups, because
+a host may keep some processes off that list; otherwise the stop is unconfirmed
+and the job stays live. What the job runs with `sudo` cannot be signalled by your
+account, so it has to end by itself before a stop is confirmed. A process that
+detached itself from the job, as a daemon does, is not found. Neither is one that
+another service runs for it, such as a container, nor one that the list has never
+shown and that has a process group of its own.
+
+Process numbers are used again. Once the shell that runs `run.sh` has gone, a
+Linux host is therefore asked about the processes that have the job's numbers. If
+one of them works or writes in the job's directory, or has its path in its
+environment, they are the job's. If none does, they are somebody else's and are
+left alone. If the host does not show such a process, or does not let the account
+read more about it, because `sudo` has started it for instance, or `sg` has
+changed its group, nobody can tell. It is then left alone as well, and the stop
+is unconfirmed unless the job has left an exit code. macOS does not tell at all:
+there a number counts as the job's if no process has it as its own.
 
 A job's row says `running` until something contacts the remote, so `cancel`
-and `close` first find out whether the job had already ended. If it had,
-nothing is cancelled: its files are harvested as a poll would harvest them,
-its own outcome is recorded, and that is what the call reports. If the files
+and `close` first find out whether the job had already ended. If it had, it is
+not cancelled: its files are harvested as a poll would harvest them, its own
+outcome is recorded, and that is what the call reports. If the files
 cannot be fetched, the stop counts as not confirmed and the job stays open.
 Poll it again, or stop it a second time: that tries once more and then records
 the outcome without them (`outputs_unverified`). On `ssh:*` they stay in the
@@ -152,8 +164,9 @@ handle they came from, and are meant to run one after another: each submit clear
 `/work`. Poll a job until it has ended before you submit the next one. Polled
 later, it is answered with what the next one left there. A sub-agent rents a
 sandbox of its own. When it closes a handle, it releases that one, and the one of
-a job that it attached to. The sandboxes of its parent and of other sub-agents
-stay.
+a job that it attached to, unless another job is in there by now: then nothing in
+there is stopped, and the answer has `sandbox_released: false`. The other
+sandboxes of its parent and of other sub-agents stay.
 
 `cancel` destroys the sandbox, and the other jobs on record there end with it. One
 found to have finished is collected first, by the rules above. The rest become
@@ -161,7 +174,8 @@ found to have finished is collected first, by the rules above. The rest become
 job that nobody polled before the next one was sent there. The answer names them
 under `already_terminal` and `released`. What was collected is recorded before the
 provider is asked to destroy the sandbox, which can take minutes. Its files are
-registered then as well, or, if a Cell stopped the job, when that Cell ends.
+registered then as well. If a Cell stopped the job, or a sub-agent did with a tool
+call of its own, they are registered when the Cell or the call ends.
 
 The next submit creates a new sandbox, from its own `provider_params`, whoever
 cancelled: the agent, or a person on the page. So does a submit that finds the
@@ -210,7 +224,7 @@ a transfer that stopped halfway while its exit code stayed 0.
 `incomplete` and `done` were earlier spellings. Migration 2 renamed `done` to
 `succeeded` and folded `incomplete` into `failed` with the reason above.
 
-`unknown` is not a synonym for failure — the job may well have succeeded. It means there is no evidence either way (the host was unreachable, the remote process was killed without writing an exit code, a helper blew its deadline, or a `.phase` marker was unparseable). Reconcile it against the remote before re-submitting; a blind retry may duplicate work that already completed. Nothing resolves `unknown` to success by default. However often a job that vanished without an exit code is polled, the answer is `unknown` and its record stays open. Once none of the job's processes is found on the host, by the same search that a stop makes, the poll notes that on the record, together with where the job's files are. A record that says that a stop was not confirmed, or why a submit was lost, keeps saying so instead. The poll does not judge: the job may have finished its work, and a host name can lead to several login nodes, each with its own processes. Cancelling it settles the record as `failed` with `no_exit_code`, or as `cancelled` if an earlier cancel had stopped it without being confirmed, and frees its slot.
+`unknown` is not a synonym for failure — the job may well have succeeded. It means there is no evidence either way (the host was unreachable, the remote process was killed without writing an exit code, a helper blew its deadline, or a `.phase` marker was unparseable). Reconcile it against the remote before re-submitting; a blind retry may duplicate work that already completed. Nothing resolves `unknown` to success by default. However often a job that vanished without an exit code is polled, the answer is `unknown` and its record stays open. Once none of the job's processes is found on the host, by the same search that a stop makes, the poll notes that on the record, together with where the job's files are. A record that says that a stop was not confirmed, or why a submit was lost, keeps saying so instead. The poll does not judge: the job may have finished its work, and a host name can lead to several login nodes, each with its own processes. Cancelling a job that vanished settles its record as `failed` with `no_exit_code`, or as `cancelled` if an earlier cancel had stopped it without being confirmed, and frees its slot.
 
 ### Durability
 
