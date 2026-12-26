@@ -1169,7 +1169,8 @@ _SSH_WRAPPER_MARK = "_o4s_pg="
 #:     speaks for all: Linux gives nobody a number that a group still has. macOS
 #:     does not tell. There, a number counts that no process has as its pid, and
 #:     that of a `timeout` without a parent. The same is asked of a wrapper that has
-#:     the job's number, because those of all jobs begin alike.
+#:     the job's number, because those of all jobs begin alike. If nobody can tell where
+#:     that works, it is the job's, unless no signal reaches it: another account's.
 #:   * With hidepid, Linux keeps a process off the list that another account runs,
 #:     whose group id is not the login's, or that cannot be dumped, although a
 #:     signal may reach it. So the kernel is asked about each group the list does
@@ -1244,11 +1245,12 @@ belongs() {
   done
   names_it "$(cat "/proc/$1/environ" 2>/dev/null | tr "\000" "\n")"
 }
-[ -z "$ask" ] || [ -z "$pid" ] || belongs "$pid" || [ -z "$at" ] || pid=
 refuses() {
   case "$(kill -0 "$1" 2>&1)" in *ermitted*|*enied*) return 0 ;; esac
   return 1
 }
+[ -z "$ask" ] || [ -z "$pid" ] || belongs "$pid" ||
+  { [ -z "$at" ] && ! refuses "$pid"; } || pid=
 theirs() {
   case ",$noted," in *",$1,"*) return 1 ;; esac
   refuses "$1"

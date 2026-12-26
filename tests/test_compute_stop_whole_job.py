@@ -1630,6 +1630,22 @@ def test_a_wrapper_that_nobody_may_read_is_still_the_jobs(client, lab, worker):
     assert _still_there(processes) == set()
 
 
+@pytest.mark.parametrize("lab", ["linux"], indirect=True)
+def test_a_number_that_a_wrapper_of_another_account_has_now(client, lab, worker):
+    """Its command begins like that of this job, and where it works cannot be read.
+    But no signal would reach it, and the wrapper of the job was of this account."""
+    frame = client.session()
+    job_id, processes = _started(client, lab, frame, worker("one"), "one")
+    _killed_by_hand(client, lab, job_id, processes)
+    other, theirs = _started(client, lab, frame, worker("one"), "one")
+    number = client.store.get_compute_job(other)["pid"]
+    _given_the_number(client, lab, job_id, number)
+    lab.changes += [_in_a_hurry, _another_accounts(*theirs)]
+    assert _says(client, frame, job_id) == (states.RUNNING, True)
+    assert _cancel(client, frame, job_id)[0] == 409
+    assert _still_there(theirs) == theirs
+
+
 @pytest.mark.parametrize("lab", [MAC], indirect=True)
 def test_a_finished_job_is_not_taken_for_one_of_another_account(client, lab, worker):
     """macOS does not tell where a wrapper works. But no signal reaches one that
