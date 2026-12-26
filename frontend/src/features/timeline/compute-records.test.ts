@@ -1197,8 +1197,8 @@ describe("a refresh or a cancel updates the row it was for", () => {
         },
       }),
       warning: true,
-      en: "Job job-1 had already ended (completed). Its sandbox was kept and may still be billing, because another job in it has finished and its files could not be fetched. Refresh that job to try again, or cancel it to give its files up. (job-2)",
-      zh: "远程任务 job-1 此前已结束（已完成）。它的沙箱没有销毁，可能仍在计费，因为同一沙箱里的另一个任务已经跑完，但文件没能收回。刷新那个任务可以重试；取消那个任务，就会放弃它的文件。（job-2）",
+      en: "Job job-1 had already ended (completed). Its sandbox was kept and may still be billing, because another job in it has finished and its files could not be fetched. Refresh that job to try again, or cancel it to give its files up. (job-2) After that, look for the sandbox in the provider's own console, and stop it there if it is still running.",
+      zh: "远程任务 job-1 此前已结束（已完成）。它的沙箱没有销毁，可能仍在计费，因为同一沙箱里的另一个任务已经跑完，但文件没能收回。刷新那个任务可以重试；取消那个任务，就会放弃它的文件。（job-2）之后请到该计算服务自己的控制台查看，如果沙箱还在运行，就在那里停止它。",
     },
     {
       name: "202, over before, and another request is at work on its sandbox",
@@ -1215,8 +1215,8 @@ describe("a refresh or a cancel updates the row it was for", () => {
         },
       }),
       warning: true,
-      en: "Job job-1 had already ended (completed). Its sandbox was not destroyed and may still be billing, because another request is still at work on it. Look at this list again in a few minutes.",
-      zh: "远程任务 job-1 此前已结束（已完成）。它的沙箱没有销毁，可能仍在计费，因为另一个请求还在处理它。请几分钟后再看这个列表。",
+      en: "Job job-1 had already ended (completed). Its sandbox was not destroyed and may still be billing, because another request is still at work on it. Look at this list again in a few minutes. After that, look for the sandbox in the provider's own console, and stop it there if it is still running.",
+      zh: "远程任务 job-1 此前已结束（已完成）。它的沙箱没有销毁，可能仍在计费，因为另一个请求还在处理它。请几分钟后再看这个列表。之后请到该计算服务自己的控制台查看，如果沙箱还在运行，就在那里停止它。",
     },
     {
       name: "202, over on record only, for nobody could ask about its sandbox",

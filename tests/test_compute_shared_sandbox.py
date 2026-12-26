@@ -583,6 +583,60 @@ def test_a_sandbox_that_was_kept_for_another_job_is_not_to_be_stopped(
     assert _collected(web.client, web.frame, other) == ["answer.txt"]
 
 
+@pytest.mark.parametrize("beside_it", ["has ended too", "still runs"])
+@pytest.mark.parametrize("files", ["were on their way", "did not come at first"])
+def test_a_sandbox_is_not_kept_for_files_that_have_arrived_meanwhile(
+    web, cloud, on_their_way, monkeypatch, files, beside_it
+):
+    """A cancel could not have them, and turned to the next job. Then a refresh brought
+    them. The sandbox was kept all the same, with nothing in it to wait for, and went on
+    billing. The hint named the job itself as another one to refresh, or said to wait.
+    """
+    asked, beside = web.submit()["job_id"], web.submit()["job_id"]
+    cloud.finish(0, asked, answer_txt="42\n")
+    if beside_it == "has ended too":
+        cloud.finish(0, beside, answer_txt="43\n")
+    begun, arrive = on_their_way
+    refresh = threading.Thread(
+        target=_refresh, args=(web.client, web.frame, asked), daemon=True
+    )
+    if files == "were on their way":
+        refresh.start()
+        assert begun.wait(30)
+    else:
+        begun.set()
+        cloud.fail[f"wait {asked}"] = "stream reset"
+    look, live = ComputeManager._look_in_sandbox, ComputeManager._live_jobs_in
+
+    def in_this_order(self, *where):
+        return sorted(live(self, *where), key=lambda job: job["job_id"] != asked)
+
+    def looks(self, pid, job, timeout_s):
+        if job["job_id"] == beside and not arrive.is_set():
+            cloud.fail.clear()
+            arrive.set()
+            if files == "did not come at first":
+                refresh.start()
+            refresh.join(30)
+            assert _collected(web.client, web.frame, asked) == ["answer.txt"]
+        return look(self, pid, job, timeout_s)
+
+    monkeypatch.setattr(ComputeManager, "_live_jobs_in", in_this_order)
+    monkeypatch.setattr(ComputeManager, "_look_in_sandbox", looks)
+
+    status, body = web.press_cancel(asked)
+
+    assert arrive.is_set() and cloud.running == []
+    # It had ended before, as after any cancel that finds that.
+    assert status == 409 and body["task"]["status"] == states.SUCCEEDED
+    row = web.client.store.get_compute_job(beside)
+    if beside_it == "has ended too":
+        assert row["status"] == states.SUCCEEDED
+        assert _collected(web.client, web.frame, beside) == ["answer.txt"]
+    else:
+        assert row["termination_reason"] == states.REASON_SANDBOX_DESTROYED
+
+
 def test_a_cancel_does_not_give_up_what_another_one_has_just_missed(
     agent, cloud, monkeypatch
 ):

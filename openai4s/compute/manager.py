@@ -6556,6 +6556,7 @@ class ComputeManager:
         that. A job that ends without an answer has that on record.
         """
         kept_back: dict[str, ComputeError] = {}
+        nobody_to_ask: _OutOfReach | None = None
         failures: dict[str, int] = {}
         # Which came first, by number: the last question about a job, or the last job
         # that was collected.
@@ -6593,9 +6594,8 @@ class ComputeManager:
                 over = self._look_in_sandbox(
                     pid, job, min(patience, self._CANCEL_TIMEOUT_S)
                 )
-            except _OutOfReach:
-                if not kept_back:
-                    raise
+            except _OutOfReach as error:
+                nobody_to_ask = error
                 break
             except Exception:  # noqa: BLE001 - whatever it was, no answer
                 patience -= time.monotonic() - started
@@ -6614,19 +6614,23 @@ class ComputeManager:
             else:
                 collected.append(job)
                 collected_last = next(turn)
-        errors = list(kept_back.values())
-        if errors:
+        # Another request may have brought the files of some of these meanwhile. Nothing
+        # has to wait for them any more.
+        live = {job["job_id"] for job in self._live_jobs_in(pid, sandbox_id)}
+        left = {job_id: error for job_id, error in kept_back.items() if job_id in live}
+        if left:
+            errors = list(left.values())
             text, kind = "\n".join(map(str, errors)), errors[0].error_kind
             waiting = tuple(
-                job_id
-                for job_id, error in kept_back.items()
-                if not isinstance(error, _Busy)
+                job_id for job_id, error in left.items() if not isinstance(error, _Busy)
             )
             if not waiting:
                 raise _Busy(text, kind, indeterminate=True) from errors[0]
             held = _HeldBack(text, kind, indeterminate=True)
             held.waiting = waiting
             raise held from errors[0]
+        if nobody_to_ask is not None:
+            raise nobody_to_ask
 
     def _told(self, job: dict, kind: str) -> dict:
         """What the event of this kind says about a job, {} without one."""

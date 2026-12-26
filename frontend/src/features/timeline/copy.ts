@@ -142,7 +142,8 @@ const COPY: CopyTable = {
     "compute.alreadyEnded": "Job {0} had already ended ({1}), so it was not cancelled.",
     "compute.sandboxUnconfirmed":
       "Job {0} had already ended ({1}), but it was not confirmed that its sandbox is gone. The sandbox may still be billing. Look for it in the provider's own console, and stop it there if it is still running.",
-    "compute.sandboxKept": "Job {0} had already ended ({1}). {2}",
+    "compute.sandboxKept":
+      "Job {0} had already ended ({1}). {2} After that, look for the sandbox in the provider's own console, and stop it there if it is still running.",
     "compute.reason.sandboxKept":
       "Its sandbox was kept and may still be billing, because another job in it has finished and its files could not be fetched. Refresh that job to try again, or cancel it to give its files up. ({0})",
     "compute.reason.sandboxInUse":
@@ -299,7 +300,8 @@ const COPY: CopyTable = {
     "compute.alreadyEnded": "远程任务 {0} 此前已结束（{1}），所以没有被取消。",
     "compute.sandboxUnconfirmed":
       "远程任务 {0} 此前已结束（{1}），但没有确认它的沙箱已经销毁，沙箱可能仍在计费。请到该计算服务自己的控制台查看，如果它还在运行，就在那里停止它。",
-    "compute.sandboxKept": "远程任务 {0} 此前已结束（{1}）。{2}",
+    "compute.sandboxKept":
+      "远程任务 {0} 此前已结束（{1}）。{2}之后请到该计算服务自己的控制台查看，如果沙箱还在运行，就在那里停止它。",
     "compute.reason.sandboxKept":
       "它的沙箱没有销毁，可能仍在计费，因为同一沙箱里的另一个任务已经跑完，但文件没能收回。刷新那个任务可以重试；取消那个任务，就会放弃它的文件。（{0}）",
     "compute.reason.sandboxInUse":

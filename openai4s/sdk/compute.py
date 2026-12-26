@@ -557,10 +557,9 @@ class _Compute:
 def _relativize_local(p: Any) -> Any:
     """Agent often passes os.path.abspath(...) which is the VM-side path the
     host can't see. Strip the cwd prefix so the host gets a workspace-relative
-    path it can resolve. Absolute paths under one of the host-allowlisted
-    artifact roots (env: OPENAI4S_ARTIFACTS_ROOTS, colon-separated) pass
-    through as-is — the host resolves them through the artifact-store DB and
-    never opens the agent-supplied path directly."""
+    path it can resolve. Absolute paths under one of the artifact roots (env:
+    OPENAI4S_ARTIFACTS_ROOTS, colon-separated) pass through as-is. The host judges
+    them, and takes only what is inside the workspace."""
     import os
 
     if not isinstance(p, str):
@@ -584,9 +583,8 @@ def _relativize_local(p: Any) -> Any:
             except ValueError:
                 continue
         raise ValueError(
-            "local path must be workspace-relative, {'version_id': ...}, "
-            "or under OPENAI4S_ARTIFACTS_ROOTS "
-            f"(got absolute path {p!r}; roots={roots or 'unset'})"
+            "local path must be workspace-relative, or {'version_id': ...} for a saved "
+            f"artifact (got absolute path {p!r})"
         )
     return p
 
