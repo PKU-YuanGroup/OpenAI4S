@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 
-import { firstFilledRecord, parseDelimited, parseTable, tableShape } from "../features/csv/csv";
+import { columnNames, firstFilledRecord, parseDelimited, parseTable, tableShape } from "../features/csv/csv";
 import { fc } from "./fc";
 
 /** Properties of the table reader behind the viewer, the Files tiles and the Notebook (`features/csv`). */
@@ -96,11 +96,8 @@ describe("reading a delimited table", () => {
     await fc.assert(
       fc.property(table, ({ header: head, rows, sep, declared, eol, leadingBlank, trailingEol }) => {
         const sniffed = declared === "none";
-        if (sniffed) {
-          // A header of one cell names no delimiter, and an opening bracket
-          // with nothing declaring the file reads as JSON.
-          fc.pre(head.length >= 2 && !/^\s*[[{]/.test(head[0] as string));
-        }
+        // A header of one cell names no delimiter.
+        fc.pre(!sniffed || head.length >= 2);
         fc.pre(rows.some((row) => !blank(row)));
         const text =
           (leadingBlank ? eol : "") +
@@ -137,6 +134,25 @@ describe("reading a delimited table", () => {
             expect((parsed![r] as Record<string, unknown>)[name]).toBe((row[i] ?? "").trim());
           });
         });
+      }),
+    );
+  });
+
+  /**
+   * Rule: every column has a key of its own: its name, or where that is taken
+   * the first of `.1`, `.2`, … that is not.
+   */
+  it("gives a repeated name the first suffix that is free", async () => {
+    const name = fc.constantFrom("", "a", "a", "a.1", "a.2", "a.1.1", ".1", "3", "4", "4.1");
+    await fc.assert(
+      fc.property(fc.array(name, { maxLength: 12 }), fc.nat({ max: 5 }), (names, past) => {
+        const keys: string[] = [];
+        for (let i = 0; i < names.length + past; i++) {
+          const base = names[i] ?? String(i);
+          const free = [base, ...Array.from({ length: i + 1 }, (_, n) => `${base}.${n + 1}`)].find((key) => !keys.includes(key));
+          keys.push(free!);
+        }
+        expect(columnNames(names, names.length + past)).toEqual(keys);
       }),
     );
   });

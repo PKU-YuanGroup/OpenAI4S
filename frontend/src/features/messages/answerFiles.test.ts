@@ -347,6 +347,16 @@ describe("the pieces of a file card (G-114)", () => {
     expect(table?.columns.map((column) => column.type)).toEqual(["number", "text", "number"]);
   });
 
+  it("gives a column no type where a prefix holds no whole row", () => {
+    const contigs = "contig,length,sequence\nc1,300000," + "ACGT".repeat(20);
+    expect(tableSummary(contigs, "contigs.csv", true)).toEqual({
+      rows: 0,
+      atLeast: true,
+      columns: [{ name: "contig" }, { name: "length" }, { name: "sequence" }],
+    });
+    expect(tableSummary("contig,length\n", "contigs.csv", false)?.columns[0]).toEqual({ name: "contig", type: "empty" });
+  });
+
   it("counts no line of the cell a prefix was cut in as a row", () => {
     const prefix = tableSummary('id,note\n1,plain\n2,"first line\nsecond line\nthird li', "notes.csv", true);
     expect(prefix).toMatchObject({ rows: 1, atLeast: true });

@@ -69,6 +69,21 @@ describe("H-92 library table card column types", () => {
     expect(types('[{"gene":"TP53","rin":7.9},{"gene":"BRCA1","rin":8.1}]', json)).toEqual(["text", "number"]);
   });
 
+  it("counts every column of a table and names an encoding that is not UTF-8", async () => {
+    const texts = async (id: string, bytes: BodyInit) => {
+      setArtifactsFetch(async () => new Response(bytes));
+      const tile = tileThumb({ id, filename: `${id}.csv`, content_type: "text/csv", version_id: "v1", size_bytes: 60 });
+      await settle();
+      return walk(tile as unknown as Node).map((node) => [node.className, node.textContent]);
+    };
+    // The card draws three of the six columns.
+    expect(await texts("utf8", CSV)).toContainEqual(["rc", "2 rows · 6 columns"]);
+    expect((await texts("utf8", CSV)).map(([name]) => name)).not.toContain("thumb-encoding");
+    // `基因,剂量` as GB18030.
+    const gb = new Uint8Array([0xbb, 0xf9, 0xd2, 0xf2, 0x2c, 0xbc, 0xc1, 0xc1, 0xbf, ...new TextEncoder().encode("\nTP53,5\n")]);
+    expect(await texts("gb", gb)).toContainEqual(["thumb-encoding", "GB18030"]);
+  });
+
   it("marks a numeric column with a number glyph, not the text 'T'", async () => {
     const tile = tileThumb({ id: "t", filename: "stats.csv", content_type: "text/csv", version_id: "v1", size_bytes: CSV.length });
     await settle();
@@ -118,6 +133,27 @@ describe("H-92 library table card column types", () => {
     const tile = await tableTile("export", "a;b;c,d\n" + "1;2;7.5,x\n".repeat(rows), "export", "text/csv");
     expect(partial(tile)).toBe(rows > 2);
     expect(columns(tile)).toEqual([["a;b;c", "text", "a;b;c · text"], ["d", "text", "d · text"]]);
+  });
+
+  it.each([
+    ["a name in brackets", "[Na+]\t[Cl-]\tconc\n", "140\t103\t7.4\n", [["[Na+]", "number"], ["[Cl-]", "number"], ["conc", "number"]]],
+    ["a list in a name", 'group ("low, mid, high")\tn\n', "A\t3\n", [['group ("low, mid, high")', "text"], ["n", "number"]]],
+  ])("reads a tab-separated table saved as text/tsv whatever its first name is: %s", async (_form, head, line, expected) => {
+    for (const rows of [2, 70_000]) {
+      const tile = await tableTile("tsv" + rows, head + line.repeat(rows), "ions.txt", "text/tsv");
+      expect(partial(tile)).toBe(rows > 2);
+      expect(columns(tile)).toEqual(expected.map(([name, type]) => [name, type, `${name} · ${type}`]));
+    }
+  });
+
+  it("draws the card of a large sheet with thousands of empty columns at once", async () => {
+    const line = (cells: string) => cells + ",".repeat(16_381) + "\n";
+    const text = line("id,name,value") + line("1,s1,0.5").repeat(18);
+    const started = performance.now();
+    const tile = await tableTile("sheet", text, "sheet.csv", "text/csv");
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(partial(tile)).toBe(true);
+    expect(columns(tile).map(([name, type]) => [name, type])).toEqual([["id", "number"], ["name", "text"], ["value", "number"]]);
   });
 
   it("types a column by its place in the file when its name is a number", async () => {

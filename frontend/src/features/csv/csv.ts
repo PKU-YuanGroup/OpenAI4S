@@ -28,6 +28,9 @@ function cellEnd(text: string, from: number, delimiters: string): number {
 
 const withoutCr = (text: string): string => (text.includes("\r") ? text.replace(/\r/g, "") : text);
 
+/** A text without any LF ends its lines with CR alone, as Excel's "CSV (Macintosh)" does. */
+const withLf = (text: string): string => (text.includes("\n") ? text : text.replace(/\r/g, "\n"));
+
 type Cell = {
   text: string;
   /** Where its delimiter or line break stands, or the text's length. */
@@ -66,18 +69,23 @@ function readCell(text: string, from: number, delimiters: string): Cell {
   return { text: withoutCr(text.slice(from, open)) + quoted + withoutCr(tail), end: last };
 }
 
+/** The characters a spreadsheet cell can hold (Excel). */
+const LONGEST_CELL = 32767;
+
 /**
  * The rows of a delimited text, a blank line as `[""]`. `cut` says that the
- * text is the beginning of a longer file: the row it was cut in is left out.
+ * text is the beginning of a longer file: the row it was cut in is left out. A
+ * quoted cell that nothing closes there may end behind the cut, unless it is
+ * longer by then than a cell can be: its quote is text, as in a whole file.
  */
 export function parseDelimited(text: string, sep: string, cut = false): string[][] {
-  const src = String(text == null ? "" : text);
+  const src = withLf(String(text == null ? "" : text));
   const rows: string[][] = [];
   let row: string[] = [];
   for (let at = 0; at <= src.length; ) {
     const cell = readCell(src, at, sep);
     const atEnd = cell.end === src.length;
-    if (cut && (atEnd || cell.unclosed)) break;
+    if (cut && (atEnd || (cell.unclosed && src.length - at <= LONGEST_CELL))) break;
     row.push(cell.text);
     at = cell.end + 1;
     if (!atEnd && src.charAt(cell.end) !== "\n") continue;
@@ -99,7 +107,7 @@ export function delimiterFor(
 ): string {
   const name = String(filename || "").toLowerCase();
   const type = String(contentType || "").toLowerCase();
-  if (/\.tsv$/.test(name) || /tab-separated/.test(type)) return "\t";
+  if (/\.tsv$/.test(name) || /tab-separated|\btsv\b/.test(type)) return "\t";
   if (/\.csv$/.test(name) || /\bcsv\b/.test(type)) return ",";
   // Counted where they end a cell: a quoted name may hold any of them. The first
   // line decides if it holds one. Behind a line break in a quoted name, the commas
@@ -140,15 +148,19 @@ export function filledWidth(row: string[]): number {
  * One key per column. Row objects are keyed by header, so a repeated name
  * (`mean,mean,sd`) used to overwrite its twin and cells past the header were
  * dropped. A repeat takes pandas' `.1`, `.2` suffix; a cell past the header is
- * keyed by its position, as array rows are.
+ * keyed by its position, as array rows are. A sheet can have thousands of equal
+ * or blank names: each goes on from the last suffix, and does not try them all.
  */
 export function columnNames(header: string[], width: number): string[] {
   const seen = new Set<string>();
+  const last = new Map<string, number>();
   const names: string[] = [];
   for (let i = 0; i < width; i++) {
     const base = i < header.length ? header[i] || "" : String(i);
     let name = base;
-    for (let n = 1; seen.has(name); n++) name = `${base}.${n}`;
+    let n = last.get(base) || 0;
+    while (seen.has(name)) name = `${base}.${++n}`;
+    last.set(base, n);
     seen.add(name);
     names.push(name);
   }
@@ -188,13 +200,14 @@ function wholeRecords(text: string): string {
 const parseJson = (text: string, cut: boolean): unknown => JSON.parse(cut ? wholeRecords(text) : text);
 
 /**
- * Whether undeclared text opens as JSON does: a bracket after white space. A
- * tab before the bracket on its own line can also be the delimiter behind a
- * blank first header cell (`\t[Na+]\t[Cl-]`, a matrix with its row names), so
- * there the text has to parse.
+ * Whether undeclared text opens as JSON does: a bracket after white space, and
+ * behind it what can stand there in JSON (Python writes `NaN`, too), but not the
+ * rest of a name (`[Na+]`, `{x}`). A tab before the bracket on its own line can
+ * also be the delimiter behind a blank first header cell (`\t[1]\t[2]`, a matrix
+ * with its row names), so there the text has to parse.
  */
 function opensAsJson(text: string, cut: boolean): boolean {
-  const lead = /^\s*(?=[\[{])/.exec(text);
+  const lead = /^\s*(?=\{\s*["}]|\[\s*(?:["{[\]\d-]|true|false|null|NaN|Infinity))/.exec(text);
   if (!lead) return false;
   if (!lead[0].slice(lead[0].lastIndexOf("\n") + 1).includes("\t")) return true;
   try {
@@ -213,7 +226,7 @@ function readsAsJson(text: string, a: ArtifactRef, cut: boolean): boolean {
   // open with a bracket (`[Na+],[Cl-],conc`).
   const delimited = /\.(csv|tsv)$/.test(nm) || /\bcsv\b|tab-separated/.test(type);
   // Declared JSON that opens with a bracket is no table either when it does not parse.
-  const declared = /\bjson\b/.test(type) && /^\s*[\[{]/.test(text);
+  const declared = /json/.test(type) && /^\s*[\[{]/.test(text);
   return nm.endsWith(".json") || (!delimited && (declared || opensAsJson(text, cut)));
 }
 
@@ -237,7 +250,7 @@ export function firstFilledRecord(raw: string): string {
 
 /** A delimited table's column names and the rows under its header, blank rows left out. */
 function readGrid(text: string, a: ArtifactRef, cut: boolean): { columns: string[]; rows: string[][] } {
-  const raw = withoutCr(String(text == null ? "" : text));
+  const raw = withoutCr(withLf(String(text == null ? "" : text)));
   const first = firstFilledRecord(raw);
   const sep = delimiterFor(a.filename, a.content_type, first);
   const rows = parseDelimited(raw, sep, cut).filter((r) => !isBlankRow(r));

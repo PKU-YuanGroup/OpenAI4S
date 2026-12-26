@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { delimiterFor, firstFilledRecord, parseDelimited, parseTable, tableShape } from "./csv";
+import { columnNames, delimiterFor, firstFilledRecord, parseDelimited, parseTable, tableShape } from "./csv";
 
 /**
  * Quoted-newline sample. The consumers that used to disagree
@@ -40,6 +40,14 @@ describe("CSV quoted-newline: the paths agree", () => {
 
   it("drops the carriage return of a line end and keeps one inside quotes", () => {
     expect(parseDelimited('a,b\r\n1,"x\r\ny"\r\n', ",")).toEqual([["a", "b"], ["1", "x\r\ny"]]);
+  });
+
+  it("reads lines that end with CR alone, as Excel's CSV (Macintosh) and Python's csv do", () => {
+    const text = 'id,gene,note\r1,TP53,"two\rlines"\r2,TP53,b\r';
+    const rows = [["id", "gene", "note"], ["1", "TP53", "two\nlines"], ["2", "TP53", "b"]];
+    expect(parseDelimited(text, ",")).toEqual(rows);
+    expect(tableShape(text, { filename: "mac.csv" })).toEqual({ rows: 2, columns: rows[0], head: rows.slice(1) });
+    expect(parseTable(text, { filename: "mac.csv" })).toHaveLength(2);
   });
 });
 
@@ -109,6 +117,21 @@ describe("a table read from a prefix of its file", () => {
     }
   });
 
+  it("takes an opening quote for text where nothing closes it for longer than a cell can be", () => {
+    const line = (i: number) => `${i},text ${i},5\n`;
+    const text = "id,note,value\n1,a,5\n" + '2,"see below,5\n' + Array.from({ length: 6_000 }, (_, i) => line(i + 3)).join("");
+    const whole = parseDelimited(text, ",");
+    expect(whole).toHaveLength(6_003);
+    // The last row is whole, too, but a cut text does not tell.
+    expect(parseDelimited(text, ",", true)).toEqual(whole);
+    expect(parseDelimited(text.slice(0, -3), ",", true)).toEqual(whole.slice(0, -1));
+    expect(whole[2]).toEqual(["2", '"see below', "5"]);
+    // 32,767 characters are what a cell can hold, so this one may end behind the cut.
+    const start = text.indexOf('"see');
+    expect(parseDelimited(text.slice(0, start + 32_767), ",", true)).toEqual(whole.slice(0, 2));
+    expect(parseDelimited(text.slice(0, start + 32_768), ",", true).length).toBeGreaterThan(2_000);
+  });
+
   it("names the columns where no row under them is whole", () => {
     const a = { filename: "t.csv" };
     expect(tableShape("id,note\n1,abc", a, true)).toEqual({ rows: 0, columns: ["id", "note"], head: [] });
@@ -139,6 +162,8 @@ describe("delimiterFor", () => {
   it("trusts .tsv / .csv before sniffing", () => {
     expect(delimiterFor("x.tsv", "", "a,b,c")).toBe("\t");
     expect(delimiterFor("x.csv", "", "a\tb\tc")).toBe(",");
+    // `save_artifact("table.txt", content_type="text/tsv")`: there are more commas than tabs.
+    expect(delimiterFor("table.txt", "text/tsv", 'Treatment ("low, mid, high")\tn')).toBe("\t");
   });
 
   it("sniffs the widest split when the name is not csv/tsv", () => {
@@ -196,6 +221,17 @@ describe("delimited tables keep every column (AUDIT A44)", () => {
     ]);
   });
 
+  it("names thousands of equal columns without trying every suffix for each", () => {
+    // Blank names, as a sheet with formatted but empty columns has. The card of
+    // such a file, which is drawn without a click, stopped the page for seconds.
+    const started = performance.now();
+    const names = columnNames(["id", ...Array<string>(40_000).fill("")], 40_001);
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(names.slice(0, 4)).toEqual(["id", "", ".1", ".2"]);
+    expect(names[40_000]).toBe(".39999");
+    expect(new Set(names).size).toBe(40_001);
+  });
+
   it("keeps cells past the header under their position; trailing separators add nothing", () => {
     expect(parseTable("a,b\n1,2,3\n4,5\n", { filename: "t.csv" })).toEqual([
       { a: "1", b: "2", "2": "3" },
@@ -209,8 +245,8 @@ describe("delimited tables keep every column (AUDIT A44)", () => {
 });
 
 describe("undeclared tables, as pandas writes them", () => {
-  // `host.save_artifact(name, content_type="text/tsv")` stores a type that
-  // names no delimiter here, so the Files tile sniffs one.
+  // `host.save_artifact(name, content_type="text/tsv")`: the Files tile reads
+  // such a file, and the type does not keep a JSON document from being one.
   const undeclared = { filename: "table.txt", content_type: "text/tsv" };
 
   it("reads a matrix whose blank corner cell stands before a bracketed name", () => {
@@ -221,6 +257,15 @@ describe("undeclared tables, as pandas writes them", () => {
     ]);
     expect(tableShape(text, undeclared)).toMatchObject({ rows: 2, columns: ["", "[Na+]", "[Cl-]"] });
     expect(parseTable("\n\t{x}\nA\t1\n", undeclared)).toEqual([{ "": "A", "{x}": "1" }]);
+  });
+
+  it("reads a header whose first name stands in brackets, unless JSON could open so", () => {
+    for (const name of ["[Na+]", "{x}", "[mean]", "[ %]", "{1}", "[.5]"]) {
+      expect(parseTable(name + "\tconc\n1\t2\n", undeclared), name).toEqual([{ [name]: "1", conc: "2" }]);
+    }
+    for (const text of ['["a"]', "[ [1]]", "[{}]", "[-1]", "[null]", "[NaN, 1]", '{ "a":1}', "{}"]) {
+      expect(parseTable(text + "\nx\ty\n", undeclared), text).toBeNull();
+    }
   });
 
   it("still reads JSON as JSON, indented with tabs or not", () => {
@@ -237,6 +282,8 @@ describe("undeclared tables, as pandas writes them", () => {
       expect(tableShape(text, declared)).toBeNull();
       expect(tableShape(text, declared, true)?.columns ?? []).not.toContain("");
     }
+    // One object a line, under the type of such a file.
+    expect(parseTable('\t{"a":1}\n\t{"a":2}\n', { filename: "x.jsonl", content_type: "application/x-ndjson" })).toBeNull();
     expect(parseTable('\t[{"a":1}]\n', declared)).toEqual([{ a: 1 }]);
     expect(parseTable("a,b\n1,2\n", declared)).toEqual([{ a: "1", b: "2" }]);
   });
