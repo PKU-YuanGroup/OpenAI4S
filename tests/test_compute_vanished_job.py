@@ -312,8 +312,19 @@ def test_a_job_can_be_at_work_in_a_directory_that_was_deleted(lab, proc):
     assert _row(session, job.id)["status"] == states.RUNNING
 
     shutil.rmtree(proc / str(job.wrapper))
+    _tell(proc, beside.leader, "S", f"{beside.directory}/old (deleted)")
     assert session.result({"job_id": job.id})["status"] == states.FAILED
     assert _over_without_a_code(session, job.id, "its directory")
+
+
+def test_that_its_directory_was_deleted_is_not_enough(lab):
+    """Whether somebody works in it is known only where there is a `/proc`."""
+    session = lab("ws")
+    job = _start(lab, session)
+    shutil.rmtree(job.directory)
+
+    assert session.result({"job_id": job.id})["status"] == states.RUNNING
+    assert _row(session, job.id)["status"] == states.RUNNING
 
 
 def test_a_job_is_not_over_while_its_wrapper_is_at_work(lab, proc):
@@ -1216,6 +1227,34 @@ def test_a_job_that_comes_after_the_answer_is_not_meant(
     assert agent.result({"job_id": later[0]})["status"] == states.RUNNING
 
 
+@pytest.mark.parametrize("stop", ["cancel", "close"])
+def test_a_second_stop_does_not_end_one_that_comes_after_the_answer(
+    agent, cloud, monkeypatch, stop
+):
+    """The provider has taken it in, so it does know the sandbox by then. Nobody has
+    destroyed that, and the job runs in it."""
+    first, later = _rent(agent), []
+    cloud.refuse["wait"] = "not_found"
+    with pytest.raises(ComputeError, match="Nothing was cancelled"):
+        agent.cancel({"job_id": first})
+    leave = agent._another_stop_destroys
+
+    def leave_and_let_in(*at):
+        later.append(_rent(agent))
+        return leave(*at)
+
+    monkeypatch.setattr(agent, "_another_stop_destroys", leave_and_let_in)
+
+    if stop == "cancel":
+        reply = agent.cancel({"job_id": first})
+    else:
+        reply = _close(agent, first)
+
+    cloud.refuse.clear()
+    assert _ends(agent, first, *later) == [(states.FAILED, None), ("running", None)]
+    assert not reply.get("released") and cloud.running == ["sbx-1"]
+
+
 def test_nor_is_a_job_that_is_still_on_its_way(agent, cloud):
     """Its record names no sandbox yet, and that one will not take it any more."""
     first = _rent(agent)
@@ -1246,6 +1285,20 @@ def test_a_provider_that_was_uninstalled_ends_no_job(agent, cloud):
     assert agent.cancel({"job_id": job_id}) == {"status": "cancelled"}
 
 
+def test_a_stop_waits_for_another_one_but_not_without_an_end(agent, cloud, monkeypatch):
+    """The other one may be collecting files for minutes, or hang itself."""
+    job_id = _rent(agent)
+    cloud.expire()
+    others = iter([1] * 20)
+    monkeypatch.setattr(agent, "_CANCEL_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(agent, "_stops_at", lambda *_at: next(others, 0))
+
+    with pytest.raises(ComputeError, match="Nothing was cancelled"):
+        agent.cancel({"job_id": job_id})
+
+    assert next(others, 0), "it waited until the other one had left"
+
+
 def test_files_that_stay_away_are_not_given_up_for_the_next_job(agent, cloud, vanishes):
     """The sandbox stopped between the two questions. It is the files of the first job
     that the caller has to hear about: the next stop gives those up."""
@@ -1259,6 +1312,35 @@ def test_files_that_stay_away_are_not_given_up_for_the_next_job(agent, cloud, va
 
     assert _row(agent, ended)["reason"].startswith("harvest pending")
     assert cloud.running == ["sbx-1"]
+
+
+@pytest.mark.parametrize("where", ["alone", "beside another job"])
+@pytest.mark.parametrize("why", ["stopped", "unknown"])
+def test_files_that_a_stop_has_waited_for_are_given_up_by_the_next(
+    agent, cloud, vanishes, why, where
+):
+    """Meanwhile the sandbox went out of reach. The record of this job says that it waits
+    for its files, and never that. It must not take that for news again and again."""
+    waits = _collecting_failed(agent, cloud, 3)
+    cloud.sandboxes["sbx-1"][f"/work/{waits}"].clear()
+    others = [] if where == "alone" else [_rent(agent)]
+    if why == "stopped":
+        vanishes[""] = why
+    else:
+        cloud.refuse["wait"] = "not_found"
+    if others:
+        with pytest.raises(ComputeError, match="Nothing was cancelled"):
+            agent.cancel({"job_id": waits})
+        assert _row(agent, waits)["reason"].startswith("harvest pending")
+
+    assert agent.cancel({"job_id": waits})["status"] == states.FAILED
+
+    assert _ends(agent, waits, *others) == [(states.FAILED, 3)] + [
+        (states.FAILED, None) for _ in others
+    ]
+    row = _row(agent, waits)
+    assert row["termination_reason"] == states.REASON_OUTPUTS_UNVERIFIED
+    assert "they go with its sandbox: stream reset" in row["reason"]
 
 
 def test_a_sandbox_without_a_job_is_not_forgotten_either(agent, cloud):
