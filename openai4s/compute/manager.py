@@ -4574,8 +4574,8 @@ class ComputeManager:
         """Whether something may be gone from this sandbox because of a stop.
 
         Then it is for that stop to record what it has ended, and why. A stop that asks
-        is at work there itself, so there have to be two. A submit does not count, since
-        it destroys no sandbox that holds an open job.
+        is at work there itself, so there have to be two. A submit does not count: in a
+        sandbox that it destroys, every job that has started is over on record.
         """
         there = (self._install_id, pid, sandbox_id)
         with _AT_WORK_LOCK:

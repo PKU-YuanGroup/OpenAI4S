@@ -207,8 +207,9 @@ exit code, or its directory was deleted, or the provider says that the sandbox h
 ended, that is with `termination_reason: no_exit_code`. If its submit had failed and
 it never started, it is with `submit_rejected`. When the poll cannot tell, it answers
 `running`. One such job stays open as `unknown`: one whose submit failed, and whose
-sandbox no other job has got into. That sandbox bills until a `cancel` destroys it,
-and the next submit uses it.
+sandbox no other job has got into. That sandbox bills until a `cancel` destroys it.
+The next job of the same session goes there, if there is time left for one and
+OpenAI4S has not been restarted since.
 
 A sub-agent rents a sandbox of its own. When it closes a handle, it releases that
 one, and the one of a job that it attached to, unless another job is in there by
