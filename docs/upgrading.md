@@ -101,6 +101,13 @@ What else changes:
   right covers the whole page. The status line under the composer, which says
   what a stop, a cancel or a refresh achieved, is now repeated at the foot of
   that panel.
+- **Tables and formulas.** A line break inside a column name no longer hides
+  the columns after it, neither on the card of a table too large to read whole
+  nor in the preview of a compressed table whose file name does not say what
+  separates the columns. 1.0.4 could say of the second that it was not a table.
+  In Markdown, a code span inside a formula keeps its text; 1.0.4 drew a
+  placeholder in its place, and a link with such a formula in its address led
+  elsewhere.
 - **Diagnostics.** The page shows what the app's network policy does with a
   request (`ask` included) and which network a new local kernel is expected to
   have. It says so when no Cell can run with the current settings and, until the
