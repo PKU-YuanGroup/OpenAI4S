@@ -215,10 +215,11 @@ def stage(tmp_path):
     return made
 
 
-def _write(folder: Path, config: str | None, contexts: dict[str, str]) -> None:
+def _write(folder: Path, config: str | bytes | None, contexts: dict[str, str]) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     if config is not None:
-        (folder / "config.json").write_text(config, encoding="utf-8")
+        content = config.encode() if isinstance(config, str) else config
+        (folder / "config.json").write_bytes(content)
     for name, content in contexts.items():
         _add_context(folder, name, content)
 
@@ -236,21 +237,37 @@ def test_the_helper_learns_of_the_context_in_use_and_of_no_secret(
     stage,
 ):
     settings = home / ".docker"
-    in_use = _context("desktop-linux", "unix:///Users/me/.docker/run/docker.sock")
     config = {
         "auths": {"nvcr.io": {"auth": "SECRET-auth"}},
         "credHelpers": {"ghcr.io": "SECRET-helper"},
         "credsStore": "desktop",
-        "currentContext": "desktop-linux",
+        "currentContext": "cluster",
         "HttpHeaders": {"X-Meta-Token": "SECRET-header"},
         "proxies": {"default": {"httpProxy": "http://me:SECRET-proxy@proxy.invalid"}},
     }
-    other = _context("cluster", "ssh://SECRET-user@cluster.invalid")
-    _write(settings, json.dumps(config), {"desktop-linux": in_use, "cluster": other})
-    named = hashlib.sha256(b"desktop-linux").hexdigest()
+    needed = {
+        "Name": "cluster",
+        "Metadata": {"GODEBUG": "x509negativeserial=1"},
+        "Endpoints": {
+            "docker": {"Host": "tcp://cluster.invalid:2376", "SkipTLSVerify": True}
+        },
+    }
+    in_use = json.loads(json.dumps(needed))
+    in_use["Metadata"]["Description"] = "SECRET-note"
+    # What the command of 20.10 made of `--kubernetes`.
+    in_use["Endpoints"]["kubernetes"] = {
+        "Host": "https://cluster.invalid:6443",
+        "SkipTLSVerify": False,
+        "AuthProvider": {"name": "oidc", "config": {"id-token": "SECRET-token"}},
+        "usernamePassword": {"username": "me", "password": "SECRET-password"},
+    }
+    other = _context("other", "ssh://SECRET-user@other.invalid")
+    contexts = {"cluster": json.dumps(in_use), "other": other}
+    _write(settings, json.dumps(config), contexts)
+    named = hashlib.sha256(b"cluster").hexdigest()
     _add_tls(
         settings,
-        "desktop-linux",
+        "cluster",
         {"ca.pem": "an authority", "cert.pem": "SECRET-name", "key.pem": "SECRET-key"},
     )
 
@@ -259,49 +276,80 @@ def test_the_helper_learns_of_the_context_in_use_and_of_no_secret(
     assert set(told) == {"DOCKER_CONFIG"}
     assert Path(told["DOCKER_CONFIG"]).parent == stage
     files = _files(Path(told["DOCKER_CONFIG"]))
-    made = json.loads(files.pop("config.json"))
-    assert files == {
-        f"contexts/meta/{named}/meta.json": in_use,
-        f"contexts/tls/{named}/docker/ca.pem": "an authority",
+    assert json.loads(files.pop("config.json")) == {
+        # Any address in here keeps the command from the keychain. This one is nobody's.
+        "auths": {"none.invalid": {}},
+        "currentContext": "cluster",
     }
-    assert made.pop("currentContext") == "desktop-linux"
-    # Any address in here keeps the command from the keychain. This one is nobody's.
-    assert made == {"auths": {"none.invalid": {}}}
+    assert json.loads(files.pop(f"contexts/meta/{named}/meta.json")) == needed
+    assert files == {f"contexts/tls/{named}/docker/ca.pem": "an authority"}
 
 
-#: What can be in a configuration, and in the environment beside it.
-_LINUX, _OTHER = "tcp://127.0.0.1:1", "tcp://127.0.0.1:2"
+#: What can be in a configuration, and in the environment beside it. Then the context
+#: that this leads to and the address, or None if the command refuses it.
+_ONE, _OTHER, _THIRD = (f"tcp://127.0.0.1:{port}" for port in (1, 2, 3))
 _TWO = {
-    "desktop-linux": _context("desktop-linux", _LINUX),
+    "desktop-linux": _context("desktop-linux", _ONE),
     "other": _context("other", _OTHER),
 }
 _CURRENT = '{"currentContext": "desktop-linux"}'
+_FIRST, _SECOND = f"desktop-linux {_ONE}", f"other {_OTHER}"
+_DEFAULT = "default unix:///var/run/docker.sock"
+_NESTED = "[" * 100_000
 _CONFIGURATIONS = {
-    "the current context": (_CURRENT, _TWO, {}),
-    "another by its name": (_CURRENT, _TWO, {"DOCKER_CONTEXT": "other"}),
-    "an address": (_CURRENT, _TWO, {"DOCKER_HOST": "tcp://127.0.0.1:3"}),
+    "the current context": (_CURRENT, _TWO, {}, _FIRST),
+    "another by its name": (_CURRENT, _TWO, {"DOCKER_CONTEXT": "other"}, _SECOND),
+    "an address": (_CURRENT, _TWO, {"DOCKER_HOST": _THIRD}, f"default {_THIRD}"),
     "both": (
         _CURRENT,
         _TWO,
-        {"DOCKER_HOST": "tcp://127.0.0.1:3", "DOCKER_CONTEXT": "other"},
+        {"DOCKER_HOST": _THIRD, "DOCKER_CONTEXT": "other"},
+        f"default {_THIRD}",
     ),
-    "both, but empty": (_CURRENT, _TWO, {"DOCKER_HOST": "", "DOCKER_CONTEXT": ""}),
-    "the default by its name": (_CURRENT, _TWO, {"DOCKER_CONTEXT": "default"}),
-    "no current one": ("{}", _TWO, {}),
-    "no configuration": (None, {}, {}),
-    "no configuration, but a name": (None, _TWO, {"DOCKER_CONTEXT": "other"}),
+    "both, but empty": (
+        _CURRENT,
+        _TWO,
+        {"DOCKER_HOST": "", "DOCKER_CONTEXT": ""},
+        _FIRST,
+    ),
+    "the default by its name": (
+        _CURRENT,
+        _TWO,
+        {"DOCKER_CONTEXT": "default"},
+        _DEFAULT,
+    ),
+    "no current one": ("{}", _TWO, {}, _DEFAULT),
+    "no configuration": (None, {}, {}, _DEFAULT),
+    "no configuration, but a name": (None, _TWO, {"DOCKER_CONTEXT": "other"}, _SECOND),
     "a name that is not in ASCII": (
         '{"currentContext": "本机"}',
         {"本机": _context("本机", _OTHER)},
         {},
+        f"本机 {_OTHER}",
     ),
-    "a current one that is gone": ('{"currentContext": "gone"}', _TWO, {}),
-    "the name of one that is gone": (_CURRENT, _TWO, {"DOCKER_CONTEXT": "gone"}),
-    "a broken configuration": ("{", _TWO, {}),
-    "a configuration that is a list": ("[]", _TWO, {}),
-    "a current one that is a number": ('{"currentContext": 5}', _TWO, {}),
-    "a broken context": ('{"currentContext": "b"}', {"b": "{"}, {}),
-    "a context without an address": ('{"currentContext": "e"}', {"e": "{}"}, {}),
+    "a current one that is gone": ('{"currentContext": "gone"}', _TWO, {}, None),
+    "the name of one that is gone": (_CURRENT, _TWO, {"DOCKER_CONTEXT": "gone"}, None),
+    "a broken context": ('{"currentContext": "b"}', {"b": "{"}, {}, None),
+    # As a person may have written it. The command is not strict.
+    "a name in lower case": (_CURRENT.lower(), _TWO, {}, _FIRST),
+    "something after it": (f"\n{_CURRENT} // mine", _TWO, {}, _FIRST),
+    "a byte that is not UTF-8": (
+        b'{"title": "\xfc", "currentContext": "desktop-linux"}',
+        _TWO,
+        {},
+        _FIRST,
+    ),
+    "null": ('{"currentContext": null}', _TWO, {}, _DEFAULT),
+    "null in a context": (
+        _CURRENT,
+        {"desktop-linux": _TWO["desktop-linux"].replace("false", "null")},
+        {},
+        _FIRST,
+    ),
+    "a broken configuration": ("{", _TWO, {}, _DEFAULT),
+    "a configuration that is a list": ("[]", _TWO, {}, _DEFAULT),
+    "a current one that is a number": ('{"currentContext": 5}', _TWO, {}, _DEFAULT),
+    "one that never ends": (_CURRENT[:-1] + f', "x": {_NESTED}', _TWO, {}, _DEFAULT),
 }
 
 
@@ -323,11 +371,11 @@ def test_the_real_command_takes_the_same_daemon_as_in_a_terminal(
     stage,
     which,
 ):
-    config, contexts, variables = _CONFIGURATIONS[which]
+    config, contexts, variables, expected = _CONFIGURATIONS[which]
     _write(home / ".docker", config, contexts)
     terminal = {"PATH": os.environ["PATH"], "HOME": str(home), **variables}
 
-    def takes(env: dict[str, str]) -> tuple[int, str, str]:
+    def takes(env: dict[str, str]) -> str | None:
         done = subprocess.run(
             [real_docker, "context", "inspect", "--format"]
             + ["{{.Name}} {{.Endpoints.docker.Host}}"],
@@ -335,19 +383,16 @@ def test_the_real_command_takes_the_same_daemon_as_in_a_terminal(
             capture_output=True,
             text=True,
         )
-        # One that refuses names the context, and a file in its configuration.
-        folder = env.get("DOCKER_CONFIG") or str(home / ".docker")
-        refusal = done.stderr.replace(folder, "") if done.returncode else ""
-        return done.returncode, done.stdout, refusal
+        if done.returncode:
+            assert "context" in done.stderr
+            return None
+        return done.stdout.strip()
 
+    assert takes(terminal) == expected
     helper = {**terminal, **docker_cli.confined_settings(terminal, stage)}
     # A home folder that cannot be read has nothing to say.
     shutil.rmtree(home / ".docker")
-    (home / ".docker").mkdir()
-    before = takes(helper)
-    shutil.rmtree(home / ".docker")
-    _write(home / ".docker", config, contexts)
-    assert before == takes(terminal)
+    assert takes(helper) == expected
 
 
 @pytest.mark.parametrize(
@@ -408,13 +453,15 @@ def test_the_real_command_keeps_to_tls(
             command.wait()
 
 
-@pytest.mark.parametrize("hides", [True, False])
+@pytest.mark.parametrize("variables", [{}, {"DOCKER_HOST": _THIRD}], ids=str)
+@pytest.mark.parametrize("who", ["the user", "the helper"])
 def test_the_real_command_asks_no_keychain(
     real_docker,
     home,  # noqa: F811
     stage,
     tmp_path,
-    hides,
+    variables,
+    who,
 ):
     """`docker logout` needs no daemon, and asks where a password would be kept."""
     programs = tmp_path / "programs"
@@ -423,13 +470,13 @@ def test_the_real_command_asks_no_keychain(
         program = programs / f"docker-credential-{store}"
         program.write_text(f'#!/bin/sh\necho "$1" >> "{tmp_path}/asked"\n')
         program.chmod(0o755)
-    env = {"PATH": f"{programs}:/usr/bin:/bin", "HOME": str(home)}
-    if hides:
+    env = {"PATH": f"{programs}:/usr/bin:/bin", "HOME": str(home), **variables}
+    if who == "the helper":
         env |= docker_cli.confined_settings(env, stage)
 
     subprocess.run([real_docker, "logout", "nvcr.io"], env=env, capture_output=True)
 
-    assert (tmp_path / "asked").exists() is not hides
+    assert (tmp_path / "asked").exists() is (who == "the user")
 
 
 def test_tls_files_that_cannot_be_read_are_not_taken_for_none(
@@ -449,6 +496,13 @@ def test_tls_files_that_cannot_be_read_are_not_taken_for_none(
         kept.chmod(0o700)
     own = Path(told["DOCKER_CONFIG"])
     assert (own / "contexts" / "tls" / kept.name / "docker").is_dir()
+
+
+def test_a_configuration_that_cannot_be_read_costs_no_job(home, stage):  # noqa: F811
+    """In a terminal the command warns, and goes on without one."""
+    (home / ".docker" / "config.json").mkdir(parents=True)
+    own = docker_cli.confined_settings({}, stage)["DOCKER_CONFIG"]
+    assert list(_files(Path(own))) == ["config.json"]
 
 
 def test_a_configuration_that_can_be_read_is_left_alone(
@@ -501,7 +555,7 @@ def test_the_next_operation_starts_afresh(home, stage):  # noqa: F811
     files = _files(made)
     assert "SECRET" not in files["config.json"]
     assert json.loads(files.pop("config.json"))["currentContext"] == "other"
-    assert list(files.values()) == [_TWO["other"]]
+    assert [json.loads(text)["Name"] for text in files.values()] == ["other"]
 
 
 def test_no_link_of_an_earlier_helper_is_followed(
@@ -673,6 +727,8 @@ def test_which_helper_is_told(
 
     def spawn(argv, creds, env, deadline, op, stage):
         started.append(env)
+        if "DOCKER_CONFIG" in env:
+            (Path(env["DOCKER_CONFIG"]) / "config.json").write_text("a password")
         (stage / "reply.json").write_text('{"ok": true}')
         return SimpleNamespace(returncode=left.pop(0))
 
@@ -682,6 +738,8 @@ def test_which_helper_is_told(
     prov = {"provider_py": str(folder / "provider.py"), "meta": meta}
     assert agent._run_helper(prov, "probe", {}, {}, stage) == {"ok": True}
 
+    # A login does not outlive the helper, though its directory may.
+    assert sorted(file.name for file in stage.iterdir()) == ["reply.json", "req.json"]
     application = str(Path(shutil.which("docker")).resolve().parent)
     for env, was_told in zip(started, told, strict=True):
         assert ("DOCKER_CONFIG" in env) is was_told

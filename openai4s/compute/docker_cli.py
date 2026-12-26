@@ -22,8 +22,17 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from openai4s.security.byoc_confinement import hides
+
+#: What the command reads of a context to find the daemon. An old one can have the way
+#: to a Kubernetes cluster in the same file, with the password.
+_CONTEXT = {
+    "Name": str,
+    "Metadata": {"GODEBUG": str},
+    "Endpoints": {"docker": {"Host": str, "SkipTLSVerify": bool}},
+}
 
 
 def confined_settings(env: dict[str, str], stage: Path) -> dict[str, str]:
@@ -64,28 +73,23 @@ def _leading_to_docker(path: str) -> str:
 
 
 def _copy_context(settings: Path, own: Path, named: str | None) -> None:
-    """The name of the current context, and what is known of the one in use.
+    """The name of the current context, and the way to the one in use.
 
-    What cannot be read is left out: the command then says what it says to the user."""
-    config: dict[str, object] = {
-        # With no entry at all, the command takes the keychain for its password
-        # store. No registry has this address.
-        "auths": {"none.invalid": {}}
-    }
-    try:
-        read = json.loads((settings / "config.json").read_text("utf-8"))
-        current = read["currentContext"]
-    except (OSError, ValueError, LookupError, TypeError):
-        current = None
-    if isinstance(current, str):
-        config["currentContext"] = current
-        named = named or current
+    What cannot be read is left out: the command then finds no such context."""
+    # With no entry at all, the command takes the keychain for its password store.
+    # No registry has this address.
+    config: dict[str, Any] = {"auths": {"none.invalid": {}}}
+    config |= _read(settings / "config.json", {"currentContext": str})
     own.mkdir()
     (own / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    named = named or config.get("currentContext")
     if not named:
         return
     kept = hashlib.sha256(named.encode("utf-8", "replace")).hexdigest()
-    _copy_file(settings, own, Path("contexts", "meta", kept, "meta.json"))
+    meta = Path("contexts", "meta", kept, "meta.json")
+    if known := _read(settings / meta, _CONTEXT):
+        (own / meta).parent.mkdir(parents=True)
+        (own / meta).write_text(json.dumps(known), encoding="utf-8")
     # The folder for its TLS files keeps the command to TLS, also when it is empty.
     # Without one it goes on in plain text, so only a folder that is certainly not
     # there is left out. Whom to trust is no secret, unlike the key beside it.
@@ -97,13 +101,39 @@ def _copy_context(settings: Path, own: Path, named: str | None) -> None:
     except OSError:
         pass
     (own / tls).mkdir(parents=True)
-    _copy_file(settings, own, tls / "ca.pem")
-
-
-def _copy_file(settings: Path, own: Path, name: Path) -> None:
     try:
-        content = (settings / name).read_bytes()
+        authority = (settings / tls / "ca.pem").read_bytes()
     except OSError:
         return
-    (own / name).parent.mkdir(parents=True, exist_ok=True)
-    (own / name).write_bytes(content)
+    (own / tls / "ca.pem").write_bytes(authority)
+
+
+def _read(file: Path, known: dict[str, Any]) -> dict[str, Any]:
+    """What is ``known`` of the JSON object in a file, {} if that cannot be read.
+
+    By the rules of the command, or the helper would end up at another daemon than a
+    terminal: a byte that is not UTF-8 is no obstacle, nor is what follows the object.
+    """
+    try:
+        text = file.read_bytes().decode("utf-8", "replace").lstrip(" \t\r\n")
+        found, _ = json.JSONDecoder().raw_decode(text)
+        read: dict[str, Any] = _only(known, found)
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return read
+
+
+def _only(known: Any, found: Any) -> Any:
+    """The fields that are ``known``, with a value of the right kind. A name counts in
+    upper and in lower case, and null as if it was not there."""
+    kind = known if isinstance(known, type) else dict
+    if not isinstance(found, kind):
+        raise ValueError(f"not a {kind.__name__}")
+    if kind is not dict:
+        return found
+    names = {name.lower(): name for name in known}
+    return {
+        names[name.lower()]: _only(known[names[name.lower()]], value)
+        for name, value in found.items()
+        if name.lower() in names and value is not None
+    }

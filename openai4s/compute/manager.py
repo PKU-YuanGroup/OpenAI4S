@@ -3545,6 +3545,7 @@ class ComputeManager:
         # widens it. The prologue still drops the provider's secret_env_prefixes.
         env = _helper_exec_env(dict(os.environ), prov["meta"].get("secret_env") or ())
         spawn_env = env
+        told: dict[str, str] = {}
         if confined:
             # The anchor the helper's own check compares against. It cannot be
             # obtained from inside the boundary, which is the point: the value
@@ -3558,17 +3559,21 @@ class ComputeManager:
                 from openai4s.compute import docker_cli
 
                 try:
-                    spawn_env.update(docker_cli.confined_settings(env, stage))
+                    told = docker_cli.confined_settings(env, stage)
                 except OSError as exc:
                     raise ComputeError(
                         f"provider helper for op {op!r} could not be started: {exc}",
                         indeterminate=False,
                     ) from exc
+                spawn_env.update(told)
         # A hard host-side deadline. The helper has its own poll budget, but a
         # wedged exec stream (or a provider SDK blocking on a socket) leaves it
         # with none — and a bare wait() would block the dispatcher forever.
         deadline = timeout if timeout is not None else self._HELPER_TIMEOUT_S
         proc = self._spawn_helper(argv, creds, spawn_env, deadline, op, stage)
+        if own := told.get("DOCKER_CONFIG"):
+            # Not kept as long as the stage: a `docker login` saves its password there.
+            shutil.rmtree(own, ignore_errors=True)
         if proc.returncode == _EXIT_UNCONFINED and confined:
             # The host wrapped the helper and the helper looked from inside and
             # disagreed. It exits before reading the credential and before any

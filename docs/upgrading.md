@@ -136,10 +136,13 @@ What else changes:
   cannot look into your home folder, where Docker Desktop and programs like it
   keep their settings and often the `docker` command. The daemon tells it where
   the command is and which Docker context is in use, so a job goes to the Docker
-  that you use in a terminal. No password or key goes with that: images are
-  pulled without a login, and a Docker that is reached over ssh, or that asks for
-  a client certificate, cannot be used. The app now also finds a Docker Desktop
-  that was installed for one user only.
+  that you use in a terminal. No password or key goes with that: the logins that
+  you have stored in Docker are not used to pull an image, and a Docker that is
+  reached over ssh, or that asks for a client certificate, cannot be used. If
+  that is the current one, start OpenAI4S with `DOCKER_CONTEXT` set to another.
+  The app does not know the `PATH` of your terminal. It looks for `docker` in a
+  few usual folders, now also in `~/.docker/bin`, where Docker Desktop puts it
+  when it is installed for one user only.
 - **Remote jobs when the data directory is reached through a link.** A session
   finds its jobs by the path of its workspace, and 1.0.4 compared paths as text.
   When the path of the data directory passes through a symbolic link, because
