@@ -137,4 +137,31 @@ describe("H-92 library table card column types", () => {
     expect(partial(tile)).toBe(true);
     expect(columns(tile)).toEqual([["id", "", ""], ["note", "", ""]]);
   });
+
+  // The beginning of a large JSON file was split as a CSV: `[{dose:5` stood for a column.
+  const record = (i: number) => ({ dose: 5 * i, response: 0.1, note: 'bracket "]" or }' });
+  const names = [["dose", "number", "dose · number"], ["response", "number", "response · number"], ["note", "text", "note · text"]];
+  it.each<[string, (records: object[]) => string, string[][]]>([
+    ["a list of records", (records) => JSON.stringify(records), names],
+    ["records under a key", (records) => JSON.stringify({ unit: "mg", rows: records }, null, 2), names],
+    ["a list of lists", (records) => JSON.stringify(records.map(Object.values)), names.map(([, type], i) => [String(i), type!, `${i} · ${type}`])],
+  ])("names the columns of a large JSON file as those of a small one: %s", async (_form, write, expected) => {
+    const document = (count: number) => write(Array.from({ length: count }, (_v, i) => record(i)));
+    const small = await tableTile("small", document(3), "assay.json", "application/json");
+    const large = await tableTile("large", document(20_000), "assay.json", "application/json");
+    expect([partial(small), partial(large)]).toEqual([false, true]);
+    expect(columns(small)).toEqual(expected);
+    expect(columns(large)).toEqual(expected);
+  });
+
+  it.each([
+    ["one record longer than what is read", JSON.stringify([{ id: 1, sequence: "ACGT".repeat(80_000) }])],
+    ["an object that is no table", JSON.stringify(Object.fromEntries(Array.from({ length: 30_000 }, (_v, i) => ["key" + i, { value: i }])))],
+    ["one object a line", '{"dose": 5, "response": 0.1}\n'.repeat(20_000)],
+    ["a value JSON does not have", "[" + '{"dose": NaN, "response": 0.1}, '.repeat(20_000) + "{}]"],
+  ])("names no column where a large JSON file gives none: %s", async (_form, text) => {
+    const tile = await tableTile("large", text, "assay.json", "application/json");
+    expect(partial(tile)).toBe(true);
+    expect(columns(tile)).toEqual([]);
+  });
 });

@@ -153,17 +153,49 @@ export function columnNames(header: string[], width: number): string[] {
 }
 
 /**
+ * The beginning of a JSON table up to its last whole record, closed into a
+ * document: `[{"a":1},{"a":2},{"a` gives `[{"a":1},{"a":2}]`, and "" where no
+ * record is whole. A record stands where parseTable looks for one: in the
+ * outermost list, or in a list one key down (`{"rows":[…]}`).
+ */
+function wholeRecords(text: string): string {
+  const open: string[] = []; // the brackets not closed yet
+  let quoted = false;
+  let end = 0; // behind the last whole record
+  let closing = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charAt(i);
+    if (quoted) {
+      if (c === "\\") i++;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === "[" || c === "{") open.push(c);
+    else if (c === "]" || c === "}") {
+      open.pop();
+      const around = open.length <= 2 ? open.join("") : "";
+      if (around === "[" || around === "{[") {
+        end = i + 1;
+        closing = around === "[" ? "]" : "]}";
+      }
+    }
+  }
+  return text.slice(0, end) + closing;
+}
+
+const parseJson = (text: string, cut: boolean): unknown => JSON.parse(cut ? wholeRecords(text) : text);
+
+/**
  * Whether undeclared text opens as JSON does: a bracket after white space. A
  * tab before the bracket on its own line can also be the delimiter behind a
  * blank first header cell (`\t[Na+]\t[Cl-]`, a matrix with its row names), so
  * there the text has to parse.
  */
-function opensAsJson(text: string): boolean {
+function opensAsJson(text: string, cut: boolean): boolean {
   const lead = /^\s*(?=[\[{])/.exec(text);
   if (!lead) return false;
   if (!lead[0].slice(lead[0].lastIndexOf("\n") + 1).includes("\t")) return true;
   try {
-    JSON.parse(text);
+    parseJson(text, cut);
     return true;
   } catch {
     return false;
@@ -171,13 +203,13 @@ function opensAsJson(text: string): boolean {
 }
 
 /** Whether parseTable reads `text` as JSON rather than as a delimited table. */
-function readsAsJson(text: string, a: ArtifactRef): boolean {
+function readsAsJson(text: string, a: ArtifactRef, cut: boolean): boolean {
   const nm = (a.filename || "").toLowerCase();
   const type = String(a.content_type || "").toLowerCase();
   // A declared CSV/TSV is not sniffed for JSON: its first header cell can
   // open with a bracket (`[Na+],[Cl-],conc`).
   const delimited = /\.(csv|tsv)$/.test(nm) || /\bcsv\b|tab-separated/.test(type);
-  return nm.endsWith(".json") || (!delimited && opensAsJson(text));
+  return nm.endsWith(".json") || (!delimited && opensAsJson(text, cut));
 }
 
 /**
@@ -215,16 +247,16 @@ function readGrid(text: string, a: ArtifactRef, cut: boolean): { columns: string
 /**
  * Artifact table parse. JSON branch is app.js:12878; the CSV branch uses
  * parseDelimited so a newline inside quotes is one cell, not a new row. `cut`
- * is parseDelimited's: `text` is the beginning of a longer file.
+ * says that `text` is the beginning of a longer file: its whole rows are read.
  */
 export function parseTable(
   text: string,
   a: ArtifactRef = {},
   cut = false,
 ): Record<string, unknown>[] | null {
-  if (readsAsJson(text, a)) {
+  if (readsAsJson(text, a, cut)) {
     try {
-      let j: unknown = JSON.parse(text);
+      let j = parseJson(text, cut);
       if (!Array.isArray(j)) {
         const obj = j as Record<string, unknown> | null;
         j = (obj && (obj.rows || obj.data || obj.candidates || obj.items)) || [];
@@ -272,7 +304,7 @@ export function tableShape(
   a: ArtifactRef = {},
   cut = false,
 ): { rows: number; columns: string[]; head: string[][] } | null {
-  if (readsAsJson(text, a)) {
+  if (readsAsJson(text, a, cut)) {
     const rows = parseTable(text, a, cut);
     if (!rows) return null;
     const columns = Object.keys(rows[0] || {});

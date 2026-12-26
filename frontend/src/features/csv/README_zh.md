@@ -11,4 +11,4 @@ CSV/TSV 解析。`scientific_renderers.js` 一个字都不改。凡是要知道�
 | 文件 | 职责 |
 | --- | --- |
 | [`csv.ts`](csv.ts) | `parseDelimited`、`delimiterFor`、`firstFilledRecord`、`parseTable`，以及 `tableShape`（行数、列名和开头若干行的单元格，供缩略图用；只有文件开头时也能读）。 |
-| [`csv.test.ts`](csv.test.ts) | 引号内换行样本：各条路径读出同一张表；单元格里的引号是普通字符，对照 Python `csv` 给出的行，并固定两处不同的读法；只有前缀时，被截断的那一行不算；声明为 CSV 的文件不再被当作 JSON 嗅探；未声明类型的表格，左上角为空、表头单元格内有换行或英寸符号时也能读出；引号只是英寸符号时，首条记录在本行结束；重复表头和表头之外的单元格各自保留一列；`tableShape` 与 `parseTable` 结果一致。 |
+| [`csv.test.ts`](csv.test.ts) | 引号内换行样本：各条路径读出同一张表；单元格里的引号是普通字符，对照 Python `csv` 给出的行，并固定两处不同的读法；只有前缀时，被截断的那一行（或那条 JSON 记录）不算；声明为 CSV 的文件不再被当作 JSON 嗅探；未声明类型的表格，左上角为空、表头单元格内有换行或英寸符号时也能读出；引号只是英寸符号时，首条记录在本行结束；重复表头和表头之外的单元格各自保留一列；`tableShape` 与 `parseTable` 结果一致。 |

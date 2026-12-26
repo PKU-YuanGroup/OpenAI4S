@@ -168,6 +168,30 @@ describe("reading a delimited table", () => {
   });
 
   /**
+   * Rule: the beginning of a JSON table reads as the records that are whole in
+   * it, whatever they hold, and as no table where there is none.
+   */
+  it("reads the whole records of the beginning of a JSON table", async () => {
+    await fc.assert(
+      fc.property(
+        fc.array(fc.dictionary(fc.string({ maxLength: 4 }), fc.jsonValue({ maxDepth: 3 }), { maxKeys: 4 }), { minLength: 1, maxLength: 5 }),
+        fc.constantFrom(["[", "]"], [" [\n ", " ]\n"], ['{"rows":[', "]}"], ['{"n": [1, "]"], "data" : [ ', "], \"end\": {}}"]),
+        fc.constantFrom(0, 2),
+        fc.double({ min: 0, max: 1, noNaN: true }),
+        (records, [open, close], indent, at) => {
+          const written = records.map((record) => JSON.stringify(record, null, indent));
+          const text = open + written.join(",") + close;
+          const cut = Math.floor(at * text.length);
+          let whole = 0;
+          for (let end = open!.length - 1; whole < written.length && (end += 1 + written[whole]!.length) <= cut; ) whole++;
+          const read = parseTable(text.slice(0, cut), { filename: "t.json" }, true);
+          expect(JSON.stringify(read)).toBe(JSON.stringify(whole ? records.slice(0, whole) : null));
+        },
+      ),
+    );
+  });
+
+  /**
    * Rule: a JSON list of equal-shaped lists (`df.values.tolist()`) is a
    * table whose columns are the positions, each value kept as it was.
    * Generalises: a5764cd7a

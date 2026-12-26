@@ -117,6 +117,22 @@ describe("a table read from a prefix of its file", () => {
     expect(tableShape("id,note,le", a, true)).toEqual({ rows: 0, columns: ["id", "note"], head: [] });
     expect(tableShape('id,"dose\n(m', a, true)).toEqual({ rows: 0, columns: ["id"], head: [] });
   });
+
+  it("reads the whole records of a JSON file, wherever it was cut", () => {
+    const records = [{ a: 1, b: "x]},\\" }, { a: null, b: { c: [1, { d: '"' }], e: [[2]] } }, {}, { b: [] }];
+    for (const [open, close] of [["[", "]"], ['\t{"n": [1, 2], "data": [\n ', "]}"], ['[ ', "\n]\n"]] as const) {
+      const written = records.map((one) => JSON.stringify(one));
+      const text = open + written.join(", ") + close;
+      expect(parseTable(text, { filename: "t" })).toEqual(records);
+      let end = open.length - 2;
+      const ends = written.map((one) => (end += 2 + one.length));
+      for (let cut = 0; cut <= text.length; cut++) {
+        const whole = records.slice(0, ends.filter((at) => at <= cut).length);
+        expect(parseTable(text.slice(0, cut), { filename: "t.json" }, true), text.slice(0, cut)).toEqual(whole.length ? whole : null);
+        if (whole.length) expect(parseTable(text.slice(0, cut), { filename: "t" }, true)).toEqual(whole);
+      }
+    }
+  });
 });
 
 describe("delimiterFor", () => {

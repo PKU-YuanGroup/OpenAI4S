@@ -23,7 +23,7 @@
 | [`permission.prop.test.ts`](permission.prop.test.ts) | 审批卡默认范围与建议规则。 |
 | [`md.prop.test.ts`](md.prop.test.ts) | Markdown 渲染：行内 TeX 与正文美元符、词内下划线、嵌套上限、任务列表、脚注、链接目标与基础路径，以及手打的渲染器占位字符。 |
 | [`artifacts.prop.test.ts`](artifacts.prop.test.ts) | 文件查看器与停靠栏：文本解码、表格单元与排序、文件列表排序与计数、版本深链、标签页名称与顺序、igv 弹窗、结构式、相对图片。 |
-| [`csv.prop.test.ts`](csv.prop.test.ts) | 分隔符表格与 JSON 表格逐格读回；文件卡片的形状与之一致；首条记录就是表头，不带入下面的行；单元格里的引号是普通字符，游离的开头引号不会藏起任何一行；只有前缀时，给出其中完整的行，不多也不少。 |
+| [`csv.prop.test.ts`](csv.prop.test.ts) | 分隔符表格与 JSON 表格逐格读回；文件卡片的形状与之一致；首条记录就是表头，不带入下面的行；单元格里的引号是普通字符，游离的开头引号不会藏起任何一行；分隔符表格或 JSON 表格只有前缀时，给出其中完整的行，不多也不少。 |
 | [`scrub.prop.test.ts`](scrub.prop.test.ts) | 各家密钥形态均被隐藏；模型 id 原样显示。 |
 | [`genome.prop.test.ts`](genome.prop.test.ts) | BED 始终按 BED 读；轨道显示文件自身的坐标。 |
 | [`shell.prop.test.ts`](shell.prop.test.ts) | 基础路径、API 请求路径、搜索链接协议、页面语言。 |

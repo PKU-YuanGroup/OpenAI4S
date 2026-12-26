@@ -112,7 +112,8 @@ What else changes:
   not say what separates the columns. 1.0.4 could say of the second that it was
   not a table. The card of a table too large to read whole marks each column
   with its own type; in 1.0.4 it had its neighbour's when the first column had
-  no name, as in a table that pandas writes with its index.
+  no name, as in a table that pandas writes with its index. The card of a large
+  JSON table names its columns, where 1.0.4 listed pieces of the file's text.
   In Markdown, a code span inside a formula keeps its text; 1.0.4 drew a
   placeholder in its place, and a link with such a formula in its address led
   elsewhere.
