@@ -958,6 +958,23 @@ def test_no_guess_is_made_while_a_sub_agent_is_at_work(session, sub_agent):
         late.touch()  # or closing the session would wait for it
 
 
+def test_a_note_that_no_run_made_is_not_put_on_a_sub_agents_file(session):
+    """As before. All that is known of it is that it waited in the session."""
+    artifacts = session.client.runner.artifacts
+    before = artifacts.snapshot(session.workspace)
+    for file in ("childs.pdb", "parents.pdb"):
+        (session.workspace / file).write_text(file)
+    artifacts.capture(
+        *(session.state, 1, "cell-parent", before, _nothing),
+        drain_remote_provenance=lambda: [{"remote_dir": "/scratch/nobodys_1"}],
+        producer_for_path=lambda path: (
+            session.frame if path.name == "childs.pdb" else None
+        ),
+    )
+    assert session.origins("childs.pdb") == []
+    assert session.origins("parents.pdb") == ["nobodys"]
+
+
 @pytest.mark.parametrize("session", [STAGE_1], ids=["stage 1"], indirect=True)
 def test_a_sub_agent_that_registers_its_own_files_names_its_fold(session, sub_agent):
     """In stage 1 it does, and only the agent's own tool can start it."""
