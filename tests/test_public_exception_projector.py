@@ -49,6 +49,7 @@ from openai4s.server.errors import (
     public_exception,
     record_diagnostic,
 )
+from tests._timing import RENDEZVOUS_TIMEOUT
 
 # Three shapes, one exception. Each is the thing a real failure on that surface
 # actually carries; a test that only planted a credential would pass against a
@@ -2480,7 +2481,7 @@ def test_a_late_turn_does_not_end_the_resume_window_of_the_running_one(tmp_path)
         b_queued.set()
 
         # A is inside its failure handling and still holds the lease.
-        assert a_finalizing.wait(20), "A never reached its finalisation"
+        assert a_finalizing.wait(RENDEZVOUS_TIMEOUT), "A never reached its finalisation"
         # Asked of the coordinator, which is the thing that decides. `b_running`
         # is set by B's own thread, so its absence only says B has not been
         # *scheduled* -- a release-early bug wins that by luck on a busy box.
@@ -2564,6 +2565,11 @@ def test_a_late_turn_does_not_end_the_resume_window_of_the_running_one(tmp_path)
         allow_a_finish.set()
         b_release.set()
         if job_b is not None:
+            # A's failure holds B until the user says to run it (M-31). An
+            # assertion that fires before that leaves B held, and then a wait
+            # for B alone never ends.
+            job_a.wait_result()
+            runner.executions.release_held(frame_id)
             job_b.wait_result()
         runner.close()
 
@@ -3092,7 +3098,7 @@ def test_a_plan_202_names_a_real_coordinator_execution(runner):
     try:
         accepted, status = _api(runner, "POST", f"/frames/{frame_id}/plan/approve", {})
         assert status == 202, (status, accepted)
-        assert started.wait(20), "the plan turn never reached its loop"
+        assert started.wait(RENDEZVOUS_TIMEOUT), "the plan turn never reached its loop"
 
         execution_id = accepted.get("execution_id") or ""
         assert not execution_id.startswith(
@@ -3174,7 +3180,7 @@ def test_a_finalising_plan_turn_still_owns_the_session(runner):
         # B is queued only once A is unambiguously the running turn. Submitting
         # it earlier races A's own thread for the head of the FIFO, and a probe
         # that can deadlock on ordering says nothing about who holds the lease.
-        assert a_in_loop.wait(20), "the plan turn never started"
+        assert a_in_loop.wait(RENDEZVOUS_TIMEOUT), "the plan turn never started"
         set_correlation_id("req-B")
         job_b = runner.submit_message(frame_id, "proj", "b")
         set_correlation_id("req-canary")
@@ -3274,7 +3280,7 @@ def test_a_plan_cancelled_while_still_queued_does_not_strand_its_claim(runner):
     runner._loop = loop
     job_a = runner.submit_message(frame_id, "proj", "a")
     try:
-        assert running.wait(20), "the first turn never started"
+        assert running.wait(RENDEZVOUS_TIMEOUT), "the first turn never started"
         accepted, status = _api(runner, "POST", f"/frames/{frame_id}/plan/approve", {})
         assert status == 202, (status, accepted)
         assert _plan_status(runner, frame_id) == "executing", "the route did not claim"

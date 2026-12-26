@@ -34,7 +34,6 @@ import json
 import re
 import sqlite3
 import threading
-import time
 import unicodedata
 from pathlib import Path
 
@@ -51,6 +50,7 @@ from openai4s.storage.permissions import (
     keep_network_rules_report,
     normalise_network_rules,
 )
+from tests._timing import assert_reading_time_is_linear
 
 NET = "request_network_access"
 
@@ -778,7 +778,7 @@ def test_installs_packages_answers_as_its_old_pattern_did_in_linear_time(
     more spellings too, those the shell makes into an install
     (tests/test_sec_install_verb.py), compared with the widened pattern in
     tests/test_permissions.py -- and one of 48 000 characters is read in
-    under a second whatever it repeats.
+    time that grows with its length whatever it repeats.
 
     Generalises: b83b270c2.
     """
@@ -786,16 +786,10 @@ def test_installs_packages_answers_as_its_old_pattern_did_in_linear_time(
     assert installs_packages("bash", command, rule_pattern=True) == expected, command
     if expected:
         assert installs_packages("bash", command), command
-    long = run * (48_000 // len(run)) + tail
-    # The fastest of up to three calls: on a busy CI runner one call that
-    # takes 0.015 s on a laptop once took 0.55 s. On a laptop the slowest run
-    # here takes 0.1 s, and the pattern this replaced takes 1.1 s to 8 s.
-    times: list[float] = []
-    while len(times) < 3 and (not times or times[-1] >= 1.0):
-        started = time.perf_counter()
-        installs_packages("bash", long)
-        times.append(time.perf_counter() - started)
-    assert min(times) < 1.0, (run, tail, times)
+    assert_reading_time_is_linear(
+        lambda text: installs_packages("bash", text),
+        run * (48_000 // len(run)) + tail,
+    )
 
 
 # --------------------------------------------------------------------------- #

@@ -217,6 +217,8 @@ def test_a_share_publish_failure_makes_the_xdist_run_fail(tmp_path):
             "pytest",
             "-q",
             "--no-header",
+            "--basetemp",
+            str(tmp_path / "inner"),
             "-n",
             "1",
             "--dist",
@@ -231,9 +233,10 @@ def test_a_share_publish_failure_makes_the_xdist_run_fail(tmp_path):
         # This process starts its own xdist controller and worker while the
         # parent suite is already running four workers.  Startup alone can
         # exceed 30 seconds on a loaded CI host even though the child test has
-        # completed, so keep the bound generous enough to test publication
+        # completed, and with every process held ten times slower the whole run
+        # took 58, so keep the bound generous enough to test publication
         # failure rather than scheduler latency.
-        timeout=90,
+        timeout=300,
     )
 
     assert proc.returncode != 0, proc.stdout

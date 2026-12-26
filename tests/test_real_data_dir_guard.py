@@ -138,6 +138,8 @@ def test_a_swallowed_refusal_in_the_last_fixture_teardown_fails_pytest(
             "pytest",
             "-p",
             "conftest",
+            "--basetemp",
+            str(tmp_path / "inner"),
             "-q",
             "-n",
             str(workers),

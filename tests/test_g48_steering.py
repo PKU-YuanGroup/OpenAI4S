@@ -28,6 +28,7 @@ from openai4s.llm.messages import (
 from openai4s.server import gateway as gateway_mod
 from openai4s.server import steering
 from openai4s.server.errors import GatewayError
+from tests._timing import RENDEZVOUS_TIMEOUT
 
 pytestmark = pytest.mark.stubbed_backend
 
@@ -270,7 +271,7 @@ def test_a_steering_message_waits_for_a_blocked_tool_and_never_answers_it(
     )
     try:
         turn.start()
-        assert entered.wait(10)
+        assert entered.wait(RENDEZVOUS_TIMEOUT)
         job = _queued_job(runner, frame_id, "Use log scale")
         steering.request_steer(runner, frame_id, job.execution_id)
         time.sleep(0.1)
@@ -321,7 +322,7 @@ def test_a_marked_message_left_when_the_turn_ends_runs_as_a_follow_up(
     try:
         runner.run_message(frame_id, "default", "Finish quickly")
         job = holder["job"]
-        assert job.done.wait(10)
+        assert job.done.wait(RENDEZVOUS_TIMEOUT)
         assert job.wait_result()["status"] == "completed"
         # Its own turn: the request is the last user message of a new call.
         assert len(model_calls) == 2
