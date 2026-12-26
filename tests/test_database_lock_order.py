@@ -2,10 +2,15 @@
 
 The Store has one lock, and a few of its methods run a callback while they hold
 it. A callback that wants a second lock is safe only if nobody holds that second
-lock while waiting for the Store. An upload broke this: it publishes its files
-inside the database transaction, and looked up the session's workspace there under
-``SessionRunner._lock``. Opening or deleting a session holds
-``SessionRunner._lock`` and then reads the database.
+lock while waiting for the Store. Two callbacks broke this:
+
+* An upload publishes its files inside the database transaction, and looked up
+  the session's workspace there under ``SessionRunner._lock``. Opening or
+  deleting a session holds ``SessionRunner._lock`` and then reads the database.
+* Saving a model profile's API key runs inside the profile transaction and takes
+  ``SecretBroker._lock``. Where keys are kept in the database
+  (``OPENAI4S_SECRET_STORE=plaintext``), reading a key held ``SecretBroker._lock``
+  and then read the database.
 
 Each thread then waited for the other for good, and with the database lock held
 every later request waited as well. The first half of this file brings the two
@@ -30,8 +35,11 @@ import time
 import pytest
 
 from openai4s.config import Config, LLMConfig
+from openai4s.llm import PROVIDERS
 from openai4s.server import gateway as gateway_mod
 from openai4s.server import local_auth
+from openai4s.server.model_profiles import ModelProfileService, resolve_profile_key
+from openai4s.store import get_store
 
 #: How long a thread waits for the other before the test calls it stuck. Two
 #: requests that do not block each other need milliseconds.
@@ -238,10 +246,32 @@ def test_an_artifact_is_published_while_a_session_request_waits_for_the_database
     assert saved(answers["write"])
 
 
+def test_a_model_key_is_saved_while_another_request_reads_one(cfg, monkeypatch):
+    store = get_store(cfg.db_path)
+    assert store.secrets.posture()["backend"] == "plaintext-db"
+    service = ModelProfileService(store, cfg, providers=lambda: PROVIDERS)
+    made = service.create({"name": "One", "provider": "claude", "api_key": "key-one"})
+    (profile,) = store.list_model_profiles()
+
+    answers = _meet(
+        monkeypatch,
+        store,
+        write=lambda: service.edit(made["id"], {"api_key": "key-two"}),
+        transaction="mutate_model_profiles",
+        other=lambda: resolve_profile_key(store, profile),
+        reads="get_setting",
+    )
+
+    # The reader waited for the edit, so it answers with the new key.
+    assert answers["other"] == "key-two"
+    assert service.resolve_key(store.list_model_profiles()[0]) == "key-two"
+
+
 # --- the same requests, sent to a running daemon -------------------------------
 #
-# How often is enough: measured on the code before the fix, the daemon stopped
-# within the first 40 of 200 answers, every time.
+# How often is enough: on the code before the fixes the daemon stopped in each of 40
+# runs, after at most 36 of 200 answers in the first case and 101 of 600 in the
+# second. 120 answers of the second had once been too few.
 
 
 class _Daemon:
@@ -374,3 +404,24 @@ def test_the_daemon_answers_through_uploads_and_new_and_deleted_sessions(daemon)
             api("DELETE", f"/frames/{frame_id}")
 
     daemon.together(*[upload_file_after_file, open_and_delete_sessions] * 2)
+
+
+def test_the_daemon_answers_while_model_keys_are_saved_and_listed(daemon):
+    with daemon.client() as api:
+        made = api(
+            "POST",
+            "/model-profiles",
+            {"name": "One", "provider": "claude", "api_key": "key-one"},
+        )
+
+    def save_keys(api):
+        for number in range(200):
+            path = f"/model-profiles/{made['id']}"
+            assert api("PATCH", path, {"api_key": f"key-{number}"})["has_api_key"]
+
+    def list_profiles(api):
+        for _ in range(200):
+            (profile,) = api("GET", "/model-profiles")["profiles"]
+            assert profile["has_api_key"], "listed while its key was being replaced"
+
+    daemon.together(save_keys, list_profiles, list_profiles)
