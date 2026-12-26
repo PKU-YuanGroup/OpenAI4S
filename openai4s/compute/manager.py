@@ -6558,10 +6558,13 @@ class ComputeManager:
                 # caller is told that rather than the one it asked for.
                 answer = self._not_cancelled(conflict.get("status"))
         if fam == "byoc":
-            # What else was in the sandbox, in the words `close` has for it.
-            released, ended = self._end_jobs_in(
-                rest, sandbox_id, stopped_for=job["job_id"]
-            )
+            # What else was in the sandbox, in the words `close` has for it. Nobody has
+            # destroyed one that is out of reach: a job that got in since then runs on.
+            released, ended = ([], [])
+            if not out_of_reach:
+                released, ended = self._end_jobs_in(
+                    rest, sandbox_id, stopped_for=job["job_id"]
+                )
             already = [
                 self._already_terminal(other, "cancel")
                 for other in (*collected, *ended)

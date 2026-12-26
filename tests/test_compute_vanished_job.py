@@ -1227,6 +1227,34 @@ def test_a_job_that_comes_after_the_answer_is_not_meant(
     assert agent.result({"job_id": later[0]})["status"] == states.RUNNING
 
 
+@pytest.mark.parametrize("stop", ["cancel", "close"])
+def test_a_second_stop_does_not_end_one_that_comes_after_the_answer(
+    agent, cloud, monkeypatch, stop
+):
+    """The provider has taken it in, so it does know the sandbox by then. Nobody has
+    destroyed that, and the job runs in it."""
+    first, later = _rent(agent), []
+    cloud.refuse["wait"] = "not_found"
+    with pytest.raises(ComputeError, match="Nothing was cancelled"):
+        agent.cancel({"job_id": first})
+    leave = agent._another_stop_destroys
+
+    def leave_and_let_in(*at):
+        later.append(_rent(agent))
+        return leave(*at)
+
+    monkeypatch.setattr(agent, "_another_stop_destroys", leave_and_let_in)
+
+    if stop == "cancel":
+        reply = agent.cancel({"job_id": first})
+    else:
+        reply = _close(agent, first)
+
+    cloud.refuse.clear()
+    assert _ends(agent, first, *later) == [(states.FAILED, None), ("running", None)]
+    assert not reply.get("released") and cloud.running == ["sbx-1"]
+
+
 def test_nor_is_a_job_that_is_still_on_its_way(agent, cloud):
     """Its record names no sandbox yet, and that one will not take it any more."""
     first = _rent(agent)
