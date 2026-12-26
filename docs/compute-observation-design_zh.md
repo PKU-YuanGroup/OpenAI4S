@@ -27,7 +27,8 @@
 的时间，模块刻意不写读取时间，避免陈旧行看起来像刚被确认过。
 
 **每条传输都把状态与字节绑在一起。** SSH 路径运行一条有界探测脚本
-（`kill -0 <pid>` → `RUNNING`；否则 `.rc` → `RC <code> [TIMEOUT]`；否则 `NORC`），
+（任务的外层脚本还活着 → `RUNNING`；否则 `.rc` → `RC <code> [TIMEOUT]`；否则
+`NORC`，任务的其他进程还在时为 `NORC LEFT`），
 随后在同一次 `result()` 调用内通过 SCP/tar 取回产物；主机不可达时返回
 `status: unknown` 与 `error_kind: unknown_state`，且从不缓存。BYOC 路径派发
 resident 的 `wait` 操作（有界 `.phase` 轮询，就绪后从沙箱流出 `out.tar.gz`），并在

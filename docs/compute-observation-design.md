@@ -34,8 +34,9 @@ the state was last *established*, and the module deliberately omits a read time
 so a stale row cannot look freshly confirmed.
 
 **Every transport couples state and bytes.** The SSH path runs one bounded probe
-script (`kill -0 <pid>` → `RUNNING`; else `.rc` → `RC <code> [TIMEOUT]`; else
-`NORC`) and then harvests over SCP/tar inside the same `result()` call; an
+script (the job's wrapper is alive → `RUNNING`; else `.rc` → `RC <code>
+[TIMEOUT]`; else `NORC`, or `NORC LEFT` while other processes of the job are
+there) and then harvests over SCP/tar inside the same `result()` call; an
 unreachable host returns `status: unknown` with `error_kind: unknown_state` and
 is never cached. The BYOC path dispatches the resident `wait` op (bounded
 `.phase` poll, then streams `out.tar.gz` out of the sandbox) and publishes the
