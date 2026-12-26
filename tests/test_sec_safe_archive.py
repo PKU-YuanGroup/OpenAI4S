@@ -16,6 +16,7 @@ are at ``dest/<name>`` inside ``dest`` and nothing else is; on refusal
 
 from __future__ import annotations
 
+import errno
 import gzip
 import io
 import itertools
@@ -27,6 +28,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from openai4s.compute import safe_archive
 from openai4s.compute.safe_archive import UnsafeArchiveError, safe_extract_tar
 
 
@@ -183,6 +185,28 @@ def test_a_corrupt_or_truncated_archive_is_refused(tmp_path):
         for path in got:
             assert path.read_bytes() == wanted[path.name], len(data)
     assert refused > len(candidates) // 2
+
+
+@pytest.mark.parametrize("number", [errno.ENOSPC, errno.EDQUOT, errno.EMFILE])
+def test_a_full_disk_is_not_taken_for_a_bad_archive(tmp_path, monkeypatch, number):
+    """A job whose archive is bad is over for good, and its sandbox may go. This one can
+    be extracted as soon as there is room."""
+    archive, dest = tmp_path / "out.tar.gz", tmp_path / "harvest"
+    archive.write_bytes(_tgz([("a", "file", b"x"), ("d/b", "file", b"y")]))
+
+    def no_room(path, mode="r", **how):
+        if path.name == "b":
+            raise OSError(number, os.strerror(number), str(path))
+        return open(path, mode, **how)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(safe_archive, "open", no_room, raising=False)
+        with pytest.raises(OSError) as refused:
+            safe_extract_tar(archive, dest)
+
+    assert refused.value.errno == number
+    assert sorted(tmp_path.iterdir()) == [archive], "nothing half extracted is left"
+    assert [p.name for p in safe_extract_tar(archive, dest)] == ["a", "b"]
 
 
 def test_a_flipped_byte_anywhere_is_refused_or_extracted_inside(tmp_path):

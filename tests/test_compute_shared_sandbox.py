@@ -18,6 +18,7 @@ those. What lies there may be another job's, and then nobody is given it.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -31,7 +32,7 @@ from pathlib import Path
 
 import pytest
 
-from openai4s.compute import manager, states
+from openai4s.compute import manager, safe_archive, states
 from openai4s.compute.manager import (
     HARVEST_MARGIN_S,
     MIN_RUN_S,
@@ -452,6 +453,34 @@ def test_a_stop_that_was_held_back_says_for_which_job(agent, cloud, stop):
     assert agent.result({"job_id": target})["status"] == states.RUNNING
     assert _row(agent, target)["reason"] == ""
     assert agent.cancel({"job_id": target}) == {"status": "cancelled"}
+
+
+@pytest.mark.parametrize("asks", ["result", "cancel", "close"])
+def test_files_that_do_not_fit_on_our_own_disk_are_not_lost(
+    agent, cloud, monkeypatch, asks
+):
+    """Their archive was called a bad one, and with that the job was over for good. If a
+    stop had asked, the sandbox went as well, with the only copy of them."""
+    job_id = _rent(agent)
+    cloud.finish(0, job_id, answer_txt="42\n")
+
+    def no_room(path, mode="r", **how):
+        if "x" in mode:
+            raise OSError(errno.ENOSPC, "No space left on device", str(path))
+        return open(path, mode, **how)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(safe_archive, "open", no_room, raising=False)
+        if asks == "close":
+            assert _close(agent, job_id)["sandbox_released"] is False
+        else:
+            with pytest.raises((ComputeError, OSError), match="No space left"):
+                getattr(agent, asks)({"job_id": job_id})
+
+    assert _row(agent, job_id)["status"] == states.RUNNING
+    assert cloud.running == ["sbx-1"]
+    assert agent.result({"job_id": job_id})["status"] == states.SUCCEEDED
+    assert _collected_for(agent, job_id) == {"answer.txt": "42\n"}
 
 
 @pytest.fixture
