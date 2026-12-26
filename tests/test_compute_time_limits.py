@@ -1,4 +1,4 @@
-"""A sandbox job that ran out of time.
+"""A sandbox job that ran out of time, and a sandbox that has little of it left.
 
 Two clocks can stop a job in a `byoc:*` sandbox. One is its own
 `timeout_seconds`. The other is the lifetime of the sandbox, which it shares with
@@ -22,6 +22,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import types
 from pathlib import Path
 
@@ -35,7 +36,7 @@ from openai4s.config import Config
 from openai4s_compute_provider import STAGE_PREFIX, ByocError, ByocResident
 from tests import test_compute_warm_sandbox
 from tests.test_compute_cancel_ended_job import _has_words, _rent, _row, _until
-from tests.test_compute_warm_sandbox import _close, _page, _submit
+from tests.test_compute_warm_sandbox import _close, _page, _rows, _submit
 
 # The provider is a stand-in, so what the routes answer here is not evidence for
 # the captured response contract.
@@ -129,9 +130,10 @@ def folders(tmp_path, monkeypatch):
     monkeypatch.setattr(manager_module, "_HELPER_MAIN", str(helper))
     monkeypatch.setattr(tempfile, "tempdir", os.path.dirname(STAGE_PREFIX))
     monkeypatch.setenv("OPENAI4S_COMPUTE_CONFINEMENT", "off")
-    # Ten minutes, and one.
+    # Ten minutes, one, and one more.
     monkeypatch.setattr(manager_module, "HARVEST_MARGIN_S", 2)
     monkeypatch.setattr(manager_module, "TERM_GRACE_S", 1)
+    monkeypatch.setattr(manager_module, "MIN_RUN_S", 1)
     cfg = types.SimpleNamespace(
         data_dir=tmp_path,
         skills_dir=tmp_path / "skills",
@@ -329,3 +331,75 @@ def test_files_that_never_came_back_do_not_hide_a_time_limit(
     assert ("did not fail" in row["reason"]) == (because == "sandbox_deadline")
     assert "they go with its sandbox: stream reset" in row["reason"]
     assert _has_words(row["reason"])
+
+
+# --------------------------------------------------------------------------
+# a job is not sent in to be stopped at once
+# --------------------------------------------------------------------------
+
+
+class _Uploads:
+    """A sandbox that takes the inputs, and what is then done in it."""
+
+    def __init__(self):
+        self.done = []
+
+    def read_owner(self, sandbox_id):
+        return "this install"
+
+    def exec(self, sandbox_id, argv, stdin=()):
+        self.done.append(argv[-1])
+        return types.SimpleNamespace(stdout=[], wait=lambda: 0)
+
+
+@pytest.mark.parametrize(
+    "left, least, starts",
+    [(40, 30, True), (20, 30, False), (-5, 30, False), (-5, 0, True), (None, 30, True)],
+    ids=["enough", "too little", "none", "an older host", "no deadline"],
+)
+def test_a_job_that_the_sandbox_has_no_time_for_is_not_launched(left, least, starts):
+    """The host has looked before, but to upload the inputs can take minutes. This
+    is the last moment at which it is certain that nothing of the job has run."""
+    sandbox, where, prefix = _Uploads(), *os.path.split(STAGE_PREFIX)
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=where) as stage:
+        (Path(stage) / "in.tar.gz").write_bytes(b"")
+        request = {"sandbox_id": "s", "install_id": "this install", "stage": stage}
+        request |= {"harvest_margin_s": 600, "min_run_s": least}
+        if left is not None:
+            request["sandbox_deadline_epoch"] = int(time.time()) + 600 + left
+        helper = ByocResident(sandbox)
+        if starts:
+            assert helper._op_submit(request)["ok"] is True
+        else:
+            with pytest.raises(ByocError, match="not started"):
+                helper._op_submit(request)
+            # A `run.sh` without its end would keep an idle sandbox from ending.
+            assert sandbox.done[-1] == "rm -f /work/run.sh"
+    assert any("_openai4s_wrapper" in what for what in sandbox.done) is starts
+    assert helper._starting is starts, "the host takes the refusal for a definite one"
+
+
+@pytest.mark.parametrize(
+    "lifetime, own, fits",
+    [
+        (600, {}, False),
+        (659, {}, False),
+        (660, {}, True),
+        (609, {"timeout_seconds": 10}, False),
+        (610, {"timeout_seconds": 10}, True),
+        (0, {}, True),
+    ],
+)
+def test_a_lifetime_that_no_job_fits_into_is_refused(agent, cloud, lifetime, own, fits):
+    """The last ten minutes are kept for collecting the files, so in a sandbox with
+    a lifetime of ten every job would be stopped at once, the first one too."""
+    params = {"provider_params": {"fake": {"timeout": lifetime}}}
+    if fits:
+        assert _submit(agent, **params, **own)["status"] == states.RUNNING
+        # Half of what it takes here: the upload may use up some of it.
+        assert cloud.requests[-1][1]["min_run_s"] == (5 if own else 30)
+        return
+    with pytest.raises(ComputeError, match=str(600 + own.get("timeout_seconds", 60))):
+        _submit(agent, idempotency_key="k", **params, **own)
+    assert (cloud.ops, _rows(agent)) == ([], [])
+    assert _submit(agent, idempotency_key="k")["status"] == states.RUNNING

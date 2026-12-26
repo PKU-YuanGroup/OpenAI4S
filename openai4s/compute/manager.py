@@ -151,6 +151,9 @@ MAX_TRANSFER_BYTES = 512 * 1024 * 1024
 HARVEST_MARGIN_S = 600
 # Grace between SIGTERM and SIGKILL for the job's process group.
 TERM_GRACE_S = 60
+# How long a job has to be able to run in a sandbox to be sent there, unless its own
+# limit is shorter. With less, the wrapper would stop it as soon as it had started.
+MIN_RUN_S = 60
 
 # GNU `timeout` reports expiry with this exit code. The ssh job body wraps the
 # command in it whenever a deadline is requested.
@@ -2883,6 +2886,15 @@ class ComputeManager:
             raise ComputeError(
                 f"provider_params[{pid!r}] must be an object", "invalid_request"
             )
+        min_run_s = max(1, min(MIN_RUN_S, timeout_s))
+        if 0 < (lifetime := _sandbox_lifetime_s(spec)) < HARVEST_MARGIN_S + min_run_s:
+            raise ComputeError(
+                f"a sandbox with a lifetime of {lifetime} s has no time for this job: "
+                f"the last {HARVEST_MARGIN_S} s are kept for collecting its files. "
+                f"Give provider_params[{pid!r}] a timeout of at least "
+                f"{HARVEST_MARGIN_S + min_run_s} s; nothing was submitted",
+                "invalid_request",
+            )
         self._refuse_duplicate(kw.get("idempotency_key"))
         admitted = self._resource_enabled(kw)
         extra: dict[str, Any] = {"egress": prov["meta"].get("egress")}
@@ -2916,6 +2928,9 @@ class ComputeManager:
                     "timeout": timeout_s,
                     "harvest_margin_s": HARVEST_MARGIN_S,
                     "term_grace_s": TERM_GRACE_S,
+                    # Half: a job that had just enough time when it was let in is
+                    # not to be turned away for the seconds that its upload took.
+                    "min_run_s": max(1, min_run_s // 2),
                 }
                 if deadline:
                     submit_req["sandbox_deadline_epoch"] = int(deadline)

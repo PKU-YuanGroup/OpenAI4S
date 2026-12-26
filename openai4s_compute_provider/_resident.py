@@ -540,6 +540,19 @@ class ByocResident:
         # watchdog immediately — staging-margin enforcement, not an error.
         if remaining_s > 0 and deadline_epoch > 0:
             remaining_s = max(1, deadline_epoch - int(time.time()))
+        # The host sends no job to a sandbox that has no time for it, but it
+        # looked before the upload, which may have taken minutes. Launched now,
+        # the job would be stopped at once. `min_run_s` is absent from a host a
+        # release behind, which expects the watchdog to deal with that.
+        min_run_s = int(req.get("min_run_s") or 0)
+        left_s = deadline_epoch - harvest_margin - int(time.time())
+        if min_run_s > 0 and deadline_epoch > 0 and left_s < min_run_s:
+            _disarm_keepalive()
+            raise ByocError(
+                "transient",
+                f"sandbox {sid} is near the end of its lifetime and would have "
+                f"stopped the job at once, so the job was not started",
+            )
         wrapper_env = f"OPENAI4S_JOB_TIMEOUT_S={job_timeout}"
         # RELATIVE remaining-seconds is the authority (the wrapper anchors it
         # on the SANDBOX clock — a host-clock epoch comparison would shrink
