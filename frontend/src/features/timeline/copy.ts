@@ -48,6 +48,10 @@ const COPY: CopyTable = {
       "The job was already gone and had left no exit code: it was killed, or its host restarted. How it ended is not known. Its files were not collected; they are still in its directory on the host.",
     "compute.reason.noCodeSandbox":
       "The job was already gone and had left no exit code: it was killed, or its host restarted. How it ended is not known. Its files were not collected and go with its sandbox.",
+    "compute.reason.clearedBy":
+      "Job {0} came later, used the same sandbox and cleared this job's exit code and files there. How this job ended is not known.",
+    "compute.reason.whoseResults":
+      "The exit code and files in its sandbox may be another job's: it is not known which of them got in there last. Nothing was collected. Cancelling destroys the sandbox and ends every job in it.",
     "compute.reason.filesPending":
       "The job has ended on the remote, but its files are not here yet. Refreshing tries again. Cancelling tries once more and then gives them up. ({0})",
     "compute.reason.filesOnHost":
@@ -116,6 +120,10 @@ const COPY: CopyTable = {
       "任务的进程此前就已经不在了，也没有留下退出码：可能被终止，或主机重启过，结局未知。文件没有收回，仍在那台主机的任务目录里。",
     "compute.reason.noCodeSandbox":
       "任务的进程此前就已经不在了，也没有留下退出码：可能被终止，或主机重启过，结局未知。文件没有收回，会随沙箱一起销毁。",
+    "compute.reason.clearedBy":
+      "后来的任务 {0} 用了同一个沙箱，清掉了这个任务的退出码和文件，这个任务的结局未知。",
+    "compute.reason.whoseResults":
+      "沙箱里的退出码和文件可能属于另一个任务，因为无法确定最后送进去的是哪一个，所以没有收回。取消会销毁这个沙箱，并结束其中的所有任务。",
     "compute.reason.filesPending":
       "任务在远端已经结束，但文件还没有收回。刷新会重试；取消会再试一次，仍收不回就放弃这些文件。（{0}）",
     "compute.reason.filesOnHost": "文件没能收回，仍在那台主机的任务目录里。（{0}）",
@@ -170,10 +178,18 @@ const SERVICE_REASONS: ReadonlyMap<string, string> = new Map([
     "the job had already ended and left no exit code (it was killed, or its host restarted), so its outcome is not known; its files were not collected, they go with its sandbox",
     "compute.reason.noCodeSandbox",
   ],
+  [
+    "the exit code and files in its sandbox may be those of another job, because it is not known which of them got in there last, so nothing was collected; a cancel destroys that sandbox and ends every job in it",
+    "compute.reason.whoseResults",
+  ],
 ]);
 
-/** How its notes begin that go on with the error that kept a job's files away. */
+/** How its notes begin that go on with the error that kept a job's files away, or with the job that did. */
 const SERVICE_REASON_STARTS: readonly (readonly [string, string])[] = [
+  [
+    "a later job in the same sandbox cleared this one's exit code and files, so its outcome is not known: ",
+    "compute.reason.clearedBy",
+  ],
   ["harvest pending: ", "compute.reason.filesPending"],
   [
     "its files could not be collected, they are still in its directory on the host: ",
