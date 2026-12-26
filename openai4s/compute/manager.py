@@ -1492,11 +1492,15 @@ class ComputeManager:
         workspace: Any = None,
         resource_admission: Any = None,
         turn_stopped: Callable[[], bool] | None = None,
+        delegated: Callable[[], bool] | None = None,
     ):
         self.cfg = cfg
         # Whether somebody has stopped the turn, or the background Cell, that a
         # submit comes from. A job that is on no record yet is then given up.
         self._turn_stopped = turn_stopped or (lambda: False)
+        # Whether this manager serves a sub-agent. It works in its parent's
+        # workspace, so the jobs on record there are not all its own.
+        self._delegated = delegated or (lambda: False)
         # The containment base for the direct scp surface. None falls back to
         # the process cwd, which is right for the CLI and wrong for nothing —
         # the Web path supplies the session workspace explicitly.
@@ -5187,11 +5191,14 @@ class ComputeManager:
         ]
 
     def _sandbox_ids_for(self, provider_id: str) -> list[str]:
-        """Every sandbox this manager can still name for one byoc provider.
+        """Every sandbox of one byoc provider that a close is to release.
 
         The warm-reuse map is in-memory, so a restart left it empty and
         ``close`` had nothing to terminate. The job rows survive the restart,
         so they are the durable second source.
+
+        For the session's own agent, that is. In a sub-agent, a job that came
+        from the record is its parent's or a sibling's, and may be at work.
         """
         found: list[str] = []
         warm = self._sandboxes.get(provider_id)
@@ -5199,8 +5206,11 @@ class ComputeManager:
             found.append(warm)
         with self._lock:
             jobs = list(self._jobs.values())
+        delegated = self._delegated()
         for job in jobs:
             if job.get("provider") != f"byoc:{provider_id}":
+                continue
+            if delegated and job.get("recovered"):
                 continue
             sandbox_id = str(job.get("sandbox_id") or "")
             if sandbox_id and sandbox_id not in found:

@@ -1905,6 +1905,7 @@ class HostDispatcher:
                 workspace=workspace,
                 resource_admission=self._resource_admission,
                 turn_stopped=self._turn_stopped,
+                delegated=lambda: self._child_execution_policy is not None,
             )
             from openai4s.compute.stage11 import official_stage11_enabled
 

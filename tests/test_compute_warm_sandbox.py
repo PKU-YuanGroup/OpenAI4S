@@ -14,7 +14,9 @@ Who destroyed it makes no difference to the next job:
     is refused, and the job may go elsewhere only if it has certainly not run.
 
 The other half is what else was in the sandbox: a second job on record there ends
-with it, and one that had finished is collected first.
+with it, and one that had finished is collected first. Its files are registered
+before the sandbox is destroyed, which can take the provider minutes, and a
+sub-agent that closes its handle leaves alone what others rented.
 """
 
 from __future__ import annotations
@@ -33,6 +35,8 @@ from pathlib import Path
 import pytest
 
 import openai4s_compute_provider
+from openai4s.agent import loop as agent_loop
+from openai4s.agent.delegation import DelegationRunner
 from openai4s.compute import states
 from openai4s.compute.manager import (
     ComputeError,
@@ -1958,3 +1962,123 @@ def test_a_close_that_failed_for_one_sandbox_still_forgets_the_other(agent, clou
 
     assert _row(agent, _rent(agent))["sandbox_id"] == "sbx-3"
     assert cloud.ops == ["create", "submit"]
+
+
+def _sub_agent(agent) -> ComputeManager:
+    """The manager of a sub-agent. It works in the same workspace, so it finds
+    the jobs of the others on record there."""
+    return ComputeManager(agent.cfg, workspace=agent._workspace, delegated=lambda: True)
+
+
+@pytest.mark.parametrize("of", ["the parent", "another sub-agent"])
+@pytest.mark.parametrize("submits", [True, False])
+def test_a_sub_agent_closes_only_what_it_rented(agent, cloud, of, submits):
+    """Every handle is to be closed. That ended whatever the others had running."""
+    other = agent if of == "the parent" else _sub_agent(agent)
+    theirs = _rent(other)
+    child = _sub_agent(agent)
+    mine = [_rent(child)] if submits else []
+    assert cloud.running == ["sbx-1", "sbx-2"][: 1 + submits]
+
+    reply = _close(child, *mine)
+
+    assert (reply["sandbox_released"], reply["released"]) == (True, mine)
+    assert cloud.running == ["sbx-1"]
+    assert _row(agent, theirs)["status"] == states.RUNNING
+    assert other.result({"job_id": theirs})["status"] == states.RUNNING
+    for job_id in mine:
+        assert _row(agent, job_id)["termination_reason"] == states.REASON_HANDLE_CLOSED
+
+
+def test_a_sub_agent_can_close_a_job_that_it_names(agent, cloud):
+    """It attached to that one, so it means it."""
+    theirs, others = _rent(agent), _rent(_sub_agent(agent))
+    child = _sub_agent(agent)
+
+    reply = _close(child, theirs)
+
+    assert reply["released"] == [theirs]
+    assert cloud.running == ["sbx-2"]
+    assert _row(agent, others)["status"] == states.RUNNING
+
+
+def test_the_sessions_own_agent_still_closes_what_was_there_before(agent, cloud):
+    """After a restart the record is all that names a sandbox."""
+    before = _rent(agent)
+    agent = ComputeManager(agent.cfg, workspace=agent._workspace)
+
+    reply = _close(agent)
+
+    assert reply["sandbox_released"] is True
+    assert cloud.running == []
+    assert before in agent._jobs
+
+
+@pytest.mark.parametrize(
+    "work",
+    [
+        """\
+c = host.compute.create("byoc:nvidia")
+print(c.submit_job(command="fold.py", intent="fold one sequence").status)
+print(c.close())""",
+        """\
+with host.compute.create("byoc:nvidia"):
+    print(host.compute.status()["live"])""",
+    ],
+    ids=["submits a job", "only looks"],
+)
+def test_a_real_sub_agent_leaves_the_job_of_its_parent_alone(
+    tmp_path, monkeypatch, work
+):
+    """With a kernel of its own. The model and the provider are stand-ins."""
+    monkeypatch.setenv("OPENAI4S_COMPUTE_CONFINEMENT", "off")
+    cloud = _Provider()
+
+    def helper(self, argv, *_args):
+        cloud(argv).wait()
+        return types.SimpleNamespace(returncode=0)
+
+    # Not `Popen` itself, which starts the kernel as well.
+    monkeypatch.setattr(ComputeManager, "_spawn_helper", helper)
+    turns = iter([work, "host.submit_output({'ok': 1}, ['Looked at the queue'])"])
+
+    def reply(_messages, _cfg, **_kw):
+        text = f"```python\n{next(turns)}\n```"
+        return {
+            "content": text,
+            "reasoning": None,
+            "usage": {},
+            "finish_reason": "stop",
+            "raw": {},
+        }
+
+    monkeypatch.setattr(agent_loop, "chat", reply)
+    web = _Web(tmp_path)
+    store = web.client.store
+    # What a person says who presses "always allow" when the first job is sent.
+    store.set_permission_rule(
+        scope="global",
+        scope_id="",
+        tool="compute_submit",
+        pattern="*",
+        decision="allow",
+    )
+    parents = web.submit()["job_id"]
+    delegate = DelegationRunner(
+        web.client.cfg,
+        parent_frame_id=web.frame,
+        store=store,
+        workspace=web.state.workspace,
+    )
+    try:
+        ended = delegate({"request": "fold one sequence"})
+    finally:
+        delegate.close()
+
+    [cell, *_] = store.list_cells(ended["frame_id"])
+    assert not cell["error"], cell["error"]
+    submitted = int("submit_job" in work)
+    assert cloud.ops.count("submit") == 1 + submitted
+    assert cloud.ops.count("terminate") == submitted
+    assert cloud.running == ["sbx-1"]
+    assert store.get_compute_job(parents)["status"] == states.RUNNING
