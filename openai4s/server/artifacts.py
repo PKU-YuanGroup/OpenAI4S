@@ -4730,7 +4730,6 @@ class ArtifactManager:
         paths: Iterable[str],
         emit: EventSink,
         *,
-        drain_remote_provenance: Callable[[], Any] | None = None,
         artifact_receipts: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> CaptureResult:
         """Register exactly ``paths``, which a remote job left in the workspace.
@@ -4739,6 +4738,10 @@ class ArtifactManager:
         cancel cannot go by that, because a Cell may have been writing other
         files all the while, and may still be. That Cell in turn will find these
         files when it ends, and must not register them again as its own.
+
+        Nor can it drain the buffered remote provenance. Only ``host.fold`` and
+        ``host.score_mutations`` put anything there, for the Cell that called
+        them. Where a job's files came from is in ``artifact_receipts``.
         """
         home = os.path.realpath(session.workspace)
         collected = {
@@ -4753,7 +4756,6 @@ class ArtifactManager:
                 {},
                 emit,
                 language="native",
-                drain_remote_provenance=drain_remote_provenance,
                 artifact_receipts=artifact_receipts,
                 only=collected,
             )

@@ -1,7 +1,7 @@
 """Refreshing a remote job, and whose files the ones it brings back are.
 
 Nothing polls a remote job, so the page learns how one is doing when a person
-presses Refresh. Three things went wrong there:
+presses Refresh. Four things went wrong there:
 
   * a job whose process was gone, and that had left no exit code, stayed
     "running" however often it was refreshed, and nothing said why;
@@ -9,7 +9,9 @@ presses Refresh. Three things went wrong there:
     that a Cell was still writing became a result of the job;
   * a Cell that was running at the time registered the job's files once more
     when it ended, as its own. A cancel that collected files had the same
-    effect.
+    effect;
+  * both took what that Cell had noted about where its own results were computed
+    (`host.fold`), and put it on the job's files.
 
 The remote is the one from `test_compute_cancel_ended_job`: a real shell with a
 home directory of its own. What goes through the workbench runs with Stage 11
@@ -27,6 +29,7 @@ import signal
 import sqlite3
 import subprocess
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -60,6 +63,7 @@ from tests.test_compute_cancel_ended_job import (
     _vanished,
 )
 from tests.test_compute_task_centre import _cancel, _Client
+from tests.test_host_remote_science_service import FakeRunner, fold_output, process
 
 # The lab's ssh is a stand-in, so what the routes answer here is not evidence
 # for the captured response contract.
@@ -649,6 +653,39 @@ def test_a_folder_that_is_a_link_brings_in_nobody_elses_files(client, lab):
 # --------------------------------------------------------------------------
 
 
+@contextmanager
+def _while_a_cell_waits(client, state, first="", then=""):
+    """A real Cell does ``first``, waits for the body of this, and does ``then``.
+
+    Names with a leading dot are not deliverables, so nothing registers them.
+    """
+    code = (
+        "import pathlib, time\n"
+        f"{first}"
+        "pathlib.Path('.started').touch()\n"
+        "while not pathlib.Path('.go').exists():\n"
+        "    time.sleep(0.02)\n"
+        f"{then}"
+    )
+    started, go = (Path(state.workspace) / name for name in (".started", ".go"))
+    ran: dict = {}
+
+    def run():
+        ran.update(client.runner._execute_and_log(state, code, "agent", _nothing))
+
+    cell = threading.Thread(target=run, daemon=True)
+    cell.start()
+    try:
+        _until(lambda: started.exists() or not cell.is_alive(), "the Cell", 60)
+        assert started.exists(), ran
+        yield ran
+    finally:
+        go.touch()
+        cell.join(timeout=60)
+    assert not cell.is_alive(), "the Cell never ended"
+    assert not ran["result"]["error"], ran
+
+
 @EVERY_FLAG
 @EITHER_STOP
 @pytest.mark.parametrize("rewrites", [False, True], ids=["leaves", "rewrites"])
@@ -662,37 +699,15 @@ def test_a_cell_registers_a_collected_file_only_if_it_wrote_it(
     )
     frame = client.session()
     state = client.runner._state(frame, "default")
-    root = Path(client.owner_key(frame))
     job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
     answer = f"hpc/{job_id}/answer.txt"
-    # Names with a leading dot are not deliverables, so nothing registers them.
-    code = (
-        "import pathlib, time\n"
-        "pathlib.Path('.started').touch()\n"
-        "while not pathlib.Path('.go').exists():\n"
-        "    time.sleep(0.02)\n"
-        "pathlib.Path('mine.txt').write_text('from the Cell')\n"
-    )
+    writes = "pathlib.Path('mine.txt').write_text('from the Cell')\n"
     if rewrites:
-        code += f"pathlib.Path({answer!r}).write_text('43\\n')\n"
-    ran: dict = {}
+        writes += f"pathlib.Path({answer!r}).write_text('43\\n')\n"
 
-    def run():
-        ran.update(
-            client.runner._execute_and_log(state, code, "agent", lambda event: None)
-        )
-
-    cell = threading.Thread(target=run, daemon=True)
-    cell.start()
-    try:
-        _until((root / ".started").exists, "the Cell to start", 60)
+    with _while_a_cell_waits(client, state, then=writes) as ran:
         assert ask(client, frame, job_id)[0] in (200, 409)
         assert _registered(client, frame) == _results_of(job_id)
-    finally:
-        (root / ".go").touch()
-        cell.join(timeout=60)
-    assert not cell.is_alive(), "the Cell never ended"
-    assert not ran["result"]["error"], ran
 
     wrote = ["mine.txt", *([answer] if rewrites else [])]
     assert sorted(ran["files_written"]) == sorted(wrote)
@@ -1063,3 +1078,49 @@ def test_collected_files_take_no_room_from_later_cells(client, lab, ask, monkeyp
         assert artifacts._delegated_claim_overflow == set()
         assert [run is other for run in artifacts._open_baselines.values()] == [True]
         assert other.collected == {}
+
+
+# --------------------------------------------------------------------------
+# where a Cell's own results came from
+# --------------------------------------------------------------------------
+
+
+def _machines(client, frame, filename) -> list[str]:
+    """The remote machines that the page names for this file."""
+    artifact = client.store.artifact_by_filename(filename, frame, strict=True)
+    status, env = client.get(f"/artifacts/{artifact['artifact_id']}/environment")
+    assert (status, env["source"]) == (200, "captured"), env
+    return [origin["host"] for origin in env["remote"]]
+
+
+@EITHER_STOP
+def test_a_cells_result_keeps_the_origin_that_the_cell_noted(
+    client, lab, monkeypatch, ask
+):
+    """`host.fold` notes where it ran, and the Cell's files get that note when the
+    Cell is over. The job's files come from the job, which only a receipt says."""
+    frame = client.session()
+    state = client.runner._state(frame, "default")
+    client.runner._ensure_runtime(state)
+    registry.set_capability("gpu-box", "fold", {}, data_dir=client.cfg.data_dir)
+    monkeypatch.setattr(
+        state.dispatcher._remote_science_service,
+        "_run_command",
+        FakeRunner(process(fold_output())),
+    )
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
+    answer = f"hpc/{job_id}/answer.txt"
+
+    with _while_a_cell_waits(
+        client,
+        state,
+        first="folded = host.fold('ACDE')\n",
+        then="pathlib.Path('model.pdb').write_text(folded['pdb'])\n",
+    ):
+        assert ask(client, frame, job_id)[0] in (200, 409)
+        assert _registered(client, frame) == _results_of(job_id)
+
+    assert _machines(client, frame, "model.pdb") == ["gpu-box"]
+    assert _machines(client, frame, answer) == []
+    source = _source(client, frame, answer) or {}
+    assert source.get("job_id") == (job_id if client.stage11 else None)

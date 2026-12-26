@@ -148,6 +148,12 @@ What else changes:
   Cell that was running at the time ended, 1.0.4 listed the job's files again,
   as that Cell's own. Now a Cell lists them only if it wrote to them itself.
   Files that a cancel brings back are treated in the same way.
+- **Where a fold or a score was computed.** When a Cell has called
+  `host.fold` or `host.score_mutations`, Provenance names the machine and the
+  engine for the files that the Cell wrote. In 1.0.4, refreshing a remote job
+  before that Cell ended put this on the job's files instead, and the Cell's
+  own files had none. Now neither a refresh nor a cancel takes it. What 1.0.4
+  already recorded is not corrected.
 - **New jobs after a sandbox is gone.** The jobs of a sandbox provider
   (`byoc:*`) share one sandbox, and cancelling a job destroys it. In 1.0.4 the
   agent could not submit to that provider afterwards. Each attempt was refused
