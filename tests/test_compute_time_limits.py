@@ -490,7 +490,9 @@ def test_what_nobody_has_collected_is_not_destroyed_for_another_job(
 
     assert refused.value.error_kind == "reuse_window_exhausted"
     assert refused.value.indeterminate is False
-    assert (cloud.ops, cloud.running, len(_rows(agent))) == ([], ["sbx-1"], 1)
+    # It was asked whether it is still there, and that is all.
+    assert cloud.ops == ["reconcile"]
+    assert (cloud.running, len(_rows(agent))) == (["sbx-1"], 1)
     if ended:
         assert agent.result({"job_id": first})["status"] == states.SUCCEEDED
         assert (agent._hpc_root / first / "answer.txt").read_text() == "42\n"
@@ -499,6 +501,52 @@ def test_what_nobody_has_collected_is_not_destroyed_for_another_job(
     cloud.ops.clear()
     assert _submit(agent, idempotency_key="k")["status"] == states.RUNNING
     assert cloud.ops == ["terminate"] * ended + ["create", "submit"]
+
+
+def test_a_job_that_nobody_collected_in_time_is_in_nobodys_way(agent, cloud):
+    """The agent comes back when the lifetime is over. What that job left went with
+    its sandbox, so the refusal above would protect nothing. To follow its advice did
+    not help either: a poll of the job fails, because there is nothing to ask."""
+    lost = _submit(agent)["job_id"]
+    _near_its_end(agent, -7200)
+    cloud.expire()
+    cloud.ops.clear()
+
+    reply = _submit(agent, idempotency_key="k")
+
+    assert reply["status"] == states.RUNNING
+    assert "is gone, so this job runs in a new one" in reply["system_note"]
+    assert cloud.ops == ["reconcile", "create", "submit"]
+    assert cloud.running == ["sbx-2"]
+    assert _row(agent, reply["job_id"])["sandbox_id"] == "sbx-2"
+    assert _row(agent, lost)["sandbox_id"] == "sbx-1", "it is not where the new one is"
+    cloud.ops.clear()
+    assert "system_note" not in _submit(agent), "it was said once"
+    assert cloud.ops == ["submit"]
+
+
+@pytest.mark.parametrize("answer", ["no answer", "", "another list"])
+def test_only_the_word_of_the_provider_gives_a_sandbox_up(agent, cloud, answer):
+    """Without it, the sandbox may be there and at work: a second one would be paid
+    for as well, and nobody would know of the first any more."""
+    first = _submit(agent)["job_id"]
+    _near_its_end(agent, 10)
+    if answer == "no answer":
+        cloud.fail["reconcile"] = answer
+    elif answer:
+        run = cloud._run
+        cloud._run = lambda op, stage: (
+            {"ok": True} if op == "reconcile" else run(op, stage)
+        )
+    else:
+        cloud.silent.add("reconcile")
+
+    with pytest.raises(ComputeError, match=first) as refused:
+        _submit(agent)
+
+    assert refused.value.error_kind == "reuse_window_exhausted"
+    assert (cloud.running, len(_rows(agent))) == (["sbx-1"], 1)
+    assert agent._sandboxes == {"fake": "sbx-1"}
 
 
 def test_no_second_sandbox_while_the_first_may_still_be_there(agent, cloud):
@@ -540,11 +588,27 @@ def test_a_sandbox_that_had_ended_already_is_replaced_too(agent, cloud, gone):
     assert cloud.running == ["sbx-2"]
 
 
-@pytest.mark.parametrize("during", ["terminate", "create", "submit"])
-def test_another_job_waits_for_the_new_sandbox(agent, cloud, during):
+@pytest.mark.parametrize(
+    "collected, during",
+    [
+        (True, "terminate"),
+        (True, "create"),
+        (True, "submit"),
+        (False, "reconcile"),
+        (False, "create"),
+        (False, "submit"),
+    ],
+)
+def test_another_job_waits_for_the_new_sandbox(agent, cloud, collected, during):
     """It comes while the old one is being replaced. It must not get into the old one
     any more, and one of its own would be a second one that is paid for."""
-    _ran(agent, cloud, 10)
+    if collected:
+        _ran(agent, cloud, 10)
+    else:
+        _submit(agent)
+        _near_its_end(agent, -10)
+        cloud.expire()
+        cloud.ops.clear()
     replies = []
     other = threading.Thread(target=lambda: replies.append(_submit(agent)))
 

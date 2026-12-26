@@ -3684,7 +3684,8 @@ class ComputeManager:
         Before the new one is created, or both would be paid for. If a job in there
         has not been collected, its files would go with the sandbox, and that is not
         for the submit of another job to decide. Then, and if the provider does not
-        confirm, this raises, and nothing was submitted.
+        confirm, this raises, and nothing was submitted. If the sandbox has ended
+        already, nothing is left to lose or to destroy.
         """
         from openai4s_compute_provider._constants import SANDBOX_GONE_KINDS
 
@@ -3697,6 +3698,10 @@ class ComputeManager:
             )
 
         waiting = [job["job_id"] for job in self._live_jobs_in(pid, sandbox_id)]
+        if waiting and not self._is_listed(pid, sandbox_id):
+            self._lost_sandbox[pid] = sandbox_id, "is gone"
+            self._forget_sandbox(pid, sandbox_id)
+            return
         if waiting:
             raise refused(
                 f"what {', '.join(waiting)} does or did in there has not been "
@@ -3724,6 +3729,24 @@ class ComputeManager:
         finally:
             if self._sandboxes.get(pid) == sandbox_id:
                 self._lost_sandbox.pop(pid, None)
+
+    def _is_listed(self, pid: str, sandbox_id: str) -> bool:
+        """Whether the provider still has this sandbox. It does, unless it says so
+        itself: one that is given up while it is there goes on billing."""
+        prov = self._byoc(pid)
+        try:
+            with _exchange_dir() as stage:
+                reply = self._run_helper(
+                    prov,
+                    "reconcile",
+                    {},
+                    self._provider_creds(prov),
+                    stage,
+                    timeout=self._CANCEL_TIMEOUT_S,
+                )
+            return sandbox_id in [one["sandbox_id"] for one in reply["sandboxes"]]
+        except Exception:  # noqa: BLE001 - no answer, or none that says it
+            return True
 
     def _forget_sandbox(self, pid: str, sandbox_id: str) -> None:
         """Stop reusing this sandbox, unless a later one has taken its place."""

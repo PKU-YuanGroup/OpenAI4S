@@ -1121,14 +1121,20 @@ def modal_jobs(tmp_path, monkeypatch):
     return manager, fake
 
 
-def test_a_job_after_the_lifetime_ran_out_gets_a_new_sandbox(modal_jobs):
+@pytest.mark.parametrize("declared", [False, True])
+def test_a_job_after_the_lifetime_ran_out_gets_a_new_sandbox(modal_jobs, declared):
     """The old sandbox refuses the upload in words that say nothing about its
-    having ended."""
+    having ended. With a declared lifetime the host knows that it is over, and that
+    nobody has polled the first job. Then it asks what is still there."""
     manager, fake = modal_jobs
     job = {"provider": "byoc:modal", "command": "true"}
+    if declared:
+        job["provider_params"] = {"modal": {"timeout": 3600}}
     first = manager.submit(job)["job_id"]
     [old] = fake.state()["sandboxes"]
     fake.expire()
+    if declared:
+        manager._sandbox_deadlines["modal"] -= 7200
 
     reply = manager.submit(job)
 

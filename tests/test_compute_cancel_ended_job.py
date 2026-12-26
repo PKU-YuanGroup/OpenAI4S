@@ -1083,6 +1083,9 @@ class _Cloud:
             sandbox_id = f"sbx-{len(self.sandboxes) + 1}"
             self.sandboxes[sandbox_id] = {}
             return {"ok": True, "sandbox_id": sandbox_id}
+        if op == "reconcile":
+            there = [name for name, one in self.sandboxes.items() if one is not None]
+            return {"ok": True, "sandboxes": [{"sandbox_id": name} for name in there]}
         sandbox = self.sandboxes.get(request["sandbox_id"])
         if sandbox is None:
             return {"ok": False, "kind": "not_found", "msg": "no such sandbox"}
