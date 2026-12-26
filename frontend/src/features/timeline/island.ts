@@ -74,7 +74,9 @@ import { askConfirm, askText } from "../chrome/dialog";
 import { nbLabelT } from "../notebook/copy";
 import {
   actionErrorText,
+  computeCancelQuestion,
   computeCancelText,
+  computeMayStillRun,
   computeReasonText,
   computeRecordsT,
   computeStatusText,
@@ -3978,10 +3980,8 @@ async function cancelComputeTask(asked: ComputeTask, button: HTMLButtonElement):
   if (computeCancelInFlight.has(jobId) || computeCancelAsking.has(jobId)) return;
   computeCancelAsking.add(jobId);
   let confirmed = false;
-  // The jobs on a sandbox provider share a sandbox, and a cancel destroys it.
-  const question = asked.provider.startsWith("byoc:") ? "compute.cancelSandboxConfirm" : "compute.cancelConfirm";
   try {
-    confirmed = await askConfirm(computeRecordsT(question), { danger: true });
+    confirmed = await askConfirm(computeCancelQuestion(asked.provider, asked.reason), { danger: true });
   } finally {
     computeCancelAsking.delete(jobId);
   }
@@ -4056,7 +4056,7 @@ function computeTaskRow(task: ComputeTask): HTMLElement {
       ),
     );
   // A remote that could not be reached does not mean that the job stopped.
-  if (task.status === "unknown")
+  if (computeMayStillRun(task.status, task.reason))
     row.appendChild(el("div", "compute-task-message", computeRecordsT("compute.mayStillBill")));
   if (task.reason)
     row.appendChild(el("div", "compute-task-message", computeReasonText(task.reason)));
