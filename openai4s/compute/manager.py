@@ -3985,11 +3985,18 @@ class ComputeManager:
             # The process is gone but left no exit code: OOM-killed, host
             # rebooted, or SIGKILLed. Reporting success here is exactly the
             # false-success this state exists to prevent.
-            self._note_no_process(job, found=out != "NORC")
+            left = out != "NORC"
+            self._note_no_process(job, found=left)
             return self._ssh_unknown(
                 job,
-                "remote process is no longer alive but wrote no exit code "
-                "(killed, evicted, or the host restarted)",
+                (
+                    "the process that writes the job's exit code is gone, but others "
+                    "of the job are still running on the host; do not submit it again "
+                    "while they are"
+                    if left
+                    else "remote process is no longer alive but wrote no exit code "
+                    "(killed, evicted, or the host restarted)"
+                ),
             )
         parts = out.split()
         if len(parts) >= 2 and parts[0] == "RC":

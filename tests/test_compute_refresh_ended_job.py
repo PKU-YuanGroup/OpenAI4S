@@ -192,6 +192,28 @@ def test_a_job_that_outlived_its_wrapper_is_still_running(client, lab, known_to)
     assert _says_that_nobody_knows(_refresh(client, frame, job_id)[1])
 
 
+@pytest.mark.parametrize("left", [True, False], ids=["work goes on", "all is gone"])
+def test_the_agent_is_told_whether_anything_of_the_job_still_runs(client, lab, left):
+    """It reads the answer to its poll, not the note. Told that the process is no
+    longer alive, it sends the job once more, beside the one that is running."""
+    frame = client.session()
+    job_id = _submit(client, frame, "echo half > partial.txt; sleep 600")
+    _until((lab.job_dir(job_id) / "partial.txt").exists, "the job to start")
+    row = client.store.get_compute_job(job_id)
+    if left:
+        os.kill(int(row["pid"]), signal.SIGKILL)
+        _until(lambda: _is_gone(row["pid"]), "the wrapper to go")
+    else:
+        os.killpg(int(row["pgid"]), signal.SIGKILL)
+        _until(lambda: _group_is_gone(row["pgid"]), "the job to go")
+
+    answer = _agent(client, frame).result({"job_id": job_id})
+
+    assert (answer["status"], answer["exit_code"]) == (states.UNKNOWN, None)
+    assert ("are still running" in answer["reason"]) is left
+    assert ("no longer alive" in answer["reason"]) is not left
+
+
 @pytest.mark.parametrize("number", ["", "0", "1", "-1", "garbage"])
 def test_a_number_that_names_no_group_does_not_keep_a_job_running(client, lab, number):
     """To `kill`, 0 is the group that asks and 1 is every process there is."""
