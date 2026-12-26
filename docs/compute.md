@@ -235,8 +235,13 @@ to the same sandbox, that one can copy what is needed, with
 would take the place of the new ones. After a restart of OpenAI4S it does not go
 there, nor to a sandbox that was stopped, and if the sandbox has no time left for a
 job, the next submit destroys it. Then only the provider's own tools can still fetch
-them, such as `docker cp`. If the download itself breaks off, the job stays open and
-the next poll tries again.
+them, such as `docker cp`. If the download itself breaks off, or the files find no
+room on the computer that runs OpenAI4S, the job stays open and the next poll tries
+again.
+
+If such directories fill the disk of the sandbox, every later submit is refused, and
+the error says so. Fetch what is still wanted with the provider's tools and close the
+handle. That destroys the sandbox, and the next job gets a new one.
 
 A job can be submitted before the one ahead of it has been collected, or while
 that one still runs. Then both run at the same time and share the GPU, the memory
@@ -281,6 +286,10 @@ them, because it comes at the end of every handle, whatever became of the jobs. 
 the provider does not know cannot be destroyed from here: its jobs are then over on
 record only, and the answer of `cancel` names it under `sandbox_unconfirmed`.
 
+A poll also answers `unknown` when a stop has destroyed the sandbox but could not
+write down what became of the job, because the disk was full for instance. `hint` then
+says to cancel the job once more, and that ends it on record.
+
 A sub-agent rents a sandbox of its own. When it closes a handle, it releases that
 one, and the one of a job that it attached to, unless another job is in there by
 now: then nothing in there is stopped, and the answer has `sandbox_released: false`.
@@ -300,7 +309,9 @@ about says so. The rest become `cancelled` with
 `already_terminal` and `released`. What was collected is recorded before the
 provider is asked to destroy the sandbox, which can take minutes. Its files are
 registered then as well. If a Cell stopped the job, they are registered when that
-Cell ends.
+Cell ends. If another request is still at work on the job or its sandbox after 45
+seconds, such as a poll that fetches large files, the cancel says so and ends
+nothing.
 
 The next submit creates a new sandbox, from its own `provider_params`, whoever
 cancelled: the agent, or a person on the page. So does a submit that finds the

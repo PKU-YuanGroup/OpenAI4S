@@ -98,8 +98,9 @@ REASON_SUBMIT_INDETERMINATE = "submit_indeterminate"
 REASON_USER_CANCELLED = "user_cancelled"
 #: No exit code of the job can be read, now or later. It was already over when
 #: somebody stopped it and had left none: it was killed, or its host restarted. Or
-#: a poll found that nothing of it is left in its sandbox. Or, for a job from 1.0.4
-#: or earlier, a later one in the same sandbox cleared it.
+#: a poll found that nothing of it is left in its sandbox. Or a cancel gave up that
+#: sandbox, about which nobody could be asked any more. Or, for a job from 1.0.4 or
+#: earlier, a later one in the same sandbox cleared it.
 #: Recorded on ``failed``, which then claims neither an outcome nor that a stop is
 #: what ended the job.
 REASON_NO_EXIT_CODE = "no_exit_code"

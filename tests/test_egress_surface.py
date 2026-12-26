@@ -362,7 +362,7 @@ _SKILLS = Path(__file__).resolve().parent.parent / "skills"
 #: or that `docker` does not know: its last `curl` mention moved from 235 to 243.
 #: Nothing else changed.
 _PINNED_SKILL_EGRESS_FINGERPRINT = (
-    "93befb0ff02390f6ed8024a59240ee65fe0cec88fc99d8218f4b88c8228d0faa"
+    "c0dae1452c4ac16e175b527cb735a1108b59ef11cfe721c589a142a2aebc5ca1"
 )
 
 _SKILL_EGRESS_PATTERNS = (

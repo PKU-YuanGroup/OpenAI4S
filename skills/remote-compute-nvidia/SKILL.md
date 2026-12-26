@@ -167,8 +167,9 @@ if r['status'] == 'succeeded':
 ## `submit_job` details
 
 `inputs=` stage **flat** into the workdir root — `dst_filename` is a bare
-filename (a `/` is rejected at submit). `src` can be a path or the literal
-`{{artifact:ID}}` marker. Need a dir layout? `mkdir -p` it inside `command=`.
+filename (a `/` is rejected at submit). `src` is a path in the workspace; a saved
+Artifact is `{version_id, dst_filename}` instead. Need a dir layout? `mkdir -p` it
+inside `command=`.
 
 Only `./out/` (plus `stdout.log`/`stderr.log`) is harvested. If your tool
 writes elsewhere, end `command=` with `cp -r <results> out/`. `outputs=` globs

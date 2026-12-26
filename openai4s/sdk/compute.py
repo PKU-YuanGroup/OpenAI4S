@@ -585,7 +585,7 @@ def _relativize_local(p: Any) -> Any:
                 continue
         raise ValueError(
             "local path must be workspace-relative, {'version_id': ...}, "
-            "{{artifact:ID}}, or under OPENAI4S_ARTIFACTS_ROOTS "
+            "or under OPENAI4S_ARTIFACTS_ROOTS "
             f"(got absolute path {p!r}; roots={roots or 'unset'})"
         )
     return p
