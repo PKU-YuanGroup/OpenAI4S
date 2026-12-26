@@ -688,8 +688,9 @@ def test_a_second_job_under_one_key_is_refused_at_once(agent, cloud, monkeypatch
 def test_files_left_on_this_machine_change_no_answer(
     agent, cloud, monkeypatch, tmp_path
 ):
-    """The temporary directory of a submit cannot always be removed: a helper that
-    was killed may still have written there. That says nothing about the job."""
+    """The temporary directory of an operation cannot always be removed: a helper
+    that was killed may still have written there. That says nothing about the job, or
+    about the sandbox that a cancel destroyed."""
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     remove = os.rmdir
 
@@ -699,11 +700,13 @@ def test_files_left_on_this_machine_change_no_answer(
         remove(path, **kw)
 
     monkeypatch.setattr(os, "rmdir", in_use)
-    assert _submit(agent)["status"] == states.RUNNING
+    first = _submit(agent)
+    assert first["status"] == states.RUNNING
     cloud.refuse["submit"] = "invalid_request"
     with pytest.raises(ComputeError, match="turned down"):
         _submit(agent)
     assert len(list(tmp_path.glob("openai4s-byoc-stage-*"))) == 2
+    assert agent.cancel({"job_id": first["job_id"]}) == {"status": "cancelled"}
 
 
 @pytest.mark.parametrize("sandbox", ["new", "running"])
@@ -833,12 +836,13 @@ class _Failing:
 
 def _submit_op(provider) -> ByocError:
     """The helper's refusal, from its own code."""
-    where, prefix = os.path.split(STAGE_PREFIX)
-    with tempfile.TemporaryDirectory(prefix=prefix, dir=where) as stage:
+    helper = ByocResident(provider)
+    with tempfile.TemporaryDirectory(prefix=STAGE_PREFIX) as stage:
         (Path(stage) / "in.tar.gz").write_bytes(b"")
+        helper._started_on = stage
         request = {"sandbox_id": "s", "install_id": "this install", "stage": stage}
         with pytest.raises(ByocError) as refused:
-            ByocResident(provider)._op_submit(request)
+            helper._op_submit(request)
     return refused.value
 
 
@@ -947,8 +951,7 @@ def test_the_helper_says_when_it_had_started_nothing(tmp_path, op, step, says):
     sandbox whose owner it could not read. Of the other operations nobody asks."""
     provider = tmp_path / "provider.py"
     provider.write_text(_OUT_OF_REACH.replace("AT", step))
-    where, prefix = os.path.split(STAGE_PREFIX)
-    with tempfile.TemporaryDirectory(prefix=prefix, dir=where) as stage:
+    with tempfile.TemporaryDirectory(prefix=STAGE_PREFIX) as stage:
         (Path(stage) / "in.tar.gz").write_bytes(b"")
         request = {"stage": stage, "install_id": "this install", "sandbox_id": "sbx"}
         (Path(stage) / "req.json").write_text(json.dumps({**request, "spec": {}}))

@@ -17,9 +17,13 @@ IDLE_TIMEOUT_S = 15 * 60
 # doesn't). Intentionally 2x the host's 5 GiB decompressed cap.
 COMPRESSED_CAP_DEFAULT = 10 * 2**30
 
+# ── the exchange directory ───────────────────────────────────────────────────
+# How the name of the directory begins through which the host and the helper
+# exchange files. It is not a path: the host decides where to make the directory
+# (`_exchange_dir` in `openai4s/compute/manager.py`) and starts the helper on it.
+STAGE_PREFIX = "openai4s-byoc-stage-"
+
 # ── sandbox paths ────────────────────────────────────────────────────────────
-# Paired with the host's BYOC stage-prefix (its transport's mkStage()).
-STAGE_PREFIX = "/tmp/openai4s-byoc-stage-"
 # Remote workdir under the provider sandbox; the wrapper + harvest paths are
 # all relative to this. A local-subprocess simulator may rewrite it for tests.
 WORK = "/work"

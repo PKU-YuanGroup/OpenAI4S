@@ -89,6 +89,8 @@ class ByocResident:
         self._creds: dict[str, str] = {}
         self._scrub: list[str] = []
         self._install_id: str = ""
+        # The directory that a oneshot helper is started on, as its argv says it.
+        self._started_on = ""
         # Whether a create or a submit has come to the call that starts the
         # sandbox or the job.
         self._starting = False
@@ -118,6 +120,7 @@ class ByocResident:
     def run_oneshot(self, argv: list[str]) -> NoReturn:
         signal.signal(signal.SIGINT, lambda *_: os._exit(EXIT_PROTOCOL))
         op, stage, expect_confined = argv[1], argv[2], argv[3] == "1"
+        self._started_on = stage
         self._prologue()
         if expect_confined and not self._probe_confined():
             os._exit(EXIT_UNCONFINED)
@@ -336,6 +339,13 @@ class ByocResident:
     )
 
     def _op_create(self, req: dict[str, Any]) -> dict[str, Any]:
+        # Before anything is paid for: a directory that cannot take the sandbox's
+        # id now would not take the answer either. To the host an empty file is
+        # no id.
+        stage = self._stage(req)
+        id_file = os.path.join(stage, "sandbox_id")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        os.close(os.open(id_file, flags, 0o600))
         self._starting = True
         try:
             sid = self._p.create_sandbox(
@@ -351,12 +361,7 @@ class ByocResident:
         # being written. SIGTERM -> os._exit (see _prologue), so use
         # low-level os.write (no Python-layer buffering to lose).
         try:
-            stage = self._stage(req)
-            fd = os.open(
-                os.path.join(stage, "sandbox_id"),
-                os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
-                0o600,
-            )
+            fd = os.open(id_file, flags, 0o600)
             try:
                 os.write(fd, sid.encode("utf-8"))
             finally:
@@ -366,12 +371,10 @@ class ByocResident:
         try:
             owner = self._p.read_owner(sid)
         except Exception:
-            self._starting = not self._best_effort_terminate(
-                sid, stage=self._stage(req)
-            )
+            self._starting = not self._best_effort_terminate(sid, stage=stage)
             raise
         if owner != req["install_id"]:
-            gone = self._best_effort_terminate(sid, stage=self._stage(req))
+            gone = self._best_effort_terminate(sid, stage=stage)
             raise ByocError(
                 "ownership_mismatch",
                 f"created sandbox {sid} but its owner tag read back as "
@@ -387,8 +390,8 @@ class ByocResident:
 
         The host reads ``stage/sandbox_id`` to learn about a sandbox a dying
         helper never got to mention. Clearing that file on a confirmed
-        terminate is what keeps the signal honest in both directions: present
-        means "may still exist and may still bill", absent means "nothing was
+        terminate is what keeps the signal honest in both directions: an id
+        means "may still exist and may still bill", none means "nothing was
         left behind". Swallowing the terminate failure and clearing anyway
         would recreate the orphan the file exists to prevent.
         """
@@ -979,21 +982,19 @@ class ByocResident:
         self._p.terminate(sid)
         return {"ok": True}
 
-    @staticmethod
-    def _stage(req: dict[str, Any]) -> str:
+    def _stage(self, req: dict[str, Any]) -> str:
         # Host-supplied via stage/req.json and the sandbox confines writes
-        # anyway, but reject anything outside the expected mkdtemp prefix so a
-        # protocol bug can't be levered into an arbitrary-path open. realpath
-        # both sides — on macOS /tmp is a symlink to /private/tmp.
+        # anyway, but a protocol bug must not become an open of an arbitrary
+        # path. So only one is right: the directory this helper was started on,
+        # letter for letter, and it has to have the name that the host gives it.
+        #
+        # Where it lies is not checked. This asked for a path under /tmp, while
+        # the host used the daemon's temporary directory: on macOS, and wherever
+        # TMPDIR is set, every operation was refused.
         stage = req.get("stage")
-        if not isinstance(stage, str):
-            raise ByocError("invalid_request", "bad stage path")
-        real = os.path.realpath(stage)
-        prefix = os.path.join(
-            os.path.realpath(os.path.dirname(STAGE_PREFIX)),
-            os.path.basename(STAGE_PREFIX),
-        )
-        if not (real.startswith(prefix) and os.path.isdir(real)):
+        real = os.path.realpath(self._started_on)
+        named = os.path.basename(real).startswith(STAGE_PREFIX)
+        if stage != self._started_on or not named or not os.path.isdir(real):
             raise ByocError("invalid_request", "bad stage path")
         return real
 

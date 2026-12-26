@@ -8,7 +8,7 @@
 
 Python 的 [`host.compute` SDK](../sdk/compute.py) 把每次调用变成一个 `compute_<operation>` Host RPC。[`HostDispatcher`](../host_dispatch.py) 在第一次用到时为 session 建一个 [`ComputeManager`](manager.py)，并把 `ComputeError` 映射成结构化的软失败。native 的 `compute_submit`、`compute_result`、`compute_cancel`、`compute_close` 只暴露这个控制平面里有界的一小块；SDK 那些更丰富的兼容调用最终也落到同一个 manager。
 
-走 `byoc:*` 时，manager 到 `skills/remote-compute-<id>/` 下面找 provider shim，把 job 归档暂存好，再运行受限的 [`openai4s_compute_provider`](../../openai4s_compute_provider) helper，credential 从 stdin 递进去。走 `ssh:*` 时，它就是对着用户配置的 alias 调本地的 `ssh`/`scp`。回收下来的文件一律落在已配置数据目录下的 `hpc/<job_id>/`。
+走 `byoc:*` 时，manager 到 `skills/remote-compute-<id>/` 下面找 provider shim，把 job 归档暂存好，再运行受限的 [`openai4s_compute_provider`](../../openai4s_compute_provider) helper，credential 从 stdin 递进去。每次操作都用自己的一个目录与 helper 交换文件，由 `_exchange_dir` 建在守护进程放临时文件的地方。走 `ssh:*` 时，它就是对着用户配置的 alias 调本地的 `ssh`/`scp`。回收下来的文件一律落在已配置数据目录下的 `hpc/<job_id>/`。
 
 dispatcher 可以显式配置 durable resource-admission controller。这样
 `submit_job` 就可以接收带有
