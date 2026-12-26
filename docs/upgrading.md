@@ -180,26 +180,36 @@ What else changes:
   not cancel, it is told that the sandbox is new, because nothing that earlier
   jobs installed is in it. If a cancel was not confirmed, the old sandbox is
   used again, so that you do not pay for two. The other jobs in a sandbox that a
-  cancel destroyed went on saying running in 1.0.4. Now one that is found to
-  have finished is collected first, by the rules above, and the rest are recorded
-  as cancelled, for the reason `sandbox_destroyed`. A submit with an input that
-  cannot be read is refused before a sandbox is created for it. One that cannot
-  reach the provider, for instance because Docker is not running, is recorded as
-  failed and holds no slot; in 1.0.4 it held one.
+  cancel destroyed went on saying running in 1.0.4. Now those that had finished
+  are collected first, by the rules above, and the rest are recorded as
+  cancelled, for the reason `sandbox_destroyed`. The page says so before it
+  cancels a job. A submit with an input that cannot be read is refused before a
+  sandbox is created for it. One that cannot reach the provider, for instance
+  because Docker is not running, is recorded as failed and holds no slot; in
+  1.0.4 it held one.
 - **Sub-agents and sandboxes.** In 1.0.4 a sub-agent that closed its handle on a
   sandbox provider destroyed every sandbox that the session had there, and so
   ended the running jobs of its parent and of other sub-agents. Now it releases
   the one that it rented, and one whose job it attached to.
-- **Results of jobs that shared a sandbox.** Every submit to a sandbox provider
-  clears what the job before it had left in the sandbox. In 1.0.4 a refresh or a
-  `.result()` of the earlier job then took the exit code and the files of the
-  later one for its own: a job that had failed could be recorded as succeeded,
-  with another job's files. Now it is recorded as failed, with an unknown outcome,
-  and names the job that cleared its results. If a submit was never answered and
-  it cannot be told whose results are in the sandbox, nothing is collected and
-  the job stays open. Jobs that already have an end on record are not looked at
-  again. If the agent ever submitted a job to a sandbox provider before the one
-  ahead of it had been collected, check the files of that earlier one.
+- **Jobs that share a sandbox.** In 1.0.4 every submit to a sandbox provider
+  cleared what the job before it had left there. A refresh or a `.result()` of
+  the earlier job then took the exit code and the files of the later one for its
+  own: a job that had failed could be recorded as succeeded, with another job's
+  files. Now each job has a directory of its own in the sandbox,
+  `/work/<job_id>`, and is given only what is in there. The agent can submit the
+  next job before it has collected the last one. If that one is still running,
+  both run at the same time. A command starts in its job's directory, so
+  `out/result.csv` is collected as before, but `/work/out/result.csv` no longer
+  is. The rest of `/work` stays as the jobs leave it until the sandbox is
+  destroyed, so the next job finds an environment that was installed there. Jobs
+  that 1.0.4 submitted and that are still open are given only what is certainly
+  their own. One whose results a later job had cleared is recorded as failed,
+  with an unknown outcome, and names that job. If a submit was never answered
+  and it cannot be told whose results are in the sandbox, nothing is collected,
+  and the job stays open until it is cancelled. Jobs that already have an end on
+  record are not looked at again. If the agent ever submitted a job to a sandbox
+  provider before the one ahead of it had been collected, check the files of
+  that earlier one.
 - **Stopping a kernel.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
