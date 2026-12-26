@@ -892,7 +892,10 @@ def _stale_in_one_namespace(
         #: cell it read from, so the reason is true of the cell it is shown on.
         via: dict[int, int] = {}
         if roots_are_consumers:
-            queue.extend(root for root in roots if root < invalidator)
+            # In record order: a set of positions iterates by their hashes, so
+            # which stale cell a reason named moved with the number of cells
+            # in front of it.
+            queue.extend(sorted(root for root in roots if root < invalidator))
         else:
             for root in roots:
                 queue.extend(

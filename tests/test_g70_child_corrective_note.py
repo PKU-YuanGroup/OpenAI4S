@@ -90,34 +90,33 @@ def test_a_root_run_still_stops_on_the_second_identical_error():
     assert not any(CORRECTIVE_NOTE_MARKER in text for text in _tool_results(result))
 
 
+def _listing():
+    return _reply(
+        tool_calls=[
+            {
+                "id": "call_ls",
+                "wire_id": "call_ls",
+                "name": "list_dir",
+                "ordinal": 0,
+                "raw_arguments": '{"path":"."}',
+                "arguments": {"path": "."},
+                "parse_error": None,
+                "provider_meta": {"provider": "test"},
+            }
+        ]
+    )
+
+
+class OnlyReadsFail(ChildExecutor):
+    def execute(self, action, reply, state):
+        calls = getattr(action, "calls", None) or ()
+        self.error = _MISSING if calls and calls[0].name == "read_text_file" else None
+        return super().execute(action, reply, state)
+
+
 def test_a_child_that_heeds_the_note_carries_on():
-    replies = _reads(2) + [
-        _reply(
-            tool_calls=[
-                {
-                    "id": "call_ls",
-                    "wire_id": "call_ls",
-                    "name": "list_dir",
-                    "ordinal": 0,
-                    "raw_arguments": '{"path":"."}',
-                    "arguments": {"path": "."},
-                    "parse_error": None,
-                    "provider_meta": {"provider": "test"},
-                }
-            ]
-        ),
-        _reply("done"),
-    ]
-
-    class Mixed(ChildExecutor):
-        def execute(self, action, reply, state):
-            calls = getattr(action, "calls", None) or ()
-            self.error = (
-                _MISSING if calls and calls[0].name == "read_text_file" else None
-            )
-            return super().execute(action, reply, state)
-
-    result = AgentEngine(FakeModel(replies), Mixed(), max_turns=4).run(
+    replies = _reads(2) + [_listing(), _reply("done")]
+    result = AgentEngine(FakeModel(replies), OnlyReadsFail(), max_turns=4).run(
         [{"role": "user", "content": "run"}]
     )
     assert result.stop_reason != NO_PROGRESS_STOP_REASON
@@ -135,6 +134,37 @@ def test_malformed_calls_get_the_note_too():
     assert CORRECTIVE_NOTE_MARKER in results[1] and "malformed" in results[1]
 
 
+@pytest.mark.parametrize(
+    "script, noted, reason",
+    [
+        # A malformed call does not end the error streak, nor undo its note.
+        ("eeme", [False, True, False, False], PROGRESS_REASON_TOOL_ERROR),
+        # The malformed streak is another one, and earns its own.
+        ("eemmm", [False, True, False, True, False], PROGRESS_REASON_MALFORMED),
+        # A call that works ends a streak, and with it what its note was for.
+        (
+            "mmsmmm",
+            [False, True, False, False, True, False],
+            PROGRESS_REASON_MALFORMED,
+        ),
+    ],
+)
+def test_each_streak_earns_one_note(script, noted, reason):
+    by_kind = {
+        "e": _reads(len(script)),
+        "m": _native_replies(len(script), parse_error="Expecting value"),
+        "s": [_listing()] * len(script),
+    }
+    replies = [by_kind[kind][at] for at, kind in enumerate(script)]
+    result = AgentEngine(
+        FakeModel(replies + _reads(1)), OnlyReadsFail(), max_turns=10
+    ).run([{"role": "user", "content": "run"}])
+
+    results = _tool_results(result)
+    assert [CORRECTIVE_NOTE_MARKER in text for text in results] == noted
+    assert result.progress_reason == reason
+
+
 def test_the_grace_is_rebuilt_from_the_ledger(tmp_path):
     store = Store(tmp_path / "child.db")
     root = store.new_frame(project_id="default", status="ready")
@@ -150,7 +180,7 @@ def test_the_grace_is_rebuilt_from_the_ledger(tmp_path):
     restored = restore_progress_circuit(store, root)
     # Rebuilt without the configuration, it reads the note off the results.
     assert restored == live
-    assert restored.corrective_noted and not restored.tripped
+    assert restored.error_noted and not restored.tripped
 
     resumed = RunState([user], max_turns=10)
     attach_progress_circuit(resumed, restored)

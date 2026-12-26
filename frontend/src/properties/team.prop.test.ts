@@ -18,7 +18,7 @@ describe("the team workspace", () => {
    * carries nothing. Under any base path the login page is the base's own.
    * Generalises: a6cf20e16
    */
-  it("sends a signed-out page to the login page and back", () => {
+  it("sends a signed-out page to the login page and back", async () => {
     const segment = fc.stringMatching(/^[a-z0-9_-]{1,8}$/);
     const appPath = fc
       .array(segment, { maxLength: 4 })
@@ -29,7 +29,7 @@ describe("the team workspace", () => {
         .map((pairs) => "?" + pairs.map(([k, v]) => `${k}=${v}`).join("&")),
       { nil: "" },
     );
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.constantFrom("", "/bio", "/lab/a"),
         appPath,
@@ -56,8 +56,8 @@ describe("the team workspace", () => {
    * "Invalid Date".
    * Generalises: 24b6924fa
    */
-  it("reads an audit time in milliseconds as that instant", () => {
-    fc.assert(
+  it("reads an audit time in milliseconds as that instant", async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 0, max: 4_102_444_800_000 }), (ms) => {
         const shown = auditWhen(ms);
         expect(shown).not.toBe("Invalid Date");

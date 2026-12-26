@@ -175,6 +175,10 @@ EVERY_CHANGE = ["pre-commit", "source-security", "pytest"]
         (["openai4s/host_dispatch.py"], [*EVERY_CHANGE, "harness-pr"]),
         (["harness/scenarios/x.json"], [*EVERY_CHANGE, "harness-pr"]),
         (["frontend/src/app.tsx"], [*EVERY_CHANGE, "frontend"]),
+        (
+            ["openai4s/server/webui/share/share.js"],
+            [*EVERY_CHANGE, "response-contract", "response-schemas", "frontend"],
+        ),
         (["pyproject.toml"], [*EVERY_CHANGE, "release-artifacts"]),
         (["skills/x/SKILL.md"], [*EVERY_CHANGE, "release-artifacts"]),
     ],

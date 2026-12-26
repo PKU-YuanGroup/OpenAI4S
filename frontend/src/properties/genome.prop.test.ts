@@ -55,8 +55,8 @@ describe("reading a BED file", () => {
    * their own evidence).
    * Generalises: a55df1a04, 13c49c8cc
    */
-  it("keeps BED as BED, at the coordinates written", () => {
-    fc.assert(
+  it("keeps BED as BED, at the coordinates written", async () => {
+    await fc.assert(
       fc.property(
         fc.array(bedLine, { minLength: 1, maxLength: 12 }),
         fc.array(fc.array(extra, { maxLength: 4 }), { maxLength: 12 }),
@@ -99,8 +99,8 @@ describe("coordinates a genome track shows", () => {
    * feature at its start-end, a BED feature at its 0-based start and end.
    * Generalises: 82ee05e9d
    */
-  it("shows each format's own coordinates", () => {
-    fc.assert(
+  it("shows each format's own coordinates", async () => {
+    await fc.assert(
       fc.property(
         chrom,
         fc.integer({ min: 1, max: 250_000_000 }),

@@ -97,6 +97,8 @@ _CODECS = {
 }
 _DELIMITED_NAMES = ((".tsv", "\t"), (".tab", "\t"), (".csv", ","))
 _SNIFFED_DELIMITERS = ("\t", ",", ";", "|")
+#: A quoted first name, and the delimiter behind its closing quote.
+_QUOTED_FIRST_NAME = re.compile(r'"([^"]*(?:""[^"]*)*)"([\t,;|])')
 
 
 class TablePreviewError(WorkbenchError):
@@ -302,13 +304,6 @@ def _binary(sample: str) -> bool:
     return bad / len(window) > 0.12
 
 
-def _first_filled_line(sample: str) -> str:
-    for line in sample.splitlines():
-        if line.strip():
-            return line
-    return ""
-
-
 def _delimiter(name: str, content_type: str, sample: str) -> str | None:
     """The client's ``delimiterFor`` rule: the name, the type, then a sniff."""
 
@@ -317,15 +312,26 @@ def _delimiter(name: str, content_type: str, sample: str) -> str | None:
         if lower.endswith(suffix):
             return delimiter
     declared = content_type.lower()
-    if "tab-separated" in declared:
+    if "tab-separated" in declared or "tsv" in declared:
         return "\t"
     if "csv" in declared:
         return ","
-    line = _first_filled_line(sample)
+    # Sniff the first record that holds anything, not its first line: a header
+    # cell can hold a line break (``"dose\n(mg)"\tresponse``), and cut there
+    # the line hid every delimiter behind it. The lines end where the reader
+    # in ``_preview_delimited`` ends them.
+    lines = list(io.StringIO(sample, newline=""))
+    start = next((at for at, line in enumerate(lines) if line.strip()), len(lines))
+    lines = lines[start:]
+    # Behind a first name that runs over a line break stands the delimiter. The
+    # commas of a later name (``buffer (NaCl, KCl, Tris)``) can outnumber it.
+    first = _QUOTED_FIRST_NAME.match("".join(lines))
+    if first and ("\n" in first[1] or "\r" in first[1]):
+        return first[2]
     best: str | None = None
     width = 1
     for candidate in _SNIFFED_DELIMITERS:
-        fields = len(next(csv.reader([line], delimiter=candidate), []))
+        fields = len(next(csv.reader(lines, delimiter=candidate), []))
         if fields > width:
             best, width = candidate, fields
     return best

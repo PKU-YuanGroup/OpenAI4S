@@ -143,7 +143,7 @@ describe("reading an artifact's bytes", () => {
    * base64 of random bytes is still recognised as an encoded blob.
    * Generalises: f4e42ce89
    */
-  it("reads a one-line sequence as text and a random base64 blob as binary", () => {
+  it("reads a one-line sequence as text and a random base64 blob as binary", async () => {
     const residues = fc.constantFrom(..."ACDEFGHIKLMNPQRSTVWYacgtnN");
     const sequence = fc
       .tuple(
@@ -166,12 +166,12 @@ describe("reading an artifact's bytes", () => {
           letters.join("") +
           (serial === undefined ? "" : String(serial)),
       );
-    fc.assert(
+    await fc.assert(
       fc.property(sequence, (s) => {
         expect(looksBinary(s)).toBe(false);
       }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.noBias(fc.uint8Array({ minLength: 900, maxLength: 3000 })),
         (raw) => {

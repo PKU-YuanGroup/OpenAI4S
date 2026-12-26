@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { setBasePathForTests } from "../base-path";
 import { esc } from "../features/md/esc";
-import { renderMd } from "../features/md/render";
+import { renderMd, type MdRenderOptions } from "../features/md/render";
 import { fc } from "./fc";
 
 /**
@@ -80,8 +80,8 @@ describe("inline TeX in conversation prose", () => {
    * element or an ordinal is written straight after it.
    * Generalises: 4dbe4f851, 1557b473c
    */
-  it("renders exactly the formulas, and keeps every prose dollar", () => {
-    fc.assert(
+  it("renders exactly the formulas, and keeps every prose dollar", async () => {
+    await fc.assert(
       fc.property(
         // Formulas, also written straight onto a symbol, beside prices, shell
         // variables and R's `$` in one paragraph.
@@ -122,6 +122,66 @@ describe("inline TeX in conversation prose", () => {
 });
 
 // ---------------------------------------------------------------------------
+// The renderer's own placeholder characters, typed by hand.
+
+/** The private-use characters `mdInline` marks what it takes out of the text with. */
+const MARKERS = Array.from({ length: 10 }, (_, i) => String.fromCharCode(0xe000 + i));
+
+/** The same text with private-use characters the renderer has no use for in their place. */
+const unmarked = (text: string): string =>
+  text.replace(/[\ue000-\ue009]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xf0));
+
+/** A placeholder as the renderer writes one, or a marker character alone. */
+const typedMarker = fc.oneof(
+  fc.tuple(fc.constantFrom(0, 2, 4, 6, 8), fc.nat({ max: 3 })).map(([at, k]) => MARKERS[at] + String(k) + MARKERS[at + 1]),
+  fc.constantFrom(...MARKERS),
+);
+
+const markedText = fc
+  .array(fc.oneof(typedMarker, typedMarker, word, fc.constantFrom("a_b_c", "*i*", " ", "$", "`")), { minLength: 1, maxLength: 6 })
+  .map((parts) => parts.join(""));
+
+const markedInline = fc.oneof(
+  markedText,
+  markedText.map((text) => "`" + text + "`"),
+  markedText.map((text) => "$x" + text + "y$"),
+  markedText.map((text) => "\\(" + text + "\\)"),
+  markedText.map((text) => "**" + text + "**"),
+  markedText.map((text) => "[" + text + "](https://x.org/" + text.replace(/\s/g, "") + ")"),
+  markedText.map((text) => "![" + text + "](fig" + text.replace(/\s/g, "") + ".png)"),
+  fc.constantFrom("[^n]", "[^n\ue002]", "`c`", "$x^2$"),
+);
+
+describe("the renderer's placeholder characters", () => {
+  /**
+   * Rule: they mean nothing in the text. A document that holds them, alone or
+   * as a placeholder typed by hand, in prose, code, a formula, a link, an image
+   * or a footnote, renders as it does with other private-use characters in
+   * their place: nothing is given back that the text did not hold there.
+   */
+  it("are drawn as the text holds them", async () => {
+    await fc.assert(
+      fc.property(
+        fc.array(markedInline, { minLength: 1, maxLength: 5 }),
+        fc.constantFrom("", "# ", "- ", "> ", "| a |\n| - |\n| "),
+        fc.constantFrom<MdRenderOptions>({}, { relativeImages: true }, { resources: "none" }, { math: false }),
+        (parts, block, options) => {
+          const text = block + "`z` and $y$, " + parts.join(" ") + "\n\n[^n]: `k` " + parts[0] + "\n[^n\ue002]: other";
+          const draw = (source: string): string => renderMd(source, options).replace(/(md-fn(?:ref)?)-\d+-/g, "$1-");
+          expect(unmarked(draw(text))).toBe(draw(unmarked(text)));
+        },
+      ),
+    );
+  });
+
+  it("do not multiply: a few hundred characters stay a few hundred", () => {
+    const code = "\ue0000\ue001".repeat(60);
+    const html = renderMd("`" + "\ue0020\ue003".repeat(60) + "` $x" + code + "$ " + code);
+    expect(html.length).toBeLessThan(1000);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Emphasis inside a word.
 
 const letterWord = fc.oneof(
@@ -137,8 +197,8 @@ describe("underscores inside a word", () => {
    * never opens or closes emphasis, and every underscore stays on screen.
    * Generalises: a10df8eb3
    */
-  it("never turns intraword underscores into emphasis", () => {
-    fc.assert(
+  it("never turns intraword underscores into emphasis", async () => {
+    await fc.assert(
       fc.property(
         fc.array(letterWord, { minLength: 2, maxLength: 6 }),
         fc.array(fc.constantFrom("_", "__"), { minLength: 5, maxLength: 5 }),
@@ -165,8 +225,8 @@ describe("deeply nested quotes and lists", () => {
    * RangeError), stops nesting at 32 levels, and keeps every line's text.
    * Generalises: 8f9e7f157
    */
-  it("bounds the nesting and drops no text", () => {
-    fc.assert(
+  it("bounds the nesting and drops no text", async () => {
+    await fc.assert(
       fc.property(
         fc.oneof(
           fc.record({ kind: fc.constant("quote" as const), depth: fc.integer({ min: 0, max: 15000 }) }),
@@ -220,8 +280,8 @@ describe("GFM task lists", () => {
    * items are indented each one is one list entry (none is dropped).
    * Generalises: 1482b166e
    */
-  it("draws one disabled checkbox per task item", () => {
-    fc.assert(
+  it("draws one disabled checkbox per task item", async () => {
+    await fc.assert(
       fc.property(fc.array(taskItem, { minLength: 1, maxLength: 12 }), fc.boolean(), (items, quoted) => {
         const lines = items.map((item) => " ".repeat(item.indent) + item.bullet + " " + item.marker + item.text);
         const src = lines.map((line) => (quoted ? "> " + line : line)).join("\n");
@@ -255,8 +315,8 @@ describe("GFM footnotes", () => {
    * reference to an undefined note stays as written.
    * Generalises: 80dd47fbf
    */
-  it("links every defined reference to its note", () => {
-    fc.assert(
+  it("links every defined reference to its note", async () => {
+    await fc.assert(
       fc.property(
         fc.uniqueArray(label, { minLength: 1, maxLength: 6, selector: (l) => l.toLowerCase() }),
         fc.array(fc.nat(), { minLength: 1, maxLength: 10 }),
@@ -333,8 +393,8 @@ describe("link targets", () => {
    * becomes a link, and the output holds only the renderer's own tags.
    * Generalises: 3eeb7af93, 0b7230e6f
    */
-  it("draws each link's target as written, rewritten only onto the versioned reader and the base", () => {
-    fc.assert(
+  it("draws each link's target as written, rewritten only onto the versioned reader and the base", async () => {
+    await fc.assert(
       fc.property(fc.constantFrom("", "/bio", "/a/b-c"), word, href, (base, text, target) => {
         setBasePathForTests(base);
         const html = renderMd("See [" + text + "](" + target + ") now.");

@@ -83,7 +83,7 @@ describe("decoding an artifact's bytes", () => {
    * prefix of that text with no replacement character at the cut.
    * Generalises: 77ac34517
    */
-  it("decodes every file to its text, and every cut to a clean prefix", () => {
+  it("decodes every file to its text, and every cut to a clean prefix", async () => {
     const hanzi = fc.tuple(fc.integer({ min: 0xb0, max: 0xd6 }), fc.integer({ min: 0xa1, max: 0xfe }));
     const ascii = fc.integer({ min: 0x20, max: 0x7e }).map((b) => [b]);
     const gbBytes = fc
@@ -104,7 +104,7 @@ describe("decoding an artifact's bytes", () => {
       gbBytes.map((bytes) => ({ text: new TextDecoder("gb18030").decode(bytes), encoding: "gb18030", bytes, bom: 0 })),
     );
 
-    fc.assert(
+    await fc.assert(
       fc.property(encoded, fc.double({ min: 0, max: 1, noNaN: true }), ({ text, encoding, bytes, bom }, at) => {
         expect(decodeArtifactBytes(bytes)).toEqual({ text, encoding });
         if (encoding === "gb18030") return;
@@ -157,8 +157,8 @@ describe("a table cell's text", () => {
    * deep it nests.
    * Generalises: 09bb1ba8d
    */
-  it("writes nested values as compact JSON and bounds the deep ones", () => {
-    fc.assert(
+  it("writes nested values as compact JSON and bounds the deep ones", async () => {
+    await fc.assert(
       fc.property(fc.oneof(fc.jsonValue({ maxDepth: 5 }), deepValue), (value) => {
         const text = sheetCellText(value);
         if (value === null) return void expect(text).toBe("");
@@ -188,10 +188,10 @@ describe("sorting a table column", () => {
    * last whichever way the column is sorted.
    * Generalises: e442085bc
    */
-  it("is a total order with blanks last", () => {
+  it("is a total order with blanks last", async () => {
     const sign = (n: number) => (n > 0 ? 1 : n < 0 ? -1 : 0);
     const blank = (s: string) => s.trim() === "";
-    fc.assert(
+    await fc.assert(
       fc.property(cell, cell, cell, fc.constantFrom(1 as const, -1 as const), (a, b, c, dir) => {
         expect(sign(compareSheetCells(a, a, dir))).toBe(0);
         expect(sign(compareSheetCells(a, b, dir)) + sign(compareSheetCells(b, a, dir))).toBe(0);
@@ -240,7 +240,7 @@ describe("ordering the Files panel", () => {
    * saved, newest or oldest first, the same whatever order the rows arrived in.
    * Generalises: 9ad61e4f2, 550128dca
    */
-  it("orders by the chosen key and nothing else", () => {
+  it("orders by the chosen key and nothing else", async () => {
     const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
     const time = (value: unknown) => Date.parse(String(value || ""));
     const changed = (a: ArtifactRow) => {
@@ -249,7 +249,7 @@ describe("ordering the Files panel", () => {
       const c = time(a.created_at);
       return Number.isFinite(c) ? c : 0;
     };
-    fc.assert(
+    await fc.assert(
       fc.property(fileRows, fc.constantFrom("newest" as const, "oldest" as const, "name" as const), fc.nat(), (rows, sort, seed) => {
         const sorted = sortArtifactsForFiles(rows, sort);
         expect(sorted.map((r) => r.id).sort()).toEqual(rows.map((r) => r.id).sort());
@@ -287,8 +287,8 @@ describe("counts in English sentences", () => {
    * grouping.
    * Generalises: c3070a0f6, e982d7e1f, f7391a872
    */
-  it("agrees the noun with the number", () => {
-    fc.assert(
+  it("agrees the noun with the number", async () => {
+    await fc.assert(
       fc.property(amount, amount, fc.array(fc.constantFrom("result", "process", "input"), { maxLength: 4 }), (a, b, kinds) => {
         const rows = kinds.map(
           (kind, i): ArtifactRow => ({
@@ -438,8 +438,8 @@ describe("labels of open file tabs", () => {
    * so no two open files read the same.
    * Generalises: 70887456e, 99cf969e4
    */
-  it("gives every open file a distinct label", () => {
-    fc.assert(
+  it("gives every open file a distinct label", async () => {
+    await fc.assert(
       fc.property(fc.uniqueArray(tabPath, { minLength: 1, maxLength: 8 }), (paths) => {
         const tabs = paths.map((filename, i): ArtifactRow => ({ id: "t" + i, filename }));
         const hints = dockTabHints(tabs);
@@ -472,7 +472,7 @@ describe("reordering open file tabs", () => {
    * and adds none, and reports no change when nothing would move.
    * Generalises: 1a26f9573
    */
-  it("moves one tab and keeps the others in order", () => {
+  it("moves one tab and keeps the others in order", async () => {
     const tabsArb = fc
       .uniqueArray(fc.stringMatching(/^[a-f0-9]{3}$/), { minLength: 1, maxLength: 7 })
       .chain((ids) =>
@@ -485,7 +485,7 @@ describe("reordering open file tabs", () => {
         ),
       );
     const key = artifactTabKey;
-    fc.assert(
+    await fc.assert(
       fc.property(tabsArb, ([tabs, from, to, delta, after]) => {
         const moved = tabs[from] as ArtifactRow;
         const others = tabs.filter((tab) => tab !== moved);
@@ -516,12 +516,12 @@ describe("the version an answer described", () => {
    * newer version, or none from before the answer, nothing is said.
    * Generalises: 3e1d7ddc1
    */
-  it("names the newest version not written after the answer", () => {
+  it("names the newest version not written after the answer", async () => {
     const stamp = fc.record({
       version_id: fc.option(fc.stringMatching(/^v[0-9]{1,3}$/), { nil: undefined }),
       created_at: fc.oneof(fc.integer({ min: 0, max: 1000 }), fc.constant(-1)),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(fc.uniqueArray(stamp, { maxLength: 8, selector: (s) => s.created_at }), fc.integer({ min: -10, max: 1010 }), (stamps, answered) => {
         const base = Date.UTC(2026, 0, 1);
         const versions = stamps.map((s) => ({ version_id: s.version_id, created_at: s.created_at < 0 ? "not a date" : new Date(base + s.created_at * 1000).toISOString() }));
@@ -550,8 +550,8 @@ describe("genome browser feature popups", () => {
    * but its own rows.
    * Generalises: 2f7d9dec2
    */
-  it("reads igv's markup as text and draws only its own rows", () => {
-    fc.assert(
+  it("reads igv's markup as text and draws only its own rows", async () => {
+    await fc.assert(
       fc.property(
         popupText,
         fc.array(popupText, { minLength: 1, maxLength: 4 }),
@@ -564,7 +564,7 @@ describe("genome browser feature popups", () => {
         },
       ),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(fc.oneof(fc.string(), fc.record({ name: fc.string(), value: fc.string() }), fc.record({ html: fc.string() }))), (data) => {
         const html = popupHtml(null, data);
         if (html === false) return;
@@ -588,8 +588,8 @@ describe("structures drawn from SMILES and SD files", () => {
    * or not, through its `M  END`.
    * Generalises: cd130adcc, 95b637bc6
    */
-  it("draws every structure whole and in order", () => {
-    fc.assert(
+  it("draws every structure whole and in order", async () => {
+    await fc.assert(
       fc.property(
         fc.array(
           fc.record({
@@ -610,7 +610,7 @@ describe("structures drawn from SMILES and SD files", () => {
         },
       ),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(
           fc.record({
@@ -662,8 +662,8 @@ describe("relative pictures in a Markdown report", () => {
    * climbs above the workspace root; a plain name is the report's sibling.
    * Generalises: 0941eea65
    */
-  it("never resolves above the workspace root", () => {
-    fc.assert(
+  it("never resolves above the workspace root", async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.stringMatching(/^[a-z0-9_]{1,6}$/), { maxLength: 3 }),
         fc.array(pathPart, { minLength: 1, maxLength: 6 }),

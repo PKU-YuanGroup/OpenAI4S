@@ -31,8 +31,8 @@ describe("the browser tab's title", () => {
   // name last, and the running mark exactly while a turn runs and nothing
   // waits on the user; with no session it is the app's name alone.
   // Generalises: 274d143bd, 432a506b5
-  it("names the open session on one line, clipped, marked while it runs", () => {
-    fc.assert(
+  it("names the open session on one line, clipped, marked while it runs", async () => {
+    await fc.assert(
       fc.property(prose, fc.constantFrom("", "Lab", "实验"), fc.boolean(), fc.boolean(), fc.boolean(), fc.boolean(), (name, project, open, running, awaiting, asking) => {
         const title = documentTitle({ open, name, project, running, awaiting, asking });
         if (!open) {
@@ -92,7 +92,7 @@ describe("a session's state word in the sidebar, on Home and in the # picker", (
   it("names how the last turn ended, and a restart is no failure", async () => {
     for (const lang of ["en", "zh"] as const) {
       await setLang(lang);
-      fc.assert(
+      await fc.assert(
         fc.property(sessionArb, (f) => {
           const label = sessionStateLabel(f);
           const outcome = lastTurnOutcome(f.status, f.status_reason);
@@ -119,8 +119,8 @@ describe("a session's state word in the sidebar, on Home and in the # picker", (
   // projects', each session once, and never a sub-agent's child frame. (The
   // sidebar's own list is already one row per id: `absorbSessionPage`.)
   // Generalises: ea7745806
-  it("lists each root session once in the # picker", () => {
-    fc.assert(
+  it("lists each root session once in the # picker", async () => {
+    await fc.assert(
       fc.property(fc.uniqueArray(sessionArb, { maxLength: 5, selector: (f) => f.id }), fc.array(sessionArb, { maxLength: 8 }), fc.constantFrom("p-1", null), (own, others, current) => {
         const items = sessionPickerItems(own, others, current, []);
         const ownRoots = own.filter((f) => !f.parent_frame_id);
@@ -162,8 +162,8 @@ describe("Export as Markdown", () => {
   // its item, a line that would open a heading, list, quote, fence, table or
   // HTML block escaped -- and never as the prompt the agent was sent.
   // Generalises: fcd9a23a9, 27a7936b2
-  it("keeps each finding's lines inside its own list item", () => {
-    fc.assert(
+  it("keeps each finding's lines inside its own list item", async () => {
+    await fc.assert(
       fc.property(fc.array(findingArb, { minLength: 1, maxLength: 4 }), (items) => {
         const md = buildSessionMarkdown({
           title: "Session",
@@ -198,8 +198,8 @@ describe("Export as Markdown", () => {
   // Rule: each Cell's code and output sit in fences their own backticks cannot
   // close, so every Cell's code comes out whole, once, in time order.
   // Generalises: 0457d3502
-  it("fences each Cell's code so that nothing inside can close it", () => {
-    fc.assert(
+  it("fences each Cell's code so that nothing inside can close it", async () => {
+    await fc.assert(
       fc.property(fc.array(fc.tuple(sourceArb, sourceArb, fc.integer({ min: 1, max: 50 })), { minLength: 1, maxLength: 4 }), (specs) => {
         const cells: MarkdownCell[] = specs.map(([source, stdout, at], i) => ({ producing_cell_id: `c-${i}`, source: `# cell ${i}\n${source}`, stdout, created_at: at }));
         const md = buildSessionMarkdown({ title: "S", messages: [], cells, images: [], otherArtifacts: [] });

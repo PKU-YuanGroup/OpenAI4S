@@ -62,7 +62,7 @@ describe("an approval card's remember choice", () => {
   it("starts at once, proposes a suggested rule that is never everything, and previews it", async () => {
     for (const lang of ["en", "zh"] as const) {
       await setLang(lang);
-      fc.assert(
+      await fc.assert(
         fc.property(requestArb, fc.constantFrom(...ALL_SCOPES, "forever"), (m, scope) => {
           expect(defaultRememberScope(m)).toBe("once");
           const scopes = rememberScopes(m);

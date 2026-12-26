@@ -438,6 +438,16 @@ def _ran(
     results=[],
     grace=False,
 ).via("3ef973ef2")
+@example(
+    steps=[
+        ("finalize", "invalid"),
+        ("finalize", "invalid"),
+        ("malformed", "list_dir"),
+        ("finalize", "invalid"),
+    ],
+    results=[],
+    grace=True,
+)
 def test_the_rebuilt_circuit_is_the_live_circuit(steps, results, grace):
     """After any run, the circuit rebuilt from the ledger is the live one.
 
@@ -491,6 +501,30 @@ _LOOPS = st.one_of(
 )
 
 
+def _last_call_allowed(cycle: list[tuple], errors: bool) -> int:
+    """The model call by which the rule that counts this loop has stopped it.
+
+    Each rule counts one kind of reply and stops the turn on the Nth of them:
+    the second that fails (its answer, its arguments or its completion) or is
+    empty, the third long one, the fifth identical call or promise of code,
+    the eighth window of one file. Prose beside a call is not counted, so the
+    fewer calls a cycle holds, the later its Nth one comes. The numbers are
+    written out here: read from the product, a raised threshold would raise
+    this bound with it.
+    """
+
+    kind, what = cycle[0][:2]
+    if kind == "prose":
+        return 3 if what == _LONG else 2
+    if kind != "call" or errors:
+        nth = 2
+    else:
+        nth = 8 if what == "read" else 5
+    counted = [at for at, step in enumerate(cycle) if step[0] != "prose"]
+    rounds, at = divmod(nth - 1, len(counted))
+    return rounds * len(cycle) + counted[at] + 1
+
+
 @pytest.mark.stubbed_backend
 @given(cycle=_LOOPS, errors=st.booleans())
 @example(cycle=[("finalize", "invalid")], errors=False).via("c334c04df")
@@ -506,6 +540,15 @@ _LOOPS = st.one_of(
     errors=False,
 ).via("e7d7b9c07")
 @example(cycle=[("prose", "")], errors=False).via("b4fd52d7d")
+# The loop stopped last: one promise in three replies, so the fifth is call 13.
+@example(
+    cycle=[
+        ("call", "list", _PROMISE, 0),
+        ("prose", "Thinking."),
+        ("prose", "Thinking."),
+    ],
+    errors=False,
+)
 def test_a_repeated_reply_ends_the_turn_as_no_progress(cycle, errors):
     """A loop the circuit is built for ends the turn long before max_turns.
 
@@ -513,7 +556,9 @@ def test_a_repeated_reply_ends_the_turn_as_no_progress(cycle, errors):
     call, malformed call, refused finalize or empty or long reply sent again
     and again; one file read at moving windows; a promise of code beside
     filler tools, prose in between), answered alike every time, the turn
-    stops as ``no_progress`` within twelve model calls of a 64-turn budget.
+    stops as ``no_progress`` no later than the reply its stop rule names
+    (``_last_call_allowed``): the thirteenth model call of a 64-turn budget
+    for the slowest loop, the second for a call that keeps failing.
 
     Generalises: c334c04df, cebc0b71e, e7d7b9c07, b4fd52d7d.
     """
@@ -522,7 +567,7 @@ def test_a_repeated_reply_ends_the_turn_as_no_progress(cycle, errors):
     with _ran(cycle, results, cycle=True, max_turns=64) as ran:
         _store, _root, _state, model, result = ran
     assert result.stop_reason == NO_PROGRESS_STOP_REASON
-    assert model.calls <= 12
+    assert model.calls <= _last_call_allowed(cycle, errors)
 
 
 @pytest.mark.stubbed_backend

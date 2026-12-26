@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 
-import { parseTable, tableShape } from "../features/csv/csv";
+import { columnNames, firstFilledRecord, parseDelimited, parseTable, tableShape } from "../features/csv/csv";
 import { fc } from "./fc";
 
 /** Properties of the table reader behind the viewer, the Files tiles and the Notebook (`features/csv`). */
@@ -17,6 +19,9 @@ const cellText = fc.oneof(
   fc.stringMatching(/^[A-Za-z0-9 .+\-_]{0,8}$/),
   fc.constantFrom("", " ", "[Na+]", "{x}", "mean", "sd", "数据", "a,b", "a\tb", "x;y", "p|q", 'say "hi"', '"', "line1\nline2", "1e-3", "  padded  "),
 );
+
+/** A cell written without quoting though it holds a quote, as R's `quote = FALSE` does. */
+const inch = fc.constantFrom('OD (")', '12" pipe', '5"', '6" x 4"', '3\'4"');
 
 const header = fc
   .array(fc.oneof(cellText, fc.constantFrom("mean", "mean", "mean.1", "3", "0")), { minLength: 1, maxLength: 6 })
@@ -40,6 +45,43 @@ const filledWidth = (row: string[]) => {
   return width;
 };
 
+/** The rows `share.js` draws for a CSV when a visitor clicks its card. */
+async function sharePage(): Promise<(csv: string) => Promise<string[][]>> {
+  class Element {
+    children: Element[] = [];
+    onclick = () => {};
+    private text = "";
+    constructor(readonly tag: string) {}
+    appendChild = (child: Element) => this.children.push(child);
+    get textContent(): string {
+      return this.text;
+    }
+    set textContent(value: string) {
+      this.children = [];
+      this.text = value;
+    }
+  }
+  const ids: Record<string, Element> = {};
+  const byId = (id: string) => (ids[id] ??= new Element("div"));
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const view = { artifacts: [{ filename: "t.csv", content_type: "text/csv", sha256: "0" }] };
+  let csv = "";
+  runInNewContext(readFileSync(new URL("../../../openai4s/server/webui/share/share.js", import.meta.url), "utf8"), {
+    document: { createElement: (tag: string) => new Element(tag), getElementById: byId, querySelectorAll: () => [] },
+    fetch: async (path: string) => ({ ok: true, json: async () => (path === "/api/view" ? view : {}), text: async () => csv }),
+    navigator: {},
+    window: { location: {} },
+  });
+  await settle();
+  return async (text) => {
+    csv = text;
+    byId("artifact-grid").children[0]!.onclick();
+    await settle();
+    const table = byId("preview-body").children[0]!;
+    return table.children.map((tr) => tr.children.map((cell) => cell.textContent));
+  };
+}
+
 describe("reading a delimited table", () => {
   /**
    * Rule: a CSV or TSV, declared by name or type or recognised from a header
@@ -50,15 +92,12 @@ describe("reading a delimited table", () => {
    * the Files tile shows agreeing with it.
    * Generalises: 613bf0c53, 54ef6e8cf
    */
-  it("keeps every header and every cell", () => {
-    fc.assert(
+  it("keeps every header and every cell", async () => {
+    await fc.assert(
       fc.property(table, ({ header: head, rows, sep, declared, eol, leadingBlank, trailingEol }) => {
         const sniffed = declared === "none";
-        if (sniffed) {
-          // A header of one cell names no delimiter, and an opening bracket
-          // with nothing declaring the file reads as JSON.
-          fc.pre(head.length >= 2 && !/^\s*[[{]/.test(head[0] as string));
-        }
+        // A header of one cell names no delimiter.
+        fc.pre(!sniffed || head.length >= 2);
         fc.pre(rows.some((row) => !blank(row)));
         const text =
           (leadingBlank ? eol : "") +
@@ -96,6 +135,148 @@ describe("reading a delimited table", () => {
           });
         });
       }),
+      // A bracketed first name of an undeclared table is drawn once in some 200 runs.
+      { examples: [[{ header: ["[Na+]", "conc"], rows: [["140", "7.4"]], sep: "\t", declared: "none", eol: "\n", leadingBlank: false, trailingEol: true }]] },
+    );
+  });
+
+  /**
+   * Rule: every column has a key of its own: its name, or where that is taken
+   * the first of `.1`, `.2`, … that is not.
+   */
+  it("gives a repeated name the first suffix that is free", async () => {
+    const name = fc.constantFrom("", "a", "a", "a.1", "a.2", "a.1.1", ".1", "3", "4", "4.1");
+    await fc.assert(
+      fc.property(fc.array(name, { maxLength: 12 }), fc.nat({ max: 5 }), (names, past) => {
+        const keys: string[] = [];
+        for (let i = 0; i < names.length + past; i++) {
+          const base = names[i] ?? String(i);
+          const free = [base, ...Array.from({ length: i + 1 }, (_, n) => `${base}.${n + 1}`)].find((key) => !keys.includes(key));
+          keys.push(free!);
+        }
+        expect(columnNames(names, names.length + past)).toEqual(keys);
+      }),
+    );
+  });
+
+  /**
+   * Rule: where the first name runs over a line break, the character behind its
+   * closing quote separates the columns, whatever the names behind it hold.
+   */
+  it("finds an undeclared delimiter behind a first name with a line break", async () => {
+    // As pandas writes a table: a name that holds another delimiter is not quoted for it.
+    const name = fc.oneof(cellText, fc.constantFrom("buffer (NaCl, KCl, Tris)", "a; b; c", "P(x|y|z)", "a\tb\tc"));
+    await fc.assert(
+      fc.property(fc.constantFrom("dose\n(mg)", "dose, total\n(mg)", 'x\n"y"'), fc.array(name, { minLength: 1, maxLength: 4 }), fc.constantFrom(...DELIMITERS), (first, names, sep) => {
+        const text = [first, ...names].map((cell) => writeCell(cell, sep, false)).join(sep) + "\n" + ["1", ...names.map(() => "2")].join(sep) + "\n";
+        const shape = tableShape(text, { filename: "table", content_type: "text/plain" });
+        expect(shape?.head).toEqual([["1", ...names.map(() => "2")]]);
+        expect(shape?.columns[0]).toBe(first);
+      }),
+    );
+  });
+
+  /**
+   * Rule: the first record is the header as written, the line breaks of its
+   * quoted cells included, and nothing of the rows below. A quote inside a
+   * cell written without quoting (`12" pipe`) is text wherever it stands.
+   */
+  it("ends the header's record where the header ends", async () => {
+    const row = fc.array(fc.oneof(cellText.map((cell) => writeCell(cell, ",", true)), inch), { minLength: 1, maxLength: 5 });
+    await fc.assert(
+      fc.property(
+        row.filter((cells) => cells.join("").trim() !== ""),
+        fc.array(row, { maxLength: 6 }),
+        fc.constantFrom(...DELIMITERS),
+        fc.constantFrom("", "\n", " \n\n"),
+        (head, rows, sep, blankLines) => {
+          const text = blankLines + [head, ...rows].map((cells) => cells.join(sep)).join("\n");
+          expect(firstFilledRecord(text)).toBe(head.join(sep));
+        },
+      ),
+    );
+  });
+
+  /**
+   * Rule: rows whose cells are quoted as a CSV writer quotes them, or hold a
+   * quote without being quoted (`12" pipe`), read back cell for cell. From
+   * the beginning of such a file, the rows that are whole in it and no more.
+   */
+  it("reads a quote inside a cell as text, and only whole rows of a prefix", async () => {
+    const cell = fc.oneof(
+      fc.record({ value: cellText, bare: fc.constant(false) }),
+      fc.record({ value: inch, bare: fc.constant(true) }),
+    );
+    await fc.assert(
+      fc.property(
+        fc.array(fc.array(cell, { minLength: 1, maxLength: 5 }), { minLength: 1, maxLength: 6 }),
+        fc.constantFrom(...DELIMITERS),
+        fc.double({ min: 0, max: 1, noNaN: true }),
+        (cells, sep, at) => {
+          const lines = cells.map((row) => row.map((c) => (c.bare ? c.value : writeCell(c.value, sep, true))).join(sep) + "\n");
+          const text = lines.join("");
+          const values = cells.map((row) => row.map((c) => c.value));
+          expect(parseDelimited(text, sep)).toEqual(values);
+          const cut = Math.floor(at * text.length);
+          let whole = 0;
+          for (let end = 0; whole < lines.length && (end += lines[whole]!.length) <= cut; ) whole++;
+          expect(parseDelimited(text.slice(0, cut), sep, true)).toEqual(values.slice(0, whole));
+        },
+      ),
+    );
+  });
+
+  /**
+   * Rule: a quote that opens a cell and is never closed as one takes no row
+   * into that cell. Where no cell ends with a quote, each line is a row and
+   * reads as it does alone.
+   */
+  it("keeps the rows apart below a stray opening quote", async () => {
+    const cell = fc.array(fc.constantFrom('"', '""', "12", " "), { maxLength: 4 }).map((parts) => parts.join("") + "x");
+    const line = fc.array(cell, { minLength: 1, maxLength: 4 }).map((cells) => cells.join(","));
+    await fc.assert(
+      fc.property(fc.array(line, { minLength: 1, maxLength: 6 }), (lines) => {
+        expect(parseDelimited(lines.join("\n"), ",")).toEqual(lines.map((one) => parseDelimited(one, ",")[0]));
+      }),
+    );
+  });
+
+  /**
+   * Rule: the page of a shared session, which cannot load the workbench's
+   * reader and has its own, draws the rows that parseDelimited reads.
+   */
+  it("reads a CSV on the share page as the workbench does", async () => {
+    const draw = await sharePage();
+    const piece = fc.constantFrom("a", "b", ",", '"', '""', " ", "\t", "\u00a0", "\n", "\r\n", "\r", '"a, b"', '"a\nb"', '12" pipe');
+    await fc.assert(
+      fc.asyncProperty(fc.array(piece, { maxLength: 30 }), async (pieces) => {
+        const text = pieces.join("");
+        expect(await draw(text), JSON.stringify(text)).toEqual(parseDelimited(text, ",").filter((row) => !blank(row)));
+      }),
+    );
+  });
+
+  /**
+   * Rule: the beginning of a JSON table reads as the records that are whole in
+   * it, whatever they hold, and as no table where there is none.
+   */
+  it("reads the whole records of the beginning of a JSON table", async () => {
+    await fc.assert(
+      fc.property(
+        fc.array(fc.dictionary(fc.string({ maxLength: 4 }), fc.jsonValue({ maxDepth: 3 }), { maxKeys: 4 }), { minLength: 1, maxLength: 5 }),
+        fc.constantFrom(["[", "]"], [" [\n ", " ]\n"], ['{"rows":[', "]}"], ['{"n": [1, "]"], "data" : [ ', "], \"end\": {}}"]),
+        fc.constantFrom(0, 2),
+        fc.double({ min: 0, max: 1, noNaN: true }),
+        (records, [open, close], indent, at) => {
+          const written = records.map((record) => JSON.stringify(record, null, indent));
+          const text = open + written.join(",") + close;
+          const cut = Math.floor(at * text.length);
+          let whole = 0;
+          for (let end = open!.length - 1; whole < written.length && (end += 1 + written[whole]!.length) <= cut; ) whole++;
+          const read = parseTable(text.slice(0, cut), { filename: "t.json" }, true);
+          expect(JSON.stringify(read)).toBe(JSON.stringify(whole ? records.slice(0, whole) : null));
+        },
+      ),
     );
   });
 
@@ -104,8 +285,8 @@ describe("reading a delimited table", () => {
    * table whose columns are the positions, each value kept as it was.
    * Generalises: a5764cd7a
    */
-  it("reads a JSON list of lists as positional columns", () => {
-    fc.assert(
+  it("reads a JSON list of lists as positional columns", async () => {
+    await fc.assert(
       fc.property(
         fc.array(fc.array(fc.jsonValue({ maxDepth: 2 }), { maxLength: 5 }), { minLength: 1, maxLength: 6 }),
         fc.constantFrom({ filename: "values.json" }, { filename: "values" }),

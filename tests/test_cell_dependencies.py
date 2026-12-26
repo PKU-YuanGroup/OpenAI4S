@@ -248,6 +248,22 @@ def test_staleness_travels_only_along_the_variable_the_consumer_read():
     ]
 
 
+def test_a_reason_names_the_same_stale_cell_however_many_cells_come_before():
+    """`both` read from two stale cells; its reason named either one."""
+    cells = (
+        ("one", "b = a + 1"),
+        ("two", "c = a + 2"),
+        ("both", "print(b, c)"),
+        ("again", "a = 0"),
+    )
+    for before in range(20):
+        rows = _rows(*((f"h{n}", "print(0)") for n in range(before)), *cells)
+        assert compute_stale_cells(rows)[before + 2]["stale_reasons"] == [
+            f"depends on one (S{before + 1}): "
+            f"variable 'a' was superseded by again (S{before + 4})"
+        ], before
+
+
 def test_loop_targets_and_underscore_temporaries_carry_no_staleness():
     """NB-1: `i`, `f` and `_seq` were blamed for most of a 47-cell Notebook."""
     cells = _rows(

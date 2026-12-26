@@ -423,6 +423,26 @@ describe("flag=0 fallback + workbench profile fetch", () => {
     expect(host.querySelector("table.sheet")).toBeTruthy();
   });
 
+  it("draws every row of a table that writes inch marks in its cells", async () => {
+    setArtifactsFetch(async () => jsonResponse('id,name,OD\n1,12" pipe,8.6\n2,elbow,6.6\n3,5" tee,5.5\n4,cap,4.5\n'));
+    const host = document.body.children[0] as unknown as FakeEl;
+    renderTableArtifact(
+      host as unknown as HTMLElement,
+      { id: "art-1", filename: "fittings_small.csv", version_id: "v1" },
+      "/files/fittings_small.csv",
+      { workbenchOn: false, capabilities: [] },
+    );
+    await flush();
+    expect(host.querySelector(".renderer-note")!.textContent).toBe("4 rows × 3 columns");
+    const cells = host.querySelector("table.sheet")!.querySelectorAll("tr").map((tr) => tr.querySelectorAll("td").map((td) => td.textContent));
+    expect(cells.filter((row) => row.length)).toEqual([
+      ["1", '12" pipe', "8.6"],
+      ["2", "elbow", "6.6"],
+      ["3", '5" tee', "5.5"],
+      ["4", "cap", "4.5"],
+    ]);
+  });
+
   it("workbench fetches profile with version_id only and streams export via href", async () => {
     const calls: string[] = [];
     setArtifactsFetch(async (url) => {

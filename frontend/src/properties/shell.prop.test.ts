@@ -30,12 +30,12 @@ describe("serving under a base path", () => {
    * segments, so no meta value can send a request off the origin.
    * Generalises: 0b7230e6f
    */
-  it("keeps every request on the origin and inside the base", () => {
+  it("keeps every request on the origin and inside the base", async () => {
     const appPath = fc
       .tuple(fc.array(fc.stringMatching(/^[A-Za-z0-9._~%:@!$&'()*+,;=-]{0,8}$/), { maxLength: 4 }), fc.constantFrom("", "?q=1", "#top", "?a=b#c"))
       .map(([parts, tail]) => "/" + parts.join("/") + tail)
       .filter((p) => p[1] !== "/" && p[1] !== "\\");
-    fc.assert(
+    await fc.assert(
       fc.property(plainBase, appPath, (base, path) => {
         const url = withBase(path, base);
         expect(url.startsWith(base + "/")).toBe(true);
@@ -50,7 +50,7 @@ describe("serving under a base path", () => {
       fc.constantFrom("//evil.example", "https://evil.example", "/a/../b", "/./a", "/a//b", "/a%2fb", "/a?x", "/a#x", "\\\\evil", "/\\evil", "/a:b", "javascript:alert(1)", "", "/"),
       fc.string({ unit: "binary", maxLength: 12 }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(metaContent, (content) => {
         const doc = { querySelector: () => ({ getAttribute: () => content }) };
         const base = readBasePath(doc);
@@ -115,12 +115,12 @@ describe("links to search results", () => {
    * data:, protocol-relative and every other URL become no link.
    * Generalises: 06ecacf84, 5498206ae, 6915a86ac
    */
-  it("links only http and https", () => {
+  it("links only http and https", async () => {
     const scheme = fc.constantFrom("http", "https", "HTTPS", "Http", "javascript", "JaVaScRiPt", "data", "vbscript", "file", "ftp", "blob", "");
     const url = fc
       .tuple(fc.constantFrom("", " ", "\t", "\n"), scheme, fc.constantFrom("://", ":", ":/", "//", ":\\\\"), fc.stringMatching(/^[A-Za-z0-9.\-/:?=&#%<>"' ()]{0,20}$/), fc.constantFrom("", " "))
       .map((parts) => parts.join(""));
-    fc.assert(
+    await fc.assert(
       fc.property(fc.oneof(url, fc.string({ maxLength: 20 })), (value) => {
         const href = searchResultHttpUrl(value);
         const trimmed = value.trim();

@@ -1,5 +1,5 @@
-import { delimiterFor, parseDelimited, parseTable, tableShape } from "../csv/csv";
-import { columnType, excerpt, tableSummary, type ColumnType } from "../messages/answerFiles";
+import { tableShape } from "../csv/csv";
+import { columnType, excerpt, type ColumnType } from "../messages/answerFiles";
 import { renderMd } from "../md/render";
 import { historyT } from "../messages/copy";
 import { _thumbCache, artifacts as artifactsSignal } from "../../stores/artifacts";
@@ -190,14 +190,6 @@ function thumbRead<T>(
   return promise;
 }
 
-/** The first line's cells, for a data tile that only has a prefix. */
-function partialColumns(text: string, a: ArtifactRow): string[] {
-  const firstLine = text.replace(/\r/g, "").split("\n", 1)[0] || "";
-  const separator = delimiterFor(a.filename, a.content_type, firstLine);
-  const row = parseDelimited(firstLine, separator)[0] || [];
-  return row.map((cell) => cell.trim()).filter(Boolean);
-}
-
 /** A text tile: its first 16 lines, at most 900 characters; null when binary. */
 function textSnippet(txt: string): string | null {
   if (looksBinary(txt)) return null;
@@ -315,41 +307,30 @@ function dataCol(iconName: string, label: string, type?: ColumnType): HTMLElemen
   return c;
 }
 
-/** Data rows a column's type is read from, as the answer cards read it. */
-const TYPE_ROWS = 200;
-
 /**
- * H-92: the type of each of the first `count` columns, by the inference the
- * answer cards use (`messages/answerFiles.ts` `columnType`). Every column was
- * shown with the same "T", numeric ones included. A delimited file is read
- * through the answer card's own `tableSummary` (whole rows of a prefix only);
- * a JSON table, read whole, by its rows' values.
+ * What a data tile shows of a table: its shape, and its first `count` columns
+ * with the type (H-92) the answer cards infer (`messages/answerFiles.ts`
+ * `columnType`). Names and types come from one reading: paired by position from
+ * two, a blank name (`df.to_csv()` leaves the index's blank) or another
+ * delimiter moved every type to its neighbour. Without a whole row, a column has
+ * no type.
  */
-export function tileColumnTypes(
+export function tileTable(
   text: string,
   a: ArtifactRow,
   truncated: boolean,
   count = 3,
-): ColumnType[] {
-  const name = String(a.filename || "");
-  const delimited = /\.(csv|tsv)$/i.test(name) || /\bcsv\b|tab-separated/i.test(String(a.content_type || ""));
-  if (delimited) {
-    const summary = tableSummary(text, name, truncated);
-    return summary ? summary.columns.slice(0, count).map((column) => column.type) : [];
-  }
-  if (truncated) return [];
-  const rows = parseTable(text, a);
-  if (!rows || !rows.length) return [];
-  return Object.keys(rows[0] || {})
-    .slice(0, count)
-    .map((key) =>
-      columnType(
-        rows.slice(0, TYPE_ROWS).map((row) => {
-          const value = row[key];
-          return value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
-        }),
-      ),
-    );
+): { rows: number; width: number; columns: Array<{ name: string; type?: ColumnType }> } | null {
+  const shape = tableShape(text, a, truncated);
+  if (!shape) return null;
+  const { rows, columns, head } = shape;
+  return {
+    rows,
+    width: columns.length,
+    columns: columns.slice(0, count).map((name, i) =>
+      head.length ? { name, type: columnType(head.map((row) => row[i] ?? "")) } : { name },
+    ),
+  };
 }
 
 /** "241 行 · 11 列" / "241 rows · 11 columns", in the reader's language. */
@@ -375,32 +356,24 @@ function fillDataPreview(d: HTMLElement, a: ArtifactRow): void {
     a,
     (read) => ({
       truncated: read.truncated,
-      shape: read.truncated ? null : tableShape(read.text, a),
-      columns: read.truncated ? partialColumns(read.text, a) : [],
-      types: tileColumnTypes(read.text, a, read.truncated),
+      table: tileTable(read.text, a, read.truncated),
       encoding: read.encoding,
     }),
     d,
   )
-    .then((state) => {
+    .then(({ truncated, table, encoding }) => {
       if (d.isConnected === false) return;
       d.innerHTML = "";
-      if (state.truncated) {
-        // Only a prefix was read: name the columns, never a row count.
-        const rc = d.appendChild(el("div", "rc", filesT("files.thumb.partial")));
-        encodingBadge(rc, state.encoding);
-        state.columns.slice(0, 3).forEach((cn, i) => d.appendChild(dataCol("type", cn, state.types[i])));
-        return;
-      }
-      if (!state.shape) {
+      if (!table && !truncated) {
         // R1-UIB-8: in the reader's language ("数据"), not a fixed English word.
         d.appendChild(dataCol("table", filesT("files.thumb.data")));
         return;
       }
-      const { rows, columns: cols } = state.shape;
-      const rc = d.appendChild(el("div", "rc", thumbShapeLabel(rows, cols.length)));
-      encodingBadge(rc, state.encoding);
-      cols.slice(0, 3).forEach((cn, i) => d.appendChild(dataCol("type", cn, state.types[i])));
+      // Only a prefix was read: name the columns, never a row count.
+      const shape = table && !truncated ? thumbShapeLabel(table.rows, table.width) : filesT("files.thumb.partial");
+      const rc = d.appendChild(el("div", "rc", shape));
+      encodingBadge(rc, encoding);
+      table?.columns.forEach(({ name, type }) => d.appendChild(dataCol("type", name, type)));
     })
     .catch((error: unknown) => {
       if (d.isConnected === false) return;

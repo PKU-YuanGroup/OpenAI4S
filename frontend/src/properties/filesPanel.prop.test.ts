@@ -316,7 +316,7 @@ describe("a PDF card's picture", () => {
    * an image is listed.
    * Generalises: f8dfbb16c
    */
-  it("is a same-named image of its session that no listing calls deleted", () => {
+  it("is a same-named image of its session that no listing calls deleted", async () => {
     const listing = fc.record({
       id: fc.constantFrom("a1", "a2", "a3", "a4"),
       stem: fc.constantFrom("fig", "fig2", "Fig"),
@@ -324,7 +324,7 @@ describe("a PDF card's picture", () => {
       session: fc.constantFrom("f1", "f2"),
       deleted: fc.option(fc.boolean(), { nil: undefined }),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(listing, { maxLength: 8 }), (raw) => {
         const pdf = {
           id: "pdf",

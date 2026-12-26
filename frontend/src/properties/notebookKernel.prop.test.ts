@@ -93,8 +93,8 @@ describe("the Notebook's kernel descriptions", () => {
    * language that is.
    * Generalises: 379583616, ca4699325, 6439a3869
    */
-  it("agree with each other, and do not depend on which language ran", () => {
-    fc.assert(
+  it("agree with each other, and do not depend on which language ran", async () => {
+    await fc.assert(
       fc.property(slot, slot, (python, r) => {
         for (const k of [
           kernel(python, r),
@@ -179,7 +179,7 @@ describe("a manual Cell's receipt", () => {
    * (a full quota) or blocks site storage altogether.
    * Generalises: 567382d25
    */
-  it("protects a just-sent Cell as long whether or not storage keeps its stamp", () => {
+  it("protects a just-sent Cell as long whether or not storage keeps its stamp", async () => {
     const working = () => {
       const m = new Map<string, string>();
       return {
@@ -205,7 +205,7 @@ describe("a manual Cell's receipt", () => {
       removeItem: () => undefined,
     });
     vi.useFakeTimers({ toFake: ["Date"] });
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.integer({ min: 1_000_000, max: 2_000_000_000_000 }),
         fc.nat({ max: 2 * REPL_RECEIPT_GRACE_MS }),
@@ -233,7 +233,7 @@ describe("a kernel_status message's sandbox", () => {
   // half of the security state, scrubbed as every other security write is,
   // and keeps the permission half the Timeline already read.
   // Generalises: 296b614df
-  it("replaces only the scrubbed sandbox half of the security state", () => {
+  it("replaces only the scrubbed sandbox half of the security state", async () => {
     const text = fc.oneof(fc.string({ maxLength: 8 }), fc.string({ minLength: 40, maxLength: 600 }));
     const sandboxRaw = fc.record(
       {
@@ -251,7 +251,7 @@ describe("a kernel_status message's sandbox", () => {
       mode: fc.constantFrom("ask", "auto", "deny", "read-only"),
       pending_count: fc.nat({ max: 9 }),
     });
-    fc.assert(
+    await fc.assert(
       fc.property(fc.option(fc.tuple(sandboxRaw, permissionRaw), { nil: null }), sandboxRaw, (prior, sandbox) => {
         const before = prior ? sanitizeSecurity({ sandbox: prior[0], permission: prior[1] }) : null;
         securityState.value = before;
