@@ -444,6 +444,30 @@ HARVEST_RETRY_WINDOW_S = 900
 # are missing. A stop reads it back, to tell a first failure from a second.
 _HARVEST_PENDING = "harvest pending: "
 
+# What a live row says once a poll has found the job over and nothing shows how
+# it went. The row stays live, because the job may have done all its work; this
+# is why it still says `running`, and what a person can do. The first one ends
+# with the job's directory. The page looks both up by their text, to say them in
+# the reader's language (`SERVICE_REASONS` in the timeline's `copy.ts`).
+_NO_PROCESS = (
+    "no process of this job was found on the host, and no exit code that can be "
+    "read (it may have been killed, or its host restarted), so its outcome is not "
+    "known; its record says running until a cancel is confirmed; before submitting "
+    "it again, look at what it left on the host in: "
+)
+_NO_CODE_IN_SANDBOX = (
+    "the sandbox reports this job as over, but no exit code can be read, so its "
+    "outcome is not known and its files were not collected; the sandbox may still "
+    "be billing; its record says running until a cancel is confirmed, and a cancel "
+    "destroys the sandbox with everything in it, other jobs included"
+)
+
+
+def harvest_dir_name(job_id: str) -> str:
+    """The folder that a job's files are brought into, under the workspace's ``hpc``."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", str(job_id or "")).strip("._") or "job"
+
+
 # How much of a remote command's stderr is ever kept. Only a tail is reported,
 # and the transfer runs for as long as its timeout allows, so a remote that
 # writes stderr continuously would otherwise grow the daemon's heap without
@@ -684,12 +708,32 @@ def _parse_ssh_submit_ack(stdout: str) -> tuple[str, str]:
 # because every HTTP request builds its own: a cancel and a refresh would then
 # build the same archive in the same remote directory, each deleting the other's.
 _COLLECT_LOCKS_GUARD = threading.Lock()
-_COLLECT_LOCKS: dict[str, threading.Lock] = {}
+_COLLECT_LOCKS: dict[str, threading.RLock] = {}
+_HOLDING = threading.local()
 
 
-def _collect_lock(job_id: str) -> threading.Lock:
+def _collect_lock(job_id: str) -> threading.RLock:
     with _COLLECT_LOCKS_GUARD:
-        return _COLLECT_LOCKS.setdefault(job_id, threading.Lock())
+        return _COLLECT_LOCKS.setdefault(job_id, threading.RLock())
+
+
+@contextmanager
+def hold_collected_jobs() -> Iterator[None]:
+    """Keep every job that this thread collects locked until the block is over.
+
+    For a caller that registers the files itself. A run that waits for the job is
+    answered as soon as the lock is free, and may end right then. Files that are
+    not registered by that time it takes for its own.
+    """
+    outer = getattr(_HOLDING, "locks", None)
+    locks: list[threading.RLock] = []
+    _HOLDING.locks = locks
+    try:
+        yield
+    finally:
+        _HOLDING.locks = outer
+        for lock in locks:
+            lock.release()
 
 
 _SSH_CANCEL_TAG = "OPENAI4S_CANCEL"
@@ -1612,7 +1656,7 @@ class ComputeManager:
         is re-checked for containment against the root resolved at construction
         — before any cell had run.
         """
-        name = re.sub(r"[^A-Za-z0-9._-]+", "_", str(job_id or "")).strip("._") or "job"
+        name = harvest_dir_name(job_id)
         if os.path.islink(self._hpc_root):
             raise ComputeError(
                 "the harvest root is a symlink; refusing to write through it",
@@ -1641,7 +1685,7 @@ class ComputeManager:
         cell cannot pre-create it. This is where the *trusted* manifest is
         built — the workspace copy is only for `save_artifact` reachability.
         """
-        name = re.sub(r"[^A-Za-z0-9._-]+", "_", str(job_id or "")).strip("._") or "job"
+        name = harvest_dir_name(job_id)
         return Path(tempfile.mkdtemp(prefix=f"{name}-", dir=str(self._hpc_stage_root)))
 
     def _publish_harvest(self, staging: Path, dest: Path) -> None:
@@ -1812,6 +1856,18 @@ class ComputeManager:
             return
         job["reason"] = reason
         self._persist(job["job_id"], status=row["status"], reason=reason)
+
+    def _note_no_process(self, job: dict, *, found: bool) -> None:
+        """Say on a live ssh job that its process is gone, or take that back.
+
+        One host name can stand for several login nodes, and each poll reaches
+        one of them. So the process can be missing today and there tomorrow,
+        which is one more reason why a poll must not call the job failed.
+        """
+        if not found:
+            self._note_live(job, f"{_NO_PROCESS}{job['workdir']}")
+        elif str(self._recorded(job).get("reason") or "").startswith(_NO_PROCESS):
+            self._note_live(job, "")
 
     @staticmethod
     def _files_pending(row: dict) -> bool:
@@ -3253,6 +3309,12 @@ class ComputeManager:
 
     def _collect(self, job: dict) -> dict:
         """Probe one job and, if it is over, collect it. Under its lock."""
+        held = getattr(_HOLDING, "locks", None)
+        if held is not None:
+            # Once more, so that it is not free yet when our caller gives it back.
+            lock = _collect_lock(job["job_id"])
+            lock.acquire()
+            held.append(lock)
         if self._split(job["provider"])[0] == "ssh":
             return self._result_ssh(job)
         return self._result_byoc(job)
@@ -3312,7 +3374,10 @@ class ComputeManager:
                 # stay free to resolve it. It also keeps the job inside
                 # _live_count() — a job we cannot account for is conservatively
                 # still occupying its slot, rather than freeing capacity we
-                # have no evidence is free.
+                # have no evidence is free. What the row gets is a note, and
+                # only when the sandbox has not been given to a later job.
+                if self._last_in_sandbox(job):
+                    self._note_live(job, _NO_CODE_IN_SANDBOX)
                 return {
                     "status": "unknown",
                     "job_id": job["job_id"],
@@ -3540,12 +3605,21 @@ class ComputeManager:
         # writes it only when the deadline it was given is what ended the run,
         # so the host never has to infer a walltime kill from the number 124 —
         # which a command is free to exit with on its own, deadline or not.
+        # `LEFT` says that a wrapper without an exit code left something running.
+        # It is not the whole job: it can be killed on its own, and a stop ends
+        # it first while the rest still saves its files.
         probe = (
             f"if kill -0 {shlex.quote(pid)} 2>/dev/null; then echo RUNNING; "
             f"elif [ -f {workdir}/.rc ]; then "
             f'printf "RC %s %s\\n" "$(cat {workdir}/.rc)" '
             f'"$([ -f {workdir}/.timeout ] && echo TIMEOUT || echo -)"; '
-            f"else echo NORC; fi"
+            f"else _o4s_left=; "
+            f"for _o4s_g in {shlex.quote(str(job.get('pgid') or ''))} "
+            f"$(cat {workdir}/.pgid 2>/dev/null); do "
+            # -0 is the group of this very shell, and -1 is every process.
+            f'case "$_o4s_g" in 0|1) ;; '
+            f'*) kill -0 -"$_o4s_g" 2>/dev/null && _o4s_left=" LEFT" ;; esac; '
+            f'done; echo "NORC$_o4s_left"; fi'
         )
         try:
             check = _run_capped(self._ssh_argv(alias, probe), timeout=30)
@@ -3563,11 +3637,13 @@ class ComputeManager:
             )
         out = check.stdout.decode("utf-8", "replace").strip()
         if out == "RUNNING":
+            self._note_no_process(job, found=True)
             return {"status": "running", "job_id": job["job_id"]}
-        if out == "NORC":
+        if out in ("NORC", "NORC LEFT"):
             # The process is gone but left no exit code: OOM-killed, host
             # rebooted, or SIGKILLed. Reporting success here is exactly the
             # false-success this state exists to prevent.
+            self._note_no_process(job, found=out != "NORC")
             return self._ssh_unknown(
                 job,
                 "remote process is no longer alive but wrote no exit code "
@@ -3583,6 +3659,10 @@ class ComputeManager:
         try:
             exit_code = int(rc_text)
         except ValueError:
+            if parts[:1] == ["RC"]:
+                # The probe did look, and found no process. Any other text, such
+                # as a login banner, says nothing about the job.
+                self._note_no_process(job, found=False)
             return self._ssh_unknown(job, f"unparseable exit code {rc_text!r}")
 
         # Extract and hash under a host-owned staging dir, never the kernel-

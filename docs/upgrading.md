@@ -123,6 +123,17 @@ What else changes:
   such a job, and one whose second number is 1 has lost the process that kept
   its record, as after such a cancel. `kill -TERM -<pid>`, with the first number
   of that line after the minus sign, ends its work.
+- **Refreshing a remote job.** When no process of a job is left and the job
+  wrote no exit code, a refresh now says so on the job: its outcome is not
+  known, and its files are on the host, in `~/.openai4s-jobs/<job_id>/`. The
+  job goes on saying running until a cancel is confirmed, because it may have
+  finished its work. A job that its sandbox reports as over without an exit
+  code gets a note as well, because the sandbox may still be billing. A refresh
+  also lists only the files that it brought back. 1.0.4 listed whatever had
+  changed in the workspace meanwhile, such as a file that a Cell was still
+  writing. And when a Cell that was running at the time ended, 1.0.4 listed the
+  job's files again, as that Cell's own. Now a Cell lists them only if it wrote
+  to them itself. Files that a cancel brings back are treated in the same way.
 - **Stopping a kernel.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
