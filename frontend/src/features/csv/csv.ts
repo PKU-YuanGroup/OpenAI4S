@@ -199,12 +199,14 @@ export function firstFilledRecord(raw: string): string {
 }
 
 /** A delimited table's column names and the rows under its header, blank rows left out. */
-function readGrid(text: string, a: ArtifactRef, cut: boolean): { columns: string[]; rows: string[][] } | null {
+function readGrid(text: string, a: ArtifactRef, cut: boolean): { columns: string[]; rows: string[][] } {
   const raw = withoutCr(String(text == null ? "" : text));
-  const sep = delimiterFor(a.filename, a.content_type, firstFilledRecord(raw));
+  const first = firstFilledRecord(raw);
+  const sep = delimiterFor(a.filename, a.content_type, first);
   const rows = parseDelimited(raw, sep, cut).filter((r) => !isBlankRow(r));
-  if (rows.length < 2) return null;
-  const header = (rows[0] || []).map((c) => c.trim());
+  // A header longer than the text still names the columns before the cell it was cut in.
+  const names = rows[0] || (cut && parseDelimited(first, sep)[0]?.slice(0, -1)) || [];
+  const header = names.map((c) => c.trim());
   let width = header.length;
   for (let i = 1; i < rows.length; i++) width = Math.max(width, filledWidth(rows[i] || []));
   return { columns: columnNames(header, width), rows: rows.slice(1) };
@@ -246,7 +248,7 @@ export function parseTable(
     return null;
   }
   const grid = readGrid(text, a, cut);
-  if (!grid) return null;
+  if (!grid.rows.length) return null;
   return grid.rows.map((l) => {
     const o: Record<string, unknown> = {};
     grid.columns.forEach((c, i) => {
@@ -256,19 +258,29 @@ export function parseTable(
   });
 }
 
+/** The rows `tableShape` keeps the cells of. */
+const HEAD_ROWS = 200;
+
 /**
- * A table's row count and column names (in file order), which is all a Files
- * thumbnail shows. The answer is parseTable's, row for row, without its row
- * objects.
+ * What a Files thumbnail reads off a table: its row count, its column names in
+ * file order, and as text the cells of its first rows, in the order of the
+ * columns. The answer is parseTable's, row for row, without its row objects; a
+ * `cut` text can also name its columns and hold no whole row.
  */
 export function tableShape(
   text: string,
   a: ArtifactRef = {},
-): { rows: number; columns: string[] } | null {
+  cut = false,
+): { rows: number; columns: string[]; head: string[][] } | null {
   if (readsAsJson(text, a)) {
-    const rows = parseTable(text, a);
-    return rows && rows.length ? { rows: rows.length, columns: Object.keys(rows[0] || {}) } : null;
+    const rows = parseTable(text, a, cut);
+    if (!rows) return null;
+    const columns = Object.keys(rows[0] || {});
+    const cell = (value: unknown): string =>
+      value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
+    return { rows: rows.length, columns, head: rows.slice(0, HEAD_ROWS).map((row) => columns.map((key) => cell(row[key]))) };
   }
-  const grid = readGrid(text, a, false);
-  return grid && { rows: grid.rows.length, columns: grid.columns };
+  const { columns, rows } = readGrid(text, a, cut);
+  if (!rows.length && !cut) return null;
+  return { rows: rows.length, columns, head: rows.slice(0, HEAD_ROWS) };
 }

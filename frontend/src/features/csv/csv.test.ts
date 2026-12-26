@@ -60,7 +60,7 @@ describe("a quote inside a cell is text", () => {
       [FITTINGS.replace(/,/g, "\t"), { filename: "fittings.txt" }],
     ] as const) {
       expect(parseTable(text, a)).toEqual(rows);
-      expect(tableShape(text, a)).toEqual({ rows: 4, columns: ["id", "name", "OD"] });
+      expect(tableShape(text, a)).toMatchObject({ rows: 4, columns: ["id", "name", "OD"] });
     }
   });
 
@@ -107,6 +107,15 @@ describe("a table read from a prefix of its file", () => {
       const rows = ends.filter((end) => end <= cut).length;
       expect(parseDelimited(text.slice(0, cut), ",", true), String(cut)).toEqual(whole.slice(0, rows));
     }
+  });
+
+  it("names the columns where no row under them is whole", () => {
+    const a = { filename: "t.csv" };
+    expect(tableShape("id,note\n1,abc", a, true)).toEqual({ rows: 0, columns: ["id", "note"], head: [] });
+    expect(parseTable("id,note\n1,abc", a, true)).toBeNull();
+    // Cut inside the header: the last name may go on.
+    expect(tableShape("id,note,le", a, true)).toEqual({ rows: 0, columns: ["id", "note"], head: [] });
+    expect(tableShape('id,"dose\n(m', a, true)).toEqual({ rows: 0, columns: ["id"], head: [] });
   });
 });
 
@@ -194,7 +203,7 @@ describe("undeclared tables, as pandas writes them", () => {
       { "": "plasma", "[Na+]": "140", "[Cl-]": "103" },
       { "": "cytosol", "[Na+]": "12", "[Cl-]": "4" },
     ]);
-    expect(tableShape(text, undeclared)).toEqual({ rows: 2, columns: ["", "[Na+]", "[Cl-]"] });
+    expect(tableShape(text, undeclared)).toMatchObject({ rows: 2, columns: ["", "[Na+]", "[Cl-]"] });
     expect(parseTable("\n\t{x}\nA\t1\n", undeclared)).toEqual([{ "": "A", "{x}": "1" }]);
   });
 
@@ -211,13 +220,13 @@ describe("undeclared tables, as pandas writes them", () => {
       { "dose\n(mg)": "5", response: "0.1" },
       { "dose\n(mg)": "10", response: "0.4" },
     ]);
-    expect(tableShape(text, undeclared)).toEqual({ rows: 2, columns: ["dose\n(mg)", "response"] });
+    expect(tableShape(text, undeclared)).toMatchObject({ rows: 2, columns: ["dose\n(mg)", "response"] });
   });
 
   it("finds the delimiter behind a header cell that holds an inch mark", () => {
     const text = 'pipe 5"\tlength\n1\t2\n';
     expect(parseTable(text, undeclared)).toEqual([{ 'pipe 5"': "1", length: "2" }]);
-    expect(tableShape(text, undeclared)).toEqual({ rows: 1, columns: ['pipe 5"', "length"] });
+    expect(tableShape(text, undeclared)).toMatchObject({ rows: 1, columns: ['pipe 5"', "length"] });
   });
 });
 
@@ -257,7 +266,7 @@ describe("array-of-array JSON tables", () => {
   });
 });
 
-describe("tableShape: parseTable's rows and columns without the rows (AUDIT P06)", () => {
+describe("tableShape: parseTable's rows and columns without the row objects (AUDIT P06)", () => {
   /** What the thumbnail reads off parseTable: the row count and the column set. */
   function fromParse(text: string, a: { filename?: string; content_type?: string }) {
     const rows = parseTable(text, a);
@@ -283,7 +292,16 @@ describe("tableShape: parseTable's rows and columns without the rows (AUDIT P06)
       ["", { filename: "t.csv" }],
     ];
     for (const [text, a] of cases) expect(shape(text, a)).toEqual(fromParse(text, a));
-    expect(tableShape("x,y,x\n1,2,3,4\n", { filename: "t.csv" })).toEqual({ rows: 1, columns: ["x", "y", "x.1", "3"] });
+    expect(tableShape("x,y,x\n1,2,3,4\n", { filename: "t.csv" })).toMatchObject({ rows: 1, columns: ["x", "y", "x.1", "3"] });
+  });
+
+  it("keeps the cells of the first rows in the order of the columns", () => {
+    expect(tableShape("x,2024\na,1\nb\n", { filename: "t.csv" })).toEqual({ rows: 2, columns: ["x", "2024"], head: [["a", "1"], ["b"]] });
+    expect(tableShape('[{"x":null,"y":{"z":1}},{"y":2}]', { filename: "t.json" })).toEqual({
+      rows: 2, columns: ["x", "y"], head: [["", '{"z":1}'], ["", "2"]],
+    });
+    const long = tableShape("x\n" + "1\n".repeat(300), { filename: "t.csv" });
+    expect([long?.rows, long?.head.length]).toEqual([300, 200]);
   });
 
   it("agrees with parseTable on generated delimited text", () => {

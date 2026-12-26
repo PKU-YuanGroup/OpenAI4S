@@ -10,5 +10,5 @@ Quotes read as in Python's `csv`, which the server previews a `.csv.gz` with: a 
 
 | File | Responsibility |
 | --- | --- |
-| [`csv.ts`](csv.ts) | `parseDelimited`, `delimiterFor`, `firstFilledRecord`, `parseTable`, and `tableShape` (row count and columns, for thumbnails). |
+| [`csv.ts`](csv.ts) | `parseDelimited`, `delimiterFor`, `firstFilledRecord`, `parseTable`, and `tableShape` (row count, columns and the cells of the first rows, for thumbnails; also of the beginning of a file). |
 | [`csv.test.ts`](csv.test.ts) | Quoted-newline sample: the same grid on every path; a quote inside a cell is text, with the rows Python's `csv` gives and the two readings that differ; a prefix leaves out the row it was cut in; a declared CSV is never sniffed as JSON; an undeclared table is read behind a blank corner cell and a header cell with a line break or an inch mark; the first record ends at its line where a quote is an inch mark; repeated headers and cells past the header keep their own columns; `tableShape` agrees with `parseTable`. |
