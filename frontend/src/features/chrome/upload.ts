@@ -23,6 +23,7 @@ import { addAttachment, bindAttachment, settleAttachment } from "./attachments";
 import { $, hint } from "./dom";
 import { carryDraftTo } from "./drafts";
 import { hostFn, isReady } from "./host";
+import { sessionBusy, sessionBusyText } from "./session-busy";
 import { askUploadConflict, uploadT, type UploadConflictBatch } from "./upload-conflict";
 
 export interface UploadResult {
@@ -296,11 +297,6 @@ function inSeries<T>(job: () => Promise<T>): Promise<T> {
   return next;
 }
 
-function sessionBusy(error: unknown): boolean {
-  const e = error as { status?: unknown; code?: unknown } | null;
-  return !!e && e.status === 409 && e.code === "trusted_capture_busy";
-}
-
 /** Poll the cheap status route, not the upload itself, until the run ends. */
 async function waitForIdle(frameId: string | null, attempt: number): Promise<void> {
   await UPLOAD_TIMING.sleep(Math.min(15000, 1000 * 2 ** attempt));
@@ -457,7 +453,7 @@ export function uploadFiles(
             /* the creation itself failed; the failure stays frame-less */
           }
         }
-        if (!several) hint(t("upload.failed", apiErrorText(error)), true);
+        if (!several) hint(t("upload.failed", sessionBusyText(error) ?? apiErrorText(error)), true);
         settleAttachment(attachment, { ok: false, frameId: targetFrame });
         return { ok: false, frameId: targetFrame, filename: file.name, error };
       }
@@ -477,7 +473,7 @@ export function uploadFiles(
               String(uploaded.length),
               String(results.length),
               failed
-                .map((result) => `${result.filename} (${apiErrorText(result.error)})`)
+                .map((result) => `${result.filename} (${sessionBusyText(result.error) ?? apiErrorText(result.error)})`)
                 .join("; "),
             ),
             true,

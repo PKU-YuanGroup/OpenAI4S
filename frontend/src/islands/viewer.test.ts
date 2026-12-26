@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import { isTextEditable, paintAnswerNote, renderViewer, retrievalSourcePanel } from "./viewer";
+import { isTextEditable, paintAnswerNote, renderViewer, retrievalSourcePanel, showVersions } from "./viewer";
 import { answerVersionNote } from "../features/artifacts/state";
 import { hint } from "../features/sessions/chrome";
 import { translate } from "../features/artifacts/api";
 import { filesT } from "../features/artifacts/copy";
+import { stubDocument, stubRoot, type StubNode } from "../features/artifacts/viewer-dom-stub";
 import { LANG, setLang } from "../i18n/runtime";
 import { copyFailedText } from "../features/chrome/clipboard";
+import { sessionBusyText } from "../features/chrome/session-busy";
 import { _artBust, dockArtifact } from "../stores/artifacts";
 import { resetStoreFields } from "../stores/signal-field";
 const menu = vi.hoisted(() => ({ open: vi.fn() }));
@@ -15,6 +17,12 @@ vi.mock("../features/execution/provenance", () => ({ renderProvenanceInto: vi.fn
 vi.mock("../features/autocomplete/editor", () => ({ edacTeardown: vi.fn(), bindEditorAutocomplete: vi.fn() }));
 vi.mock("./mol", () => ({ molTeardown: vi.fn() }));
 vi.mock("../features/chrome/modal", () => ({ openModalEl: vi.fn() }));
+// M-45: the rename prompt and the delete confirmation are the workbench's own dialog.
+vi.mock("../features/chrome/dialog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../features/chrome/dialog")>()),
+  askConfirm: async () => true,
+  askText: async () => "renamed.txt",
+}));
 
 describe("isTextEditable (app.js:9458-9461)", () => {
   it("rejects images, structures, and PDFs", () => {
@@ -569,6 +577,95 @@ describe("versions modal ownership (AUDIT A29)", () => {
       await vi.waitFor(() => expect(listReads).toBe(2));
       for (let i = 0; i < 3; i++) await new Promise((resolve) => setTimeout(resolve, 0));
     } finally { setArtifactsFetch(null); vi.unstubAllGlobals(); resetStoreFields(); }
+  });
+});
+
+/**
+ * The session gate refuses a person's change to a file while a run holds the
+ * workspace. The page printed the server's English sentence and its request
+ * id, in either language, and did not say that waiting is all it takes.
+ */
+describe("a change refused because the session is running", () => {
+  type Change = "restore" | "rename" | "delete";
+  const file = { id: "a", filename: "notes.txt", version_id: "v2" };
+  const busy = {
+    error: "session workspace is busy with another execution", code: "trusted_capture_busy", status: 409, request_id: "r1",
+  };
+
+  /** Makes one change that the server refuses with `answer`; returns what the page says about it. */
+  async function refused(change: Change, lang: "zh" | "en", answer: unknown): Promise<string> {
+    const before = LANG;
+    await setLang(lang);
+    resetStoreFields(); menu.open.mockReset(); vi.mocked(hint).mockClear();
+    const viewer = stubRoot(), history = stubRoot();
+    const nodes: Record<string, StubNode> = { "#modal": stubRoot(), "#modal-body": history };
+    vi.stubGlobal("document", { ...stubDocument(), getElementById: () => viewer, querySelector: (sel: string) => nodes[sel] ?? null });
+    setArtifactsFetch(async (url) => url.endsWith("/versions")
+      ? new Response(JSON.stringify({ versions: [
+        { version_id: "v2", ordinal: 2, is_latest: true }, { version_id: "v1", ordinal: 1, is_latest: false },
+      ] }))
+      : new Response(JSON.stringify(answer), { status: 409 }));
+    try {
+      dockArtifact.value = file;
+      if (change === "restore") {
+        void showVersions(file);
+        const button = () => history.descendants().find((node) => node.textContent === translate("versions.restore"));
+        const said = () => history.descendants().filter((node) => node.attrs.role === "alert");
+        // Tried twice: the button works again, and the second answer replaces the first.
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await vi.waitFor(() => expect(button()?.disabled).toBe(false));
+          button()!.onclick!();
+          expect(said()).toEqual([]);
+          await vi.waitFor(() => expect(said()).toHaveLength(1));
+        }
+        // In the dialog, beside that button: the dialog covers the session's status line.
+        expect(said()[0]!.parentNode!.parentNode).toBe(button()!.parentNode!.parentNode);
+        expect(hint).not.toHaveBeenCalled();
+        return said()[0]!.textContent;
+      }
+      renderViewer();
+      viewer.descendants().find((node) => node.innerHTML.includes('cx="12" cy="5"'))!.onclick!();
+      const items = menu.open.mock.calls[0]![1] as { label?: string; onClick?: () => void }[];
+      const label = translate(change === "rename" ? "folder.menu.rename" : "common.delete");
+      items.find((item) => item.label === label)!.onClick!();
+      await vi.waitFor(() => expect(hint).toHaveBeenCalled());
+      expect(vi.mocked(hint).mock.calls).toEqual([[expect.any(String), true]]);
+      return String(vi.mocked(hint).mock.calls[0]![0]);
+    } finally { setArtifactsFetch(null); vi.unstubAllGlobals(); resetStoreFields(); await setLang(before); }
+  }
+
+  it("a restore answered after its dialog closed says so on the session's status line", async () => {
+    resetStoreFields(); vi.mocked(hint).mockClear();
+    const modal = stubRoot(), history = stubRoot();
+    const nodes: Record<string, StubNode> = { "#modal": modal, "#modal-body": history };
+    vi.stubGlobal("document", { ...stubDocument(), querySelector: (sel: string) => nodes[sel] ?? null });
+    let answer!: () => void;
+    const held = new Promise<void>((resolve) => { answer = resolve; });
+    setArtifactsFetch(async (url) => {
+      if (url.endsWith("/versions")) return new Response(JSON.stringify({ versions: [{ version_id: "v1", ordinal: 1, is_latest: false }] }));
+      await held;
+      return new Response(JSON.stringify(busy), { status: 409 });
+    });
+    try {
+      void showVersions(file);
+      const button = () => history.descendants().find((node) => node.textContent === translate("versions.restore"));
+      await vi.waitFor(() => expect(button()).toBeDefined());
+      button()!.onclick!();
+      modal.classList.add("hidden");
+      answer();
+      await vi.waitFor(() => expect(hint).toHaveBeenCalledWith(translate("versions.restore.err", sessionBusyText(busy)), true));
+      expect(history.descendants().some((node) => node.attrs.role === "alert")).toBe(false);
+    } finally { setArtifactsFetch(null); vi.unstubAllGlobals(); resetStoreFields(); }
+  });
+
+  it.each([
+    ["restore", "恢复失败", "Restore failed"], ["rename", "重命名失败", "Rename failed"], ["delete", "删除失败", "Delete failed"],
+  ] as const)("a %s says so in the page's language, and that it can be tried again", async (change, zh, en) => {
+    expect(await refused(change, "zh", busy)).toBe(zh + "：会话正在运行，请等当前任务结束后再试");
+    expect(await refused(change, "en", busy)).toBe(en + ": the session is busy; try again when the current run finishes");
+    // Any other refusal keeps the server's words and the request id.
+    expect(await refused(change, "en", { error: "project deletion is in progress", request_id: "r2" }))
+      .toBe(en + ": project deletion is in progress [r2]");
   });
 });
 

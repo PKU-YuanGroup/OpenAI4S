@@ -119,7 +119,11 @@
 /* Editor recovery actions remain visible without stealing text-area height. */
 .edit-status { padding: 8px 16px; color: var(--ink); font-size: 12px; }
 .edit-recovery { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 16px 8px; }
+/* `.outline-btn` sets its own display, which beats the UA `[hidden]` rule. */
+.edit-recovery button[hidden] { display: none; }
 .edit-acts { flex-wrap: wrap; }
+/* Why a restore was refused, beside its button in the version history. */
+.ver-info .ver-refusal { color: var(--danger); }
 .editor-drafts { padding: 8px 16px; }
 .editor-drafts summary { cursor: pointer; }
 .editor-draft { border-top: 1px solid var(--line-soft, var(--border)); padding: 10px 0; }

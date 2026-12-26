@@ -1206,7 +1206,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_judgment_llm_backend.py`](test_judgment_llm_backend.py) | 可选 `LlmBackend`：三种题型解析、非 JSON 输出、概率之和不为 1、选项名不在集合里、`charge_call` 计量、`calibrated=False`，以及 typesafe 抛 `unavailable` 时从不调用 `chat()`。 |
 | [`test_target_druggability_skill.py`](test_target_druggability_skill.py) | 靶点初筛离线契约：可选 RDKit 描述符、缺失或限定证据、实验终点隔离、中立报告，以及通过真实 Host 门面、连接器、工件存储与血缘执行文档示例。 |
 
-- [`browser_editor.mjs`](browser_editor.mjs): 真实条件编辑动作、延迟读取、冲突、保存响应丢失和刷新保护；由浏览器矩阵复用。
+- [`browser_editor.mjs`](browser_editor.mjs): 真实条件编辑动作、延迟读取、冲突、保存响应丢失、真实单元运行时被拒绝的保存和刷新保护；由浏览器矩阵复用。
 
 - [`browser_files.mjs`](browser_files.mjs): 真实 Files 控件、125 项分页、组合筛选、实时刷新、延迟会话读取和可选复用真实 Ark 产物；三个引擎矩阵共用。
 

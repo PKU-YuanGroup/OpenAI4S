@@ -742,6 +742,26 @@ describe("import and view keeps its destination (P0-1)", () => {
     expect(importNode().disabled).toBe(false);
   });
 
+  it("an upload the busy session never took says why, and the button works again", async () => {
+    const previous = LANG;
+    vi.unstubAllGlobals();
+    await setLang("zh");
+    stubDom();
+    try {
+      await openImport();
+      vi.stubGlobal("fetch", vi.fn(async () => rawFile()));
+      const error = refusal("trusted_capture_busy", 409, "session workspace is busy with another execution");
+      vi.mocked(uploadFiles).mockResolvedValueOnce([{ ok: false, frameId: "S1", filename: "plate.xlsx", error }]);
+      nodes["#modal-body"]!.click(copy("importView"));
+      await vi.waitFor(() => expect(importNode().disabled).toBe(false));
+      expect(shown()).toContain("无法导入这个文件：会话正在运行，请等当前任务结束后再试");
+    } finally {
+      vi.unstubAllGlobals();
+      await setLang(previous);
+      stubDom();
+    }
+  });
+
   it("refuses at the click when another project is open, without reading anything", async () => {
     await openImport();
     // The dialog for p stayed open while q's session was opened behind it.

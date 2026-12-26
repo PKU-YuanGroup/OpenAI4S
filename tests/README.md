@@ -1208,7 +1208,7 @@ Put a focused regression assertion here. Put reusable scripted scenarios, fake p
 | [`test_judgment_llm_backend.py`](test_judgment_llm_backend.py) | Optional `LlmBackend`: three question types, non-JSON output, probabilities that do not sum to 1, unknown choice names, `charge_call` metering, `calibrated=False`, and a typesafe `unavailable` path that never calls `chat()`. |
 | [`test_target_druggability_skill.py`](test_target_druggability_skill.py) | Offline target-screening contracts: optional RDKit descriptors, incomplete and qualified evidence, endpoint separation, neutral reporting, and the documented recipe through the real Host facade, connectors, artifact store, and lineage. |
 
-- [`browser_editor.mjs`](browser_editor.mjs): Real conditional-editor actions, delayed reads, conflicts, lost saves, and refresh protection; shared by the browser matrix.
+- [`browser_editor.mjs`](browser_editor.mjs): Real conditional-editor actions, delayed reads, conflicts, lost saves, a save refused while a real Cell runs, and refresh protection; shared by the browser matrix.
 
 - [`browser_files.mjs`](browser_files.mjs): Real Files controls, 125-artifact pagination, combined filters, live refresh, delayed session reads, and optional reuse of a real Ark artifact; shared by the three-engine matrix.
 

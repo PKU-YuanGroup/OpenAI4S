@@ -1,4 +1,5 @@
 /** Conditional text edits. State outlives Viewer DOM and session navigation. */
+import { sessionBusy } from "../chrome/session-busy";
 import { API, api, ApiError, artifactsFetch, isSnapshotUnavailable, responseError } from "./api";
 import type { ArtifactRow } from "./types";
 
@@ -18,8 +19,11 @@ function splitBom(text: string): { bom: boolean; body: string } {
   return text.charCodeAt(0) === 0xfeff ? { bom: true, body: text.slice(1) } : { bom: false, body: text };
 }
 export type EditorPhase = "loading" | "ready" | "saving" | "error";
-/** `snapshot`: the baseline version's snapshot is unavailable (P1-2), so no read can prove it. */
-export type EditorProblem = "load" | "snapshot" | "capacity" | "conflict" | "unknown" | "rejected" | null;
+/**
+ * `snapshot`: the baseline version's snapshot is unavailable (P1-2), so no read can prove it.
+ * `busy`: the session was running, so the save wrote nothing; the only problem that leaves the draft open.
+ */
+export type EditorProblem = "load" | "snapshot" | "capacity" | "conflict" | "unknown" | "rejected" | "busy" | null;
 type Baseline = Readonly<{ sessionId: string; artifactId: string; versionId: string; original: string }>;
 type Head = { versionId: string; sizeBytes: number; checksum: string };
 type Saved = { ok: true; artifact_id: string; version_id: string; size_bytes: number; unchanged: boolean };
@@ -224,6 +228,13 @@ export class ArtifactEditor {
       this.store.discard(this);
       return result as Saved;
     } catch (error) {
+      if (sessionBusy(error)) {
+        // Refused before anything was written: the baseline still stands, so
+        // the draft stays editable and the person can save it again. If the
+        // run changed this file, that save is the usual version conflict.
+        this.phase = "ready"; this.problem = "busy"; this.emit();
+        return null;
+      }
       this.phase = "error";
       this.problem = error instanceof ApiError && error.status >= 400 && error.status < 500
         ? error.code === "artifact_version_conflict" ? "conflict" : "rejected"

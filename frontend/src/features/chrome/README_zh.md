@@ -41,6 +41,8 @@ F-20 工作台外壳：团队面、模态焦点陷阱、⌘K palette、上传 / 
 | [`resizer.ts`](resizer.ts) | 侧栏 / dock 列宽拖拽。键 `os-side-w` / `os-dock-w`。拖拽柄的提示是静态 `data-i18n-title` 标签，字典加载后和切换语言时随之重绘。H-94：打开文件时面板取窗口宽度的 40%，介于 680–960 px（`fitDockForArtifact`、`artifactDockWidth`），读者拖过的宽度会被记住并优先；窗口变窄时只由样式表收窄显示宽度，一时变窄不再让面板在之后一直保持窄。 |
 | [`resizer.h94.test.ts`](resizer.h94.test.ts) | H-94：打开文件时的宽度（40%，680–960 px）、记住的拖拽宽度优先，以及窗口一时变窄或首屏窄时面板不会一直变窄。 |
 | [`resizer.i18n.test.ts`](resizer.i18n.test.ts) | 列宽拖拽柄的提示不会是裸键 `resizer.drag`，并随字典加载和语言切换更新。 |
+| [`session-busy.ts`](session-busy.ts) | `sessionBusy` 认出会话工作区被一轮对话、单元或另一处改动占用时，对修改会话文件的拒绝（409 `trusted_capture_busy`，什么都没有写入）；`sessionBusyText` 用界面语言说明它。编辑器、恢复版本、重命名、删除、上传等文件操作先问它，不是这种拒绝再用各自的错误文案。 |
+| [`session-busy.test.ts`](session-busy.test.ts) | 同时看状态码和错误码才认定；中英文案；其他错误留给调用方。 |
 | [`shortcuts.ts`](shortcuts.ts) | G-40：`openShortcuts()`，基于共享模态焦点陷阱的对话框，列出工作台绑定的所有按键（`shortcutGroups`）；命令面板的“键盘快捷键”命令打开它。 |
 | [`team-account.ts`](team-account.ts) | 当前登录者自己的账号对话框，从用户菜单打开：修改密码（`POST /auth/me/password`，需要当前密码）与我的模型 key（`GET`/`PUT`/`DELETE /auth/me/llm-key`；保存后不再显示 key）。另有 `teamDialog`：带真实关闭图标的团队小模态。 |
 | [`team-admin.ts`](team-admin.ts) | 团队管理面板的「用户」小节：添加用户（自动生成的密码只显示一次），以及每行的停用 / 启用 / 重置密码，破坏性操作在原位二次确认而不弹原生对话框；管理员自己的那一行不提供这些操作。另有共享标签：`auditActionLabel`、`userLabel`。 |

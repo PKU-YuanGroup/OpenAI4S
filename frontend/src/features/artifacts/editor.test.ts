@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { LANG, setLang } from "../../i18n/runtime";
 import { ApiError, setArtifactsFetch } from "./api";
+import { filesT } from "./copy";
 import { ArtifactEditorStore, EDITOR_MAX_BYTES, readEditorHead, type EditorIO } from "./editor";
 
 function deferred<T>() {
@@ -134,6 +136,79 @@ describe("conditional editor lifecycle", () => {
     expect(editor.canSave).toBe(false);
     expect(io.text).not.toHaveBeenCalled();
     expect(io.save).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * The session gate refuses a person's change while a run holds the workspace,
+ * before it writes anything. The editor took that for a refusal of the draft:
+ * it said "The save was rejected", gave no reason, and closed the draft for
+ * good, so the edit could only be copied out or discarded after the run.
+ */
+describe("a save refused because the session is running", () => {
+  /** The gate's own answer (`_external_artifact_mutation`). */
+  const busy = () => new ApiError({
+    error: "session workspace is busy with another execution", code: "trusted_capture_busy", status: 409, request_id: "r1",
+  }, 409);
+
+  it("wrote nothing: the draft stays open, and can be saved again when the run is over", async () => {
+    const { io, store, artifact } = fixture();
+    const editor = await ready(store, artifact);
+    editor.change("mine");
+    const reads = vi.mocked(io.head).mock.calls.length;
+    vi.mocked(io.save).mockRejectedValueOnce(busy());
+    expect(await editor.save()).toBeNull();
+    expect([editor.problem, editor.phase, editor.canSave]).toEqual(["busy", "ready", true]);
+    // A refusal is an answer, not a lost one: there is no version to go and check.
+    expect(io.head).toHaveBeenCalledTimes(reads);
+    expect(store.needsLeaveConfirmation).toBe(true);
+    // The reason stays on screen while the person goes on editing.
+    expect(editor.change("mine, and more")).toBe(true);
+    expect(editor.problem).toBe("busy");
+    vi.mocked(io.save).mockRejectedValueOnce(busy());
+    expect(await editor.save()).toBeNull();
+    expect(editor.problem).toBe("busy");
+    expect(await editor.save()).not.toBeNull();
+    // Every attempt names the version the draft was made from.
+    expect(vi.mocked(io.save).mock.calls.map(([, version, content]) => [version, content])).toEqual([
+      ["v1", "mine"], ["v1", "mine, and more"], ["v1", "mine, and more"],
+    ]);
+    expect(store.drafts.size).toBe(0);
+  });
+
+  it("a file the run changed meanwhile is still a conflict, not overwritten", async () => {
+    const { io, store, artifact } = fixture();
+    const editor = await ready(store, artifact);
+    editor.change("mine");
+    vi.mocked(io.save).mockRejectedValueOnce(busy());
+    await editor.save();
+    vi.mocked(io.save).mockRejectedValueOnce(new ApiError({ code: "artifact_version_conflict" }, 409));
+    await editor.save();
+    expect([editor.problem, editor.canSave, editor.text]).toEqual(["conflict", false, "mine"]);
+  });
+
+  it.each([
+    [409, {}], [409, { code: "session_deleting" }], [400, {}], [403, {}], [404, {}], [415, {}],
+    // The gate's code on another status is not the gate's answer.
+    [400, { code: "trusted_capture_busy" }],
+  ])("any other refusal still closes the draft (%i %j)", async (status, body) => {
+    const { io, store, artifact } = fixture();
+    const editor = await ready(store, artifact);
+    editor.change("mine");
+    vi.mocked(io.save).mockRejectedValueOnce(new ApiError(body, status));
+    await editor.save();
+    expect([editor.problem, editor.canSave, editor.text]).toEqual(["rejected", false, "mine"]);
+  });
+
+  it.each([
+    ["zh", /会话正在运行[^]*继续修改[^]*当前任务结束后/],
+    ["en", /session was busy[^]*still be edited[^]*when the current run finishes/],
+  ] as const)("says why, and what to do next, in %s", async (lang, says) => {
+    const before = LANG;
+    try {
+      await setLang(lang);
+      expect(filesT("editor.problem.busy")).toMatch(says);
+    } finally { await setLang(before); }
   });
 });
 

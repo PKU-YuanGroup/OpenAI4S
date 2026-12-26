@@ -117,6 +117,7 @@ import {
   kernelView,
   nbSwitchEnv,
   notebookOnTurnDone,
+  promoteNotebookCell,
   reconcileReplReceipts,
   recheckReplReceipt,
   refreshKernelState,
@@ -717,6 +718,24 @@ describe("F-14 Notebook", () => {
       // R1-UIA-12: the 409 for no cursor checkpoint says why, not "failed: <sentence>".
       expect(hints).toEqual([branchT("branch.noCheckpoint")]);
       expect(forkPending.value).toBeNull();
+    });
+
+    it("saving a cell as a file while the session runs says why in the page's language", async () => {
+      const before = LANG;
+      branchState.value = { capabilities: { promote: true } };
+      const hints: Array<[string, boolean | undefined]> = [];
+      vi.stubGlobal("hint", (message: string, err?: boolean) => hints.push([message, err]));
+      vi.stubGlobal("fetch", async () => new Response(JSON.stringify({
+        error: "session workspace is busy with another execution",
+        code: "trusted_capture_busy", status: 409, request_id: "r1",
+      }), { status: 409 }));
+      try {
+        await setLang("zh");
+        await promoteNotebookCell({ producing_cell_id: "c7" });
+        expect(hints).toEqual([["Notebook 操作失败：会话正在运行，请等当前任务结束后再试", true]]);
+      } finally {
+        await setLang(before);
+      }
     });
 
     it("Copy says it failed when no write was confirmed, and leaves the REPL draft alone", async () => {
