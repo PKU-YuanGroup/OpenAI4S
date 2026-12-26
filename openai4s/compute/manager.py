@@ -65,7 +65,7 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Iterator, NamedTuple
+from typing import Any, Callable, Collection, Iterator, NamedTuple
 
 from openai4s.compute import manifest, registry, states
 from openai4s.compute.safe_archive import UnsafeArchiveError, safe_extract_tar
@@ -779,7 +779,20 @@ _AT_WORK_LOCK = threading.Lock()
 _SENT_TO: dict[str, str] = {}
 
 
+def _may_be_in(job: dict, sandbox_id: str) -> bool:
+    """Whether a job is or was in there, or on its way. Nobody knows where one was
+    going whose submit a restart cut short."""
+    where = job.get("sandbox_id") or _SENT_TO.get(job["job_id"])
+    return where == sandbox_id or (
+        where is None and job.get("status") == states.STAGING
+    )
+
+
 _SSH_CANCEL_TAG = "OPENAI4S_CANCEL"
+
+
+class _InUse(ComputeError):
+    """A sandbox that is not to be destroyed, because another job is in there."""
 
 
 class _AlreadyOver(NamedTuple):
@@ -4730,11 +4743,7 @@ class ComputeManager:
                 return True
             if other.get("provider") != job["provider"]:
                 continue
-            sandbox_id = other.get("sandbox_id") or _SENT_TO.get(other["job_id"])
-            # Nobody knows where a job was going whose submit a restart cut short.
-            if sandbox_id == job["sandbox_id"] or (
-                sandbox_id is None and other.get("status") == states.STAGING
-            ):
+            if _may_be_in(other, job["sandbox_id"]):
                 return False
         return False
 
@@ -4861,7 +4870,11 @@ class ComputeManager:
         _DESTROYED_SANDBOXES.add((self._install_id, pid, sandbox_id))
 
     def _release_sandbox(
-        self, pid: str, sandbox_id: str, collected: list[dict]
+        self,
+        pid: str,
+        sandbox_id: str,
+        collected: list[dict],
+        only_for: Collection[str] | None = None,
     ) -> None:
         """Destroy one sandbox, once what had finished in it has been collected.
 
@@ -4869,6 +4882,9 @@ class ComputeManager:
         Raises unless the provider confirmed. ``collected`` receives the jobs
         that were found over, also when the sandbox then could not be destroyed.
         Those still live are over as well now; :meth:`_end_jobs_in` says so.
+
+        With ``only_for`` it raises :class:`_InUse` instead if a job that is not
+        among these is in there. That is asked when no other can enter any more.
         """
         if self._is_destroyed(pid, sandbox_id):
             self._forget_sandbox(pid, sandbox_id)
@@ -4877,6 +4893,13 @@ class ComputeManager:
             with _AT_WORK_LOCK:
                 _AT_WORK[me] = (self._install_id, pid, sandbox_id)
             try:
+                if only_for is not None and self._another_job_in(
+                    pid, sandbox_id, only_for
+                ):
+                    raise _InUse(
+                        f"sandbox {sandbox_id!r} goes on running, because another "
+                        f"job of this session is in it or on its way there"
+                    )
                 for job in self._live_jobs_in(pid, sandbox_id):
                     over = self._look_in_sandbox(pid, job)
                     if over is not None:
@@ -5163,11 +5186,12 @@ class ComputeManager:
         def _already_over(job: dict) -> None:
             already[job["job_id"]] = self._already_terminal(job, "close")
 
+        named = [str(jid) for jid in kw.get("job_ids") or []]
         with self._lock:
             targets = [
                 job
-                for jid in (kw.get("job_ids") or [])
-                for job in [self._jobs.get(str(jid))]
+                for jid in named
+                for job in [self._jobs.get(jid)]
                 # Every live state, `staging` and `unknown` included: work whose
                 # fate we do not know is exactly what must not be forgotten.
                 if job is not None and states.is_live(job.get("status"))
@@ -5176,12 +5200,15 @@ class ComputeManager:
         # byoc jobs share one sandbox per provider, so terminate it once and
         # let every job riding on it inherit that single verdict.
         sandbox_verdicts: dict[str, BaseException | None] = {}
+        unconfirmed = False
 
         def _release(sandbox_id: str) -> BaseException | None:
             if sandbox_id not in sandbox_verdicts:
                 collected: list[dict] = []
+                _ours, attached = self._sandbox_ids_for(rest, named)
+                only_for = named if sandbox_id in attached else None
                 try:
-                    self._release_sandbox(rest, sandbox_id, collected)
+                    self._release_sandbox(rest, sandbox_id, collected, only_for)
                     sandbox_verdicts[sandbox_id] = None
                 except BaseException as exc:  # noqa: BLE001
                     sandbox_verdicts[sandbox_id] = exc
@@ -5192,6 +5219,11 @@ class ComputeManager:
         for job in targets:
             jid = job["job_id"]
             job_fam = self._split(job["provider"])[0]
+            if job_fam == "byoc" and not self._still_live(job):
+                # As in `cancel`: somebody else has recorded its end, and a newer
+                # job may be in its sandbox by now.
+                _already_over(job)
+                continue
             try:
                 if job_fam == "ssh":
                     over = self._terminate_ssh_job(job)
@@ -5218,8 +5250,10 @@ class ComputeManager:
                         "error": str(exc),
                     }
                 )
-                self._note_live(job, f"{_CLOSE_UNCONFIRMED}: {exc}")
-                self._event(jid, "close_unconfirmed", {"error": str(exc)})
+                if not isinstance(exc, _InUse):  # nobody asked that one to stop
+                    unconfirmed = True
+                    self._note_live(job, f"{_CLOSE_UNCONFIRMED}: {exc}")
+                    self._event(jid, "close_unconfirmed", {"error": str(exc)})
                 continue
             if not self._still_live(job):
                 _already_over(job)
@@ -5249,7 +5283,9 @@ class ComputeManager:
         # which is why those are consulted too.
         terminated = True
         if fam == "byoc":
-            for sandbox_id in self._sandbox_ids_for(rest):
+            ours, attached = self._sandbox_ids_for(rest, named)
+            # Those of the loop above as well: whatever else was in there is over too.
+            for sandbox_id in dict.fromkeys([*sandbox_verdicts, *ours, *attached]):
                 if _release(sandbox_id) is not None:
                     # Drop the id only once the provider has confirmed the
                     # sandbox is gone. Forgetting it on a failed terminate is
@@ -5277,12 +5313,16 @@ class ComputeManager:
             "sandbox_released": terminated and not unreleased,
             "released": released,
         }
+        in_use = [str(e) for e in sandbox_verdicts.values() if isinstance(e, _InUse)]
+        if in_use:
+            result["hint"] = "; ".join(in_use)
         if already:
             # Not a failure and not a release: the job ended on its own before
             # the close reached it, and the recorded outcome is its own.
             result["already_terminal"] = list(already.values())
         if unreleased:
             result["unreleased"] = unreleased
+        if unconfirmed:
             result["error_kind"] = "unknown_state"
             result["hint"] = (
                 "these jobs could not be confirmed stopped and are still "
@@ -5320,17 +5360,23 @@ class ComputeManager:
             and self._still_live(job)
         ]
 
-    def _sandbox_ids_for(self, provider_id: str) -> list[str]:
-        """Every sandbox of one byoc provider that a close is to release.
+    def _sandbox_ids_for(
+        self, provider_id: str, named: Collection[str]
+    ) -> tuple[list[str], list[str]]:
+        """Every sandbox of one byoc provider that a close is to release, and those
+        that it is to release only if nobody else is in there.
 
         The warm-reuse map is in-memory, so a restart left it empty and
         ``close`` had nothing to terminate. The job rows survive the restart,
         so they are the durable second source.
 
         For the session's own agent, that is. In a sub-agent, a job that came
-        from the record is its parent's or a sibling's, and may be at work.
+        from the record is its parent's or a sibling's, and may be at work. The
+        sub-agent releases the sandbox of one that it ``named``, because whoever
+        rented it may be gone, but not while another job is in there.
         """
         found: list[str] = []
+        attached: list[str] = []
         warm = self._sandboxes.get(provider_id)
         if warm:
             found.append(warm)
@@ -5340,12 +5386,34 @@ class ComputeManager:
         for job in jobs:
             if job.get("provider") != f"byoc:{provider_id}":
                 continue
-            if delegated and job.get("recovered"):
-                continue
             sandbox_id = str(job.get("sandbox_id") or "")
-            if sandbox_id and sandbox_id not in found:
-                found.append(sandbox_id)
-        return found
+            if not sandbox_id:
+                continue
+            listed = found
+            if delegated and job.get("recovered"):
+                if job["job_id"] not in named:
+                    continue
+                listed = attached
+            if sandbox_id not in listed:
+                listed.append(sandbox_id)
+        return found, [each for each in attached if each not in found]
+
+    def _another_job_in(
+        self, pid: str, sandbox_id: str, named: Collection[str]
+    ) -> bool:
+        """Whether a live job that is not ``named`` is in there or on its way there."""
+        if self._store is None:
+            return False
+        try:
+            rows = self._store.live_compute_jobs(owner_key=self._owner_key, scoped=True)
+        except Exception:  # noqa: BLE001 - nobody can tell, so leave it alone
+            return True
+        return any(
+            row["provider"] == f"byoc:{pid}"
+            and row["job_id"] not in named
+            and _may_be_in(row, sandbox_id)
+            for row in rows
+        )
 
     def ssh(self, kw: dict) -> dict:
         """One synchronous command (call_command). byoc runs it inside the

@@ -2002,16 +2002,239 @@ def test_a_sub_agent_can_close_a_job_that_it_names(agent, cloud):
     assert _row(agent, others)["status"] == states.RUNNING
 
 
+def test_whatever_is_in_the_sandbox_that_a_sub_agent_ends_is_over(agent, cloud):
+    """Left live, the other job would keep its slot, and each poll of it would ask
+    a sandbox that is not there."""
+    child = _sub_agent(agent)
+    unpolled, last = _rent(child), _rent(child)
+
+    reply = _close(child, last)
+
+    assert reply["released"] == [last, unpolled]
+    assert cloud.running == []
+    for job_id in (last, unpolled):
+        assert _row(agent, job_id)["termination_reason"] == states.REASON_HANDLE_CLOSED
+
+
+@pytest.mark.parametrize("names", ["the first", "the second"])
+def test_a_sub_agent_does_not_end_a_job_together_with_another(agent, cloud, names):
+    """To end one of two jobs in a sandbox is to end both, and it named only one."""
+    jobs = [_rent(agent), _rent(agent)]
+    named = jobs[names == "the second"]
+    child = _sub_agent(agent)
+
+    reply = _close(child, named)
+
+    assert (reply["sandbox_released"], reply["released"]) == (False, [])
+    assert [job["job_id"] for job in reply["unreleased"]] == [named]
+    assert "another job" in reply["hint"]
+    assert "another job" in reply["unreleased"][0]["error"]
+    assert "error_kind" not in reply
+    assert cloud.running == ["sbx-1"]
+    for job_id in jobs:
+        row = _row(agent, job_id)
+        assert (row["status"], row["reason"] or "") == (states.RUNNING, "")
+
+    # Its parent can, and so can the sub-agent if it names both.
+    assert _close(child, *jobs)["released"] == jobs
+    assert cloud.running == []
+
+
+def test_a_sub_agent_asks_who_is_in_a_sandbox_right_before_it_ends_it(agent, cloud):
+    """It releases the one that it rented first, and a provider can take minutes for
+    that. Its parent has sent the next job to the other one by then."""
+    first = _rent(agent)
+    child = _sub_agent(agent)
+    cloud.finish(0)
+    assert child.result({"job_id": first})["status"] == states.SUCCEEDED
+    mine = _rent(child)
+    cloud.finish(0)
+    assert child.result({"job_id": mine})["status"] == states.SUCCEEDED
+    assert cloud.running == ["sbx-1", "sbx-2"]
+    sent = []
+    cloud.before["terminate"] = lambda: sent or sent.append(_rent(agent))
+
+    reply = _close(child, first, mine)
+
+    assert (reply["sandbox_released"], reply["released"]) == (False, [])
+    assert cloud.running == ["sbx-1"]
+    [second] = sent
+    row = _row(agent, second)
+    assert (row["status"], row["sandbox_id"]) == (states.RUNNING, "sbx-1")
+
+
+def test_no_job_gets_in_once_a_sub_agent_has_asked_who_is_there(
+    agent, cloud, late, monkeypatch
+):
+    """The answer was that nobody is, and so the sandbox is destroyed. The next job
+    of its parent waits for that and gets a new one."""
+    first = _rent(agent)
+    child = _sub_agent(agent)
+    cloud.finish(0)
+    assert child.result({"job_id": first})["status"] == states.SUCCEEDED
+    ask, got_in = child._another_job_in, []
+
+    def ask_and_wait(*args):
+        answer = ask(*args)
+        got_in.append(late())
+        return answer
+
+    monkeypatch.setattr(child, "_another_job_in", ask_and_wait)
+
+    assert _close(child, first)["sandbox_released"] is True
+
+    row = _row(agent, late.reply()["job_id"])
+    assert got_in == [False]
+    assert (row["status"], row["sandbox_id"]) == (states.RUNNING, "sbx-2")
+    assert cloud.running == ["sbx-2"]
+
+
+def test_a_sub_agent_keeps_a_sandbox_that_a_lost_submit_may_have_reached(agent, cloud):
+    """The daemon ended while a job was on its way. The record does not say where it
+    was going, and nobody who knew is there any more."""
+    first = _rent(agent)
+    child = _sub_agent(agent)
+    cloud.finish(0)
+    assert child.result({"job_id": first})["status"] == states.SUCCEEDED
+    get_store(agent.cfg.db_path).create_compute_job(
+        job_id="job-zzz",
+        provider="byoc:fake",
+        status=states.STAGING,
+        owner_key=agent._owner_key,
+    )
+
+    reply = _close(child, first)
+
+    assert (reply["sandbox_released"], reply["released"]) == (False, [])
+    assert cloud.running == ["sbx-1"]
+
+
+POLLED_BY = pytest.mark.parametrize("polled_by", ["itself", "the page"])
+
+
+@POLLED_BY
+def test_a_sub_agent_releases_the_sandbox_of_a_job_that_it_waited_for(
+    agent, cloud, polled_by
+):
+    """An agent closes its handle once the job has ended, so most closes are like
+    this one. Who rented the sandbox may be gone, and nobody else releases it."""
+    theirs = _rent(_sub_agent(agent))
+    child = _sub_agent(agent)
+    cloud.finish(0)
+    who = child if polled_by == "itself" else _page(agent)
+    assert who.result({"job_id": theirs})["status"] == states.SUCCEEDED
+
+    reply = _close(child, theirs)
+
+    assert (reply["sandbox_released"], reply["released"]) == (True, [])
+    assert cloud.running == []
+
+
+def test_a_sub_agent_can_release_the_sandbox_of_a_collected_job_later(agent, cloud):
+    """The first close brought the files back, but the provider did not answer."""
+    theirs = _rent(agent)
+    child = _sub_agent(agent)
+    cloud.finish(0)
+    cloud.refuse["terminate"] = "transient"
+
+    assert _close(child, theirs)["sandbox_released"] is False
+    assert _row(agent, theirs)["status"] == states.SUCCEEDED
+
+    cloud.refuse.clear()
+    assert _close(child, theirs)["sandbox_released"] is True
+    assert cloud.running == []
+
+
+@POLLED_BY
+@pytest.mark.parametrize("next_one", ["is at work", "is on its way"])
+def test_a_sub_agent_keeps_the_sandbox_that_the_next_job_is_in(
+    agent, cloud, polled_by, next_one
+):
+    """Its parent sent that one once the first was over."""
+    first = _rent(agent)
+    child = _sub_agent(agent)
+    cloud.finish(0)
+    who = child if polled_by == "itself" else _page(agent)
+    assert who.result({"job_id": first})["status"] == states.SUCCEEDED
+    replies = []
+    if next_one == "is on its way":
+        cloud.before["submit"] = lambda: replies.append(_close(child, first))
+    second = _rent(agent)
+    if next_one == "is at work":
+        replies.append(_close(child, first))
+
+    [reply] = replies
+    assert (reply["sandbox_released"], reply["released"]) == (False, [])
+    assert "another job" in reply["hint"]
+    assert cloud.running == ["sbx-1"]
+    row = _row(agent, second)
+    assert (row["status"], row["sandbox_id"]) == (states.RUNNING, "sbx-1")
+
+
 def test_the_sessions_own_agent_still_closes_what_was_there_before(agent, cloud):
     """After a restart the record is all that names a sandbox."""
-    before = _rent(agent)
+    _rent(agent)
     agent = ComputeManager(agent.cfg, workspace=agent._workspace)
 
     reply = _close(agent)
 
     assert reply["sandbox_released"] is True
     assert cloud.running == []
-    assert before in agent._jobs
+
+
+@pytest.fixture
+def session(tmp_path, monkeypatch):
+    """A session whose sub-agents run for real, each with a kernel of its own. The
+    model and the provider are stand-ins."""
+    monkeypatch.setenv("OPENAI4S_COMPUTE_CONFINEMENT", "off")
+    cloud = _Provider()
+
+    def helper(self, argv, *_args):
+        cloud(argv).wait()
+        return types.SimpleNamespace(returncode=0)
+
+    # Not `Popen` itself, which starts the kernel as well.
+    monkeypatch.setattr(ComputeManager, "_spawn_helper", helper)
+    web = _Web(tmp_path)
+    web.cloud = cloud
+    # What a person says who presses "always allow" when the first job is sent.
+    web.client.store.set_permission_rule(
+        scope="global",
+        scope_id="",
+        tool="compute_submit",
+        pattern="*",
+        decision="allow",
+    )
+
+    def sub_agent(work: str) -> None:
+        turns = iter([work, "host.submit_output({'ok': 1}, ['Looked at the queue'])"])
+
+        def reply(_messages, _cfg, **_kw):
+            text = f"```python\n{next(turns)}\n```"
+            return {
+                "content": text,
+                "reasoning": None,
+                "usage": {},
+                "finish_reason": "stop",
+                "raw": {},
+            }
+
+        monkeypatch.setattr(agent_loop, "chat", reply)
+        delegate = DelegationRunner(
+            web.client.cfg,
+            parent_frame_id=web.frame,
+            store=web.client.store,
+            workspace=web.state.workspace,
+        )
+        try:
+            ended = delegate({"request": "fold one sequence"})
+        finally:
+            delegate.close()
+        [cell, *_] = web.client.store.list_cells(ended["frame_id"])
+        assert not cell["error"], cell["error"]
+
+    web.sub_agent = sub_agent
+    return web
 
 
 @pytest.mark.parametrize(
@@ -2027,58 +2250,30 @@ with host.compute.create("byoc:nvidia"):
     ],
     ids=["submits a job", "only looks"],
 )
-def test_a_real_sub_agent_leaves_the_job_of_its_parent_alone(
-    tmp_path, monkeypatch, work
-):
-    """With a kernel of its own. The model and the provider are stand-ins."""
-    monkeypatch.setenv("OPENAI4S_COMPUTE_CONFINEMENT", "off")
-    cloud = _Provider()
+def test_a_real_sub_agent_leaves_the_job_of_its_parent_alone(session, work):
+    parents = session.submit()["job_id"]
 
-    def helper(self, argv, *_args):
-        cloud(argv).wait()
-        return types.SimpleNamespace(returncode=0)
+    session.sub_agent(work)
 
-    # Not `Popen` itself, which starts the kernel as well.
-    monkeypatch.setattr(ComputeManager, "_spawn_helper", helper)
-    turns = iter([work, "host.submit_output({'ok': 1}, ['Looked at the queue'])"])
-
-    def reply(_messages, _cfg, **_kw):
-        text = f"```python\n{next(turns)}\n```"
-        return {
-            "content": text,
-            "reasoning": None,
-            "usage": {},
-            "finish_reason": "stop",
-            "raw": {},
-        }
-
-    monkeypatch.setattr(agent_loop, "chat", reply)
-    web = _Web(tmp_path)
-    store = web.client.store
-    # What a person says who presses "always allow" when the first job is sent.
-    store.set_permission_rule(
-        scope="global",
-        scope_id="",
-        tool="compute_submit",
-        pattern="*",
-        decision="allow",
-    )
-    parents = web.submit()["job_id"]
-    delegate = DelegationRunner(
-        web.client.cfg,
-        parent_frame_id=web.frame,
-        store=store,
-        workspace=web.state.workspace,
-    )
-    try:
-        ended = delegate({"request": "fold one sequence"})
-    finally:
-        delegate.close()
-
-    [cell, *_] = store.list_cells(ended["frame_id"])
-    assert not cell["error"], cell["error"]
     submitted = int("submit_job" in work)
-    assert cloud.ops.count("submit") == 1 + submitted
-    assert cloud.ops.count("terminate") == submitted
-    assert cloud.running == ["sbx-1"]
-    assert store.get_compute_job(parents)["status"] == states.RUNNING
+    assert session.cloud.ops.count("submit") == 1 + submitted
+    assert session.cloud.ops.count("terminate") == submitted
+    assert session.cloud.running == ["sbx-1"]
+    row = session.client.store.get_compute_job(parents)
+    assert row["status"] == states.RUNNING
+
+
+def test_a_real_sub_agent_releases_the_sandbox_of_a_job_that_it_waited_for(session):
+    """As the SDK says it: poll the job to its end, then close the handle."""
+    parents = session.submit()["job_id"]
+    session.cloud.finish(0)
+
+    session.sub_agent(
+        'with host.compute.create("byoc:nvidia") as c:\n'
+        f"    print(c.attach_job({parents!r}).result())"
+    )
+
+    row = session.client.store.get_compute_job(parents)
+    assert row["status"] == states.SUCCEEDED
+    assert session.cloud.ops == ["create", "submit", "wait", "terminate"]
+    assert session.cloud.running == []
