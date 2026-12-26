@@ -605,6 +605,36 @@ def test_no_command_no_change(home, stage, env):  # noqa: F811
     assert set(docker_cli.confined_settings(env, stage)) == {"DOCKER_CONFIG"}
 
 
+def test_the_application_looks_where_docker_desktop_puts_it(
+    home,  # noqa: F811
+    tmp_path,
+):
+    """The Finder starts it with a bare `PATH`. This is its launcher, with a
+    stand-in for the Python in the bundle, which says what `PATH` it was given."""
+    build = Path(__file__).resolve().parents[1] / "scripts" / "build_macos_dmg.sh"
+    text = build.read_text("utf-8").split("<<'LAUNCHER'\n")[1].split("\nLAUNCHER\n")[0]
+    contents = tmp_path / "OpenAI4S.app" / "Contents"
+    python = contents / "Resources" / "runtime" / "bin" / "python3"
+    launcher = contents / "MacOS" / "OpenAI4S"
+    for file, script in {
+        launcher: text,
+        # The first question is whether it is already running.
+        python: '#!/bin/sh\n[ "$1" = - ] && exit 1\necho "$PATH"\n',
+    }.items():
+        file.parent.mkdir(parents=True)
+        file.write_text(script, encoding="utf-8")
+        file.chmod(0o755)
+    data = tmp_path / "data"
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "OPENAI4S_DATA_DIR": str(data)}
+
+    subprocess.run([launcher], env=env, check=True, timeout=30)
+
+    folders = (data / "logs" / "app.out").read_text().strip().split(":")
+    assert folders[0] == str(python.parent)
+    found = folders.index(str(home / ".docker" / "bin"))
+    assert folders.index("/usr/local/bin") < folders.index("/opt/homebrew/bin") < found
+
+
 # --------------------------------------------------------------------------
 # which helper is told
 # --------------------------------------------------------------------------

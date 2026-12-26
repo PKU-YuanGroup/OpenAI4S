@@ -138,7 +138,8 @@ What else changes:
   the command is and which Docker context is in use, so a job goes to the Docker
   that you use in a terminal. No password or key goes with that: images are
   pulled without a login, and a Docker that is reached over ssh, or that asks for
-  a client certificate, cannot be used.
+  a client certificate, cannot be used. The app now also finds a Docker Desktop
+  that was installed for one user only.
 - **Remote jobs when the data directory is reached through a link.** A session
   finds its jobs by the path of its workspace, and 1.0.4 compared paths as text.
   When the path of the data directory passes through a symbolic link, because
