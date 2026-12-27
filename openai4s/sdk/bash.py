@@ -20,6 +20,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
+from openai4s.artifact_paths import UPLOAD_COPY_NAME
 from openai4s.bash_capability import CAPABILITY_VERSION, command_digest
 from openai4s.execution.budget import channel_counters
 from openai4s.execution.process_group import (
@@ -254,6 +255,8 @@ def _workspace_snapshot(workspace: Path) -> tuple[dict[str, tuple[int, int]], bo
                 and name not in {".git", ".venv", "node_modules", "__pycache__"}
             ]
             for name in names:
+                if UPLOAD_COPY_NAME.fullmatch(name):
+                    continue  # of an upload that runs meanwhile, not of the command
                 if len(files) >= _MAX_SNAPSHOT_FILES:
                     truncated = True
                     return files, truncated

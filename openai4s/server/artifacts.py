@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import errno
 import hashlib
 import json
 import mimetypes
@@ -499,6 +500,13 @@ def _upload_inode(metadata: os.stat_result) -> tuple[int, int]:
     return (int(metadata.st_dev), int(metadata.st_ino))
 
 
+#: What the disk answers when nothing has a name. Nothing can have one that is too
+#: long, like the backup's for a file with a long name in 1.0.4.
+_NOT_THERE = frozenset({errno.ENOENT, errno.ENAMETOOLONG})
+#: The same for a folder. Something else can have its name by now, or a link.
+_FOLDER_NOT_THERE = _NOT_THERE | {errno.ENOTDIR, errno.ELOOP}
+
+
 class _PinnedUploadDirectory:
     """One no-follow directory chain retained for an upload transaction.
 
@@ -619,12 +627,78 @@ class _PinnedUploadDirectory:
     def lstat(self, path: Path) -> os.stat_result:
         return os.stat(self._name_for(path), dir_fd=self.fd, follow_symlinks=False)
 
-    def exists(self, path: Path) -> bool:
+    def entry(self, path: Path) -> os.stat_result | None:
+        """What has this name, if anything. A disk that cannot say raises."""
+
         try:
-            self.lstat(path)
-            return True
-        except FileNotFoundError:
+            return self.lstat(path)
+        except OSError as error:
+            if error.errno not in _NOT_THERE:
+                raise
+            return None
+
+    def exists(self, path: Path) -> bool:
+        return self.entry(path) is not None
+
+    def spelled(self, path: Path) -> str:
+        """The name of an entry as the folder has it, which is not always as asked.
+
+        Some disks, like those of macOS and Windows, do not tell capitals apart.
+        """
+
+        inode = self.lstat(path).st_ino
+        with os.scandir(self.fd) as entries:
+            names = [entry.name for entry in entries if entry.inode() == inode]
+        # Several names are links to one file. That says nothing about capitals.
+        return names[0] if len(names) == 1 else path.name
+
+    def has_bytes(
+        self,
+        path: Path,
+        size_bytes: int,
+        checksum: str,
+        *,
+        inode: int | None = None,
+        not_after: int | None = None,
+    ) -> bool:
+        """Whether a regular file has this name and exactly these bytes.
+
+        With an ``inode`` it must be that file. With ``not_after``, in nanoseconds,
+        nobody may have written to it since.
+        """
+
+        def differs(status: os.stat_result) -> bool:
+            return (
+                not stat.S_ISREG(status.st_mode)
+                or status.st_size != size_bytes
+                or inode not in (None, status.st_ino)
+                or (not_after is not None and status.st_mtime_ns > not_after)
+            )
+
+        # Before it is opened: another file may be one that cannot be read.
+        entry = self.entry(path)
+        if entry is None or differs(entry):
             return False
+        try:
+            descriptor = self.open_read(path)
+        except OSError as error:
+            if error.errno not in _FOLDER_NOT_THERE:
+                raise
+            return False
+        try:
+            if differs(os.fstat(descriptor)):
+                return False
+            digest = hashlib.sha256()
+            left = size_bytes
+            while left:
+                chunk = os.read(descriptor, min(left, 1024 * 1024))
+                if not chunk:
+                    return False
+                digest.update(chunk)
+                left -= len(chunk)
+            return not os.read(descriptor, 1) and digest.hexdigest() == checksum
+        finally:
+            os.close(descriptor)
 
     def readlink(self, path: Path) -> str:
         return os.readlink(self._name_for(path), dir_fd=self.fd)
@@ -667,6 +741,13 @@ class _PinnedUploadDirectory:
         except FileNotFoundError:
             if not missing_ok:
                 raise
+
+    def discard(self, path: Path) -> None:
+        """Remove a copy of an upload. A folder of that name is not one."""
+
+        entry = self.entry(path)
+        if entry is not None and not stat.S_ISDIR(entry.st_mode):
+            self.unlink(path, missing_ok=True)
 
     def fsync(self) -> None:
         os.fsync(self.fd)
@@ -1349,25 +1430,38 @@ class ArtifactManager:
             create=create,
         )
 
-    def _open_journal_upload_parent(
-        self, payload: Mapping[str, Any]
-    ) -> _PinnedUploadDirectory:
+    def _upload_journal_root(self, payload: Mapping[str, Any]) -> Path | None:
+        """The folder below which a journal's target is, if it is one of its session.
+
+        None when this writer has no such folder for the session. A run on the command
+        line works in a folder that the daemon does not know, and the other way round.
+        """
+
+        # Only the names are compared. What opens the folder follows no link below it.
+        target: Path = payload["target"]
+        data_root = self.data_dir.expanduser().resolve()
         frame_id = payload.get("workspace_frame_id", payload.get("frame_id"))
-        root = (
-            self._upload_workspace_root(str(frame_id))
-            if isinstance(frame_id, str) and frame_id
-            else self.data_dir.expanduser().resolve()
-        )
-        target = Path(str(payload["target"]))
-        directory = self._open_upload_parent(root, target, create=False)
-        expected = (
-            int(payload["target_parent_dev"]),
-            int(payload["target_parent_ino"]),
-        )
-        if directory.identity != expected:
-            directory.close()
-            raise OSError("Artifact upload journal parent identity changed")
-        return directory
+        if frame_id is None:
+            return data_root if data_root / "uploads" in target.parents else None
+        plain = frame_id[0] != "." and os.sep not in frame_id
+        if plain and not self.allow_external_workspace_root:
+            # The upload may have gone into another branch than the one that is open
+            # now, and the session can be deleted. To ask for a folder makes one, so
+            # this knows where `branch_workspace` (session_deletion.py) puts them.
+            workspaces = data_root / "agent-workspaces"
+            session_key = hashlib.sha256(frame_id.encode("utf-8")).hexdigest()[:24]
+            branches = workspaces / ".branches" / session_key
+            if workspaces / frame_id in target.parents:
+                return workspaces / frame_id
+            if branches in target.parent.parents:
+                return branches / target.relative_to(branches).parts[0]
+        try:
+            root = self._upload_workspace_root(frame_id)
+        except OSError:
+            return None
+        # A run can work in a folder that has the data directory in it.
+        foreign = data_root in target.parents and data_root not in (root, *root.parents)
+        return root if root in target.parents and not foreign else None
 
     def restore_live_path(self, artifact: dict, current: dict) -> Path:
         """Resolve the exact live file while rejecting workspace escapes."""
@@ -1382,12 +1476,13 @@ class ArtifactManager:
     ) -> _PinnedVersionStage:
         """Stage immutable bytes while retaining their parent and inode."""
 
-        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", filename or "artifact")
         root = self.data_dir.expanduser().resolve()
         directory = _PinnedUploadDirectory.open_under(
             root, ("artifact-versions",), create=True
         )
-        pending = directory.path / f".pending-{uuid.uuid4().hex}__{safe}"
+        pending = directory.path / snapshot_file_name(
+            f".pending-{uuid.uuid4().hex}", filename
+        )
         pinned: _PinnedUploadFile | None = None
         try:
             pinned = _PinnedUploadFile.create(directory, pending)
@@ -1434,28 +1529,6 @@ class ArtifactManager:
         )
         stage.directory.fsync()
         stage.directory.assert_current()
-
-    @staticmethod
-    def _upload_path_exists(
-        path: Path, directory: _PinnedUploadDirectory | None = None
-    ) -> bool:
-        if directory is not None:
-            return directory.exists(path)
-        return os.path.lexists(os.fspath(path))
-
-    @staticmethod
-    def _remove_upload_path(
-        path: Path, directory: _PinnedUploadDirectory | None = None
-    ) -> None:
-        if not ArtifactManager._upload_path_exists(path, directory):
-            return
-        metadata = directory.lstat(path) if directory is not None else path.lstat()
-        if stat.S_ISDIR(metadata.st_mode):
-            raise OSError("upload transaction path is a directory")
-        if directory is not None:
-            directory.unlink(path)
-        else:
-            path.unlink()
 
     @staticmethod
     def _fsync_directory(
@@ -1541,67 +1614,22 @@ class ArtifactManager:
                 os.close(descriptor)
 
     @staticmethod
-    def _upload_file_matches(
-        path: Path,
-        size_bytes: int,
-        checksum: str,
-        directory: _PinnedUploadDirectory | None = None,
-    ) -> bool:
-        descriptor: int | None = None
-        try:
-            if directory is not None:
-                with _PinnedUploadFile.open_existing(directory, path) as pinned:
-                    pinned.verified_bytes(
-                        size_bytes=size_bytes,
-                        checksum=checksum,
-                    )
-                return True
-            descriptor = os.open(
-                path,
-                os.O_RDONLY
-                | getattr(os, "O_NOFOLLOW", 0)
-                | getattr(os, "O_CLOEXEC", 0),
-            )
-            status = os.fstat(descriptor)
-            if (
-                not stat.S_ISREG(status.st_mode)
-                or int(status.st_nlink) != 1
-                or status.st_size != size_bytes
-            ):
-                return False
-            digest = hashlib.sha256()
-            while True:
-                chunk = os.read(descriptor, 1024 * 1024)
-                if not chunk:
-                    break
-                digest.update(chunk)
-            after = os.fstat(descriptor)
-            named = os.stat(path, follow_symlinks=False)
-            return bool(
-                _upload_file_state(status) == _upload_file_state(after)
-                and os.path.samestat(after, named)
-                and _upload_file_state(after) == _upload_file_state(named)
-                and digest.hexdigest() == checksum
-            )
-        except OSError:
-            return False
-        finally:
-            if descriptor is not None:
-                os.close(descriptor)
-
-    @staticmethod
     def _describe_upload_live(
-        path: Path,
-        directory: _PinnedUploadDirectory | None = None,
-        *,
-        reject_aliases: bool = False,
+        path: Path, directory: _PinnedUploadDirectory | None = None
     ) -> dict[str, Any]:
-        if not ArtifactManager._upload_path_exists(path, directory):
+        """What has the name of an upload before it, for the journal.
+
+        A program may be writing to the file. That does not matter here: the file
+        itself is put aside, and is what comes back when the upload fails.
+        """
+
+        try:
+            metadata = directory.lstat(path) if directory is not None else path.lstat()
+        except OSError as error:
+            if error.errno not in _NOT_THERE:
+                raise
             return {"had_live": False, "previous_kind": "missing"}
-        metadata = directory.lstat(path) if directory is not None else path.lstat()
         if stat.S_ISLNK(metadata.st_mode):
-            if reject_aliases:
-                raise OSError("exact Artifact target must not be a symlink")
             return {
                 "had_live": True,
                 "previous_kind": "symlink",
@@ -1617,46 +1645,17 @@ class ArtifactManager:
             else os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         )
         try:
-            if directory is not None:
-                pinned = _PinnedUploadFile(
-                    descriptor,
-                    directory=directory,
-                    path=path,
-                )
-                descriptor = None
-                try:
-                    data = pinned.verified_bytes()
-                finally:
-                    pinned.close()
-                return {
-                    "had_live": True,
-                    "previous_kind": "regular",
-                    "previous_size_bytes": len(data),
-                    "previous_checksum": hashlib.sha256(data).hexdigest(),
-                }
-            before = os.fstat(descriptor)
-            if not stat.S_ISREG(before.st_mode):
+            opened = os.fstat(descriptor)
+            if not stat.S_ISREG(opened.st_mode):
                 raise OSError("upload target is not a regular file or symlink")
-            if int(before.st_nlink) != 1:
-                raise OSError("exact Artifact target must not be multiply linked")
             digest = hashlib.sha256()
             size = 0
-            while True:
-                chunk = os.read(descriptor, 1024 * 1024)
+            while size < opened.st_size:
+                chunk = os.read(descriptor, min(opened.st_size - size, 1024 * 1024))
                 if not chunk:
                     break
                 size += len(chunk)
                 digest.update(chunk)
-            after = os.fstat(descriptor)
-            if (
-                before.st_dev != after.st_dev
-                or before.st_ino != after.st_ino
-                or before.st_size != after.st_size
-                or before.st_mtime_ns != after.st_mtime_ns
-                or before.st_ctime_ns != after.st_ctime_ns
-                or size != after.st_size
-            ):
-                raise OSError("upload target changed while it was inspected")
             return {
                 "had_live": True,
                 "previous_kind": "regular",
@@ -1664,8 +1663,7 @@ class ArtifactManager:
                 "previous_checksum": digest.hexdigest(),
             }
         finally:
-            if descriptor is not None:
-                os.close(descriptor)
+            os.close(descriptor)
 
     def _write_upload_journal(self, journal: Path, payload: dict[str, Any]) -> None:
         encoded = json.dumps(
@@ -1744,29 +1742,40 @@ class ArtifactManager:
             value = payload.get(key)
             if not isinstance(value, str) or not value:
                 raise ValueError("invalid upload journal path")
-            candidate = Path(os.path.abspath(value))
-            if key in {"pending", "final"} and not candidate.is_relative_to(
-                versions_root
-            ):
-                raise ValueError("upload journal path escapes data directory")
-            paths[key] = candidate
+            paths[key] = Path(os.path.abspath(value))
+        # The data directory can have been moved since, with everything in it.
+        written_in = paths["final"].parent.parent
+        for key, path in paths.items():
+            if path.is_relative_to(written_in):
+                paths[key] = versions_root.parent / path.relative_to(written_in)
+        if {paths["pending"].parent, paths["final"].parent} != {versions_root}:
+            raise ValueError("upload journal path escapes data directory")
         if paths["staged"].parent != paths["target"].parent:
             raise ValueError("upload stage is not beside its target")
         if paths["backup"].parent != paths["target"].parent:
             raise ValueError("upload backup is not beside its target")
-        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", paths["target"].name or "artifact")
+        name = paths["target"].name
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name or "artifact")
+        pending = re.match(r"\.pending-[0-9a-f]{32}(?=__)", paths["pending"].name)
+        # The second form of each is that of 1.0.4 and earlier.
         if (
             not re.fullmatch(
-                re.escape(paths["target"].name) + r"\.[0-9a-f]{8}\.part",
+                r"\.upload-[0-9a-f]{32}\.part|"
+                + re.escape(name)
+                + r"\.[0-9a-f]{8}\.part",
                 paths["staged"].name,
             )
-            or not re.fullmatch(
-                r"\.pending-[0-9a-f]{32}__" + re.escape(safe),
-                paths["pending"].name,
-            )
-            or paths["final"].name != f"{version_id}__{safe}"
+            or pending is None
+            or paths["pending"].name
+            not in (snapshot_file_name(pending[0], name), f"{pending[0]}__{safe}")
+            or paths["final"].name
+            not in (snapshot_file_name(version_id, name), f"{version_id}__{safe}")
             or paths["backup"].name
-            != f".{paths['target'].name}.upload-{version_id}.backup"
+            not in (
+                f".upload-{version_id}.backup",
+                f".{name}.upload-{version_id}.backup",
+            )
+            or paths["target"] in (paths["staged"], paths["backup"])
         ):
             raise ValueError("upload journal path does not match its transaction")
         if not isinstance(payload.get("had_live"), bool):
@@ -1819,248 +1828,161 @@ class ArtifactManager:
             not isinstance(workspace_frame_id, str) or not workspace_frame_id
         ):
             raise ValueError("invalid upload journal workspace frame")
-        return {**payload, **paths, "journal": journal}
+        return {
+            **payload,
+            **paths,
+            "recorded_target": payload["target"],
+            "journal": journal,
+            "journaled_at": os.stat(journal, follow_symlinks=False).st_mtime_ns,
+        }
 
     def _validated_upload_journal(self, journal: Path, payload: Any) -> dict[str, Any]:
+        """The journal, if the next start can settle it."""
+
         payload = self._parsed_upload_journal(journal, payload)
-        workspace_frame_id = payload.get("workspace_frame_id", payload.get("frame_id"))
-        expected_root = (
-            self._upload_workspace_root(workspace_frame_id)
-            if workspace_frame_id is not None
-            else self.data_dir.expanduser().resolve() / "uploads"
-        )
-        # Keep this comparison lexical. The recovery caller subsequently opens
-        # every target-parent component from the trusted root by no-follow
-        # dirfd traversal and checks the journaled parent inode. Resolving only
-        # ``expected_root`` here changes
-        # ``/var/...`` into ``/private/var/...`` on macOS while the journal
-        # paths remain under the equally valid lexical spelling, causing every
-        # frameless upload in a TemporaryDirectory to fail as a false escape.
-        # Resolving both sides is not equivalent: an existing final-component
-        # symlink is transaction state that publication replaces without
-        # following, so resolving it would inspect an unrelated target.
-        try:
-            payload["target"].relative_to(expected_root)
-        except ValueError as error:
-            raise ValueError(
-                "upload journal target does not match its frame"
-            ) from error
-        if payload["target"] == expected_root:
+        if self._upload_journal_root(payload) is None:
             raise ValueError("upload journal target does not match its frame")
         return payload
 
-    def _upload_path_matches_previous(
-        self,
-        path: Path,
-        payload: dict[str, Any],
-        directory: _PinnedUploadDirectory | None = None,
-    ) -> bool:
-        kind = payload["previous_kind"]
-        if kind == "missing":
-            return not self._upload_path_exists(path, directory)
-        if kind == "symlink":
-            try:
-                metadata = (
-                    directory.lstat(path) if directory is not None else path.lstat()
-                )
-                return (
-                    stat.S_ISLNK(metadata.st_mode)
-                    and (
-                        directory.readlink(path)
-                        if directory is not None
-                        else os.readlink(path)
-                    )
-                    == payload["previous_symlink"]
-                )
-            except OSError:
-                return False
-        return self._upload_file_matches(
-            path,
-            payload["previous_size_bytes"],
-            payload["previous_checksum"],
-            directory,
+    def _upload_restore_service(self) -> ArtifactRestoreService:
+        return ArtifactRestoreService(
+            store=self.store,
+            primary_snapshot_dir=self.versions_dir(),
+            trusted_snapshot_dirs=trusted_snapshot_roots(self.data_dir),
+            resolve_live_path=self.restore_live_path,
         )
 
-    def _remove_new_upload_path(
-        self,
-        path: Path,
-        payload: dict[str, Any],
-        directory: _PinnedUploadDirectory | None = None,
-        *,
-        pinned: _PinnedUploadFile | None = None,
-    ) -> None:
-        if not self._upload_path_exists(path, directory):
-            return
-        if pinned is not None:
-            pinned.verified_bytes(
-                named_as=path,
-                size_bytes=payload["size_bytes"],
-                checksum=payload["checksum"],
-            )
-        elif not self._upload_file_matches(
-            path, payload["size_bytes"], payload["checksum"], directory
-        ):
-            raise OSError("refusing to remove unverified upload transaction bytes")
-        self._remove_upload_path(path, directory)
+    def _is_stored_version(
+        self, artifact_id: str, path: Path, directory: _PinnedUploadDirectory
+    ) -> bool:
+        """Whether an Artifact has a version with the bytes of this file."""
 
-    def _restore_upload_files(
+        for row in self.store.list_versions(artifact_id):
+            if not row.get("checksum") or row.get("size_bytes") is None:
+                continue
+            try:
+                if directory.has_bytes(path, row["size_bytes"], row["checksum"]):
+                    version = self.store.version_meta(row["version_id"]) or {}
+                    self._upload_restore_service().verified_snapshot_bytes(version)
+                    return True
+            except (PermissionError, ArtifactRestoreDenied, ArtifactRestoreRefused):
+                continue
+        return False
+
+    def _previous_upload_bytes(self, payload: Mapping[str, Any]) -> bytes | None:
+        """What the old file had in it, if that is a stored version."""
+
+        version_id = payload.get("previous_version_id")
+        version = self.store.version_meta(version_id) if version_id else None
+        if not isinstance(version, dict) or (
+            version.get("size_bytes"),
+            version.get("checksum"),
+        ) != (payload.get("previous_size_bytes"), payload.get("previous_checksum")):
+            return None
+        try:
+            _path, data = self._upload_restore_service().verified_snapshot_bytes(
+                version
+            )
+        except (OSError, ArtifactRestoreDenied, ArtifactRestoreRefused):
+            return None
+        return data
+
+    def _upload_name_moved_on(self, payload: Mapping[str, Any]) -> bool:
+        """Whether the list has gone on without an upload that was not finished.
+
+        Its Artifact was deleted or renamed, or the file has a newer version.
+        """
+
+        previous_filename = payload.get("previous_filename")
+        if previous_filename is not None:
+            artifact = self.store.get_artifact(payload["artifact_id"]) or {}
+            if artifact.get("filename") != previous_filename:
+                return True
+        target: Path = payload["target"]
+        data_root = self.data_dir.expanduser().resolve()
+        spellings = {str(target), str(payload["recorded_target"])}
+        if data_root in target.parents:
+            # A capture names the file as the data directory was given.
+            relative = target.relative_to(data_root)
+            spellings.add(str(self.data_dir.expanduser() / relative))
+        return self.store.artifact_path_versioned_since(
+            sorted(spellings),
+            payload["journaled_at"] // 1_000_000,
+            except_version_ids=(
+                payload["version_id"],
+                str(payload.get("previous_version_id") or ""),
+            ),
+        )
+
+    def _give_back_upload(
         self,
-        payload: dict[str, Any],
+        payload: Mapping[str, Any],
         live_parent: _PinnedUploadDirectory,
         *,
-        previous_file: _PinnedUploadFile | None = None,
+        ours: bool,
+        moved_on: bool = False,
         previous_bytes: bytes | None = None,
-        staged_file: _PinnedUploadFile | None = None,
-        version_stage: _PinnedVersionStage | None = None,
     ) -> None:
-        target = payload["target"]
-        backup = payload["backup"]
-        had_live = bool(payload["had_live"])
-        if self._upload_path_exists(backup, live_parent):
-            backup_is_previous = False
-            if previous_file is not None:
-                try:
-                    previous_file.verified_bytes(
-                        named_as=backup,
-                        size_bytes=payload.get("previous_size_bytes"),
-                        checksum=payload.get("previous_checksum"),
-                    )
-                    backup_is_previous = True
-                except OSError:
-                    backup_is_previous = False
-            else:
-                backup_is_previous = self._upload_path_matches_previous(
-                    backup, payload, live_parent
-                )
-            try:
-                self._remove_new_upload_path(
-                    target,
-                    payload,
-                    live_parent,
-                    pinned=staged_file,
-                )
-            except OSError:
-                if previous_bytes is None:
-                    raise
-                # Exact writers hold the exclusive mutation lease. A different
-                # final component here is therefore the hostile name swap that
-                # caused this rollback, not an independent accepted writer.
-                self._remove_upload_path(target, live_parent)
-            if backup_is_previous:
-                live_parent.replace(backup, target)
-                if previous_file is not None:
-                    previous_file.verified_bytes(named_as=target)
-            elif previous_bytes is not None:
-                # A final-component swap between verification and rename can
-                # put an attacker-selected inode under our reserved backup
-                # name.  Do not bless it merely because its bytes collide;
-                # discard that transaction-owned link and reconstruct the
-                # previous durable truth from the already-verified held read.
-                self._remove_upload_path(backup, live_parent)
-                self._restore_previous_upload_bytes(target, previous_bytes, live_parent)
-            else:
-                raise OSError("upload backup does not match the previous live entry")
-            self._fsync_directory(target.parent, live_parent)
-        elif not had_live and self._upload_path_exists(target, live_parent):
-            try:
-                self._remove_new_upload_path(
-                    target,
-                    payload,
-                    live_parent,
-                    pinned=staged_file,
-                )
-            except OSError:
-                # The name was proven absent under the process-wide writer
-                # lock, then reserved by this journal. A different inode here
-                # is the hostile final-component swap that triggered abort,
-                # not a separately admitted Artifact writer.
-                self._remove_upload_path(target, live_parent)
-            self._fsync_directory(target.parent, live_parent)
-        elif had_live and not self._upload_path_matches_previous(
-            target, payload, live_parent
-        ):
-            if previous_bytes is None:
-                raise OSError("previous upload live entry cannot be recovered")
-            self._remove_upload_path(target, live_parent)
-            self._restore_previous_upload_bytes(target, previous_bytes, live_parent)
-            self._fsync_directory(target.parent, live_parent)
+        """Take the published file away, if it is there, and put the old one back.
 
-        self._remove_new_upload_path(payload["staged"], payload, live_parent)
-        for key in ("pending", "final"):
-            try:
-                self._remove_new_upload_path(
-                    payload[key],
-                    payload,
-                    version_stage.directory if version_stage is not None else None,
-                    pinned=version_stage.file if version_stage is not None else None,
-                )
-            except OSError:
-                if version_stage is None:
-                    raise
-                # Both names are random transaction-owned entries under the
-                # pinned versions directory. A different inode here is the
-                # hostile name swap that caused the abort, never historical
-                # data, so discard it rather than retaining attacker bytes.
-                self._remove_upload_path(payload[key], version_stage.directory)
-        if self._upload_path_exists(backup, live_parent):
-            if not self._upload_path_matches_previous(backup, payload, live_parent):
-                raise OSError("refusing to remove an unverified upload backup")
-            self._remove_upload_path(backup, live_parent)
+        ``ours`` says whether it is the published one that has the name now. Any
+        other file belongs to somebody else and stays, and so does every file when
+        the list has ``moved_on``.
+        """
+
+        target, staged, backup = payload["target"], payload["staged"], payload["backup"]
+        aside = live_parent.entry(backup)
+        if aside is not None and stat.S_ISDIR(aside.st_mode):
+            aside = None
+        if moved_on or not (ours or live_parent.entry(target) is None):
+            if aside is not None and self._is_stored_version(
+                payload["artifact_id"], backup, live_parent
+            ):
+                # Otherwise it is the only copy, and keeps its hidden name.
+                live_parent.unlink(backup)
+        elif aside is not None:
+            # The file itself, with whatever a program wrote to it meanwhile.
+            live_parent.replace(backup, target)
+        elif ours and not payload["had_live"]:
+            live_parent.unlink(target)
+        elif ours:
+            if previous_bytes is None:
+                previous_bytes = self._previous_upload_bytes(payload)
+            live_parent.discard(staged)
+            if previous_bytes is None or live_parent.exists(staged):
+                return  # the published bytes are better than none
+            with _PinnedUploadFile.create(live_parent, staged) as restored:
+                restored.write(previous_bytes)
+                restored.verified_bytes(named_as=staged)
+                live_parent.replace(staged, target)
+
+    def _clear_upload(
+        self,
+        payload: Mapping[str, Any],
+        live_parent: _PinnedUploadDirectory | None,
+        versions: _PinnedUploadDirectory,
+        *,
+        done: bool,
+    ) -> None:
+        """Remove an upload's own copies, and its journal last.
+
+        Whatever stops this before, the next start goes on from there.
+        """
+
+        if live_parent is not None:
+            for key in ("staged", *(("backup",) if done else ())):
+                live_parent.discard(payload[key])
+            if not done:
+                live_parent.fsync()
+        for key in ("pending", *(() if done else ("final",))):
+            versions.discard(payload[key])
         payload["journal"].unlink(missing_ok=True)
         self._fsync_directory(payload["journal"].parent)
 
-    @staticmethod
-    def _restore_previous_upload_bytes(
-        target: Path,
-        previous_bytes: bytes,
-        live_parent: _PinnedUploadDirectory,
-    ) -> None:
-        rollback = target.with_name(
-            f".{target.name}.rollback-{uuid.uuid4().hex[:8]}.part"
-        )
-        with _PinnedUploadFile.create(live_parent, rollback) as restored:
-            restored.write(previous_bytes)
-            restored.verified_bytes(named_as=rollback)
-            live_parent.replace(rollback, target)
-            restored.verified_bytes(
-                named_as=target,
-                size_bytes=len(previous_bytes),
-                checksum=hashlib.sha256(previous_bytes).hexdigest(),
-            )
+    def _roll_back_upload_rows(self, payload: Mapping[str, Any]) -> bool:
+        """Take the version back, unless something was built on it since."""
 
-    def _abort_upload(
-        self,
-        payload: dict[str, Any],
-        live_parent: _PinnedUploadDirectory,
-        *,
-        previous_file: _PinnedUploadFile | None = None,
-        previous_bytes: bytes | None = None,
-        staged_file: _PinnedUploadFile | None = None,
-        version_stage: _PinnedVersionStage | None = None,
-    ) -> None:
-        if previous_bytes is None and payload.get("previous_kind") == "regular":
-            previous_version_id = payload.get("previous_version_id")
-            previous_meta = (
-                self.store.version_meta(previous_version_id)
-                if previous_version_id
-                else None
-            )
-            if isinstance(previous_meta, dict):
-                _snapshot, recovered = ArtifactRestoreService(
-                    store=self.store,
-                    primary_snapshot_dir=self.versions_dir(),
-                    trusted_snapshot_dirs=trusted_snapshot_roots(self.data_dir),
-                    resolve_live_path=self.restore_live_path,
-                ).verified_snapshot_bytes(previous_meta)
-                if len(recovered) != payload.get(
-                    "previous_size_bytes"
-                ) or hashlib.sha256(recovered).hexdigest() != payload.get(
-                    "previous_checksum"
-                ):
-                    raise OSError("previous upload snapshot does not match journal")
-                previous_bytes = recovered
-        meta = self.store.version_meta(payload["version_id"])
-        if isinstance(meta, dict):
+        try:
             self.store.rollback_artifact_upload(
                 artifact_id=payload["artifact_id"],
                 version_id=payload["version_id"],
@@ -2069,109 +1991,100 @@ class ArtifactManager:
                 previous_filename=payload.get("previous_filename"),
                 previous_content_type=payload.get("previous_content_type"),
             )
-        else:
-            artifact = self.store.get_artifact(payload["artifact_id"])
-            previous_version_id = payload.get("previous_version_id")
-            if payload.get("previous_filename") is None:
-                if artifact is not None:
-                    raise RuntimeError(
-                        "upload journal does not match the current Artifact"
-                    )
-            else:
-                previous = (
-                    self.store.version_meta(previous_version_id)
-                    if previous_version_id is not None
-                    else {"artifact_id": payload["artifact_id"]}
-                )
-                if (
-                    not isinstance(artifact, dict)
-                    or artifact.get("latest_version_id") != previous_version_id
-                    or artifact.get("updated_at") != payload.get("previous_updated_at")
-                    or not isinstance(previous, dict)
-                    or previous.get("artifact_id") != payload["artifact_id"]
-                ):
-                    raise RuntimeError(
-                        "upload journal previous head is no longer current"
-                    )
-        self._restore_upload_files(
-            payload,
-            live_parent,
-            previous_file=previous_file,
-            previous_bytes=previous_bytes,
-            staged_file=staged_file,
-            version_stage=version_stage,
-        )
+        except RuntimeError as error:
+            record_diagnostic(error, surface="artifacts:upload:rollback")
+            return False
+        return True
+
+    def _abort_upload(
+        self,
+        payload: Mapping[str, Any],
+        live_parent: _PinnedUploadDirectory,
+        versions: _PinnedUploadDirectory,
+        *,
+        placed: Container[int],
+        previous_bytes: bytes | None = None,
+    ) -> None:
+        """Take back an upload that has just failed.
+
+        ``placed`` has the inode numbers that it put at the target. That file goes
+        whatever is in it by now.
+        """
+
+        there = live_parent.entry(payload["target"])
+        live_parent.entry(payload["backup"])
+        # The disk answers, so the files can be settled, and the rows may go first.
+        done = self.store.version_meta(
+            payload["version_id"]
+        ) is not None and not self._roll_back_upload_rows(payload)
+        if not done:
+            self._give_back_upload(
+                payload,
+                live_parent,
+                ours=there is not None and there.st_ino in placed,
+                previous_bytes=previous_bytes,
+            )
+        self._clear_upload(payload, live_parent, versions, done=done)
 
     def _recover_upload_journal(self, journal: Path) -> None:
-        raw_payload = self._read_upload_journal(journal)
-        payload = self._parsed_upload_journal(journal, raw_payload)
-        if self.store.version_meta(payload["version_id"]) is None and not any(
-            self._upload_path_exists(payload[key])
-            for key in ("staged", "pending", "final", "backup")
-        ):
-            # The snapshot is published first and removed last, so without it the
-            # live file was never touched, or is as it was. Whatever has that name
-            # by now belongs to somebody else. The daemon may have gone on for long:
-            # another branch is open, or the session is gone with its folder.
-            journal.unlink(missing_ok=True)
-            self._fsync_directory(journal.parent)
-            return
-        payload = self._validated_upload_journal(journal, raw_payload)
-        with self._open_journal_upload_parent(payload) as live_parent:
-            meta = self.store.version_meta(payload["version_id"])
-            artifact = self.store.get_artifact(payload["artifact_id"])
-            committed = bool(
-                isinstance(meta, dict)
-                and isinstance(artifact, dict)
-                and artifact.get("latest_version_id") == payload["version_id"]
-                and meta.get("artifact_id") == payload["artifact_id"]
-                and meta.get("frame_id") == payload.get("frame_id")
-                and meta.get("path") == str(payload["target"])
-                and meta.get("snapshot_path") == str(payload["final"])
-                and meta.get("size_bytes") == payload["size_bytes"]
-                and meta.get("checksum") == payload["checksum"]
-            )
-            if committed:
-                final_ok = self._upload_file_matches(
-                    payload["final"], payload["size_bytes"], payload["checksum"]
-                )
-                if final_ok:
-                    final_status = os.stat(payload["final"], follow_symlinks=False)
-                    final_ok = _upload_inode(final_status) == (
-                        payload["final_dev"],
-                        payload["final_ino"],
-                    )
-                target_ok = self._upload_file_matches(
-                    payload["target"],
-                    payload["size_bytes"],
-                    payload["checksum"],
-                    live_parent,
-                )
-                if target_ok:
-                    target_status = live_parent.lstat(payload["target"])
-                    target_ok = _upload_inode(target_status) == (
-                        payload["published_dev"],
-                        payload["published_ino"],
-                    )
-                if final_ok and target_ok:
-                    self._remove_new_upload_path(
-                        payload["staged"], payload, live_parent
-                    )
-                    self._remove_new_upload_path(payload["pending"], payload)
-                    backup = payload["backup"]
-                    if self._upload_path_exists(backup, live_parent):
-                        if not self._upload_path_matches_previous(
-                            backup, payload, live_parent
-                        ):
-                            raise OSError("upload recovery backup is not exact")
-                        self._remove_upload_path(backup, live_parent)
-                    journal.unlink(missing_ok=True)
-                    self._fsync_directory(journal.parent)
-                    return
-            # An uncommitted publish, or a committed row without both promised
-            # byte copies, is not a successful upload. Restore the exact previous
-            # head and live entry instead of guessing which half should win.
-            self._abort_upload(payload, live_parent)
+        """Finish an upload that a process left behind, or take it back.
+
+        A committed version with its stored copy is finished, whatever has the
+        file's name by now. Any other upload is taken back. Everything goes by name
+        in the folder that the session has today, and what is not provably the
+        upload's stays: the daemon can have gone on for long since.
+        """
+
+        try:
+            payload = self._read_upload_journal(journal)
+        except FileNotFoundError:
+            return  # another process has settled it
+        payload = self._parsed_upload_journal(journal, payload)
+        root = self._upload_journal_root(payload)
+        if root is None:
+            return  # and the one who wrote it will
+        target, final = payload["target"], payload["final"]
+        copy = (payload["size_bytes"], payload["checksum"])
+        live_parent: _PinnedUploadDirectory | None = None
+        with _PinnedUploadDirectory.open_under(
+            journal.parent.parent, (journal.parent.name,), create=False
+        ) as versions:
+            try:
+                live_parent = self._open_upload_parent(root, target, create=False)
+            except OSError as error:
+                if error.errno not in _FOLDER_NOT_THERE:
+                    raise
+            try:
+                done = self.store.version_meta(payload["version_id"]) is not None
+                if not (done and versions.has_bytes(final, *copy)):
+                    ours = False
+                    if live_parent is not None:
+                        aside = live_parent.exists(payload["backup"])
+                        # With none of the three nothing was published, or the file
+                        # has been seen to before. A copy of the same file that the
+                        # person put there by hand can have the inode number as well,
+                        # but it was written after the journal.
+                        ours = (
+                            done or aside or versions.exists(final)
+                        ) and live_parent.has_bytes(
+                            target,
+                            *copy,
+                            inode=payload["published_ino"],
+                            not_after=payload["journaled_at"],
+                        )
+                    # The stored copy is gone. The published file has the bytes.
+                    done = done and (ours or not self._roll_back_upload_rows(payload))
+                    if not done and live_parent is not None:
+                        self._give_back_upload(
+                            payload,
+                            live_parent,
+                            ours=ours,
+                            moved_on=self._upload_name_moved_on(payload),
+                        )
+                self._clear_upload(payload, live_parent, versions, done=done)
+            finally:
+                if live_parent is not None:
+                    live_parent.close()
 
     def _recover_upload_journals(self) -> None:
         directory = self.data_dir / "artifact-versions"
@@ -2181,13 +2094,23 @@ class ArtifactManager:
             return
         if not directory.is_dir():
             raise RuntimeError("artifact upload recovery directory is unsafe")
-        for discovered in sorted(directory.glob(".upload-v-*.json")):
+        journals: list[tuple[int, Path]] = []
+        for path in directory.glob(".upload-v-*.json"):
+            with suppress(FileNotFoundError):  # settled by another process just now
+                journals.append((os.lstat(path).st_mtime_ns, path))
+        # The latest first: when several uploads of one name were left behind, the file
+        # that each of them put aside is what the one before it had published.
+        for _written_at, discovered in sorted(journals, reverse=True):
             # Canonicalize an equivalent data-dir spelling without resolving
             # the final component: a journal symlink must reach the validator
             # as a symlink and fail closed, never be followed to its target.
             journal = discovered.parent.resolve(strict=True) / discovered.name
             try:
                 self._recover_upload_journal(journal)
+            except PermissionError as error:
+                # Code of the session can have closed its folder or a file in it. That
+                # must not keep everybody out: the journal waits for the next start.
+                record_diagnostic(error, surface="artifacts:upload:recover")
             except BaseException as error:
                 record_diagnostic(error, surface="artifacts:upload:recover")
                 # Keep the journal for an operator or the next retry and fail
@@ -3337,7 +3260,17 @@ class ArtifactManager:
     ) -> dict:
         """Run one upload using only the pinned live-parent descriptor."""
 
-        target_exists = self._upload_path_exists(target, live_parent)
+        try:
+            live_parent.lstat(target)
+            target_exists = True
+        except FileNotFoundError:
+            target_exists = False
+        except OSError as error:
+            if error.errno != errno.ENAMETOOLONG:
+                raise
+            raise ArtifactOperationError(
+                400, "artifact filename is too long for this disk"
+            ) from error
         if target_exists:
             if materialise_source_version_id is not None:
                 raise FileExistsError(
@@ -3368,6 +3301,15 @@ class ArtifactManager:
                 root_frame_id=root_frame_id,
                 project_id=project_id,
             )
+        if existing is None and target_exists:
+            # The file can be that of an Artifact with other capitals. A second
+            # Artifact would take it away from that one.
+            name = live_parent.spelled(target)
+            existing = self.store.artifact_by_scope_filename(
+                name, root_frame_id=root_frame_id, project_id=project_id
+            )
+            if existing is not None:
+                target, stored_filename = target.with_name(name), name
         if materialise_source_version_id is not None and existing is not None:
             raise FileExistsError(
                 f"{stored_filename!r} already exists in this session; "
@@ -3457,8 +3399,11 @@ class ArtifactManager:
         # file, no event. The old order committed the row first and then wrote
         # the snapshot through a call that swallows `OSError`, which is how a
         # successful-looking upload produced a version no restore could read.
-        staged = target.with_name(f"{target.name}.{uuid.uuid4().hex[:8]}.part")
-        pending: Path | None = None
+        #
+        # The copy beside the file is hidden, so that no capture takes it for a file
+        # of the session, and its name does not grow with the file's: every name that
+        # the disk takes can be uploaded. The backup in `publish` is the same.
+        staged = target.with_name(f".upload-{uuid.uuid4().hex}.part")
         staged_file: _PinnedUploadFile | None = None
         version_stage: _PinnedVersionStage | None = None
         try:
@@ -3470,53 +3415,48 @@ class ArtifactManager:
             )
             self._fsync_directory(staged.parent, live_parent)
             version_stage = self._stage_version_bytes_pinned(target.name, raw)
-            pending = version_stage.path
             live_parent.assert_current()
         except OSError as error:
             if staged_file is not None:
                 staged_file.close()
             if previous_file is not None:
                 previous_file.close()
-            self._remove_upload_path(staged, live_parent)
-            if pending is not None:
-                if version_stage is not None:
-                    version_stage.directory.unlink(pending, missing_ok=True)
-                    version_stage.close()
-                else:
-                    pending.unlink(missing_ok=True)
+            with suppress(OSError):
+                live_parent.discard(staged)
+            if version_stage is not None:
+                with suppress(OSError):
+                    version_stage.directory.discard(version_stage.path)
+                version_stage.close()
             record_diagnostic(error, surface="artifacts:upload:stage")
             raise ArtifactOperationError(500, "upload staging failed") from error
         journal_payload: dict[str, Any] | None = None
+        staged_status = os.fstat(staged_file.fd)
+        # The inode numbers that this upload has put at the target.
+        placed = {staged_status.st_ino}
+
+        def close_files() -> None:
+            for held in (staged_file, previous_file, version_stage):
+                if held is not None:
+                    held.close()
 
         def publish(version_id: str, artifact_id: str) -> str:
             nonlocal journal_payload
-            safe = re.sub(r"[^A-Za-z0-9._-]+", "_", target.name or "artifact")
-            if version_stage is None:
-                raise OSError("upload snapshot stage descriptor is unavailable")
-            final = version_stage.directory.path / f"{version_id}__{safe}"
-            journal = version_stage.directory.path / f".upload-{version_id}.json"
-            backup = target.with_name(f".{target.name}.upload-{version_id}.backup")
+            versions = version_stage.directory
+            final = versions.path / snapshot_file_name(version_id, target.name)
+            journal = versions.path / f".upload-{version_id}.json"
+            backup = target.with_name(f".upload-{version_id}.backup")
             if previous_file is not None and previous_bytes is not None:
                 verified_previous = previous_file.verified_bytes(named_as=target)
                 if verified_previous != previous_bytes:
                     raise OSError("exact Artifact target changed before publication")
-                previous_live = {
+                previous_live: dict[str, Any] = {
                     "had_live": True,
                     "previous_kind": "regular",
                     "previous_size_bytes": len(previous_bytes),
                     "previous_checksum": hashlib.sha256(previous_bytes).hexdigest(),
                 }
             else:
-                previous_live = self._describe_upload_live(
-                    target,
-                    live_parent,
-                    reject_aliases=exact_artifact is not None,
-                )
-            if staged_file is None:
-                raise OSError("upload stage descriptor is unavailable")
-            if version_stage is None or pending is None:
-                raise OSError("upload snapshot stage descriptor is unavailable")
-            staged_status = os.fstat(staged_file.fd)
+                previous_live = self._describe_upload_live(target, live_parent)
             final_status = os.fstat(version_stage.file.fd)
             raw_payload: dict[str, Any] = {
                 "schema_version": 4,
@@ -3534,7 +3474,7 @@ class ArtifactManager:
                 ),
                 "target": str(target),
                 "staged": str(staged),
-                "pending": str(pending),
+                "pending": str(version_stage.path),
                 "final": str(final),
                 "backup": str(backup),
                 "target_parent_dev": live_parent.identity[0],
@@ -3547,19 +3487,14 @@ class ArtifactManager:
                 "size_bytes": len(raw),
                 "checksum": hashlib.sha256(raw).hexdigest(),
             }
-            self._write_upload_journal(journal, raw_payload)
             try:
+                self._write_upload_journal(journal, raw_payload)
                 journal_payload = self._validated_upload_journal(journal, raw_payload)
             except BaseException:
                 # Nothing is published yet, and the daemon does not start with a
                 # journal that it cannot verify.
                 journal.unlink(missing_ok=True)
                 raise
-            if (
-                journal_payload["target_parent_dev"],
-                journal_payload["target_parent_ino"],
-            ) != live_parent.identity:
-                raise OSError("upload journal parent identity is inconsistent")
             live_parent.assert_current()
             self._promote_version_stage(
                 version_stage,
@@ -3572,22 +3507,28 @@ class ArtifactManager:
                 size_bytes=len(raw),
                 checksum=hashlib.sha256(raw).hexdigest(),
             )
-            if journal_payload["had_live"]:
-                if not self._upload_path_matches_previous(
-                    target, journal_payload, live_parent
-                ):
-                    raise OSError("upload target changed before publication")
+            if previous_file is not None:
+                previous_file.verified_bytes(
+                    named_as=target,
+                    size_bytes=previous_live["previous_size_bytes"],
+                    checksum=previous_live["previous_checksum"],
+                )
+            # Whatever has the name now is put aside, also if it came just before.
+            there = live_parent.entry(target)
+            if there is not None:
+                if stat.S_ISDIR(there.st_mode) or materialise_source_version_id:
+                    raise OSError("upload target was taken before publication")
                 live_parent.replace(target, backup)
                 if previous_file is not None:
                     previous_file.verified_bytes(named_as=backup)
             live_parent.replace(staged, target)
-            staged_file.verified_bytes(
-                named_as=target,
-                size_bytes=len(raw),
-                checksum=hashlib.sha256(raw).hexdigest(),
-            )
+            published = live_parent.lstat(target).st_ino
+            if published not in placed:
+                # Somebody else's file had the name of the staged copy.
+                placed.add(published)
+                raise OSError("upload target is not the staged file")
             live_parent.assert_current()
-            self._fsync_directory(target.parent, live_parent)
+            live_parent.fsync()
             return str(final)
 
         try:
@@ -3652,141 +3593,59 @@ class ArtifactManager:
                     ),
                     publish=publish,
                 )
+            if journal_payload is not None:
+                # From here on the upload is done, whatever a program does with the
+                # old file or the new one: the version and its stored copy count.
+                try:
+                    version_stage.file.verified_bytes(
+                        named_as=journal_payload["final"],
+                        size_bytes=len(raw),
+                        checksum=hashlib.sha256(raw).hexdigest(),
+                    )
+                    version_stage.directory.assert_current()
+                except OSError as error:
+                    record_diagnostic(
+                        error, surface="artifacts:upload:post_commit_verify"
+                    )
+                    raise ArtifactOperationError(
+                        500, "upload commit could not be verified"
+                    ) from error
         except BaseException as error:
             try:
                 if journal_payload is not None:
                     self._abort_upload(
                         journal_payload,
                         live_parent,
-                        previous_file=previous_file,
+                        version_stage.directory,
+                        placed=placed,
                         previous_bytes=previous_bytes,
-                        staged_file=staged_file,
-                        version_stage=version_stage,
                     )
                 else:
-                    self._remove_upload_path(staged, live_parent)
-                    if pending is not None:
-                        if version_stage is not None:
-                            version_stage.directory.unlink(pending, missing_ok=True)
-                        else:
-                            pending.unlink(missing_ok=True)
-            except BaseException as recovery_error:
+                    live_parent.discard(staged)
+                    version_stage.directory.discard(version_stage.path)
+            except Exception as recovery_error:
+                # The next start takes back the rest.
                 record_diagnostic(
                     recovery_error, surface="artifacts:upload:abort_recovery"
                 )
-                if staged_file is not None:
-                    staged_file.close()
-                if previous_file is not None:
-                    previous_file.close()
-                if version_stage is not None:
-                    version_stage.close()
-                raise
-            if staged_file is not None:
-                staged_file.close()
-            if previous_file is not None:
-                previous_file.close()
-            if version_stage is not None:
-                version_stage.close()
+            finally:
+                close_files()
             if not isinstance(error, Exception):
                 raise
-            if isinstance(error, ArtifactRestoreRefused):
-                raise
-            if isinstance(error, ArtifactOperationError):
+            if isinstance(error, (ArtifactRestoreRefused, ArtifactOperationError)):
                 raise
             record_diagnostic(error, surface="artifacts:upload:commit")
             raise ArtifactOperationError(500, "upload commit failed") from error
-
-        if journal_payload is not None:
-            try:
-                if staged_file is None:
-                    raise OSError("upload stage descriptor is unavailable")
-                if version_stage is None:
-                    raise OSError("upload snapshot stage descriptor is unavailable")
-                staged_file.verified_bytes(
-                    named_as=target,
-                    size_bytes=len(raw),
-                    checksum=hashlib.sha256(raw).hexdigest(),
+        try:
+            if journal_payload is not None:
+                self._clear_upload(
+                    journal_payload, live_parent, version_stage.directory, done=True
                 )
-                if previous_file is not None:
-                    previous_file.verified_bytes(named_as=journal_payload["backup"])
-                version_stage.file.verified_bytes(
-                    named_as=journal_payload["final"],
-                    size_bytes=len(raw),
-                    checksum=hashlib.sha256(raw).hexdigest(),
-                )
-                version_stage.directory.assert_current()
-                live_parent.assert_current()
-            except OSError as error:
-                try:
-                    self._abort_upload(
-                        journal_payload,
-                        live_parent,
-                        previous_file=previous_file,
-                        previous_bytes=previous_bytes,
-                        staged_file=staged_file,
-                        version_stage=version_stage,
-                    )
-                finally:
-                    if staged_file is not None:
-                        staged_file.close()
-                    if previous_file is not None:
-                        previous_file.close()
-                    if version_stage is not None:
-                        version_stage.close()
-                record_diagnostic(error, surface="artifacts:upload:post_commit_verify")
-                raise ArtifactOperationError(
-                    500, "upload commit could not be verified"
-                ) from error
-            try:
-                # A cleanup failure is recoverable from the retained journal,
-                # but a detached parent is not a successful publication: the
-                # committed row would name a pathname that no longer reaches
-                # the inode whose bytes were verified above.
-                live_parent.assert_current()
-                self._remove_new_upload_path(
-                    journal_payload["staged"], journal_payload, live_parent
-                )
-                self._remove_new_upload_path(
-                    journal_payload["pending"],
-                    journal_payload,
-                    version_stage.directory if version_stage is not None else None,
-                    pinned=version_stage.file if version_stage is not None else None,
-                )
-                backup = journal_payload["backup"]
-                if self._upload_path_exists(backup, live_parent):
-                    if previous_file is not None:
-                        previous_file.verified_bytes(named_as=backup)
-                    elif not self._upload_path_matches_previous(
-                        backup, journal_payload, live_parent
-                    ):
-                        raise OSError("upload backup changed before cleanup")
-                    self._remove_upload_path(backup, live_parent)
-                live_parent.assert_current()
-                journal_payload["journal"].unlink(missing_ok=True)
-                self._fsync_directory(journal_payload["journal"].parent)
-            except OSError as error:
-                # The committed row, final snapshot, and live bytes are already
-                # coherent. Keeping the journal is intentional: startup will
-                # verify both copies and finish this idempotent cleanup.
-                record_diagnostic(error, surface="artifacts:upload:cleanup")
-                try:
-                    live_parent.assert_current()
-                except OSError:
-                    if staged_file is not None:
-                        staged_file.close()
-                    if previous_file is not None:
-                        previous_file.close()
-                    if version_stage is not None:
-                        version_stage.close()
-                    raise ArtifactOperationError(
-                        500, "upload commit could not be verified"
-                    ) from error
-        if staged_file is not None:
-            staged_file.close()
-        if previous_file is not None:
-            previous_file.close()
-        if version_stage is not None:
-            version_stage.close()
+        except OSError as error:
+            # The journal is still there, and the next start removes the rest.
+            record_diagnostic(error, surface="artifacts:upload:cleanup")
+        finally:
+            close_files()
         try:
             self._notify(
                 frame_id,

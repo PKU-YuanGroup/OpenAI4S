@@ -28,6 +28,7 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Mapping, TypedDict
 
+from openai4s.artifact_paths import UPLOAD_COPY_NAME
 from openai4s.security.fsprobe import unlink_file_nofollow, write_file_nofollow
 
 SNAPSHOT_SCHEMA = """
@@ -265,6 +266,8 @@ class WorkspaceCAS:
                     kept_dirs.append(name)
             dirnames[:] = kept_dirs
             for name in sorted(filenames):
+                if UPLOAD_COPY_NAME.fullmatch(name):
+                    continue  # a copy that belongs to an upload, not to the session
                 path = current / name
                 relative = path.relative_to(base).as_posix()
                 if (

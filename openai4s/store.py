@@ -4713,6 +4713,11 @@ class Store:
 
         return self._artifacts.artifact_by_scope_filename(*args, **kwargs)
 
+    def artifact_path_versioned_since(self, *args, **kwargs) -> bool:
+        """Thin facade used by durable upload-journal recovery."""
+
+        return self._artifacts.artifact_path_versioned_since(*args, **kwargs)
+
     def rollback_artifact_upload(self, **fields) -> bool:
         """Thin facade used by durable upload-journal recovery."""
 
