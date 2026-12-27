@@ -25,6 +25,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Iterator
 
+from openai4s.artifact_paths import UPLOAD_COPY_NAME
 from openai4s.artifact_restore import trusted_snapshot_roots
 from openai4s.host.files import is_secret_path
 from openai4s.project_folders import ProjectFolderError, project_folder_path
@@ -681,6 +682,8 @@ class ProjectHistoryService:
                                         }
                                     )
                                     return sources
+                                if UPLOAD_COPY_NAME.fullmatch(entry.name):
+                                    continue  # of an upload, not of the session
                                 relative = "/".join((*parts, entry.name))
                                 if (
                                     entry.name == ".openai4s"
