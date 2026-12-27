@@ -19,7 +19,7 @@ import threading
 import time
 import uuid
 import zlib
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -465,6 +465,7 @@ class ProjectHistoryService:
     def __init__(self, store: Any, cfg: Any):
         self.store, self.cfg = store, cfg
         self._states: dict[str, dict] = {}
+        self._states_lock = threading.Lock()
         # (source, metadata, secret set) -> archived digest, so an unchanged
         # file is not re-read and re-hashed on every autosave.
         self._digests: dict[tuple, str] = {}
@@ -472,7 +473,31 @@ class ProjectHistoryService:
     def _root(self, pid: str) -> Path:
         return project_folder_path(self.store, self.cfg, pid)
 
-    def _error(self, pid: str, error: Exception, *, remember: bool = True) -> dict:
+    def _folder(self, pid: str) -> str:
+        """The folder a project is linked to now; "" without one or once deleted."""
+        return str((self.store.get_project(pid) or {}).get("folder_path") or "")
+
+    def _check_folder(self, pid: str, folder: str) -> None:
+        """Refuse to write to a folder its project left while it was opened.
+
+        A drive that stopped answering can open one hours later, when the
+        project may be unlinked, moved or deleted and the folder be another's.
+        """
+        if self._folder(pid) != folder:
+            raise ProjectHistoryError(
+                "session branch or project folder changed; save again",
+                409,
+                CHANGED_CODE,
+            )
+
+    def _keep(self, pid: str, folder: str | None, result: dict) -> dict:
+        """Remember what became of a save, unless its project left the folder."""
+        with self._states_lock, suppress(Exception):
+            if folder and self._folder(pid) == folder:
+                self._states[pid] = result
+        return result
+
+    def _error(self, pid: str, error: Exception) -> dict:
         skipped = isinstance(error, ProjectFolderError) and error.code in {
             "no_project_folder",
             "local_project_folders_only",
@@ -496,14 +521,17 @@ class ProjectHistoryService:
                 else getattr(error, "code", "project_history_denied")
             ),
         }
-        if self._states.get(pid, {}).get("last_saved_at"):
-            result["last_saved_at"] = self._states[pid]["last_saved_at"]
-        if remember:
-            self._states[pid] = result
+        last_saved_at = self._states.get(pid, {}).get("last_saved_at")
+        if last_saved_at:
+            result["last_saved_at"] = last_saved_at
         return result
 
     def _settings(self, pid: str, secrets: tuple[bytes, ...] | None = None) -> dict:
-        project = self.store.get_project(pid) or {}
+        project = self.store.get_project(pid)
+        if project is None:
+            # Deleted while it was being saved. Its folder has the only copy of
+            # them now, which a save without any must not replace.
+            raise ProjectHistoryError("project not found", 409, CHANGED_CODE)
         return _scrub(
             {
                 "schema_version": 1,
@@ -536,11 +564,13 @@ class ProjectHistoryService:
             tree.write(".openai4s/settings.json", data)
 
     def sync_project(self, pid: str, *, include_sessions: bool = False) -> dict:
+        folder = None
         try:
+            folder = self._folder(pid)
             root = self._root(pid)
-            settings = self._settings(pid)
             with _archive_lock(_SAVING, root), _Tree(root) as tree:
-                self._write_settings(tree, settings)
+                self._check_folder(pid, folder)
+                self._write_settings(tree, self._settings(pid))
             if include_sessions:
                 sessions = self.store.project_session_ids(pid)
                 if len(sessions) > MAX_FILES:
@@ -556,10 +586,9 @@ class ProjectHistoryService:
                 "last_saved_at": int(time.time() * 1000),
                 "error": None,
             }
-            self._states[pid] = result
-            return result
+            return self._keep(pid, folder, result)
         except Exception as error:
-            return self._error(pid, error)
+            return self._keep(pid, folder, self._error(pid, error))
 
     def _file_sources(
         self, rootid: str, workspace: Path, omissions: list[dict]
@@ -937,13 +966,14 @@ class ProjectHistoryService:
         workspace: Path | None = None,
         branch_id: str | None = None,
     ) -> dict:
-        pid = ""
+        pid, folder = "", None
         try:
             _identity(rootid)
             frame = self.store.get_frame(rootid)
             if frame is None or (frame.get("root_frame_id") or rootid) != rootid:
                 raise ProjectHistoryError("session not found")
             pid = str(frame.get("project_id") or "default")
+            folder = self._folder(pid)
             root = self._root(pid)
             guard = self.store.session_export_guard(rootid)
             active_branch = str(guard["active_branch_id"])
@@ -984,6 +1014,7 @@ class ProjectHistoryService:
             # fail closed on. Resolved once per save, not per use.
             secrets = known_secret_bytes(self.store)
             with _archive_lock(_SAVING, root), _Tree(root) as tree:
+                self._check_folder(pid, folder)
                 manifest, objects, payloads = self._snapshot(
                     frame, workspace, tree, active_branch, secrets
                 )
@@ -1079,17 +1110,15 @@ class ProjectHistoryService:
                 "omissions": manifest["omissions"],
                 "error": None,
             }
-            self._states[pid] = result
-            return result
+            return self._keep(pid, folder, result)
         except Exception as error:
             # A session that moved on mid-snapshot is transient: the call
             # still reports it (deletion must not proceed), but it is not
             # remembered as the project's save state.
-            transient = getattr(error, "code", "") == CHANGED_CODE
-            return {
-                **self._error(pid, error, remember=not transient),
-                "session_id": rootid,
-            }
+            result = self._error(pid, error)
+            if result["code"] != CHANGED_CODE:
+                self._keep(pid, folder, result)
+            return {**result, "session_id": rootid}
 
     def _check_snapshot_guard(
         self, rootid: str, pid: str, root: Path, guard: dict
@@ -1171,7 +1200,8 @@ class ProjectHistoryService:
 
     def forget_project(self, pid: str) -> None:
         """Drop a deleted project's remembered save state."""
-        self._states.pop(pid, None)
+        with self._states_lock:
+            self._states.pop(pid, None)
 
     def status(self, pid: str, *, sessions: list[dict] | None = None) -> dict:
         """Read-only status; ``sessions`` reuses rows a caller already read.
@@ -1202,7 +1232,7 @@ class ProjectHistoryService:
         except Exception as error:
             # A read failure is not a save outcome; remembering it would
             # keep reporting the error after reads recover.
-            return {"enabled": False, **self._error(pid, error, remember=False)}
+            return {"enabled": False, **self._error(pid, error)}
 
     def list_sessions(self, pid: str) -> dict:
         try:
@@ -1217,7 +1247,7 @@ class ProjectHistoryService:
                 "error": None,
             }
         except Exception as error:
-            return {**self._error(pid, error, remember=False), "sessions": []}
+            return {**self._error(pid, error), "sessions": []}
 
     def _read_revision(
         self, tree: _Tree, sid: str, revision: str | None
@@ -1321,7 +1351,7 @@ class ProjectHistoryService:
                 "error": None,
             }
         except Exception as error:
-            return self._error(pid, error, remember=False)
+            return self._error(pid, error)
 
     def read_file(self, pid: str, sid: str, revision_id: str | None, path: str) -> dict:
         try:
@@ -1361,4 +1391,4 @@ class ProjectHistoryService:
                 "error": None,
             }
         except Exception as error:
-            return self._error(pid, error, remember=False)
+            return self._error(pid, error)

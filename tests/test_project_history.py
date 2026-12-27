@@ -334,6 +334,26 @@ def test_read_errors_do_not_change_successful_save_status_and_io_failure_does(
     assert service.sync_session(sid)["state"] == "saved"
 
 
+def test_a_settings_save_reports_a_failure_until_one_succeeds(tmp_path, monkeypatch):
+    source, cfg, store, pid, sid, workspace, service = _setup(tmp_path)
+
+    def fail(*_args, **_kwargs):
+        raise OSError("simulated disk failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(history._Tree, "write", fail)
+        assert service.sync_project(pid)["state"] == "error"
+    assert service.status(pid)["state"] == "error"
+    assert service.sync_project(pid)["state"] == "saved"
+    assert service.status(pid)["state"] == "saved"
+    # The database can fail as well, also while the failure is being recorded.
+    project = store.get_project(pid)
+    answers = [project]
+    monkeypatch.setattr(store, "get_project", lambda _pid: answers.pop())
+    assert service.sync_project(pid)["state"] == "error"
+    assert not answers
+
+
 def test_unbound_remote_projects_write_nothing_and_manual_project_save_includes_sessions(
     tmp_path,
 ):
@@ -582,6 +602,60 @@ def test_snapshot_race_with_a_turn_is_not_remembered_as_the_save_state(
     store.add_message(root_frame_id=sid, role="user", content="mid-turn")
     assert service.sync_session(sid)["code"] == history.CHANGED_CODE
     assert service.status(pid)["state"] == "saved"
+
+
+@pytest.mark.parametrize("change", ["deleted", "unlinked", "moved"])
+@pytest.mark.parametrize("save", ["settings", "session"])
+def test_a_folder_that_opens_after_its_project_left_it_is_not_written_to(
+    tmp_path, monkeypatch, save, change
+):
+    """A drive that stopped answering can open a folder hours later."""
+
+    source, cfg, store, pid, sid, workspace, service = _setup(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    open_tree = history._Tree.__init__
+
+    def open_late(tree, root):
+        if root == source.resolve():
+            if change == "deleted":
+                store.delete_project(pid)
+                service.forget_project(pid)
+            else:
+                moved = str(other.resolve()) if change == "moved" else None
+                store.update_project(pid, folder_path=moved)
+        open_tree(tree, root)
+
+    monkeypatch.setattr(history._Tree, "__init__", open_late)
+    result = (
+        service.sync_project(pid) if save == "settings" else service.sync_session(sid)
+    )
+    # Reported as a change to retry after, never raised or kept as the state
+    # of a project that is not saved there any more.
+    assert result["state"] == "error" and result["code"] == history.CHANGED_CODE
+    assert list(source.iterdir()) == []
+    assert pid not in service._states
+
+
+def test_a_save_that_outlives_its_project_keeps_the_settings_it_had(
+    tmp_path, monkeypatch
+):
+    source, cfg, store, pid, sid, workspace, service = _setup(tmp_path)
+    assert service.sync_session(sid)["state"] == "saved"
+    settings = (source / ".openai4s/settings.json").read_bytes()
+    assert store.get_project(pid)["name"].encode() in settings
+    store.add_message(root_frame_id=sid, role="user", content="New")
+    write = history._Tree.write
+
+    def answer_late(tree, path, data, **kwargs):
+        if path.endswith("/manifest.json"):
+            store.delete_project(pid)
+        return write(tree, path, data, **kwargs)
+
+    monkeypatch.setattr(history._Tree, "write", answer_late)
+    assert service.sync_session(sid)["code"] == history.CHANGED_CODE
+    # This is the only copy now.
+    assert (source / ".openai4s/settings.json").read_bytes() == settings
 
 
 def test_unchanged_files_and_archived_objects_are_not_read_again(tmp_path, monkeypatch):

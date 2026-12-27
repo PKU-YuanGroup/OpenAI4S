@@ -1,13 +1,17 @@
 """Autosave runs independently of viewers and preserves archives before deletion."""
 
+import shutil
 import threading
 import time
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from openai4s import project_history
 from openai4s.config import Config
+from openai4s.server import project_history_autosave
 from openai4s.server.gateway import GatewayError, SessionRunner, WSHub
 from openai4s.server.project_history_autosave import ProjectHistoryAutosave
 
@@ -44,6 +48,9 @@ class MemoryStore:
 
     def get_setting(self, key):
         return self.settings.get(key)
+
+    def delete_setting(self, key):
+        self.settings.pop(key, None)
 
 
 class RecordingService:
@@ -566,4 +573,555 @@ def test_deleted_sessions_and_projects_leave_no_autosave_state(tmp_path):
         assert pid not in autosave._errors
         assert pid not in runner.project_history._states
     finally:
+        runner.close()
+
+
+# --- a project folder that does not answer --------------------------------
+
+
+@pytest.fixture
+def saving_ends():
+    """Call it to wait until every thread this test started to save has ended."""
+
+    before = set(threading.enumerate())
+
+    def wait():
+        for thread in threading.enumerate():
+            if thread.name.startswith("openai4s-project-history"):
+                if thread not in before:
+                    thread.join(10)
+                    assert not thread.is_alive()
+
+    return wait
+
+
+class LinkedProjects(MemoryStore):
+    """Projects such as ``a``, linked to ``/a``, with the sessions ``a-1``, ``a-2``."""
+
+    def __init__(self, *names):
+        super().__init__()
+        self.projects = {
+            name: {"project_id": name, "folder_path": "/" + name} for name in names
+        }
+        self.frames = {
+            f"{name}-{number}": {"project_id": name}
+            for name in names
+            for number in (1, 2)
+        }
+
+    def list_projects(self):
+        return list(self.projects.values())
+
+    def get_project(self, pid):
+        return self.projects.get(pid)
+
+    def project_session_ids(self, pid):
+        return [root for root, row in self.frames.items() if row["project_id"] == pid]
+
+    def link(self, pid, folder):
+        self.projects[pid] = {"project_id": pid, "folder_path": folder}
+
+    def delete(self, pid):
+        for root in self.project_session_ids(pid):
+            del self.frames[root]
+        del self.projects[pid]
+
+
+class FolderService(RecordingService):
+    """Saves to the folder a project is linked to. ``/a`` answers when it is told.
+
+    ``part`` is what it is asked for when it stops answering: the settings of the
+    project, ``a``, or one of its sessions.
+    """
+
+    def __init__(self, store, part="a"):
+        super().__init__()
+        self.store, self.part = store, part
+        self.reached, self.answer = threading.Event(), threading.Event()
+        self.saves, self.changed = [], threading.Condition()
+        self.running, self.beside, self.linger = [], set(), 0.0
+        self.placements = {}
+
+    def _save(self, pid, part):
+        folder = self.store.get_project(pid)["folder_path"]
+        with self.changed:
+            self.beside.update((other, folder) for other in self.running)
+            self.running.append(folder)
+            self.changed.notify_all()
+            self.changed.wait_for(lambda: self.beside, self.linger)
+        try:
+            if folder == "/a" and part == self.part and not self.answer.is_set():
+                self.reached.set()
+                assert self.answer.wait(60)
+            if self.fail:
+                raise OSError("private path must not leak")
+            return {"state": "saved"}
+        finally:
+            with self.changed:
+                self.running.remove(folder)
+                self.saves.append((folder, part))
+                self.changed.notify_all()
+
+    def sync_project(self, pid):
+        return self._save(pid, pid)
+
+    def sync_session(self, root, *, workspace=None, branch_id=None):
+        self.placements[root] = workspace, branch_id
+        return self._save(self.store.get_frame(root)["project_id"], root)
+
+    def saved(self, *saves):
+        """Wait until all of these were saved."""
+        with self.changed:
+            return self.changed.wait_for(lambda: set(saves) <= set(self.saves), 10)
+
+
+def linked_autosave(*names, part="a"):
+    store = LinkedProjects(*names)
+    service = FolderService(store, part)
+    autosave = ProjectHistoryAutosave(
+        service,
+        store,
+        workspace_for=lambda root: Path("/workspace") / root,
+        debounce_seconds=0.0,
+    )
+    return autosave, service, store
+
+
+def handed_over(autosave):
+    """Wait until all that was asked for is with the threads that save it."""
+    with autosave._condition:
+        assert autosave._condition.wait_for(
+            lambda: autosave._sorted == autosave._issued, 10
+        )
+
+
+class Clock:
+    """The time as the autosave sees it. It passes when a test says so."""
+
+    def __init__(self, monkeypatch, autosave):
+        self.now, self.condition = 0.0, autosave._condition
+        self.use = partial(monkeypatch.setattr, project_history_autosave, "time")
+        self.use(SimpleNamespace(monotonic=lambda: self.now, time=time.time))
+
+    def advance(self, seconds):
+        with self.condition:
+            self.now += seconds
+            self.condition.notify_all()
+
+    def run(self):
+        self.use(time)
+        self.advance(0)
+
+
+@pytest.mark.stubbed_backend
+def test_a_save_that_does_not_end_loses_its_turn(monkeypatch):
+    autosave, service, _store = linked_autosave("a", "b", "c")
+    clock = Clock(monkeypatch, autosave)
+    try:
+        autosave.schedule_session("a-1")
+        assert service.reached.wait(10)
+        # What the daemon does as it starts.
+        autosave.schedule_all()
+        clock.advance(60)
+        assert service.saved(("/b", "b-1"), ("/b", "b-2"), ("/c", "c-1"), ("/c", "c-2"))
+        assert not any(folder == "/a" for folder, _part in service.saves)
+    finally:
+        clock.run()
+        service.answer.set()
+        autosave.close()
+
+
+@pytest.mark.stubbed_backend
+def test_what_a_request_waits_for_does_not_queue():
+    autosave, service, _store = linked_autosave("a", "b")
+    autosave._patience = 1000.0  # The save of `a` keeps its turn in this test.
+    take_turn, queued = autosave._take_turn, threading.Event()
+
+    def queue(lane):
+        with autosave._condition:
+            if lane.project_id == "b":
+                queued.set()
+            take_turn(lane)
+
+    autosave._take_turn = queue
+    try:
+        autosave.schedule_session("a-1")
+        assert service.reached.wait(10)
+        autosave.schedule_session("b-2")
+        assert queued.wait(10)
+        assert autosave.flush_session("b-1", timeout=5)["state"] == "saved"
+        assert autosave.flush_project_settings("b", timeout=5)["state"] == "saved"
+        assert autosave.flush_project("b", timeout=5)["state"] == "saved"
+        assert autosave.flush_session("a-1", timeout=0)["state"] == "error"
+        assert autosave.status("a")["state"] == "error"
+        assert autosave.status("b")["state"] == "saved"
+    finally:
+        service.answer.set()
+        autosave.close()
+
+
+@pytest.mark.stubbed_backend
+def test_shutdown_saves_the_rest_and_reports_only_what_did_not_answer(monkeypatch):
+    autosave, service, store = linked_autosave("a", "b")
+    clock = Clock(monkeypatch, autosave)
+    closing = threading.Thread(target=autosave.close)
+    try:
+        autosave.schedule_session("a-1")
+        assert service.reached.wait(10)
+        closing.start()
+        clock.advance(5)
+        assert service.saved(("/b", "b-1"), ("/b", "b-2"))
+        # Nothing but the folder of `a` is waited for now, and not for ever.
+        with autosave._condition:
+            assert autosave._condition.wait_for(
+                lambda: [lane.project_id for lane in autosave._unsaved(2)] == ["a"], 10
+            )
+        clock.advance(60)
+        closing.join(10)
+        assert not closing.is_alive()
+        assert set(store.settings) == {
+            autosave._STATUS_PREFIX + "a",
+            autosave._STATUS_PREFIX + "b",
+        }
+        assert "did not finish" in autosave.status("a")["error"]
+        assert autosave.status("b")["state"] == "saved"
+    finally:
+        clock.run()
+        service.answer.set()
+        closing.join(20)
+
+
+@pytest.mark.stubbed_backend
+def test_a_shutdown_without_any_time_reports_every_project():
+    autosave, service, _store = linked_autosave("a")
+    try:
+        autosave.close(timeout=0)
+        assert "did not finish" in autosave.status("a")["error"]
+    finally:
+        service.answer.set()
+
+
+@pytest.mark.stubbed_backend
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("part", ["a", "a-1"])
+def test_a_save_that_ends_after_its_project_was_deleted_leaves_no_trace(
+    part, fails, saving_ends
+):
+    autosave, service, store = linked_autosave("a", "b", part=part)
+    asked = []
+    autosave._workspace_for = lambda root: asked.append(root) or Path("/workspace")
+    try:
+        autosave.project_changed("a", "/a")
+        assert service.reached.wait(10)
+        asked_before = list(asked)
+        store.delete("a")
+        autosave.forget_project("a", ("a-1", "a-2"))
+        # What a request does after it saved everything can come now, too.
+        autosave.clear_error("a")
+        service.fail = fails
+    finally:
+        service.answer.set()
+        autosave.close(timeout=0)
+        saving_ends()
+    assert store.get_setting(autosave._STATUS_PREFIX + "a") is None
+    for table in (
+        autosave._errors,
+        autosave._results,
+        autosave._project_results,
+        autosave._settings_results,
+    ):
+        assert not {"a", "a-1", "a-2"} & set(table)
+    # It ends there: a session's workspace is made by asking where it is.
+    assert [save for folder, save in service.saves if folder == "/a"][-1] == part
+    assert [root for root in asked if root.startswith("a")] == asked_before
+
+
+@pytest.mark.stubbed_backend
+@pytest.mark.parametrize("folder", [None, "/new"])
+def test_leaving_a_folder_ends_the_wait_for_it(folder):
+    autosave, service, store = linked_autosave("a", "b", part="a-1")
+    results = []
+    waiting = threading.Thread(
+        target=lambda: results.append(autosave.flush_session("a-1", timeout=1000))
+    )
+    try:
+        service.answer.set()
+        assert autosave.flush_session("a-1")["state"] == "saved"
+        service.answer.clear()
+        autosave.schedule_session("a-1")
+        assert service.reached.wait(10)
+        with autosave._condition:
+            asked = autosave._issued
+            waiting.start()
+            assert autosave._condition.wait_for(lambda: autosave._issued > asked, 10)
+        handed_over(autosave)
+        store.link("a", folder)
+        autosave.project_changed("a", folder, schedule=False)
+        waiting.join(10)
+        [result] = results
+        if folder:
+            # That it was saved to the old one before is no answer.
+            assert result["code"] == "project_history_session_changed"
+            assert autosave.flush_session("a-1")["state"] == "saved"
+            assert service.saves[-1] == ("/new", "a-1")
+        else:
+            assert result == {"state": "skipped"}
+        assert autosave.status("a")["state"] == "saved"
+    finally:
+        service.answer.set()
+        autosave.close()
+
+
+@pytest.mark.stubbed_backend
+def test_what_has_no_folder_is_neither_saved_nor_waited_for():
+    autosave, service, store = linked_autosave("b", "plain")
+    store.link("plain", None)
+    try:
+        # There is no time at all, not even to sort what is asked for.
+        assert autosave.flush_session("plain-1", timeout=0) == {"state": "skipped"}
+        for flush in (autosave.flush_project_settings, autosave.flush_project):
+            assert flush("plain", timeout=0) == {"state": "skipped"}
+        autosave.schedule_session("plain-1")
+        assert autosave._wait(autosave._issued, 10)
+        assert not service.saves
+    finally:
+        autosave.close()
+
+
+@pytest.mark.stubbed_backend
+def test_what_timed_out_is_saved_when_the_folder_answers():
+    autosave, service, _store = linked_autosave("a")
+    live = Path("/live"), "branch"
+    try:
+        autosave.schedule_session("a-2")
+        assert service.reached.wait(10)
+        assert autosave.flush_project("a", timeout=0)["state"] == "error"
+        # A deletion says where the files are: it has stopped the session.
+        autosave.flush_session("a-1", workspace=live[0], branch_id=live[1], timeout=0)
+        assert "timed out" in autosave.status("a")["error"]
+        handed_over(autosave)
+        # An event that comes late takes back neither of the two.
+        autosave.schedule_session("a-1")
+        handed_over(autosave)
+        service.answer.set()
+        assert autosave._wait(autosave._issued, 10)
+        assert service.placements["a-1"] == live
+        assert autosave.status("a")["state"] == "saved"
+    finally:
+        service.answer.set()
+        autosave.close()
+
+
+@pytest.mark.stubbed_backend
+def test_a_folder_linked_again_is_not_saved_to_twice_at_once():
+    autosave, service, store = linked_autosave("a", "b")
+    try:
+        autosave.schedule_session("a-1")
+        assert service.reached.wait(10)
+        for folder in (None, "/a", None, "/a"):
+            store.link("a", folder)
+            autosave.project_changed("a", folder)
+        assert autosave.flush_project("b", timeout=5)["state"] == "saved"
+        twice = ("/a", "/a")
+        with service.changed:
+            assert not service.changed.wait_for(lambda: twice in service.beside, 0.1)
+        service.answer.set()
+        assert autosave.flush_session("a-1")["state"] == "saved"
+        assert {("/a", "a-1"), ("/a", "a-2")} <= set(service.saves)
+        assert twice not in service.beside
+    finally:
+        service.answer.set()
+        autosave.close()
+
+
+@pytest.mark.stubbed_backend
+def test_projects_that_answer_are_saved_one_at_a_time():
+    autosave, service, _store = linked_autosave("a", "b", "c", "d")
+    service.answer.set()
+    service.linger = 0.01  # Long enough for another one to come beside it.
+    try:
+        autosave.schedule_all()
+        assert autosave._wait(autosave._issued, 10)
+        assert len(service.saves) == 12 and not service.beside
+    finally:
+        autosave.close()
+
+
+@pytest.mark.stubbed_backend
+def test_a_notice_that_comes_late_does_not_end_the_saves_of_a_project():
+    autosave, _service, _store = linked_autosave("b")
+    try:
+        # Two edits of a project can report here in the other order.
+        autosave.project_changed("b", None)
+        assert autosave.flush_session("b-1", timeout=5)["state"] == "saved"
+    finally:
+        autosave.close()
+
+
+@pytest.mark.stubbed_backend
+@pytest.mark.parametrize("fails", ["every thread", "its thread", "the database"])
+def test_a_save_that_cannot_start_says_so_and_is_made_later(monkeypatch, fails):
+    autosave, _service, store = linked_autosave("b")
+    start = threading.Thread.start
+
+    def refuse(thread):
+        if fails == "its thread" and thread is autosave._thread:
+            return start(thread)
+        raise RuntimeError("private detail")
+
+    def fail(_pid):
+        raise RuntimeError("private detail")
+
+    try:
+        with monkeypatch.context() as patch:
+            if fails == "the database":
+                patch.setattr(store, "project_session_ids", fail)
+            else:
+                patch.setattr(threading.Thread, "start", refuse)
+            result = autosave.flush_project("b", timeout=5)
+        assert result["error"] == "Project history autosave failed (RuntimeError)"
+        assert autosave.status("b")["error"] == result["error"]
+        assert autosave.flush_project("b")["state"] == "saved"
+        assert autosave.status("b")["state"] == "saved"
+    finally:
+        autosave.close()
+
+
+class SilentFolder:
+    """A folder on a drive that stopped answering: opening it ends when it is told."""
+
+    def __init__(self, monkeypatch, folder, *, opened=0):
+        self.reached, self.answer = threading.Event(), threading.Event()
+        open_tree = project_history._Tree.__init__
+        left = [opened]  # How often it can be opened before it stops answering.
+
+        def open_when_told(tree, root):
+            if str(root) == str(folder) and not self.answer.is_set():
+                left[0] -= 1
+                if left[0] < 0:
+                    self.reached.set()
+                    assert self.answer.wait(60)
+            open_tree(tree, root)
+
+        monkeypatch.setattr(project_history._Tree, "__init__", open_when_told)
+
+
+def second_project(runner, folder):
+    if folder is not None:
+        folder.mkdir()
+    pid = runner.store.create_project(
+        name="Other", folder_path=str(folder) if folder else None
+    )["project_id"]
+    return pid, runner.create_session(pid), runner.create_session(pid)
+
+
+def test_what_has_no_folder_is_deleted_at_once(tmp_path, monkeypatch):
+    runner, _hub, folder, _pid, root = runner_with_project(tmp_path)
+    plain, session, _other = second_project(runner, None)
+    silent = SilentFolder(monkeypatch, folder)
+    try:
+        runner.project_history_autosave.schedule_session(root)
+        assert silent.reached.wait(10)
+        runner.delete_session(session)
+        assert runner.store.get_frame(session) is None
+        runner.delete_project(plain)
+        assert runner.store.get_project(plain) is None
+    finally:
+        silent.answer.set()
+        runner.close()
+
+
+def test_a_folder_that_does_not_answer_holds_up_no_other_project(tmp_path, monkeypatch):
+    runner, _hub, folder, _pid, root = runner_with_project(tmp_path)
+    linked, session, other = second_project(runner, tmp_path / "second")
+    silent = SilentFolder(monkeypatch, folder)
+    try:
+        runner.project_history_autosave.schedule_session(root)
+        assert silent.reached.wait(10)
+        for name in (session, other):
+            runner.store.add_message(root_frame_id=name, role="user", content="last")
+        runner.project_history_autosave.schedule_session(session)
+        wait_for_message(runner, linked, session, "last")
+        runner.delete_session(session)
+        assert runner.store.get_frame(session) is None
+        runner.delete_project(linked)
+        assert runner.store.get_project(linked) is None
+        # Saved before it was deleted, as always.
+        sessions = tmp_path / "second" / ".openai4s" / "sessions"
+        assert "last" in (sessions / other / "messages.jsonl").read_text()
+    finally:
+        silent.answer.set()
+        runner.close()
+
+
+@pytest.mark.parametrize("opened", [0, 1], ids=["settings", "session"])
+@pytest.mark.parametrize("gone", [False, True], ids=["answers", "fails"])
+def test_an_unlinked_project_is_deleted_without_waiting_for_its_old_folder(
+    tmp_path, monkeypatch, opened, gone, saving_ends
+):
+    runner, _hub, folder, pid, root = runner_with_project(tmp_path)
+    # While no project has a folder, nothing is saved and nothing is waited for.
+    second_project(runner, tmp_path / "second")
+    autosave = runner.project_history_autosave
+    assert autosave._wait(autosave._issued, 10)
+    shutil.rmtree(folder / ".openai4s")
+    silent = SilentFolder(monkeypatch, folder, opened=opened)
+    try:
+        autosave.schedule_session(root)
+        assert silent.reached.wait(10)
+        runner.store.update_project(pid, folder_path=None)
+        autosave.project_changed(pid, None)
+        runner.delete_project(pid)
+        assert runner.store.get_project(pid) is runner.store.get_frame(root) is None
+        # The save that was under way ends only now.
+        left = sorted(folder.rglob("*"))
+        if gone:
+            shutil.rmtree(folder)
+            left = []
+    finally:
+        silent.answer.set()
+        runner.close()
+        saving_ends()
+    assert runner.store.get_setting(autosave._STATUS_PREFIX + pid) is None
+    assert sorted(folder.rglob("*")) == left
+    assert not (runner.cfg.data_dir / "agent-workspaces" / root).exists()
+    for table in (
+        autosave._errors,
+        autosave._results,
+        autosave._project_results,
+        autosave._settings_results,
+        runner.project_history._states,
+    ):
+        assert pid not in table and root not in table
+
+
+def test_a_project_whose_own_folder_does_not_answer_is_kept(tmp_path, monkeypatch):
+    runner, _hub, folder, pid, root = runner_with_project(tmp_path)
+    workspace = runner.active_workspace_for(root)
+    (workspace / "result.txt").write_text("keep")
+    autosave = runner.project_history_autosave
+    silent = SilentFolder(monkeypatch, folder)
+    try:
+        autosave.schedule_session(root)
+        assert silent.reached.wait(10)
+        with monkeypatch.context() as patch:
+            for flush in ("flush_session", "flush_project_settings"):
+                patch.setattr(
+                    autosave, flush, partial(getattr(autosave, flush), timeout=0)
+                )
+            for delete, name in (
+                (runner.delete_session, root),
+                (runner.delete_project, pid),
+            ):
+                with pytest.raises(GatewayError, match="retained.*timed out"):
+                    delete(name)
+        assert runner.store.get_frame(root) is not None
+        assert (workspace / "result.txt").read_text() == "keep"
+        assert "timed out" in autosave.status(pid, sessions=[])["error"]
+        # And it can be deleted once the folder answers again.
+        silent.answer.set()
+        runner.delete_project(pid)
+        assert runner.store.get_project(pid) is None
+    finally:
+        silent.answer.set()
         runner.close()

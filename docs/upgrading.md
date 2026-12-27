@@ -355,6 +355,16 @@ What else changes:
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
   that the stop is not confirmed and does not send it again.
+- **A project folder that does not answer.** Before a session or a project is
+  deleted, its history is saved to the project folder, and it is kept when that
+  fails. Since 0.3.1, one folder that did not answer, such as one on a network
+  drive that was cut off, held up every project: nothing more was saved to the
+  other folders, and each deletion waited ten seconds and was refused, also where
+  no folder was linked. Unlinking the folder did not help while another project
+  had one. Now only the project of that folder is held up, and what has no folder
+  is deleted at once. The sessions of that project are still kept when they cannot
+  be saved. To delete them all the same, remove the path of the folder in Project
+  settings, press Save, and delete them then.
 - **Narrow windows.** Where the window is 900 px wide or less, the panel on the
   right covers the whole page. The status line under the composer, which says
   what a stop, a cancel or a refresh achieved, is now repeated at the foot of
