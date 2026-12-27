@@ -648,7 +648,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_gateway_session_lifecycle.py`](test_gateway_session_lifecycle.py) | 跨 daemon 自身生命周期的持久 generation 与 attempt 身份：TTL 清扫、启动时对上一个已死 daemon 留下的 generation 做对账，以及挡住新工作进入正在删除的 project 的准入检查。 |
 | [`test_fsprobe.py`](test_fsprobe.py) | `security/fsprobe.py` 的契约，写成会在促成它的那个解释器上失败的形式：`lstat_is_symlink` / `lstat_kind` 对缺失与链接给出明确答案，而对 mode-000 目录之下的路径抛 `PermissionError`——CPython 3.14 的 `Path.is_symlink()` 在那里会回答 `False`，把所有 `except OSError: 拒绝` 的守卫变成死代码。 |
 | [`test_gateway_static_cache.py`](test_gateway_static_cache.py) | `/static/` 与 SPA 外壳的弱 ETag、304、gzip 协商与 immutable Cache-Control。在真实连接上断言：命中 If-None-Match 是无体 304 且仍带安全头；gzip 只给 >1KB 的文本类并带 Vary、否则 identity 回退；immutable 仅限指纹名；>8MB 走流式发送；出树的 symlink 在 realpath 之后 403。 |
-| [`test_listen_queue.py`](test_listen_queue.py) | 服务器接收第一个连接之前，已经同时到来 48 个连接。守护进程和分享中继对每一个都要有回应。标准库的队列只容得下 5 个：macOS 会断开第 6 个，于是同时打开两个窗口时，有的页面缺脚本或样式；Linux 会让第 6 个等一秒。 |
+| [`test_listen_queue.py`](test_listen_queue.py) | 服务器接收第一个连接之前，已经同时到来 48 个连接。守护进程、分享中继和集群 worker 拨入的监听端，对每一个都要有回应。标准库的队列只容得下 5 个：macOS 会断开第 6 个，于是同时打开两个窗口时，有的页面缺脚本或样式；Linux 会让第 6 个等一秒。 |
 | [`test_gateway_webui_next.py`](test_gateway_webui_next.py) | F-23 翻转后的 SPA 外壳切换。未设置时 `/`、`/index.html` 与 `/projects/{pid}/frames/{fid}` 发 `dist/index.html`；`OPENAI4S_WEBUI=legacy` 是改发 `webui/index.html` 的逃生舱。`/static/` 解析不变。同时钉死 package-data 的 dist glob、`_WHEEL_REQUIRED` 哨兵，以及 favicon 的 10 fps 下限。 |
 | [`test_global_research_views.py`](test_global_research_views.py) | 两个跨会话的读模型。project Timeline 把它们合并起来，且不携带任何原始 payload；血缘视图把 Artifact 版本连回产出它的那些 cell。 |
 | [`test_governance.py`](test_governance.py) | 用测试写出来的仓库治理。每个 workflow action 都固定到具体 commit，版本注释由 PR CI 校验；源码 secret 扫描覆盖工作树；Dependabot 盯着全部五个生态，条目只用 schema 允许的键，且每个生态每个目录只出现一次。 |

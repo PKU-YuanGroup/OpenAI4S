@@ -204,7 +204,10 @@ class WorkerGateway:
         server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server.bind(self._bind)
-        server.listen(16)
+        # The workers of one job dial in at the same moment. More of them can
+        # wait here than `MAX_PENDING_HANDSHAKES`, so that the cap refuses a
+        # connection and counts it, and not the kernel, which counts nothing.
+        server.listen(128)
         server.settimeout(0.5)  # so stop() is prompt rather than eventual
         self._server = server
         self._stop.clear()
