@@ -25,6 +25,7 @@ import {
 import { isNoCheckpointText } from "../execution/conflict";
 import { branchT, provenanceT } from "../execution/copy";
 import { publicText } from "../scrub/scrub";
+import { artifacts, artifactsFrameId } from "../../stores/artifacts";
 import { pendingReplIdentity } from "../../stores/notebook";
 import { nbFindCell } from "../notebook/cells";
 import {
@@ -3234,6 +3235,25 @@ let branchKernel: {
 
 /** The last activation's answer, while it names files that were deleted. */
 let branchDeleted: { frameId: string; branchId: string; result: unknown } | null = null;
+artifacts.subscribe(() => {
+  if (branchDeleted) scheduleActionTimelineRender();
+});
+
+/** How many deleted files the status line names, which is one line, and the panel. */
+const HINT_DELETED_FILES = 3;
+const PANEL_DELETED_FILES = 8;
+
+/** The panel's sentence about them, without a file that the session has again. */
+function branchDeletedText(): string {
+  if (
+    !branchDeleted ||
+    branchDeleted.frameId !== S.currentId ||
+    branchDeleted.branchId !== (S.branchState || {}).branch_id
+  )
+    return "";
+  const listed = artifactsFrameId.value === branchDeleted.frameId ? (artifacts.value as any[]) : [];
+  return deletedFilesText(branchDeleted.result, PANEL_DELETED_FILES, listed.map((row) => row && row.filename));
+}
 
 function sentences(...parts: string[]): string {
   return parts.filter(Boolean).join(LANG === "zh" ? "" : " ");
@@ -3319,7 +3339,7 @@ export async function activateSessionBranch(
     pendingReplIdentity.value = null;
     const outcome = kernelOutcome(result);
     branchKernel = outcome.status === "active" ? null : { frameId, branchId, outcome, restoring: false };
-    const deleted = () => deletedFilesText(result);
+    const deleted = () => deletedFilesText(result, HINT_DELETED_FILES);
     branchDeleted = deleted() ? { frameId, branchId, result } : null;
     await Promise.resolve(laneCall("openConversation", frameId, S.project, { resetHistory: true }));
     // The switch happened: not an error, and no "inspect Recovery" errand.
@@ -3399,7 +3419,7 @@ async function applySessionRevert(): Promise<void> {
       S.branchUndo = undo;
       renderActionTimeline();
     }
-    const deleted = () => deletedFilesText(response);
+    const deleted = () => deletedFilesText(response, HINT_DELETED_FILES);
     if (S.currentId === frameId && deleted()) sayOfBranch(deleted);
   } catch (error) {
     if (S.currentId === frameId) branchActionFailed(error);
@@ -3439,7 +3459,7 @@ async function undoSessionRevert(): Promise<void> {
     if (S.currentId === frameId)
       sayOfBranch(() => {
         const undone = t("branch.undone"),
-          deleted = deletedFilesText(response);
+          deleted = deletedFilesText(response, HINT_DELETED_FILES);
         return deleted ? sentences(undone + (LANG === "zh" ? "。" : "."), deleted) : undone;
       });
   } catch (error) {
@@ -3579,13 +3599,9 @@ export function renderBranchPanel(): HTMLElement {
       branchKernel.branchId === branch.branch_id
     )
       row.appendChild(branchKernelNotice(branchKernel));
-    if (
-      branchDeleted &&
-      branch.branch_id === state.branch_id &&
-      branchDeleted.frameId === S.currentId &&
-      branchDeleted.branchId === branch.branch_id
-    ) {
-      const gone = el("div", "branch-files-gone", deletedFilesText(branchDeleted.result));
+    const deleted = branch.branch_id === state.branch_id ? branchDeletedText() : "";
+    if (deleted) {
+      const gone = el("div", "branch-files-gone", deleted);
       gone.setAttribute("role", "status");
       row.appendChild(gone);
     }
@@ -4995,6 +5011,7 @@ export function renderActionTimeline(): void {
         undo ? undo.branch_id + "/" + undo.revert_checkpoint_id : "",
         S._branchActionLoading || "",
         S.workbenchErrors.branchAction || "",
+        branchDeletedText(),
         onChildFrame() ? "child" : "",
       ].join("|"),
       renderBranchPanel,

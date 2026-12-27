@@ -10,7 +10,7 @@ vi.mock("../chrome/dialog", () => ({
   askText: async () => null,
   showNotice: async () => undefined,
 }));
-import { setLang } from "../../i18n/runtime";
+import { LANG, setLang } from "../../i18n/runtime";
 import { currentId } from "../../stores/session";
 import { branchState, workbenchErrors } from "../../stores/timeline";
 import { queueRefusalText } from "../chrome/queue-refusal";
@@ -519,21 +519,46 @@ describe("kernel outcome after a branch switch", () => {
   });
 
   it("names the files that were deleted since the branch was left, or says how many", () => {
-    const answer = (artifacts: unknown) => deletedFilesText({ status: "active", dimensions: { artifacts } });
+    const answer = (artifacts: unknown) => deletedFilesText({ status: "active", dimensions: { artifacts } }, 8);
     expect(answer({ missing: ["mine.txt", "plots/fit.png"], missing_count: 2 })).toBe(
       branchT("branch.deletedFiles", "mine.txt, plots/fit.png"),
-    );
-    // More than a sentence holds.
-    const many = Array.from({ length: 9 }, (_, index) => `f${index}.txt`);
-    expect(answer({ missing: many, missing_count: 9 })).toBe(
-      branchT("branch.deletedFiles", many.slice(0, 8).join(", ") + " …"),
     );
     // A checkpoint of an older version does not tell the names.
     expect(answer({ missing: [], missing_count: 3 })).toBe(branchT("branch.deletedFilesCount", 3));
     expect(answer({ missing: [], missing_count: 0 })).toBe("");
     // A daemon that does not know the field.
     expect(answer({ applied: true, version_count: 4 })).toBe("");
-    expect(deletedFilesText(undefined)).toBe("");
+    expect(deletedFilesText(undefined, 8)).toBe("");
+  });
+
+  it("says how many files were deleted when a sentence does not name them all", async () => {
+    const many = Array.from({ length: 30 }, (_, index) => `f${index}.txt`);
+    const answer = (missing: string[], most: number) =>
+      deletedFilesText({ dimensions: { artifacts: { missing, missing_count: missing.length } } }, most);
+    const before = LANG;
+    try {
+      await setLang("en");
+      expect(answer(many, 3)).toBe(
+        "30 artifacts were deleted, so this branch no longer lists them: f0.txt, f1.txt, f2.txt and 27 more.",
+      );
+      expect(answer(many, 8)).toContain("f7.txt and 22 more.");
+      // As many as fit are simply named.
+      expect(answer(many.slice(0, 3), 3)).toBe(branchT("branch.deletedFiles", "f0.txt, f1.txt, f2.txt"));
+      await setLang("zh");
+      expect(answer(many, 3)).toBe("有 30 个产物已被删除，这个分支里也不再列出：f0.txt、f1.txt、f2.txt 等。");
+    } finally {
+      await setLang(before);
+    }
+  });
+
+  it("leaves out a deleted file that the session has again, and says nothing when it has them all", () => {
+    const answer = { dimensions: { artifacts: { missing: ["again.csv", "gone.csv", "plots/again.png"], missing_count: 3 } } };
+    expect(deletedFilesText(answer, 8, ["again.csv", "input.csv", "plots/again.png"])).toBe(
+      branchT("branch.deletedFiles", "gone.csv"),
+    );
+    expect(deletedFilesText(answer, 8, ["gone.csv", "again.csv", "plots/again.png"])).toBe("");
+    // A file of the same name in another folder is another file.
+    expect(deletedFilesText(answer, 1, ["again.csv", "again.png"])).toBe(branchT("branch.deletedFilesMore", 2, "gone.csv", 1));
   });
 
   it("reads a partial Restore answered with 409 as an outcome, and a refusal as a failure", async () => {
@@ -590,6 +615,7 @@ describe("recovery and checkpoint words", () => {
     for (const [reason, key] of [
       ["branch_left", "branch.cp.left"],
       ["branch_opened", "branch.cp.opened"],
+      ["manual", "branch.cp.manual"],
     ] as const)
       expect(checkpointLabel({ reason, created_at: at })).toBe(
         branchT(key, new Date(at).toLocaleTimeString("en-US", { hour12: false })),

@@ -326,16 +326,22 @@ export function changedFilesText(outcome: KernelOutcome): string {
  * Files that the checkpoint had and that were deleted since: deleting removes
  * them from every branch. An older checkpoint may tell only how many. "" for
  * none. A switch answers with `dimensions`, a revert and its undo with
- * `projection`.
+ * `projection`. At most `most` are named, beside how many there are. `listed`
+ * are the session's files now: one that is among them again is not gone.
  */
-export function deletedFilesText(result: unknown): string {
+export function deletedFilesText(result: unknown, most: number, listed: unknown[] = []): string {
   const answer = record(result);
   const artifacts = record(record(answer.dimensions || answer.projection).artifacts);
+  const missing = Array.isArray(artifacts.missing) ? artifacts.missing : [];
+  const gone = missing.filter((name) => !listed.includes(name));
+  const count = Math.max(Number(artifacts.missing_count) || 0, missing.length) - (missing.length - gone.length);
+  if (count <= 0) return "";
   const names: string[] = [];
-  addNames(names, artifacts.missing, 120);
-  if (names.length) return branchT("branch.deletedFiles", listedNames(names));
-  const count = Number(artifacts.missing_count);
-  return count > 0 ? branchT("branch.deletedFilesCount", count) : "";
+  addNames(names, gone.slice(0, most), 120);
+  if (!names.length) return branchT("branch.deletedFilesCount", count);
+  return count > names.length
+    ? branchT("branch.deletedFilesMore", count, listedNames(names), count - names.length)
+    : branchT("branch.deletedFiles", listedNames(names));
 }
 
 /**
@@ -407,6 +413,7 @@ export function checkpointLabel(checkpoint: unknown): string {
   if (reason === "cursor_message_before") return branchT("branch.cp.beforeMessage", when);
   if (reason === "cursor_message" || cp.source_kind === "message") return branchT("branch.cp.message", when);
   if (reason === "cursor_cell" || cp.source_kind === "cell") return branchT("branch.cp.cell", when);
+  if (reason === "manual") return branchT("branch.cp.manual", when);
   if (reason === "branch_left") return branchT("branch.cp.left", when);
   if (reason === "branch_opened") return branchT("branch.cp.opened", when);
   return when ? branchT("branch.cp.other", reason || "checkpoint", when) : reason || "checkpoint";

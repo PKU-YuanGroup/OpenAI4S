@@ -18,6 +18,7 @@ vi.mock("../chrome/dialog", () => ({
   showNotice: async () => undefined,
 }));
 import { resetStoreFields } from "../../stores/signal-field";
+import { artifacts, artifactsFrameId } from "../../stores/artifacts";
 import { _kc, pendingReplIdentity } from "../../stores/notebook";
 import { delegationState, executionQueue } from "../../stores/timeline";
 import { activeTab, dock } from "../../stores/ui";
@@ -1859,6 +1860,14 @@ describe("switching to another branch", () => {
     return { hints, asked };
   }
 
+  // The answer of a switch outlives a test: one that lost nothing takes its place, or
+  // the next test would begin with a repaint, when the list of files is emptied.
+  afterEach(async () => {
+    S.currentId = "frame-b";
+    stubApi(() => ({ ok: true, status: "active" }));
+    await activateSessionBranch("frame-b", { confirmed: true });
+  });
+
   it("asks first, saying the kernel's variables will be lost", async () => {
     const { asked } = onRootBranch(false);
     const calls = stubApi();
@@ -1967,6 +1976,46 @@ describe("switching to another branch", () => {
     S.branchState = sanitizeBranches(projection("br-fork1234567890"));
     return { hints };
   }
+
+  it("names three of thirty deleted files on the status line and eight beside the branch, and says that there are thirty", async () => {
+    const files = Array.from({ length: 30 }, (_, index) => `f${index}.txt`);
+    const { hints } = await switchWithout(files);
+    expect(hints.at(-1)![0]).toBe(
+      branchT("branch.switched", "Fit the Cox model") + " " + branchT("branch.deletedFilesMore", 30, "f0.txt, f1.txt, f2.txt", 27),
+    );
+    expect(renderBranchPanel().querySelector(".branch-files-gone")!.textContent).toBe(
+      branchT("branch.deletedFilesMore", 30, files.slice(0, 8).join(", "), 22),
+    );
+  });
+
+  it("no longer calls a file deleted that was uploaded again, and redraws the panel when it is", async () => {
+    await switchWithout(["again.csv", "gone.csv"]);
+    const frames = stubbedFrames!;
+    frames.run();
+    const gone = () => mountedDocument!.querySelector("#dock-timeline .branch-files-gone")?.textContent ?? null;
+    showTimeline("frame-b", [group("g-1", 1)]);
+    S.branchState = sanitizeBranches(projection("br-fork1234567890"));
+    renderActionTimeline();
+    expect(gone()).toBe(branchT("branch.deletedFiles", "again.csv, gone.csv"));
+
+    // The list of another session, read before this one's.
+    artifactsFrameId.value = "frame-x";
+    artifacts.value = [{ filename: "again.csv" }];
+    frames.run();
+    expect(gone()).toBe(branchT("branch.deletedFiles", "again.csv, gone.csv"));
+
+    artifactsFrameId.value = "frame-b";
+    artifacts.value = [{ filename: "again.csv" }];
+    frames.run();
+    expect(gone()).toBe(branchT("branch.deletedFiles", "gone.csv"));
+    artifacts.value = [{ filename: "again.csv" }, { filename: "gone.csv" }];
+    frames.run();
+    expect(gone()).toBeNull();
+    // Deleted once more: true again.
+    artifacts.value = [{ filename: "gone.csv" }];
+    frames.run();
+    expect(gone()).toBe(branchT("branch.deletedFiles", "again.csv"));
+  });
 
   it("says something of the branch only until the next switch, whoever makes it", async () => {
     installTimeline({});
