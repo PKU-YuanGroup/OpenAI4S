@@ -30,10 +30,14 @@ def ran_in_own_kernel(cell: Mapping[str, Any]) -> bool:
     """True for the Cell of a background job.
 
     What it read, assigned and deleted were the names of a kernel that ended with
-    it, so they say nothing about the session's kernel.
+    it, so they say nothing about the session's kernel. The Cells of an environment
+    that is named "background" have the same label. Those ran in a generation of the
+    session's kernel, and a job has none.
     """
 
-    return cell.get("kernel_id") == BACKGROUND_KERNEL_ID
+    return cell.get("kernel_id") == BACKGROUND_KERNEL_ID and not cell.get(
+        "generation_id"
+    )
 
 
 @dataclass(frozen=True)

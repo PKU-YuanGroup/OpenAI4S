@@ -41,8 +41,11 @@ from openai4s.server.auto_mode_portability import (
 from openai4s.server.delivery import CompletionDeliveryService
 from openai4s.server.urls import artifact_version_url
 from openai4s.storage.annotations import settle_restored_annotation
+from openai4s.storage.background_cell_branches import (
+    background_cell_branches,
+    moved_checkpoints,
+)
 from openai4s.storage.delivery import json_sha256 as delivery_json_sha256
-from openai4s.storage.frames import background_cell_branches
 from openai4s.storage.memories import MemoryLimitError
 from openai4s.storage.permissions import NetworkRuleRefused
 from openai4s.storage.plans import PLAN_STATUSES
@@ -2593,7 +2596,7 @@ class SessionPackageService:
 
             source_root = str(source["root_frame_id"])
             source_project = str(source["project_id"])
-            snapshots = documents["snapshots.json"]
+            background_branches, snapshots = self._placed_background_cells(documents)
             source_branches = list(snapshots.get("branches") or [])
             source_branch_ids = {str(item.get("branch_id")) for item in source_branches}
             source_branch_ids.add(source_root)
@@ -2644,7 +2647,7 @@ class SessionPackageService:
                 documents["notebook.json"].get("cells") or [],
                 generation_map=generation_map,
                 branch_map=branch_map,
-                background_branches=self._background_branches(documents),
+                background_branches=background_branches,
             )
             self._import_attempts(
                 documents["ledger.json"].get("execution_attempts") or [],
@@ -4088,28 +4091,40 @@ class SessionPackageService:
         return message
 
     @staticmethod
-    def _background_branches(documents: Mapping[str, Any]) -> dict[str, str]:
-        """The branch of the background Cells of an older package, by their id there.
+    def _placed_background_cells(
+        documents: Mapping[str, Any],
+    ) -> tuple[dict[str, str], dict[str, Any]]:
+        """The branches of the background Cells of an older package, by their id there.
 
         In a package of 1.0.4 or older they do not name it. Its messages and
-        attempts say what they say in a database of that release.
+        attempts say what they say in a database of that release, and its checkpoints
+        need the same correction. The second answer is the snapshots with it.
         """
+        cells = documents["notebook.json"].get("cells") or []
+        snapshots = documents["snapshots.json"]
+        if all("branch_id" in cell for cell in cells):
+            return {}, snapshots
         ledger = documents["ledger.json"]
         group_branch = {
             group.get("group_id"): group.get("branch_id")
             for group in ledger.get("groups") or []
         }
-        return background_cell_branches(
-            documents["notebook.json"].get("cells") or [],
-            documents["session.json"].get("messages") or [],
-            [
-                {
-                    "state_revision": attempt.get("state_revision"),
-                    "branch_id": group_branch.get(attempt.get("group_id")),
-                }
-                for attempt in ledger.get("execution_attempts") or []
-            ],
-        )
+        attempts = [
+            {**attempt, "branch_id": group_branch.get(attempt.get("group_id"))}
+            for attempt in ledger.get("execution_attempts") or []
+        ]
+        messages = documents["session.json"].get("messages") or []
+        branches = background_cell_branches(cells, messages, attempts)
+        checkpoints = snapshots.get("checkpoints") or []
+        first_branch = documents["session.json"]["source"]["root_frame_id"]
+        moved = {
+            checkpoint["checkpoint_id"]: checkpoint
+            for checkpoint in moved_checkpoints(
+                checkpoints, cells, attempts, branches, first_branch=first_branch
+            )
+        }
+        checkpoints = [moved.get(item["checkpoint_id"], item) for item in checkpoints]
+        return branches, {**snapshots, "checkpoints": checkpoints}
 
     def _import_cells(
         self,

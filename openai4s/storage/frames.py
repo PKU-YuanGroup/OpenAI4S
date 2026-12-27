@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import bisect
 import hashlib
 import json
 import re
@@ -13,14 +12,12 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Callable
 
 from openai4s.execution.dependencies import (
-    BACKGROUND_KERNEL_ID,
     REPLAY_POLICIES,
     VISIBILITIES,
     analyze_code,
     default_replay_policy,
     default_visibility,
     normalize_string_list,
-    ran_in_own_kernel,
 )
 from openai4s.storage.deletion import SessionDeletionRepository
 from openai4s.storage.like import like_contains
@@ -87,104 +84,6 @@ def _egress_blocked(result: Mapping[str, Any], recorded: Any = None) -> int | No
     if type(recorded) is not int or not 0 < recorded < 2**63:
         return None
     return recorded
-
-
-def background_cell_branches(
-    cells: Iterable[Mapping[str, Any]],
-    messages: Iterable[Mapping[str, Any]],
-    attempts: Iterable[Mapping[str, Any]],
-) -> dict[str, str]:
-    """On which branch the background Cells of an older release ran, by Cell id.
-
-    Up to 1.0.4 the execution log did not say it. Two other records do:
-
-    * The message about the end of a job that the agent started (1.0.3 and later)
-      is on the branch of the job.
-    * A job that a person started ran on the branch of the Cell with the next lower
-      number. That is the Cell that started it or a later one, and a session cannot
-      change its branch while a job runs.
-
-    A job that neither is about has no entry in the answer. ``messages`` have a
-    ``branch_id`` and ``metadata``. ``attempts`` have a ``state_revision`` and the
-    ``branch_id`` of their action group.
-    """
-
-    ended: dict[str, str] = {}
-    for message in messages:
-        metadata = message.get("metadata")
-        if isinstance(metadata, str):
-            try:
-                metadata = json.loads(metadata)
-            except ValueError:
-                continue
-        job = metadata.get("background_exec") if isinstance(metadata, Mapping) else None
-        exec_id = job.get("exec_id") if isinstance(job, Mapping) else None
-        if isinstance(exec_id, str) and message.get("branch_id"):
-            ended[exec_id] = str(message["branch_id"])
-    numbered = sorted(
-        (attempt["state_revision"], str(attempt["branch_id"]))
-        for attempt in attempts
-        if type(attempt.get("state_revision")) is int and attempt.get("branch_id")
-    )
-    branches: dict[str, str] = {}
-    for cell in cells:
-        if not ran_in_own_kernel(cell):
-            continue
-        cell_id = str(cell.get("producing_cell_id"))
-        revision = cell.get("state_revision")
-        if cell_id in ended:
-            branches[cell_id] = ended[cell_id]
-        elif cell.get("origin") == "user" and type(revision) is int:
-            before = bisect.bisect_left(numbered, (revision,))
-            if before:
-                branches[cell_id] = numbered[before - 1][1]
-    return branches
-
-
-def record_background_cell_branches(conn: sqlite3.Connection) -> None:
-    """Write :func:`background_cell_branches` into the execution log.
-
-    For migration 53. A session without a second branch is left as it is.
-    """
-
-    def rows(query: str, value: str) -> list[dict[str, Any]]:
-        cursor = conn.execute(query, (value,))
-        names = [column[0] for column in cursor.description]
-        return [dict(zip(names, row)) for row in cursor.fetchall()]
-
-    # A new database gets its table of branches after its migrations.
-    tables = "SELECT name FROM sqlite_master WHERE type='table' AND name=?"
-    if not rows(tables, "session_branches"):
-        return
-    for session in rows(
-        "SELECT DISTINCT e.root_frame_id FROM execution_log AS e "
-        "JOIN session_branches AS b ON b.root_frame_id=e.root_frame_id "
-        "WHERE e.kernel_id=? AND b.branch_id<>b.root_frame_id",
-        BACKGROUND_KERNEL_ID,
-    ):
-        root = session["root_frame_id"]
-        branches = background_cell_branches(
-            rows(
-                "SELECT producing_cell_id,kernel_id,origin,state_revision "
-                "FROM execution_log WHERE root_frame_id=? AND branch_id IS NULL",
-                root,
-            ),
-            rows(
-                "SELECT branch_id,metadata FROM messages WHERE root_frame_id=? "
-                "AND metadata LIKE '%\"background_exec\"%'",
-                root,
-            ),
-            rows(
-                "SELECT a.state_revision,g.branch_id FROM execution_attempts AS a "
-                "JOIN action_groups AS g ON g.group_id=a.group_id "
-                "WHERE g.root_frame_id=?",
-                root,
-            ),
-        )
-        conn.executemany(
-            "UPDATE execution_log SET branch_id=? WHERE producing_cell_id=?",
-            [(branch_id, cell_id) for cell_id, branch_id in branches.items()],
-        )
 
 
 def visible_session_clause(

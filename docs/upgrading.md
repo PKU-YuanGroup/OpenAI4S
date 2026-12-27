@@ -52,7 +52,7 @@ The migration records itself in `schema_migrations`:
 
 | Version | Adds |
 | --- | --- |
-| 53 | `execution_log_branch`: a nullable `execution_log.branch_id`, the branch on which a background Cell ran. A background Cell that an earlier release recorded gets it if another record says which branch that was (see "Background Cells and branches" below). Every other Cell keeps NULL, and no other row is changed |
+| 53 | `execution_log_branch`: a nullable `execution_log.branch_id`, the branch on which a background Cell ran. A background Cell that an earlier release recorded gets it if another record says which branch that was (see "Background Cells and branches" below). Every other Cell keeps NULL. A checkpoint says up to which Cell it covers its branch, and that number is corrected for the Cells that moved. No other row is changed |
 
 As in every upgrade, the migration first copies the database, here to
 `openai4s.db.v52.bak`. Once the upgrade succeeds, the copy is renamed
@@ -301,12 +301,11 @@ What else changes:
   the first. The upgrade moves the background Cells that earlier releases
   recorded, if another record says where they ran. That is so for one that you
   started in the Notebook, and for one that the agent started in 1.0.3 or later.
-  One that the agent started in 1.0.2, or in a session that you had imported from
-  a package before the upgrade, stays on the first branch. When you import a
-  package that an earlier release exported, the same rules apply. Checkpoints do
-  not change. One that an earlier release made on another branch right after a
-  background Cell does not cover that Cell, and neither does a branch that is made
-  from it.
+  One that the agent started in 1.0.2 stays on the first branch, and so does each
+  one of a session that you had imported from a package before the upgrade. The
+  checkpoints of these sessions are corrected with them, so a branch that was made
+  from a checkpoint, or went back to one, has the right background Cells as well.
+  When you import a package that an earlier release exported, the same rules apply.
 - **Variables of a session with background Cells.** A background Cell has a kernel
   of its own, so what it assigns is not in the kernel of the session. 1.0.4 took it
   for a part of that kernel. Once a background Cell had assigned a variable, the
@@ -317,7 +316,10 @@ What else changes:
   that it shares with you. None of this happens now. A checkpoint that an earlier
   release made still has the old steps, so the variables can be lost once more after
   the upgrade. The next Cell or message on a branch makes a new checkpoint, and so
-  does a switch away from it.
+  does a switch away from it. One thing is as before: a Cell that keeps what a
+  `host` call answered, such as `job = host.exec_background(...)`, is not run again,
+  and a branch with such a Cell does not get its variables back. Print the id
+  instead: `print(host.exec_background(...)["exec_id"])`.
 - **A remote job whose host does not answer.** When a refresh cannot ask the
   host, because the network is down, the sign-in is refused or the machine is
   off, the page now says so, and the job carries a note until its host answers

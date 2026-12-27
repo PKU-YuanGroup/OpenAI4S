@@ -242,6 +242,28 @@ def test_the_agent_is_not_told_that_a_job_changed_its_kernel(session):
     assert "1 cell of their own" in note and "They assigned: y." in note
 
 
+def test_a_cell_in_an_environment_named_background_is_no_job(session, monkeypatch):
+    """It has the same label as a job, and it ran in the kernel of the session."""
+
+    domain, root = session.runner.session_domain, session.frame_id
+    label = session.runner._env_label("background")
+    monkeypatch.setattr(session.runner, "_kernel_id", lambda _state: label)
+    session.run("x = 41")
+    session.run("print(x)")
+    session.run("x = 5")
+    session.job("x = 2")()
+    cells = session.runner.store.list_cells(root)
+    assert {cell["kernel_id"] for cell in cells} == {"python — background"}
+
+    recipe = domain.create_checkpoint(root)["recovery_recipe"]
+    assert recipe["required_symbols"] == {"python": ["x"]}
+    view = ExecutionViewService(store=session.runner.store, format_timestamp=str)
+    entries = view.execution_log(root)["entries"]
+    assert [entry["stale"] for entry in entries] == [False, True, False, False]
+    note = user_kernel_note(session.runner.store, root, branch_id=root, since_ms=None)
+    assert "3 cells of their own" in note
+
+
 # --- records without a branch
 
 
@@ -342,6 +364,87 @@ def test_an_upgrade_finds_the_branch_of_the_jobs_on_record(session, second):
             store.close()
 
 
+@pytest.fixture
+def older(session, monkeypatch):
+    """The session writes what 1.0.4 wrote. A job names no branch there, so the first
+    branch has the jobs of all of them, and the checkpoints go by that."""
+
+    store = session.runner.store
+    log_cell = store.log_cell
+
+    def write(**cell):
+        if cell["result"]["id"] in session.jobs:
+            del cell["branch_id"]
+        return log_cell(**cell)
+
+    monkeypatch.setattr(store, "log_cell", write)
+    return session
+
+
+def _history(session):
+    """Reverts and new branches around jobs on a second branch.
+
+    The answer has the Cells of every branch, and the checkpoints by name with the
+    number of the last Cell that each of them really has.
+    """
+
+    domain, root = session.runner.session_domain, session.frame_id
+    session.run()  # 1
+    second, _ = _fork(session, "second")
+    _open(session, second)
+    session.run()  # 2
+    session.job(origin="user")()  # 3
+    kept = domain.create_checkpoint(root, branch_id=second)
+    session.run()  # 4
+    session.job()()  # 5
+    taken_back = domain.revert_apply(
+        root, branch_id=second, target_checkpoint_id=kept["checkpoint_id"]
+    )["checkpoint"]
+    session.job(origin="user")()  # 6
+    session.run()  # 7
+    session.job()()  # 8
+    later = domain.create_checkpoint(root, branch_id=second)
+    domain.fork_branch(root, from_checkpoint_id=kept["checkpoint_id"], name="third")
+    domain.fork_branch(root, from_checkpoint_id=later["checkpoint_id"], name="fourth")
+    _open(session, root)
+    first = domain.create_checkpoint(root)
+    session.job()()  # 9
+    on_branches = {
+        "first": [1, 9],
+        "second": [1, 2, 3, 6, 7, 8],
+        "third": [1, 2, 3],
+        "fourth": [1, 2, 3, 6, 7, 8],
+    }
+    ends = [(kept, 3), (taken_back, 3), (later, 8), (first, 1)]
+    return on_branches, {item["checkpoint_id"]: cell for item, cell in ends}
+
+
+def _checkpoint_ends(store, ids):
+    return {item: store.get_session_checkpoint(item)["cell_cursor"] for item in ids}
+
+
+def test_the_history_as_it_is_written_now(session):
+    on_branches, ends = _history(session)
+
+    assert _notebooks(session.runner.store, session.frame_id) == on_branches
+    assert _checkpoint_ends(session.runner.store, ends) == ends
+
+
+def test_an_upgrade_corrects_the_checkpoints(older):
+    root, path = older.frame_id, older.runner.store.db_path
+    on_branches, ends = _history(older)
+    assert _checkpoint_ends(older.runner.store, ends) != ends
+    older.runner.close()
+    _as_schema_52(path)
+
+    store = Store(path)
+    try:
+        assert _notebooks(store, root) == on_branches
+        assert _checkpoint_ends(store, ends) == ends
+    finally:
+        store.close()
+
+
 # --- session packages
 
 
@@ -394,6 +497,46 @@ def test_a_package_of_an_older_release(session, second):
         "first": [1, 2],
         "second": [1, 2, 3, 4, 5],
     }
+
+
+def _as_1_0_4_wrote_it(package):
+    files = _unpack(package)
+    notebook = json.loads(files["notebook.json"])
+    for cell in notebook["cells"]:
+        del cell["branch_id"]
+    files["notebook.json"] = _canonical(notebook)
+    return _repack(files)
+
+
+def test_the_checkpoints_in_a_package_of_an_older_release(older):
+    on_branches, _ = _history(older)
+    package = _as_1_0_4_wrote_it(_exported(older, older.frame_id))
+
+    root = _imported(older, package)
+
+    assert _notebooks(older.runner.store, root) == on_branches
+
+
+def test_a_session_that_was_imported_before_stays_as_it_was(older):
+    """1.0.4 gave its jobs new ids, and its checkpoints the time of the import."""
+
+    path, store = older.runner.store.db_path, older.runner.store
+    _history(older)
+    # Its Cells say that no branch is known, so the import does what 1.0.4 did.
+    root = _imported(older, _exported(older, older.frame_id))
+    before = _notebooks(store, root)
+    assert before["first"] == [1, 3, 5, 6, 8, 9]
+
+    again = _imported(older, _as_1_0_4_wrote_it(_exported(older, root)))
+    assert _notebooks(store, again) == before
+
+    older.runner.close()
+    _as_schema_52(path)
+    store = Store(path)
+    try:
+        assert _notebooks(store, root) == before
+    finally:
+        store.close()
 
 
 def test_a_package_with_a_cell_on_an_unknown_branch_is_refused(session, second):

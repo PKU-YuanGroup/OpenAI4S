@@ -1986,11 +1986,14 @@ class Store:
 
         One nullable TEXT column. A background Cell of an earlier release was
         on the first branch of its session, wherever the job had run. It moves to
-        the branch of the job where another record says which one that is
-        (``storage.frames.record_background_cell_branches``). Every other Cell
-        keeps NULL and stays where it is.
+        the branch of the job where another record says which one that is, and
+        the checkpoints that count on its old place are corrected
+        (``storage.background_cell_branches``). Every other Cell keeps NULL and
+        stays where it is.
         """
-        from openai4s.storage.frames import record_background_cell_branches
+        from openai4s.storage.background_cell_branches import (
+            record_background_cell_branches,
+        )
         from openai4s.storage.migrations import _is_duplicate_column
 
         try:
