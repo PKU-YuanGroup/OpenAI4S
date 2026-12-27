@@ -2473,8 +2473,15 @@ class SessionState:
         return self.kernels.kernel("r")
 
     @contextmanager
-    def execution_barrier(self, *, deadline: float | None = None):
-        """Serialize a turn while giving an already-requested Stop priority."""
+    def execution_barrier(
+        self, *, deadline: float | None = None, admitted: bool = False
+    ):
+        """Serialize a turn while giving an already-requested Stop priority.
+
+        ``admitted``: the caller owns the session's execution. A Stop then waits
+        behind it in the queue, so it goes on instead of waiting for the Stop;
+        the Stop has cancelled it, or is about to.
+        """
 
         def remaining() -> float | None:
             if deadline is None:
@@ -2495,7 +2502,7 @@ class SessionState:
             # Stop arrives after this clear, its newly-set signal survives; if
             # it arrived before, stop_requested makes this entrant yield.
             self.cancel.clear()
-            if not self.stop_requested.is_set():
+            if admitted or not self.stop_requested.is_set():
                 break
             self.turn_lock.release()
             stop_wait_s = remaining()
@@ -6729,7 +6736,7 @@ class SessionRunner:
             if st.root_frame_id in held:
                 yield
                 return
-            with st.execution_barrier(deadline=admission_deadline):
+            with st.execution_barrier(deadline=admission_deadline, admitted=True):
                 # An exact cancel may arrive after admission but before a
                 # legacy holder releases turn_lock.  execution_barrier clears
                 # the old Event on entry, so restore the ticket-owned signal.
@@ -9202,23 +9209,26 @@ class SessionRunner:
                 with st.admission_lock:
                     st.stop_finished.clear()
                     st.stop_requested.set()
-                    cancel_result = self._cancel_current_for_lifecycle(
-                        root_frame_id,
-                        reason="manual kernel stop",
-                    )
-                    # ...and everything queued behind it. Stop used to cancel
-                    # only the running execution, then submit its own ticket to
-                    # the back of the same FIFO — so anything already waiting
-                    # ran first, and a turn admitted after `stop_requested` is
-                    # set blocks on `stop_finished` as soon as it submits
-                    # anything, which is exactly what Stop sets when it
-                    # finishes. Measured: no return after 40s with three items
-                    # queued behind a turn that cancelled correctly.
+                    # Everything queued goes first. Stop used to cancel only the
+                    # running execution, then submit its own ticket to the back
+                    # of the same FIFO — so anything already waiting ran first,
+                    # and a turn admitted after `stop_requested` is set blocks
+                    # on `stop_finished` as soon as it submits anything, which
+                    # is exactly what Stop sets when it finishes. Measured: no
+                    # return after 40s with three items queued behind a turn
+                    # that cancelled correctly.
                     #
                     # Cancelling them is also what the user asked for: a queued
                     # follow-up is waiting for a kernel that is being stopped.
                     drained = self.executions.drain_queued(
                         root_frame_id, reason="kernel stopped"
+                    )
+                    # ...and only then the running one. The other way round, a
+                    # turn that ended at once let the first queued item start,
+                    # and Stop waited for that one.
+                    cancel_result = self._cancel_current_for_lifecycle(
+                        root_frame_id,
+                        reason="manual kernel stop",
                     )
                     ticket = self.executions.submit(
                         root_frame_id,

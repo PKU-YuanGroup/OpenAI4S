@@ -17,6 +17,12 @@ one ticket, matched on id and owner — because a queued cancellation must never
 disturb a sibling. Right for a user cancelling one item, wrong for "stop this
 session's kernel", where everything waiting is waiting for a kernel that is
 going away. The lifecycle drain is the missing caller, not a missing mechanism.
+
+Two moments were left in which Stop and an execution still waited for each
+other. The running turn could end between its cancel and the drain, which let
+the first item in the queue start. And an execution that had just been given
+its turn, and had not taken ``turn_lock`` yet, waited for the Stop that stood
+behind it in the queue.
 """
 
 from __future__ import annotations
@@ -194,6 +200,115 @@ def test_a_restart_does_not_run_what_the_stop_cancelled(session):
         assert runner.executions.snapshot(frame_id)["queue"] == []
     finally:
         runner.close()
+
+
+def test_stop_returns_when_the_running_turn_ends_at_once(session, monkeypatch):
+    """The turn may be over before Stop does anything else: what waited behind
+    it must not start, and the receipt still names it."""
+    runner, frame_id, project_id = session
+    state = runner._state(frame_id, project_id)
+    head = _hold_the_head(runner, state)
+    queued = [
+        runner._queue_execution(
+            state, owner="agent", owner_id=f"queued-{index}", reason="follow-up"
+        )
+        for index in range(2)
+    ]
+    cancel = runner._cancel_current_for_lifecycle
+
+    def cancel_and_let_it_end(*args, **kwargs):
+        result = cancel(*args, **kwargs)
+        head.join(20)
+        assert not head.is_alive()
+        return result
+
+    monkeypatch.setattr(runner, "_cancel_current_for_lifecycle", cancel_and_let_it_end)
+
+    result, still_running = _stop_within(runner, frame_id, project_id, 30)
+    assert not still_running, "Stop waited for the item that took the turn's place"
+    assert result["cancelled_queued"] == [ticket.execution_id for ticket in queued]
+    assert all(ticket.started_at is None for ticket in queued)
+
+
+def _start_only_once_a_stop_waits(runner, state, monkeypatch, method):
+    """Hold ``runner.<method>`` between its admission and ``turn_lock`` until a
+    Stop has taken its place in the queue. A busy machine does it by itself."""
+    entered = threading.Event()
+    body = getattr(runner, method)
+
+    def late(*args, **kwargs):
+        entered.set()
+        deadline = time.monotonic() + 20
+        while not (
+            state.stop_requested.is_set()
+            and runner.executions.snapshot(state.root_frame_id)["queue"]
+        ):
+            assert time.monotonic() < deadline, "no Stop came"
+            time.sleep(0.005)
+        return body(*args, **kwargs)
+
+    monkeypatch.setattr(runner, method, late)
+    return entered
+
+
+def test_stop_returns_when_it_comes_as_a_cell_starts(session, monkeypatch):
+    """The Cell has its turn and Stop waits behind it, so the Cell must not
+    wait for the Stop. None of its code runs, it says so, and the session can
+    be used again."""
+    runner, frame_id, project_id = session
+    state = runner._state(frame_id, project_id)
+    workspace = Path(state.local_workspace)
+    entered = _start_only_once_a_stop_waits(runner, state, monkeypatch, "run_repl")
+    try:
+        job = runner.submit_repl(frame_id, project_id, "open('ran', 'w').close()")
+        assert entered.wait(20)
+
+        result, still_running = _stop_within(runner, frame_id, project_id, 60)
+        assert not still_running, "Stop and the Cell waited for each other"
+        assert result["state"] == "stopped"
+        assert result["cancelled_queued"] == []
+        assert job.done.wait(20)
+        assert job.result["cell"]["status"] == "interrupted"
+        assert not (workspace / "ran").exists()
+
+        monkeypatch.undo()
+        later = runner.submit_repl(
+            frame_id, project_id, "open('ran-later', 'w').close()"
+        )
+        assert later.done.wait(120)
+        assert (workspace / "ran-later").exists()
+        assert not (workspace / "ran").exists()
+    finally:
+        runner.close()
+
+
+def test_stop_returns_when_it_comes_as_a_turn_starts(session, monkeypatch):
+    """The same for a message: no model call is made, and the turn ends as
+    cancelled with the message kept, as it does when Stop comes a little later."""
+    runner, frame_id, project_id = session
+    state = runner._state(frame_id, project_id)
+    callers: list[str] = []
+
+    def chat(*args, **kwargs):
+        callers.append(threading.current_thread().name)
+        raise RuntimeError("no model in this test")
+
+    monkeypatch.setattr(gateway_mod, "chat", chat)
+    entered = _start_only_once_a_stop_waits(runner, state, monkeypatch, "run_message")
+
+    job = runner.submit_message(frame_id, project_id, "What is in this folder?")
+    assert entered.wait(20)
+    result, still_running = _stop_within(runner, frame_id, project_id, 60)
+
+    assert not still_running, "Stop and the turn waited for each other"
+    assert result["state"] == "stopped"
+    assert job.done.wait(20)
+    assert job.result["status"] == "cancelled"
+    # The session's title is asked for on a thread of its own.
+    assert [name for name in callers if not name.startswith("os-title-")] == []
+    stored = runner.store.list_branch_messages(frame_id, limit=None)
+    assert [row["role"] for row in stored][:1] == ["user"]
+    assert runner.executions.snapshot(frame_id)["owner"] is None
 
 
 def test_the_queue_is_actually_empty_afterwards(session):

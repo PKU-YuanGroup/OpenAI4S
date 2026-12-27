@@ -121,6 +121,13 @@ What else changes:
   Also, a message with a very long word in it, such as a DNA sequence of 100,000
   letters, no longer keeps every other request waiting for minutes while its
   turn begins.
+- **Stopping a kernel.** In 1.0.4 and earlier, stopping the kernel in the moment
+  in which a message or a Cell had just started could leave the two waiting for
+  each other. So could stopping it while others were queued, when the running
+  one ended at once. That session then answered nothing more, not even its own
+  deletion, until the daemon was restarted. Stop now always comes back: it first
+  cancels what is queued, then what is running, and a Cell that had only just
+  started is recorded as cancelled before any of its code ran.
 - **A session exported as Markdown.** Under each Cell stands the image that
   this Cell saved, with the version and the name the file has now. 1.0.4 used
   the file's newest version, and only under the first Cell that wrote a file of
