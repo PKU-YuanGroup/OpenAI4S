@@ -402,6 +402,22 @@ What else changes:
   its clean form embeds the images among them whose names end in .png, .jpg,
   .jpeg, .gif or .svg, within the usual size limits; other files are listed by
   name.
+- **Switching branches and back.** A branch that you come back to is now as you
+  left it. In 1.0.4, opening a branch went back to its last Cell or message. Files
+  that an upload, or a refresh or cancel of a remote job, had added after that were
+  no longer listed, although they were still on disk. Once a file had been edited,
+  replaced or renamed on the page, the branch could not be opened again; nor could
+  one that had held a file deleted since. All of these open now, with the files that
+  are in the branch's folder, and so do the branches that 1.0.4 could not open. The
+  page names the files that were deleted. A deletion or a new name still goes for
+  all branches of the session. A remote job's files that arrive after you have left
+  its branch are listed when you open that branch again. A file that 1.0.4 had
+  already dropped from the list does not come back by itself: it is still in the
+  branch's folder, and `host.save_artifact("name")` in a Cell lists it again.
+  Variables are restored by running Cells again, as before, but no longer a Cell
+  that read a file which was changed, renamed or deleted since: the variable could
+  come back with a value that it had never had, and was reported as restored. The
+  page names these files as well.
 - **What an API client sees change.**
   `POST /frames/{fid}/compute/tasks/{job_id}/cancel` answers 409
   `already_terminal`, with how the job ended in `task`, for a job of this
@@ -426,6 +442,11 @@ What else changes:
   Cell; 1.0.4 answered as if its Cells ran. It now always carries
   `if_self_test_fails`, the `state` if the sandbox fails the self-test that a
   new kernel runs.
+  `POST /frames/{fid}/branches/{branch_id}/activate` no longer answers 500 when
+  the files in the branch's folder were changed after its last checkpoint, or
+  when one of them was deleted. `dimensions.workspace` counts the changed ones,
+  and `dimensions.artifacts.missing` names the deleted ones. `checkpoint_id` can
+  be a checkpoint that the switch has just taken.
 
 ## Upgrading to 1.0.4 (schema 52, no migration)
 

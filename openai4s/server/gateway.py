@@ -3823,7 +3823,10 @@ class SessionRunner:
         rehydrated). Refresh answers with the recorded row and does not probe:
         "no such job" would deny a row the listing is showing.
         """
-        workspace = self.active_workspace_for(root_frame_id)
+        # Once, before anything else: the person may open another branch at any
+        # time, and the files belong to the one that this job was refreshed on.
+        st = self._state(root_frame_id, "default")
+        workspace = st.workspace
         dispatcher = build_dispatcher(
             self.cfg, frame_id=root_frame_id, workspace=workspace
         )
@@ -3842,7 +3845,6 @@ class SessionRunner:
             ) from error
         from openai4s.compute.manager import harvest_dir_name
 
-        st = self._state(root_frame_id, "default")
         emit = self.hub.emitter(root_frame_id)
         folder = f"hpc/{harvest_dir_name(job_id)}"
         before = self.artifacts.files_in(workspace, folder)
@@ -4034,7 +4036,10 @@ class SessionRunner:
                 'cancelling a remote job requires {"confirm": true}',
                 "confirmation_required",
             )
-        workspace = self.active_workspace_for(root_frame_id)
+        # Before the files arrive: the person may change the branch meanwhile, and
+        # they are in the workspace of this one.
+        session = self._state(root_frame_id, "default")
+        workspace = session.workspace
         dispatcher = build_dispatcher(
             self.cfg, frame_id=root_frame_id, workspace=workspace
         )
@@ -4055,9 +4060,6 @@ class SessionRunner:
             is_terminal,
         )
 
-        # Before the files arrive: the person may change the branch meanwhile, and
-        # they are in the workspace of this one.
-        session = self._state(root_frame_id, "default")
         try:
             # Whatever becomes of this job: another one may have finished in the
             # sandbox that is destroyed for it, and is collected first.
@@ -5931,12 +5933,19 @@ class SessionRunner:
             old.kernels.stop("python", manual=False, reason="branch_activated")
             old.kernels.stop("r", manual=False, reason="branch_activated")
 
+            # Nothing of the old branch is running any more: this is how it was
+            # left, and how it is found again.
+            self.session_domain.leave_branch(root_frame_id, old.branch_id)
             projection = self.session_domain.publish_activation(
                 root_frame_id,
                 branch_id=branch_id,
                 checkpoint_id=str(prepared["checkpoint_id"]),
                 expected_current_branch_id=old.branch_id,
+                workspace_differs=bool(prepared.get("workspace_differs")),
             )
+            # The branch has a newer head when its last one was out of date.
+            checkpoint = dict(projection.get("checkpoint") or checkpoint)
+            checkpoint_id = str(checkpoint["checkpoint_id"])
             with self._lock:
                 if self._sessions.get(root_frame_id) is not old:
                     raise RuntimeError(
@@ -6041,7 +6050,7 @@ class SessionRunner:
                 "frame_id": root_frame_id,
                 "root_frame_id": root_frame_id,
                 "branch_id": branch_id,
-                "checkpoint_id": prepared["checkpoint_id"],
+                "checkpoint_id": checkpoint_id,
                 "status": status,
                 "state": status,
             }
@@ -6053,7 +6062,7 @@ class SessionRunner:
                 "root_frame_id": root_frame_id,
                 "previous_branch_id": old.branch_id,
                 "current_branch_id": branch_id,
-                "checkpoint_id": prepared["checkpoint_id"],
+                "checkpoint_id": checkpoint_id,
                 "execution_id": execution.execution_id,
                 "owner": execution.owner.as_dict(),
                 "dimensions": dimensions,

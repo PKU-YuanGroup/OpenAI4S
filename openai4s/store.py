@@ -4645,6 +4645,7 @@ class Store:
         preserve_content_type: bool = False,
         reuse_policy: str = "any",
         reuse_matching_head: bool = False,
+        branch_id: str | None = None,
     ) -> dict:
         return self._artifacts.record_cell_artifact(
             path=path,
@@ -4664,6 +4665,7 @@ class Store:
             preserve_content_type=preserve_content_type,
             reuse_policy=reuse_policy,
             reuse_matching_head=reuse_matching_head,
+            branch_id=branch_id,
         )
 
     def commit_artifact_upload(self, **fields) -> dict:

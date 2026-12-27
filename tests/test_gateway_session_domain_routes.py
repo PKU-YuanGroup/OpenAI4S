@@ -311,6 +311,7 @@ def test_branch_activation_restores_checkpoint_projection_and_runtime_binding(
             ).is_enabled("skill", "branch-skill")
             is False
         )
+        # The conversation's rules belong to the session, not to a branch.
         assert (
             runner.store.resolve_permission(
                 root_frame_id=frame_id,
@@ -318,7 +319,7 @@ def test_branch_activation_restores_checkpoint_projection_and_runtime_binding(
                 tool="web_fetch",
                 pattern_input="example.org/item",
             )
-            == "allow"
+            == "deny"
         )
         assert activated["dimensions"]["provider_history"]["applied"] is True
 
