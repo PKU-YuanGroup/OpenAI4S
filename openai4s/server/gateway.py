@@ -5957,6 +5957,8 @@ class SessionRunner:
             ) as execution,
             old.trusted_capture.external_mutation(),
         ):
+            # A revert that was ahead in the queue may have failed half way.
+            self.require_session_writable(root_frame_id, "opening another branch")
             prepared = self.session_domain.prepare_activation(
                 root_frame_id,
                 branch_id=branch_id,

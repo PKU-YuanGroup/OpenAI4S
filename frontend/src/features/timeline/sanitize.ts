@@ -631,17 +631,25 @@ export function carryRevertPreview(
   return unchanged ? { ...next, revert_preview: preview } : next;
 }
 
+/** Why a switch takes a checkpoint: of the branch it leaves, and of the one it opens. */
+const SWITCH_REASONS = new Set(["branch_left", "branch_opened"]);
+
 export function branchUndoFromProjection(state: BranchState | null): BranchUndo | null {
   if (!state || !state.branch_id || !state.capabilities || state.capabilities.revert !== true)
     return null;
   const branch = (state.branches || []).find(
     (item) => item.branch_id === state.branch_id,
   );
-  const checkpoint =
-    branch &&
-    (branch.checkpoints || []).find(
-      (item) => item.checkpoint_id === branch.head_checkpoint_id,
-    );
+  const listed = new Map(
+    ((branch && branch.checkpoints) || []).map((item) => [item.checkpoint_id, item]),
+  );
+  let checkpoint = branch && listed.get(branch.head_checkpoint_id);
+  // They record the branch as it is, and take nothing back: the revert before
+  // them can be undone as if the person had never left.
+  while (checkpoint && SWITCH_REASONS.has(checkpoint.reason)) {
+    listed.delete(checkpoint.checkpoint_id);
+    checkpoint = listed.get(checkpoint.parent_checkpoint_id);
+  }
   return checkpoint && checkpoint.undo_revert_checkpoint_id
     ? {
         branch_id: state.branch_id,

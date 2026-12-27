@@ -29,6 +29,8 @@ from openai4s.server.recovery_control import RecoveryControlService
 from openai4s.server.recovery_recipe import build_recovery_recipe
 from openai4s.server.renderers import RendererRegistry
 from openai4s.server.session_branching import (
+    BRANCH_LEFT,
+    BRANCH_OPENED,
     BranchDeletionRefused,
     SessionBranchingService,
 )
@@ -46,11 +48,6 @@ BeforeRevertUnlock = Callable[[str, str, Mapping[str, Any]], None]
 
 #: An embedded notebook figure larger than this is listed by name instead.
 _MAX_SNAPSHOT_READ = 8 * 1024 * 1024
-
-#: Why a switch takes a checkpoint: of the branch it leaves, and of the one it
-#: opened when that is not what its last checkpoint had recorded.
-BRANCH_LEFT = "branch_left"
-BRANCH_OPENED = "branch_opened"
 
 #: R2-19: why no recovery action is offered on a sub-agent's frame.
 SUB_FRAME_RECOVERY_REASON = (

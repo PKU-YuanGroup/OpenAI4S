@@ -237,6 +237,53 @@ def test_revert_and_undo_append_history_and_preserve_untracked_files(tmp_path):
         connection.close()
 
 
+def test_undo_compares_with_what_the_revert_left_and_not_with_a_switch(tmp_path):
+    connection, repository, service, workspace, _state, _events = _service(tmp_path)
+    try:
+        analysis = workspace / "analysis.txt"
+        analysis.write_text("v1", encoding="utf-8")
+        first = service.create_checkpoint("root", reason="turn_complete")
+        analysis.write_text("v2", encoding="utf-8")
+        service.create_checkpoint("root", reason="turn_complete")
+        reverted = service.revert_and_continue(
+            "root", branch_id="root", target_checkpoint_id=first["checkpoint_id"]
+        )
+
+        def undo():
+            return service.undo_revert(
+                "root",
+                branch_id="root",
+                revert_checkpoint_id=reverted["checkpoint"]["checkpoint_id"],
+            )
+
+        # A switch and back: the branch as it was left, and as it was found.
+        for name, reason in (("a.txt", "branch_left"), ("b.txt", "branch_opened")):
+            (workspace / name).write_text("since", encoding="utf-8")
+            service.create_checkpoint("root", reason=reason, internal=True)
+        analysis.write_text("since", encoding="utf-8")
+        service.create_checkpoint("root", reason="branch_left", internal=True)
+        count = len(repository.list_checkpoints("root"))
+        refused = undo()
+        assert refused["ok"] is False
+        assert [
+            conflict["path"]
+            for conflict in refused["preview"]["workspace"]["conflicts"]
+        ] == ["analysis.txt"]
+        assert analysis.read_text(encoding="utf-8") == "since"
+        assert len(repository.list_checkpoints("root")) == count
+
+        analysis.write_text("v1", encoding="utf-8")
+        assert undo()["ok"] is True
+        assert analysis.read_text(encoding="utf-8") == "v2"
+        assert {path.name for path in workspace.iterdir()} == {
+            "analysis.txt",
+            "a.txt",
+            "b.txt",
+        }
+    finally:
+        connection.close()
+
+
 def _two_file_revert_history(service, workspace):
     (workspace / "a.txt").write_text("a-v1", encoding="utf-8")
     (workspace / "b.txt").write_text("b-v1", encoding="utf-8")

@@ -10,7 +10,10 @@ A revert never rewrites an old checkpoint.  It first records a checkpoint of
 the current state (the undo target), applies a conflict-checked workspace
 transition, then appends a new checkpoint whose recovery cursors point at the
 selected historical state.  If external files changed after the current head,
-the operation is recorded as ``conflict`` and no bytes are modified.
+the operation is recorded as ``conflict`` and no bytes are modified.  The undo
+of a revert is not previewed, so the checkpoints that a switch between branches
+takes do not count as that head: a file changed since the revert is a conflict
+after a switch as well.
 """
 
 from __future__ import annotations
@@ -96,6 +99,11 @@ class CheckpointRequest:
 
 # The boundary just before a question's message checkpoint (VIEW-2b).
 BEFORE_SOURCE_REASON_SUFFIX = "_before"
+
+#: Why a switch takes a checkpoint: of the branch it leaves, and of the one it
+#: opened when that is not what its last checkpoint had recorded.
+BRANCH_LEFT = "branch_left"
+BRANCH_OPENED = "branch_opened"
 
 
 class SessionBranchingService:
@@ -344,7 +352,10 @@ class SessionBranchingService:
         *,
         branch_id: str | None,
         target_checkpoint_id: str,
+        baseline_tree_id: str | None = None,
     ) -> dict[str, Any]:
+        """What a revert would change; ``baseline_tree_id`` as for the revert."""
+
         branch_id = branch_id or root_frame_id
         branch = self._branch(root_frame_id, branch_id)
         target = self._checkpoint(root_frame_id, target_checkpoint_id)
@@ -352,7 +363,6 @@ class SessionBranchingService:
         workspace = self._workspace(root_frame_id, branch_id)
 
         target_tree = target.get("workspace_tree_id")
-        current_tree = current.get("workspace_tree_id")
         if not target_tree:
             workspace_diff: dict[str, Any] = {
                 "writes": [],
@@ -366,7 +376,7 @@ class SessionBranchingService:
             workspace_diff = self.cas.preview_restore(
                 target_tree,
                 workspace,
-                baseline_tree_id=current_tree,
+                baseline_tree_id=baseline_tree_id or current.get("workspace_tree_id"),
             )
 
         return {
@@ -400,8 +410,13 @@ class SessionBranchingService:
         *,
         branch_id: str | None,
         target_checkpoint_id: str,
+        baseline_tree_id: str | None = None,
     ) -> dict[str, Any]:
-        """Append an undo checkpoint, restore safely, then append the revert."""
+        """Append an undo checkpoint, restore safely, then append the revert.
+
+        Files that are not as in ``baseline_tree_id`` are kept or are in the
+        way; it is the tree of the branch's head unless given.
+        """
 
         branch_id = branch_id or root_frame_id
         operation_id = f"so-{uuid.uuid4().hex[:16]}"
@@ -409,6 +424,7 @@ class SessionBranchingService:
             root_frame_id,
             branch_id=branch_id,
             target_checkpoint_id=target_checkpoint_id,
+            baseline_tree_id=baseline_tree_id,
         )
         if not preview["can_apply"]:
             operation = self.repository.record_operation(
@@ -504,11 +520,12 @@ class SessionBranchingService:
             raise
         target = self._checkpoint(root_frame_id, target_checkpoint_id)
         current = self._checkpoint(root_frame_id, current_id)
+        baseline_tree_id = baseline_tree_id or current.get("workspace_tree_id")
         workspace = self._workspace(root_frame_id, branch_id)
         race_preview = self.cas.preview_restore(
             target["workspace_tree_id"],
             workspace,
-            baseline_tree_id=current.get("workspace_tree_id"),
+            baseline_tree_id=baseline_tree_id,
         )
         if race_preview.get("conflicts"):
             operation = self.repository.record_operation(
@@ -569,7 +586,7 @@ class SessionBranchingService:
                 # Compare against the branch head again inside ``restore``. New
                 # untracked files are preserved, while an edit to a managed file
                 # between preview and apply becomes a conflict.
-                baseline_tree_id=current.get("workspace_tree_id"),
+                baseline_tree_id=baseline_tree_id,
             )
             if not applied.get("applied"):
                 operation = self.repository.record_operation(
@@ -792,10 +809,18 @@ class SessionBranchingService:
         undo_id = metadata.get("undo_checkpoint_id")
         if not isinstance(undo_id, str) or not undo_id:
             raise ValueError("checkpoint is not an undoable revert")
+        # Nobody sees beforehand what an undo writes over.  What a switch
+        # recorded since is therefore not taken as the state to go back from.
+        branch_id = branch_id or root_frame_id
+        branch = self._branch(root_frame_id, branch_id)
+        before = self._checkpoint(root_frame_id, branch.get("head_checkpoint_id"))
+        while before.get("reason") in (BRANCH_LEFT, BRANCH_OPENED):
+            before = self._checkpoint(root_frame_id, before.get("parent_checkpoint_id"))
         return self.revert_and_continue(
             root_frame_id,
             branch_id=branch_id,
             target_checkpoint_id=undo_id,
+            baseline_tree_id=before.get("workspace_tree_id"),
         )
 
     def projection(self, root_frame_id: str) -> dict[str, Any]:

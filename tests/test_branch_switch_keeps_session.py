@@ -372,6 +372,20 @@ def _revert(daemon, checkpoint_id):
     )
 
 
+def _undo(daemon, revert_checkpoint_id):
+    return daemon.runner.mutate_session_domain(
+        daemon.frame_id,
+        PROJECT,
+        operation="undo_revert",
+        mutate=lambda: daemon.runner.session_domain.revert_undo(
+            daemon.frame_id,
+            revert_checkpoint_id=revert_checkpoint_id,
+            branch_id=daemon.frame_id,
+        ),
+        invalidate_kernel=True,
+    )
+
+
 def test_a_revert_past_a_deleted_file_does_not_lock_the_session(daemon):
     daemon.upload("mine.txt", "one\n")
     daemon.upload("other.txt", "other\n")
@@ -391,19 +405,115 @@ def test_a_revert_past_a_deleted_file_does_not_lock_the_session(daemon):
 
 def test_what_a_revert_took_back_stays_away_after_a_switch(two_branches):
     daemon, branch = two_branches
-    before = daemon.listed()
-    target = daemon.checkpoint()
+
+    def seen():
+        log = daemon.ok("GET", f"/frames/{daemon.frame_id}/execution-log")
+        files = daemon.listed()
+        assert files == daemon.on_disk()
+        return files, [entry["source"] for entry in log["entries"]]
+
+    daemon.cell("x = 1\n")
+    target, before = daemon.checkpoint(), seen()
     _edit(daemon)
     daemon.upload("late.txt", "uploaded\n")
-    daemon.checkpoint()
-    projection = _revert(daemon, target)["projection"]
-    assert projection["permissions"]["applied"] is True
-    assert daemon.listed() == daemon.on_disk() == before
+    daemon.cell("x = 2\n")
+    after = seen()
+    result = _revert(daemon, target)
+    assert result["projection"]["permissions"]["applied"] is True
+    assert seen() == before
 
     for opened in (branch, daemon.frame_id):
         code, body = daemon.open(opened)
         assert code == 200, body
-    assert daemon.listed() == daemon.on_disk() == before
+    assert seen() == before
+
+    # It can still be undone: the page looks past what the switch recorded.
+    reverted = result["checkpoint"]["checkpoint_id"]
+    head = daemon.store.get_session_branch(daemon.frame_id)["head_checkpoint_id"]
+    head = daemon.store.get_session_checkpoint(head)
+    assert (head["reason"], head["parent_checkpoint_id"]) == ("branch_left", reverted)
+    assert _undo(daemon, reverted)["ok"] is True
+    assert seen() == after != before
+
+
+def _upload_another(daemon):
+    daemon.upload("late.txt", "uploaded\n")
+
+
+@pytest.mark.parametrize("change", [_edit, _upload_another], ids=lambda f: f.__name__)
+def test_an_undo_spares_what_it_spares_without_a_switch(tmp_path, change):
+    """It is one click, and shows nobody beforehand what it writes over."""
+
+    def undone(home, *, switch):
+        home.mkdir()
+        daemon = _Daemon(home)
+        try:
+            daemon.upload("mine.txt", "one\n")
+            branch, target = daemon.fork(), daemon.checkpoint()
+            daemon.upload("mine.txt", "taken back\n")
+            daemon.checkpoint()
+            reverted = _revert(daemon, target)["checkpoint"]["checkpoint_id"]
+            change(daemon)
+            for opened in (branch, daemon.frame_id) if switch else ():
+                code, body = daemon.open(opened)
+                assert code == 200, body
+            result = _undo(daemon, reverted)
+            return result["ok"], daemon.listed(), daemon.on_disk()
+        finally:
+            daemon.close()
+
+    stayed = undone(tmp_path / "stayed", switch=False)
+    assert stayed[0] is (change is _upload_another)
+    assert undone(tmp_path / "switched", switch=True) == stayed
+
+
+def test_a_switch_does_not_go_on_after_a_revert_that_failed_half_way(
+    two_branches, monkeypatch
+):
+    """Both were asked for while something else was running."""
+
+    daemon, branch = two_branches
+    target = daemon.checkpoint()
+    expected = _edit(daemon)
+    daemon.checkpoint()
+    state = daemon.runner._state(daemon.frame_id, PROJECT)
+    answers = {}
+
+    def revert():
+        try:
+            answers["revert"] = _revert(daemon, target)
+        except RuntimeError as error:
+            answers["revert"] = error
+
+    def switch():
+        answers["switch"] = daemon.open(branch)
+
+    def full_disk(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    asked = [threading.Thread(target=revert), threading.Thread(target=switch)]
+    with monkeypatch.context() as patch:
+        patch.setattr(daemon.runner.session_domain.cas, "restore", full_disk)
+        with daemon.runner._session_execution(
+            state, owner="lifecycle", owner_id="busy", reason="something else"
+        ):
+            for number, thread in enumerate(asked, start=1):
+                thread.start()
+                deadline = time.monotonic() + 20
+                queue = daemon.runner.executions
+                while queue.snapshot(daemon.frame_id)["queued_count"] < number:
+                    assert time.monotonic() < deadline, answers
+                    time.sleep(0.01)
+        for thread in asked:
+            thread.join(timeout=30)
+    assert isinstance(answers["revert"], RuntimeError), answers
+    assert answers["switch"][0] == 423, answers
+
+    # The next request first settles the revert, and then the branch is whole.
+    for opened in (branch, daemon.frame_id):
+        code, body = daemon.open(opened)
+        assert code == 200, body
+    assert daemon.listed() == daemon.on_disk() == expected
 
 
 # what a switch cannot be stopped by -------------------------------------------
