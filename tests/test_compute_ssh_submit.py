@@ -392,9 +392,12 @@ def test_a_job_whose_numbers_never_come_does_not_start(client, lab, wrapper, ins
     def change(script):
         assert wrapper in script
         script = script.replace(wrapper, instead)
+        if "false" in instead:  # nor for a note of the submit's own
+            script = script.replace("touch ", "false ")
         return script.replace("sleep 1; _o4s_n=", "sleep 0.05; _o4s_n=")
 
     lab.changes.append(change)
+    lab.login = "set -e; "
     frame = client.session()
 
     with pytest.raises(ComputeError, match="or it has no bash") as refused:
@@ -410,6 +413,23 @@ def test_a_job_whose_numbers_never_come_does_not_start(client, lab, wrapper, ins
         stopped = lab.own(row["job_id"]) / "stopped"
         _until(lambda: stopped.read_text() == "not started\n", "the wrapper to come")
     assert not (lab.job_dir(row["job_id"]) / "started").exists()
+
+
+def test_a_job_that_deletes_everything_at_once_has_been_started(client, lab):
+    """To clean up on the host, for instance. Its numbers go with the rest, so the submit
+    never sees them, and it said that the job had not started."""
+    lab.changes.append(
+        lambda script: script.replace("sleep 1; _o4s_n=", "sleep 0.2; _o4s_n=")
+    )
+    frame = client.session()
+    command = "echo once >> ../../log.txt; rm -rf ../../.openai4s-jobs"
+    job_id = _submit(client, frame, command)
+    assert (lab.home / "log.txt").read_text() == "once\n"
+    assert not lab.job_dir(job_id).exists()
+    assert _says_that_nobody_knows(_refresh(client, frame, job_id)[1])
+    status, body = _cancel(client, frame, job_id)
+    assert (status, body["task"]["status"]) == (409, states.FAILED)
+    assert body["task"]["termination_reason"] == states.REASON_NO_EXIT_CODE
 
 
 def _hangs(script, run):
