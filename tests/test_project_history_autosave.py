@@ -953,6 +953,89 @@ def test_what_timed_out_is_saved_when_the_folder_answers():
         autosave.close()
 
 
+@pytest.mark.stubbed_backend
+def test_what_timed_out_is_forgotten_when_the_last_session_is_saved():
+    autosave, service, _store = linked_autosave("a")
+    save, runs = service.sync_session, ["a-1"]
+
+    def save_or_move_on(root, **kwargs):
+        result = save(root, **kwargs)
+        if root not in runs:
+            return result
+        return {"state": "error", "code": project_history.CHANGED_CODE}
+
+    service.sync_session = save_or_move_on
+    try:
+        assert autosave.flush_project("a", timeout=0)["state"] == "error"
+        service.answer.set()
+        assert autosave._wait(autosave._issued, 10)
+        # Its Cell still runs, and what it changes is saved when that ends.
+        assert "timed out" in autosave.status("a")["error"]
+        runs.clear()
+        autosave.schedule_session("a-1")
+        assert autosave._wait(autosave._issued, 10)
+        assert autosave.status("a")["state"] == "saved"
+    finally:
+        service.answer.set()
+        autosave.close()
+
+
+@pytest.mark.stubbed_backend
+@pytest.mark.parametrize("ask", ["flush_session", "flush_project_settings"])
+def test_a_save_that_ends_as_the_wait_for_it_does_is_not_reported(ask):
+    autosave, service, _store = linked_autosave("a")
+    remember = autosave._remember
+
+    def remember_late(pid, result, **kwargs):
+        timed_out = "timed out" in result.get("error", "")
+        if timed_out and not autosave._condition._is_owned():
+            # The save can end between the wait and the note of it.
+            service.answer.set()
+            assert autosave._wait(autosave._issued, 10)
+        remember(pid, result, **kwargs)
+
+    autosave._remember = remember_late
+    try:
+        name = "a-1" if ask == "flush_session" else "a"
+        assert getattr(autosave, ask)(name, timeout=0)["state"] == "error"
+        service.answer.set()
+        assert autosave._wait(autosave._issued, 10)
+        assert autosave.status("a")["state"] == "saved"
+    finally:
+        service.answer.set()
+        autosave.close()
+
+
+@pytest.mark.stubbed_backend
+@pytest.mark.parametrize("slow", ["_save", "_hand_over"])
+def test_time_that_runs_out_once_all_is_saved_is_no_failure(monkeypatch, slow):
+    """The thread that saves it, or the one that sorts, may not have said so yet."""
+    autosave, service, _store = linked_autosave("a")
+    clock = Clock(monkeypatch, autosave)
+    results, work = [], getattr(autosave, slow)
+    asking = threading.Thread(
+        target=lambda: results.append(autosave.flush_project("a"))
+    )
+
+    def work_until_the_time_is_over(*args):
+        work(*args)
+        with autosave._condition:
+            assert autosave._condition.wait_for(lambda: autosave._project_results, 10)
+        clock.advance(60)
+        asking.join(10)
+
+    setattr(autosave, slow, work_until_the_time_is_over)
+    try:
+        service.answer.set()
+        asking.start()
+        asking.join(10)
+        assert results == [{"state": "saved"}]
+        assert autosave.status("a")["state"] == "saved"
+    finally:
+        clock.run()
+        autosave.close()
+
+
 def deletion(autosave, timeout):
     """What a deletion asks for. It says where the files are."""
     return threading.Thread(
