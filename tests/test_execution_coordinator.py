@@ -269,6 +269,31 @@ def test_close_session_wakes_waiters_signals_owner_and_rejects_new_work():
     assert coordinator.snapshot("s")["owner"] is None
 
 
+def test_waiting_until_a_closed_session_is_idle_ends_with_its_owner():
+    coordinator = SessionExecutionCoordinator(id_factory=_ids())
+    assert coordinator.wait_until_idle("never used", timeout=0) is True
+    active = coordinator.submit("s", owner="user_repl", owner_id="active")
+    coordinator.submit("s", owner="agent", owner_id="waiting")
+    elsewhere = coordinator.submit("other", owner="agent", owner_id="elsewhere")
+    coordinator.close_session("s", reason="frame deleted")
+
+    # Cancelled is not over: the owner still has work to finish.
+    assert active.cancellation.is_set()
+    assert coordinator.wait_until_idle("s", timeout=0.01) is False
+
+    outcome: list[bool] = []
+    waiter = threading.Thread(
+        target=lambda: outcome.append(coordinator.wait_until_idle("s", timeout=10))
+    )
+    waiter.start()
+    coordinator.complete(active)
+    waiter.join(5)
+
+    assert outcome == [True]
+    assert elsewhere.state is TicketState.RUNNING
+    coordinator.complete(elsewhere)
+
+
 def test_cleanup_removes_idle_state_and_global_close_wakes_all_sessions():
     coordinator = SessionExecutionCoordinator(id_factory=_ids())
     active = coordinator.submit("busy", owner="agent", owner_id="one")

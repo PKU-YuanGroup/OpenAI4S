@@ -311,6 +311,50 @@ def test_stop_returns_when_it_comes_as_a_turn_starts(session, monkeypatch):
     assert runner.executions.snapshot(frame_id)["owner"] is None
 
 
+@pytest.mark.parametrize("way", ["stop", "delete"])
+def test_a_review_that_holds_the_turn_does_not_hold_up_a_stop(
+    session, monkeypatch, way
+):
+    """A person asked for the review. It holds the session's turn without a place
+    in the queue, so nothing that cancels the queue reaches it: Stop and the
+    deletion waited until the reviewer's model had answered, up to two minutes."""
+    runner, frame_id, project_id = session
+    runner.store.add_message(root_frame_id=frame_id, role="user", content="request")
+    asked, answer = threading.Event(), threading.Event()
+
+    def reviewer(*args, **kwargs):
+        asked.set()
+        answer.wait(60)
+        return {"verdict": "pass", "summary": "fine", "issues": [], "usage": {}}
+
+    monkeypatch.setattr(gateway_mod, "review_evidence", reviewer)
+    review = runner.submit_review(frame_id, project_id)
+    try:
+        assert asked.wait(20)
+        if way == "stop":
+            result, still_running = _stop_within(runner, frame_id, project_id, 20)
+            assert not still_running, "Stop waited for the reviewer's model"
+            assert result["state"] == "stopped"
+            card = [
+                step
+                for step in runner.store.list_steps(frame_id)
+                if step["kind"] == "review"
+            ][-1]
+            assert card["status"] == "cancelled"
+        else:
+            deletion = threading.Thread(
+                target=runner.delete_session, args=(frame_id,), daemon=True
+            )
+            deletion.start()
+            deletion.join(20)
+            assert not deletion.is_alive(), "the deletion waited for the model"
+            assert runner.store.get_frame(frame_id) is None
+        assert review.done.wait(10)
+        assert review.result["status"] == "cancelled"
+    finally:
+        answer.set()
+
+
 def test_the_queue_is_actually_empty_afterwards(session):
     """Reporting the ids is not the same as cancelling the tickets."""
     runner, frame_id, project_id = session

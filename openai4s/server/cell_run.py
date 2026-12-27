@@ -819,6 +819,22 @@ class CellExecutionService:
             if isinstance(refused.result, dict):
                 refused.result["skill_network"] = preflight.as_dict()
             return refused
+        # Cancelled between its admission and here: do not start a kernel for it.
+        # A Stop would have to wait for the start, only to shut it down again.
+        if self.ports.cancelled(session):
+            return self._soft_error(
+                session,
+                request,
+                emit,
+                index,
+                cell_id,
+                None,
+                CELL_CANCELLED_BEFORE_START_MESSAGE,
+                attempt_id,
+                "interrupted",
+                None,
+                interrupted=True,
+            )
         try:
             runtime_error = self.ports.prepare_language(session, request.language)
             kernel_id = self.ports.kernel_id(session, request.language)

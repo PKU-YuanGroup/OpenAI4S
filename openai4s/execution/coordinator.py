@@ -665,6 +665,20 @@ class SessionExecutionCoordinator:
 
         return self._close_session(session_id, reason=reason, remove_when_idle=True)
 
+    def wait_until_idle(self, session_id: str, timeout: float | None = None) -> bool:
+        """Wait until no execution owns the session; False if one still does.
+
+        Only a session that is closed stays idle afterwards: in an open one the
+        next ticket is promoted at the same moment.
+        """
+
+        def idle() -> bool:
+            session = self._sessions.get(session_id)
+            return session is None or session.active is None
+
+        with self._condition:
+            return self._condition.wait_for(idle, timeout=timeout)
+
     def close(self, *, reason: str = "coordinator closed") -> None:
         """Wake every waiter and signal every active ticket exactly once."""
 

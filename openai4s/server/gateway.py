@@ -468,6 +468,9 @@ def _share_expires_at(body: dict) -> tuple[bool, int | None]:
 
 _WATCHDOG_INTERRUPT_GRACE_S = 10.0
 _WATCHDOG_KILL_GRACE_S = 10.0
+# How long closing a session waits for the execution it has cancelled. That one
+# ends at once, or when the kernel that it is starting has started.
+_DROP_WAIT_SECONDS = 60.0
 
 
 # Re-exported from openai4s.server.errors, which owns them so that route
@@ -2482,7 +2485,9 @@ class SessionState:
 
         ``admitted``: the caller owns the session's execution. A Stop then waits
         behind it in the queue, so it goes on instead of waiting for the Stop;
-        the Stop has cancelled it, or is about to.
+        the Stop has cancelled it, or is about to. A signal that came before the
+        lock is cleared here like any other, and `_session_execution` sets it
+        again from the ticket.
         """
 
         def remaining() -> float | None:
@@ -2502,7 +2507,8 @@ class SessionState:
                 raise TimeoutError("timed out waiting for session execution barrier")
             # Admission and cancellation reset are one critical section. If a
             # Stop arrives after this clear, its newly-set signal survives; if
-            # it arrived before, stop_requested makes this entrant yield.
+            # it arrived before, stop_requested makes this entrant yield, unless
+            # it is an admitted one (see above).
             self.cancel.clear()
             if admitted or not self.stop_requested.is_set():
                 break
@@ -4659,6 +4665,14 @@ class SessionRunner:
                     runner.close(cancel=True)
                     st.delegation_runner = None
                 self._interrupt_background(st)
+                # An execution that was given its turn a moment ago may not have
+                # ``turn_lock`` yet. It is cancelled, but it would still go on,
+                # and start a kernel or store a message for a session that is
+                # gone by then. Its queue is closed, so nothing follows it.
+                if self.executions.current(root_frame_id) is None:
+                    self.executions.wait_until_idle(
+                        root_frame_id, timeout=_DROP_WAIT_SECONDS
+                    )
                 with st.turn_lock:
                     from openai4s.orchestration.models import Reason
 
@@ -5920,6 +5934,10 @@ class SessionRunner:
             candidate.model = old.model
             candidate.plan = old.plan
             candidate.explore = old.explore
+            # The session's signal, not one per branch. A message that waited for
+            # this switch was submitted with the old state, and it is cancelled
+            # and stopped through that one's event.
+            candidate.cancel = old.cancel
             candidate.cell_index = self.store.latest_state_revision(root_frame_id)
             pins = checkpoint.get("environment_pins") or {}
             if isinstance(pins, Mapping):
@@ -6760,6 +6778,7 @@ class SessionRunner:
                     cancel_event=st.cancel,
                     timeout=remaining_admission_s,
                 ):
+                    self._refuse_replaced_state(st)
                     with turn_barrier():
                         yield ticket
                 return
@@ -6767,6 +6786,23 @@ class SessionRunner:
                 yield ticket
         finally:
             self.project_history_autosave.schedule_session(st.root_frame_id)
+
+    def _refuse_replaced_state(self, st: SessionState) -> None:
+        """Refuse work whose session moved to another branch while it waited.
+
+        The switch gave the session a new state. On the old one, a Start would
+        start a kernel for the branch that was left, which nothing can reach or
+        stop, and a second switch would begin from there.
+        """
+
+        with self._lock:
+            live = self._sessions.get(st.root_frame_id)
+        if live is not None and live is not st:
+            raise GatewayError(
+                409,
+                "the session switched to another branch while this waited; try again",
+                repl_receipts.BRANCH_CHANGED,
+            )
 
     def _seed_messages(self, st: SessionState) -> None:
         """Build the system prompt (+ project context + skills + memory) once,
@@ -9233,8 +9269,10 @@ class SessionRunner:
                     )
                 # A pre-coordinator legacy holder has no execution id to cancel.
                 # Freeze its leases and use ABA-safe exact interrupts rather
-                # than the old broad supervisor interrupt.
+                # than the old broad supervisor interrupt. A review that a person
+                # asked for is one: it holds the turn until its model answers.
                 if not (cancel_result or {}).get("ok"):
+                    self.reviews.cancel(root_frame_id)
                     st.kernels.interrupt_preparing()
                     for language in ("python", "r"):
                         lease = st.kernels.lease(language)
@@ -11094,6 +11132,7 @@ class SessionRunner:
         step_count_before: int = 0,
         mode: str = "auto",
         recheck: list[dict] | None = None,
+        cancel: threading.Event | None = None,
     ) -> dict | None:
         return self.reviews.run(
             st,
@@ -11105,6 +11144,7 @@ class SessionRunner:
             step_count_before=step_count_before,
             mode=mode,
             recheck=recheck,
+            cancel=cancel,
         )
 
     def _offer_skill_suggestion(
