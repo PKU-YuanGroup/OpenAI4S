@@ -1107,7 +1107,7 @@ class KernelRecoveryOrchestrator:
                 ]
                 error: str | None
                 if changed_inputs:
-                    error = "a file that this Cell read was changed or removed since: "
+                    error = "a file that this Cell opened is not as it was then: "
                     error += ", ".join(changed_inputs)
                 elif step.replay_policy != REPLAY_SAFE:
                     error = "step is not explicitly replay-safe"

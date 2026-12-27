@@ -10,7 +10,7 @@ Gateway runtime so this service remains directly testable.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 
 from openai4s.kernel.recovery import (
@@ -115,6 +115,20 @@ class RecoveryMutationExecutor:
             results.append(result)
             if result.status != "active":
                 break
+        if results and results[-1].status == "partial":
+            # It names the variables of its own language. The kernels after it are
+            # not built, so theirs do not come back either.
+            not_begun = [
+                {
+                    "type": "missing_symbols",
+                    "language": language,
+                    "names": sorted(names),
+                }
+                for language in (it.language for it in plan.manifests[len(results) :])
+                if (names := plan.recipe.required_symbols.get(language))
+            ]
+            issues = (*results[-1].issues, *not_begun)
+            results[-1] = replace(results[-1], issues=issues)
 
         status = _aggregate_status(results, len(plan.manifests))
         detail = {

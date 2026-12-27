@@ -6,6 +6,7 @@ import importlib
 import sqlite3
 import sys
 import threading
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -21,6 +22,11 @@ from openai4s.kernel.recovery import (
     merge_bootstrap_sidecar_loads,
     replay_safety_error,
     sidecar_from_load_event,
+)
+from openai4s.server.recovery_control import RecoveryActionPlan, RecoveryControlService
+from openai4s.server.recovery_execution import (
+    RecoveryExecutionPorts,
+    RecoveryMutationExecutor,
 )
 from openai4s.storage.recovery import RecoveryJournalRepository
 
@@ -939,6 +945,74 @@ def test_prior_cells_without_namespace_coverage_cannot_be_declared_active():
     assert result.issues[0]["type"] == "namespace_unverified"
     assert published == []
     assert candidate.shutdown_calls == 1
+
+
+def test_a_partial_recovery_names_the_variables_of_every_language():
+    """The kernel of the second language is not built after the first."""
+
+    control = RecoveryControlService(MagicMock())
+    built = []
+
+    def run(**symbols):
+        def build(manifest):
+            built.append(manifest.language)
+            candidate = _Candidate(f"candidate-{manifest.language}")
+            candidate.symbols = symbols
+            candidate.environment = {
+                "interpreter": manifest.interpreter,
+                "python_version": manifest.runtime_version,
+            }
+            return candidate
+
+        def nothing(*_args):
+            return None
+
+        manifests = tuple(
+            BootstrapManifest(
+                language=language,
+                interpreter=f"/env/bin/{language}",
+                runtime_version="1",
+                working_directory="/workspace",
+            )
+            for language in ("python", "r")
+        )
+        ports = RecoveryExecutionPorts(
+            build_candidate=build,
+            bootstrap_candidate=nothing,
+            hydrate_workspace=nothing,
+            hydrate_artifact=nothing,
+            execute_cell=lambda *_args: {"error": None},
+            inspect_symbols=lambda current, language: current.symbols[language],
+            artifact_digest=nothing,
+            inspect_environment=lambda current: current.environment,
+            publish_candidate=nothing,
+        )
+        plan = RecoveryActionPlan(
+            action_id="restore",
+            recovery_id="recovery-1",
+            root_frame_id="root",
+            branch_id="root",
+            checkpoint_id="checkpoint-1",
+            manifests=manifests,
+            source_generation_ids={},
+            recipe=RecoveryRecipe(
+                required_symbols={"python": ("total", "df"), "r": ("fit",)}
+            ),
+        )
+        answer = RecoveryMutationExecutor(control, ports).run(plan)
+        issues = [issue for row in answer["results"] for issue in row["issues"]]
+        assert {issue["type"] for issue in issues} <= {"missing_symbols"}, issues
+        return answer["status"], {it["language"]: it["names"] for it in issues}
+
+    everything = {"python": {"df", "total"}, "r": {"fit"}}
+    assert run(**everything) == ("active", {})
+    assert run(**{**everything, "r": set()}) == ("partial", {"r": ["fit"]})
+    built.clear()
+    assert run(**{**everything, "python": {"df"}}) == (
+        "partial",
+        {"python": ["df", "total"], "r": ["fit"]},
+    )
+    assert built == ["python"]
 
 
 def test_validation_failure_is_partial_and_bootstrap_failure_is_failed():

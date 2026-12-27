@@ -572,7 +572,7 @@ What else changes:
   can come back different when a Cell read something that OpenAI4S does not
   compare: a file outside the session's folder, one that a library opens without
   Python, as RDKit and `sqlite3` do, one over 64 MiB that is not listed in the
-  session, or one that was not there yet when the Cell looked for it. So can a
+  session, or one that was not there yet when the Cell listed its folder. So can a
   value that a library drew at random without a seed, as `df.sample(3)` does. A
   Cell that was running when OpenAI4S was stopped or crashed, or when its kernel
   was stopped or died, no longer keeps the variables of the session from being

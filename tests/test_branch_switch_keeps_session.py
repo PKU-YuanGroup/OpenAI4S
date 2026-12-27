@@ -1327,6 +1327,28 @@ def test_a_variable_read_from_a_file_that_changed_is_not_made_up(daemon):
     assert after["stdout"].strip() == "[]"
 
 
+def test_nor_is_one_that_a_cell_made_because_a_file_was_not_there(daemon):
+    (daemon.workspace() / "helper.py").write_text(
+        "def load(name):\n"
+        "    try:\n        return open(name).read()\n"
+        "    except FileNotFoundError:\n        return 'no such file'\n",
+        encoding="utf-8",
+    )
+    cell = daemon.cell("import helper\nfound = helper.load('later.txt')\n")
+    assert cell["error"] in (None, ""), cell
+    branch = daemon.fork()
+    assert _namespace(_there_and_back(daemon, branch)) == ("active", True)
+
+    daemon.upload("later.txt", "made since")
+    body = _there_and_back(daemon, branch)
+    assert _namespace(body) == ("partial", False), body
+    issues = body["dimensions"]["namespace"]["issues"]
+    assert [issue.get("files") or issue.get("names") for issue in issues] == [
+        ["later.txt"],
+        ["found", "helper"],
+    ]
+
+
 def test_nor_is_one_read_from_a_file_that_no_snapshot_holds(daemon, monkeypatch):
     pytest.importorskip("pandas")
     monkeypatch.setattr(daemon.runner.session_domain.cas, "max_file_bytes", 10)
@@ -1435,6 +1457,7 @@ def test_a_file_is_found_under_the_spelling_that_a_cell_used():
             "A": "4",
         },
         on_a_mac,
+        lambda _name: False,
     )
 
     assert files.get("Data.csv") == files.get("DATA.csv") == "one"
@@ -1443,8 +1466,23 @@ def test_a_file_is_found_under_the_spelling_that_a_cell_used():
     assert files.get("other.csv", "gone") == "gone"
     # Two files that differ in nothing else: each has its own name.
     assert (files.get("a"), files.get("A")) == ("3", "4")
-    twins = _RecordedFiles({"Twin.csv": "one", "twin.csv": "two"}, on_a_mac)
+    twins = {"Twin.csv": "one", "twin.csv": "two"}
+    twins = _RecordedFiles(twins, on_a_mac, lambda _name: False)
     assert twins.get("TWIN.csv", "gone") == "gone"
+
+
+def test_a_file_that_came_or_went_is_another_one():
+    def recorded(**files):
+        named = {f"{name}.csv": digest for name, digest in files.items()}
+        return _RecordedFiles(named, str, lambda name: name == "left_out.csv")
+
+    then = recorded(same="1", edited="1", gone="1", grown="1", large=None)
+    now = recorded(same="1", edited="2", new="3", grown=None, large=None, left_out="4")
+
+    names = ["same", "edited", "gone", "new", "never", "grown", "large", "left_out"]
+    another = [name for name in names if then.is_another_in(now, f"{name}.csv")]
+    assert another == ["edited", "gone", "new"]
+    assert recorded().is_another_in(recorded(new=None), "new.csv")
 
 
 def test_what_a_snapshot_left_out_is_not_taken_to_be_gone(tmp_path):

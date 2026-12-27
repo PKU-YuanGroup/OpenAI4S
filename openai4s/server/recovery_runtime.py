@@ -324,12 +324,8 @@ class SessionRecoveryRuntime:
                     if restored is None:
                         restored = self._recorded_files(checkpoint)
                     then = by_checkpoint[key]
-                    # A digest that was not recorded proves nothing.
                     changed = [
-                        name
-                        for name in read
-                        if then.get(name)
-                        and restored.get(name, "") not in (None, then.get(name))
+                        name for name in read if then.is_another_in(restored, name)
                     ]
                     if changed:
                         step = dataclasses.replace(
@@ -380,7 +376,7 @@ class SessionRecoveryRuntime:
         files.update(
             (entry["path"], entry["blob"]) for entry in tree.get("entries") or ()
         )
-        return _RecordedFiles(files, _spelling(self.workspace))
+        return _RecordedFiles(files, _spelling(self.workspace), left_out)
 
     def kernel_status_event(
         self, result: Mapping[str, Any], recovery_id: str
@@ -586,11 +582,25 @@ class _RecordedFiles:
     """
 
     def __init__(
-        self, files: Mapping[str, str | None], spelling: Callable[[str], str]
+        self,
+        files: Mapping[str, str | None],
+        spelling: Callable[[str], str],
+        left_out: Callable[[str], bool],
     ) -> None:
         self._files = files
         self._spelling = spelling
+        self._left_out = left_out
         self._alike: dict[str, list[str]] | None = None
+
+    def is_another_in(self, later: _RecordedFiles, name: str) -> bool:
+        """Whether a Cell that opened the name would find something else later."""
+
+        then = self.get(name, None if self._left_out(name) else "")
+        now = later.get(name, "")
+        if then == "":  # The Cell went on without the file.
+            return now != ""
+        # A digest that was not recorded proves nothing.
+        return then is not None and now not in (None, then)
 
     def get(self, name: str, missing: str | None = None) -> str | None:
         if name in self._files:
