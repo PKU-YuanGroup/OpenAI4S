@@ -73,7 +73,7 @@ import threading
 import time
 import uuid
 import weakref
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import IO, Any, Callable, Collection, Iterator, NamedTuple
 
@@ -1116,7 +1116,8 @@ def announce_collected_jobs(announce: Callable[[Path, str], None]) -> Iterator[N
     have in ``hpc/``. It must not raise. Nothing can be registered before it is there,
     and with many files that takes a second or two to begin. Moving them is one
     rename, so each is still the same file, and a run that ends in that time can tell
-    that it is not its own.
+    that it is not its own. Files that have to be copied from another disk are other
+    ones afterwards, and are announced again as what they have become.
     """
     outer = getattr(_ANNOUNCING, "announce", None)
     _ANNOUNCING.announce = announce
@@ -2634,20 +2635,10 @@ class ComputeManager:
             )
         try:
             name = dest.name
-            try:
-                existing = os.lstat(name, dir_fd=root_fd)
-            except FileNotFoundError:
-                existing = None
-            if existing is not None:
-                if stat.S_ISLNK(existing.st_mode) or not stat.S_ISDIR(existing.st_mode):
-                    # A symlink or a plain file at the entry: unlink the entry
-                    # itself, never whatever it points at.
-                    os.unlink(name, dir_fd=root_fd)
-                else:
-                    # A real directory (possibly cell-planted content): drop it
-                    # fd-relatively so a swapped `hpc` pathname cannot redirect
-                    # the recursive removal outside the opened root.
-                    _rmtree_at(root_fd, name)
+            # What is there now, possibly planted by a cell. It goes fd-relatively,
+            # so a swapped `hpc` pathname cannot redirect the recursive removal
+            # outside the opened root, and a link goes without what it points at.
+            _rmtree_at(root_fd, name)
             announce = getattr(_ANNOUNCING, "announce", None)
             if announce is not None:
                 announce(Path(staging), name)
@@ -2656,11 +2647,23 @@ class ComputeManager:
             except OSError as move_err:
                 if getattr(move_err, "errno", None) != errno.EXDEV:
                     raise
-                # Cross-device: the entry was removed above, so create a fresh
-                # directory *under the fd* and copy into it — again anchored to
+                # Cross-device. Copying takes as long as the files are large, and
+                # makes other files of them. Under a name with a dot no run lists
+                # them, half of one or whole. So copy beside the entry, announce the
+                # copies, and only then give the folder its name. Again anchored to
                 # the fd, never the `hpc` pathname, and never following a symlink
                 # from the staging tree.
-                _copytree_at(Path(staging), root_fd, name)
+                arriving = f".{name}.arriving"
+                _rmtree_at(root_fd, arriving)
+                try:
+                    _copytree_at(Path(staging), root_fd, arriving)
+                    if announce is not None:
+                        announce(self._hpc_root / arriving, name)
+                    os.rename(arriving, name, src_dir_fd=root_fd, dst_dir_fd=root_fd)
+                except BaseException:
+                    with suppress(OSError):
+                        _rmtree_at(root_fd, arriving)
+                    raise
                 shutil.rmtree(staging, ignore_errors=True)
         finally:
             os.close(root_fd)

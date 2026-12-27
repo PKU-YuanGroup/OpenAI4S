@@ -578,14 +578,20 @@ def _the_record_cannot_be_written(client, monkeypatch) -> list[str]:
     return THREE_FILES
 
 
-def _the_disk_is_full_halfway(client, monkeypatch) -> list[str]:
-    """The workspace is on another disk, and one of the files still fits."""
+def _on_another_disk(monkeypatch) -> None:
+    """The workspace is there, so a job's files are copied and not moved."""
     rename = os.rename
 
     def across_disks(src, dst, **where):
-        if "dst_dir_fd" in where:
+        if "dst_dir_fd" in where and "src_dir_fd" not in where:
             raise OSError(errno.EXDEV, "cross-device link")
         return rename(src, dst, **where)
+
+    monkeypatch.setattr("openai4s.compute.manager.os.rename", across_disks)
+
+
+def _the_disk_is_full_halfway(client, monkeypatch) -> list[str]:
+    """One of the files still fits. Half of a job's files is not shown as the job's."""
 
     def copy(staging, root_fd, name):
         os.mkdir(name, dir_fd=root_fd)
@@ -599,9 +605,9 @@ def _the_disk_is_full_halfway(client, monkeypatch) -> list[str]:
             os.close(at)
         raise OSError(errno.ENOSPC, "no space left on device")
 
-    monkeypatch.setattr("openai4s.compute.manager.os.rename", across_disks)
+    _on_another_disk(monkeypatch)
     monkeypatch.setattr("openai4s.compute.manager._copytree_at", copy)
-    return ["answer.txt"]
+    return []
 
 
 @pytest.mark.parametrize(
@@ -623,13 +629,20 @@ def test_files_that_arrived_before_a_refresh_failed_are_registered(
         return None
 
     lab.answer = write_meanwhile
-    arrived = fail(client, monkeypatch)
-
-    status, body = _refresh(client, frame, job_id)
+    with monkeypatch.context() as failing:
+        arrived = fail(client, failing)
+        status, body = _refresh(client, frame, job_id)
 
     assert (status, body["code"]) == (502, "refresh_failed")
     assert _collected(client, frame, job_id) == arrived
     assert _registered(client, frame) == _results_of(job_id, arrived)
+    assert [p.name for p in (root / "hpc").iterdir()] == ([job_id] if arrived else [])
+
+    # Once that is over, the next refresh brings them all in. A receipt (Stage 11)
+    # is for a version of its own.
+    assert _refresh(client, frame, job_id)[0] == 200
+    assert _collected(client, frame, job_id) == THREE_FILES
+    assert _registered(client, frame).keys() == _results_of(job_id).keys()
 
 
 def test_a_folder_that_is_a_link_brings_in_nobody_elses_files(client, lab):
