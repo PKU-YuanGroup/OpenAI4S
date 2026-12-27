@@ -1,0 +1,409 @@
+"""The agent asks after a remote job, and which files that puts on the list.
+
+A poll collects a job that is over. The agent's own poll, `compute_result`, took
+for the job's files whatever had changed in the workspace while it asked. A
+background Cell goes on writing all the while. So a file that it had not finished
+got a version each time the agent asked, also while the job was still running, and
+one more when the Cell was over.
+
+Now the poll registers what it brought in, as a refresh on the page and the
+agent's own cancel do.
+
+The remote is the one from `test_compute_cancel_ended_job`: a real shell with a
+home directory of its own. Stage 11, where each file comes with a receipt, and
+Stage 1, where a file that cannot be registered fails the call, are looked at too.
+"""
+
+from __future__ import annotations
+
+import errno
+import json
+from pathlib import Path
+
+import pytest
+
+from openai4s.agent.actions import NativeToolCall
+from openai4s.compute import states
+from openai4s.compute.manager import ComputeError, ComputeManager
+from openai4s.server.artifacts import ArtifactManager, BackgroundCaptureLifetime
+from openai4s.tools.registry import execute_tool_call
+from tests import test_compute_cancel_ended_job as cancel_tests
+from tests import test_compute_refresh_ended_job as refresh_tests
+from tests.test_compute_cancel_ended_job import (
+    STAGE_11,
+    _collected,
+    _ended,
+    _Failed,
+    _is_transfer,
+    _source,
+    _submit,
+    _until,
+    _vanished,
+)
+from tests.test_compute_refresh_ended_job import (
+    EVERY_FLAG,
+    STAGE_1,
+    _collect_under_a_poll,
+    _history,
+    _locked,
+    _machines,
+    _nothing,
+    _registered,
+    _results_of,
+)
+
+# The lab's ssh is a stand-in, so what the routes answer here is not evidence
+# for the captured response contract.
+pytestmark = pytest.mark.stubbed_backend
+
+lab, client = cancel_tests.lab, refresh_tests.client
+busy_cell = refresh_tests.busy_cell
+
+DEFAULT = pytest.mark.parametrize("client", [None], ids=["default"], indirect=True)
+
+
+def _agent(client, frame):
+    """The session with the agent's own dispatcher, before it asks for anything."""
+    state = client.runner._state(frame, "default")
+    client.runner._ensure_runtime(state)
+    return state
+
+
+def _poll(client, state, job_id) -> tuple[str, bool]:
+    """As a turn does it, which hands on the call that the model made."""
+    arguments = {"provider": "ssh:lab", "job_id": job_id}
+    call = NativeToolCall(
+        id="call-1",
+        wire_id="call-1",
+        name="compute_result",
+        ordinal=0,
+        raw_arguments=json.dumps(arguments),
+        arguments=arguments,
+    )
+    asked = {"name": call.name, "arguments": call.arguments}
+    return client.runner._invoke_control_with_artifacts(
+        state, call, _nothing, lambda: execute_tool_call(state.dispatcher, asked)
+    )
+
+
+def _of(path: Path) -> str:
+    """The name on the list of a file in a job's folder."""
+    return str(Path(*path.parts[-3:]))
+
+
+@EVERY_FLAG
+def test_only_the_jobs_own_files_are_registered(client, lab, busy_cell):
+    frame = client.session()
+    state = _agent(client, frame)
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
+    drafts = busy_cell(lab, frame, job_id)
+
+    observation, ok = _poll(client, state, job_id)
+
+    assert ok is True, observation
+    assert client.store.get_compute_job(job_id)["status"] == states.SUCCEEDED
+    assert any(path.exists() and path.parent.name == job_id for path in drafts)
+    assert _registered(client, frame) == _results_of(job_id)
+    # The conversation shows them, and nothing else.
+    [saved] = [s for s in client.store.list_steps(frame) if s["kind"] == "artifact"]
+    assert sorted(saved["input"]["files"]) == sorted(_results_of(job_id))
+    if client.stage11:
+        source = _source(client, frame, f"hpc/{job_id}/answer.txt")
+        assert (source["kind"], source["job_id"]) == ("remote_compute", job_id)
+
+
+@pytest.mark.parametrize("make", [_submit, _vanished], ids=["running", "vanished"])
+def test_a_poll_that_collected_nothing_registers_nothing(
+    client, lab, busy_cell, monkeypatch, make
+):
+    """The agent asks again and again while it waits for a job. So it does not look
+    through the whole workspace each time either, which may hold a great many files."""
+    frame = client.session()
+    state = _agent(client, frame)
+    if make is _vanished:
+        job_id = _vanished(client, lab, frame)
+    else:
+        job_id = _submit(client, frame, "sleep 600")
+    drafts = busy_cell(lab, frame, job_id)
+    looks, look = [], ArtifactManager._file_identities
+
+    def count(self, workspace):
+        looks.append(workspace)
+        return look(self, workspace)
+
+    monkeypatch.setattr(ArtifactManager, "_file_identities", count)
+    for _attempt in range(3):
+        _poll(client, state, job_id)
+
+    assert looks == []
+    assert drafts and all(path.exists() for path in drafts)
+    assert _registered(client, frame) == {}
+    assert [s for s in client.store.list_steps(frame) if s["kind"] == "artifact"] == []
+
+
+def test_a_file_that_a_background_cell_is_writing_gets_one_version(client, lab):
+    """...once that Cell is over, however often the agent has asked meanwhile."""
+    frame = client.session()
+    state = _agent(client, frame)
+    root = Path(client.owner_key(frame))
+    job_id = _submit(
+        client,
+        frame,
+        "until [ -e go ]; do sleep 0.05; done; rm go; echo 42 > answer.txt",
+    )
+    code = (
+        "import pathlib, time\n"
+        "written = 0\n"
+        "while not pathlib.Path('.stop').exists():\n"
+        "    written += 1\n"
+        "    pathlib.Path('draft.txt').write_text(f'{written} lines so far')\n"
+        "    time.sleep(0.01)\n"
+    )
+    launched = state.dispatcher._m_exec_background({"code": code, "origin": "agent"})
+    cell = state.dispatcher._bg()._get(launched["exec_id"])
+    try:
+        _until((root / "draft.txt").exists, "the background Cell", 60)
+        for _attempt in range(3):
+            assert _poll(client, state, job_id)[1] is True
+        assert _registered(client, frame) == {}
+
+        (lab.job_dir(job_id) / "go").touch()
+        _until((lab.own(job_id) / "rc").exists, "the job to end")
+        assert _poll(client, state, job_id)[1] is True
+        assert _registered(client, frame) == _results_of(job_id)
+    finally:
+        (root / ".stop").touch()
+        assert cell.finished.wait(60), "the background Cell never ended"
+
+    assert cell.status == "done", cell.error
+    assert _registered(client, frame) == {**_results_of(job_id), "draft.txt": 1}
+    assert _history(client, frame, "draft.txt")[0]["producing_cell_id"]
+    of_the_job = _history(client, frame, f"hpc/{job_id}/answer.txt")[0]
+    assert of_the_job["producing_cell_id"] is None
+
+
+def _it_is_refused_in_the_end(client, monkeypatch) -> list[str]:
+    """The manager's own refusals are answers, and not exceptions."""
+    publish = ComputeManager._publish_harvest
+
+    def refuse(self, staging, dest):
+        publish(self, staging, dest)
+        raise ComputeError("refusing the harvest", "unsafe_archive")
+
+    monkeypatch.setattr(ComputeManager, "_publish_harvest", refuse)
+    return refresh_tests.THREE_FILES
+
+
+@pytest.mark.parametrize(
+    "fail",
+    [
+        refresh_tests._the_record_cannot_be_written,
+        refresh_tests._the_disk_is_full_halfway,
+        _it_is_refused_in_the_end,
+    ],
+    ids=["record", "disk", "refused"],
+)
+def test_files_that_arrived_before_a_poll_failed_are_registered(
+    client, lab, monkeypatch, fail
+):
+    """They are in the workspace, and no other list a person sees has them."""
+    frame = client.session()
+    state = _agent(client, frame)
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
+    root = Path(client.owner_key(frame))
+
+    def write_meanwhile(script, run):
+        if _is_transfer(script):
+            (root / "notes.txt").write_text("a Cell is still writing this")
+
+    lab.answer = write_meanwhile
+    arrived = fail(client, monkeypatch)
+
+    _poll(client, state, job_id)
+
+    status = client.store.get_compute_job(job_id)["status"]
+    assert not states.is_terminal(status), "the poll was meant to fail"
+    assert (root / "notes.txt").exists()
+    assert _collected(client, frame, job_id) == arrived
+    assert _registered(client, frame) == _results_of(job_id, arrived)
+
+
+@pytest.mark.parametrize("what", ["the transfer", "no room for it"])
+def test_a_poll_that_brought_nothing_in_leaves_the_folder_to_the_cell(
+    client, lab, monkeypatch, what
+):
+    """The agent asks on one manager for as long as the session lasts. That it has
+    collected another job before says nothing about this one."""
+    frame = client.session()
+    state = _agent(client, frame)
+    first, second = (
+        _ended(client, lab, frame, "echo 42 > answer.txt") for _ in range(2)
+    )
+    assert _poll(client, state, first)[1] is True
+    folder = Path(client.owner_key(frame)) / "hpc" / second
+
+    def write_meanwhile():
+        folder.mkdir(parents=True)
+        (folder / "notes.txt").write_text("a Cell is still writing this")
+
+    def break_off(script, run):
+        if _is_transfer(script):
+            write_meanwhile()
+            return _Failed()
+
+    def no_room(self, job_id):
+        write_meanwhile()
+        raise OSError(errno.ENOSPC, "no space left on device")
+
+    with monkeypatch.context() as broken:
+        if what == "the transfer":
+            broken.setattr(lab, "answer", break_off)
+        else:
+            broken.setattr(ComputeManager, "_host_staging_dir", no_room)
+        _poll(client, state, second)
+
+    assert (folder / "notes.txt").exists()
+    assert _registered(client, frame) == _results_of(first)
+
+    # The next one replaces the folder, and brings in what this one could not.
+    assert _poll(client, state, second)[1] is True
+    assert _registered(client, frame) == {**_results_of(first), **_results_of(second)}
+
+
+def test_a_job_that_was_collected_before_brings_in_nothing(client, lab):
+    """The agent may ask again, for the list of files. A Cell is working on them now,
+    and has replaced one. That is the Cell's own work, and not finished."""
+    frame = client.session()
+    state = _agent(client, frame)
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
+    assert _poll(client, state, job_id)[1] is True
+    answer = Path(client.owner_key(frame)) / "hpc" / job_id / "answer.txt"
+    cell = client.runner.artifacts.snapshot(state.workspace)
+    result = state.dispatcher.compute.result
+
+    def rewrite_meanwhile(kw):
+        answer.write_text("42 and still counting")
+        return result(kw)
+
+    state.dispatcher.compute.result = rewrite_meanwhile
+    assert _poll(client, state, job_id)[1] is True
+    assert _registered(client, frame) == _results_of(job_id)
+
+    client.runner.artifacts.capture_background(state, "exec-1", cell, _nothing)
+    assert [v["producing_cell_id"] for v in _history(client, frame, _of(answer))] == [
+        "exec-1",
+        None,
+    ]
+
+
+def test_a_background_cell_that_ends_before_they_are_registered_leaves_them_alone(
+    client, lab, monkeypatch
+):
+    """They are in the workspace by then. But they are not that Cell's work."""
+    frame = client.session()
+    state = _agent(client, frame)
+    artifacts = client.runner.artifacts
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
+    before = artifacts.snapshot(state.workspace)
+    register, took = ArtifactManager.capture_collected, []
+
+    def end_first(self, *args, **kwargs):
+        assert len(_collected(client, frame, job_id)) == 3
+        took.append(artifacts.capture_background(state, "exec-1", before, _nothing))
+        return register(self, *args, **kwargs)
+
+    monkeypatch.setattr(ArtifactManager, "capture_collected", end_first)
+    assert _poll(client, state, job_id)[1] is True
+
+    assert took == [[]]
+    assert _registered(client, frame) == _results_of(job_id)
+
+
+@DEFAULT
+def test_a_poll_is_not_another_run_for_a_cell(client, lab):
+    """A Cell that was alone names the machine on whatever has changed. A poll changes
+    nothing outside the job's own folder, and that is not taken for the Cell's."""
+    state = _agent(client, client.session())
+    artifacts = client.runner.artifacts
+    earlier = artifacts.watch(state.workspace, "hpc/job-1")
+    cell = artifacts.snapshot(state.workspace)
+    later = artifacts.watch(state.workspace, "hpc/job-2")
+    assert earlier == later == {}
+    assert cell.alone is True
+
+
+@DEFAULT
+@pytest.mark.parametrize("broken", [False, True], ids=["registered", "broken"])
+def test_a_background_cell_that_waits_for_the_job(client, lab, monkeypatch, broken):
+    """It is answered once the poll has put the files on the list, and leaves them
+    there. When that has failed, it is the last one that can do it. With Stage 11 a
+    background Cell is not allowed to collect anything."""
+    frame = client.session()
+    state = _agent(client, frame)
+
+    def poll(client, _frame, job_id):
+        return _poll(client, state, job_id)
+
+    def background(state, job_id):
+        lease = state.trusted_capture.background()
+        with BackgroundCaptureLifetime(client.runner.artifacts, state, lease, _nothing):
+            result = state.dispatcher.compute.result({"job_id": job_id})
+        assert result["status"] == states.SUCCEEDED
+
+    job_id, polled, _ran = _collect_under_a_poll(
+        client, lab, monkeypatch, state, poll, background, broken=broken
+    )
+
+    assert polled[1] is True, polled
+    assert _registered(client, frame) == _results_of(job_id)
+
+
+@DEFAULT
+def test_files_that_a_poll_could_not_register_are_left_to_the_background_cell(
+    client, lab, monkeypatch
+):
+    """The agent has its answer all the same. The Cell is then the last one that
+    can put them on the list."""
+    frame = client.session()
+    state = _agent(client, frame)
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
+    lease = state.trusted_capture.background()
+    with BackgroundCaptureLifetime(client.runner.artifacts, state, lease, _nothing):
+        with monkeypatch.context() as broken:
+            broken.setattr(ArtifactManager, "register_file", _locked)
+            assert _poll(client, state, job_id)[1] is True
+        assert _registered(client, frame) == {}
+        assert len(_collected(client, frame, job_id)) == 3
+    assert _registered(client, frame) == _results_of(job_id)
+
+
+@pytest.mark.parametrize(
+    "client", [STAGE_1, STAGE_11], ids=["stage 1", "stage 11"], indirect=True
+)
+def test_where_delivery_is_guaranteed_such_a_poll_fails(client, lab, monkeypatch):
+    """And it is not to be sent again, because the files have arrived."""
+    frame = client.session()
+    state = _agent(client, frame)
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
+    monkeypatch.setattr(ArtifactManager, "register_file", _locked)
+
+    with pytest.raises(RuntimeError, match="trusted Artifact capture failed") as error:
+        _poll(client, state, job_id)
+
+    assert error.value.output_committed is True
+    assert len(_collected(client, frame, job_id)) == 3
+    assert _registered(client, frame) == {}
+
+
+def test_the_jobs_files_do_not_get_somebody_elses_origin(client, lab):
+    """What no Cell asked for waits in the session. It was not computed by the job."""
+    frame = client.session()
+    state = _agent(client, frame)
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
+    science = state.dispatcher._remote_science_service
+    science.record_remote_provenance("fold", "gpu-box", "esmfold", "/tmp/fold", "{}")
+
+    assert _poll(client, state, job_id)[1] is True
+
+    assert _registered(client, frame) == _results_of(job_id)
+    assert _machines(client, frame, f"hpc/{job_id}/answer.txt") == []

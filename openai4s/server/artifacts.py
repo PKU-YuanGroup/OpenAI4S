@@ -355,8 +355,8 @@ class _Baseline(dict[str, WorkspaceFileState]):
     """A snapshot that a run is compared with when it is over.
 
     ``collected`` is what the run must not take for its own work: files of a
-    remote job that a refresh or a cancel brought in meanwhile and registers
-    itself, each with the identity it had then.
+    remote job that somebody else brought in meanwhile and registers, each with the
+    identity it had then. It is ``None`` once that has failed.
 
     Whatever else changed may be the work of another run that was under way in the
     same workspace. ``alone`` says that there was none. ``left`` has the files that
@@ -382,7 +382,7 @@ class _Baseline(dict[str, WorkspaceFileState]):
     def __init__(self, workspace: str) -> None:
         super().__init__()
         self.workspace = workspace
-        self.collected: WorkspaceSnapshot = {}
+        self.collected: dict[str, WorkspaceFileState | None] = {}
         self.started = time.time()
         self.alone = True
         self.over = False
@@ -4037,6 +4037,25 @@ class ArtifactManager:
                 return earlier["checksum"] != version["checksum"]
         return True
 
+    def watch(self, workspace: Path, folder: str) -> WorkspaceSnapshot:
+        """Take stock of a remote job's ``folder`` before the agent polls the job.
+
+        A poll writes nowhere else, so it is not another run for those under way.
+        But it gets to know, as they do, what somebody else brings in meanwhile.
+        """
+        poll = _Baseline(self._claim_workspace_key(workspace))
+        poll.over = True
+        with self._baseline_lock:
+            self._open_baselines[id(poll)] = poll
+        poll.update(self.files_in(workspace, folder))
+        return poll
+
+    def left_unregistered(self, before: WorkspaceSnapshot) -> list[str]:
+        """The files that somebody else brought in since, and could not register."""
+        with self._baseline_lock:
+            collected = dict(getattr(before, "collected", {}))
+        return [path for path, identity in collected.items() if identity is None]
+
     def files_in(self, workspace: Path, folder: str) -> WorkspaceSnapshot:
         """The identity of every file in one folder of the workspace.
 
@@ -4097,8 +4116,8 @@ class ArtifactManager:
         """Keep the runs under way from registering these files as their own.
 
         They are told first, since registering a large file takes seconds and a
-        run can end in them. It is taken back when registering fails: such a run
-        is then the last one that can put the files on the list.
+        run can end in them. They are told as well when registering fails: such a
+        run is then the last one that can put the files on the list.
         """
         key = self._claim_workspace_key(workspace)
         collected = {
@@ -4117,8 +4136,7 @@ class ArtifactManager:
         except BaseException:
             with self._baseline_lock:
                 for run in runs:
-                    for path in collected:
-                        run.collected.pop(path, None)
+                    run.collected.update(dict.fromkeys(collected))
             raise
 
     @staticmethod
@@ -4993,10 +5011,11 @@ class ArtifactManager:
     ) -> CaptureResult:
         """Register exactly ``paths``, which a remote job left in the workspace.
 
-        :meth:`capture` takes whatever changed since a snapshot. A refresh or a
-        cancel cannot go by that, because a Cell may have been writing other
-        files all the while, and may still be. That Cell in turn will find these
-        files when it ends, and must not register them again as its own.
+        :meth:`capture` takes whatever changed since a snapshot. A refresh, a
+        cancel or the agent's own poll cannot go by that, because a Cell may have
+        been writing other files all the while, and may still be. That Cell in turn
+        will find these files when it ends, and must not register them again as its
+        own.
 
         Nor can it drain the remote provenance that the session holds, which is
         never about a job. Where a job's files came from is in
@@ -5021,6 +5040,10 @@ class ArtifactManager:
             str(session.workspace / os.path.relpath(os.path.realpath(path), home))
             for path in paths
         }
+        if not (collected or artifact_receipts):
+            # Most polls find that the job is still running. Finding nothing in a
+            # large workspace takes as long as finding something.
+            return CaptureResult([], [], [])
         register = partial(
             self.capture,
             session,

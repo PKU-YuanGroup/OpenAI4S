@@ -4188,6 +4188,48 @@ class SessionRunner:
                 error, surface="compute:cancel_capture", request_id=correlation_id()
             )
 
+    @contextmanager
+    def _names_what_a_poll_collects(
+        self, workspace: Path, arguments: Any
+    ) -> Iterator[Callable[[Any], list[str]]]:
+        """For the agent's own poll of a job, which `arguments` names.
+
+        Yields what tells, by the answer to the poll, which files to register: what
+        it brought in, as `refresh_compute_task` does for a person, and what a refresh
+        or a cancel brought in meanwhile and could not register.
+
+        Nobody else can collect the job until this is over. So its files are on the
+        list before anybody that waits for the same job is answered, and takes them
+        for its own.
+        """
+        from openai4s.compute.manager import harvest_dir_name
+
+        job_id = arguments.get("job_id") if isinstance(arguments, Mapping) else None
+        folder = f"hpc/{harvest_dir_name(str(job_id or ''))}"
+        before = self.artifacts.watch(workspace, folder)
+        # The manager has collected other jobs before, so it cannot say this.
+        published = False
+
+        def announce(staging: Path, name: str) -> None:
+            nonlocal published
+            published = True
+            self.artifacts.expect_collected(workspace, staging, name)
+
+        def collected(answer: Any) -> list[str]:
+            failed = not isinstance(answer, Mapping) or "error" in answer
+            return [
+                *compute_tasks.collected_files(
+                    before,
+                    self.artifacts.files_in(workspace, folder),
+                    None if failed else answer,
+                    published=published,
+                ),
+                *self.artifacts.left_unregistered(before),
+            ]
+
+        with hold_collected_jobs(), announce_collected_jobs(announce):
+            yield collected
+
     def workspace_for(self, root_frame_id: str) -> Path:
         ws = self._ws_root / root_frame_id
         ws.mkdir(parents=True, exist_ok=True)
@@ -10336,6 +10378,11 @@ class SessionRunner:
         # launch cannot enter the snapshot/action/capture interval.
         ticket = self.executions.current(st.root_frame_id)
         download_binder = getattr(st.dispatcher, "bind_download_cancellation", None)
+        arguments = (
+            call.get("arguments")
+            if isinstance(call, dict)
+            else getattr(call, "arguments", None)
+        )
         # Capture the ticket on the admitted caller thread. Its cancellation
         # event is never cleared by a later turn, unlike SessionState.cancel.
         with (
@@ -10345,36 +10392,67 @@ class SessionRunner:
                 if ticket is not None and callable(download_binder)
                 else nullcontext()
             ),
+            (
+                self._names_what_a_poll_collects(st.workspace, arguments)
+                if name == "compute_result"
+                else nullcontext()
+            ) as collected,
         ):
             return self._invoke_writing_control_with_artifacts_bound(
-                st, emit, invoke, tool_name=str(name), call=call
+                st,
+                emit,
+                invoke,
+                tool_name=str(name),
+                call=call,
+                collected=collected,
             )
 
     def _invoke_writing_control_with_artifacts_bound(
-        self, st, emit, invoke, *, tool_name: str, call: Any = None
+        self,
+        st,
+        emit,
+        invoke,
+        *,
+        tool_name: str,
+        call: Any = None,
+        collected: Callable[[Any], list[str]] | None = None,
     ):
-        """Run one declared writing action inside its capture lease."""
+        """Run one declared writing action inside its capture lease.
 
-        before = self.artifacts.snapshot(st.workspace)
+        ``collected`` comes with a poll of a remote job. Such a poll says which files
+        it brought in. Whatever else has changed by then is somebody else's work: a
+        background Cell may be writing all the while, and the agent asks often.
+        """
+
+        before = self.artifacts.snapshot(st.workspace) if collected is None else {}
         self.artifacts.protect_latest(st)
 
         captured_holder: list = []
         commit_failure: list[BaseException] = []
+        evidence: Any = None
 
         def capture_written_files(
             receipts: tuple[Mapping[str, Any], ...] = (),
         ) -> CaptureResult:
             artifact_receipts = artifact_receipt_map(receipts)
-            captured = self.artifacts.capture(
-                st,
-                st.cell_index,
-                None,
-                before,
-                emit,
-                language="native",
-                drain_remote_provenance=self._remote_provenance_drain(st),
-                artifact_receipts=artifact_receipts,
-            )
+            if collected is not None:
+                captured = self.artifacts.capture_collected(
+                    st,
+                    collected(getattr(evidence, "answer", None)),
+                    emit,
+                    artifact_receipts=artifact_receipts,
+                )
+            else:
+                captured = self.artifacts.capture(
+                    st,
+                    st.cell_index,
+                    None,
+                    before,
+                    emit,
+                    language="native",
+                    drain_remote_provenance=self._remote_provenance_drain(st),
+                    artifact_receipts=artifact_receipts,
+                )
             captured_holder.append(captured)
             if tool_name == "project_import_file" and captured.artifacts:
                 # UP-5: a copy of the person's own project file is an input,
