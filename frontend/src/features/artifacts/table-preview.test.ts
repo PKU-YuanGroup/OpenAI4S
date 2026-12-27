@@ -361,6 +361,25 @@ describe("renderTablePreview", () => {
     expect(texts(container).join(" ")).toContain(bytes(PREVIEW_READ_MAX_BYTES));
   });
 
+  it("the default table viewer draws the columns in the file's order, read here or by the server", async () => {
+    // An object lists the names that are whole numbers first. The last row runs past the header.
+    reply = async (url) =>
+      url.includes("/preview-table")
+        ? json(csvHead({ columns: ["gene", "24", "0"], rows: [["TP53", "3.9", "1"], ["MYC", "2", "7", "x"]], total_columns: 4 }))
+        : new Response("gene,24,0\nTP53,3.9,1\nMYC,2,7,x\n");
+    for (const size_bytes of [35, PREVIEW_READ_MAX_BYTES + 1]) {
+      const container = page();
+      renderLegacyTable(host(container), { ...row, size_bytes }, URL_EXACT);
+      await vi.waitFor(() => expect(byTag(container, "TABLE")).toHaveLength(1));
+      expect(byTag(container, "TR").map((tr) => tr.children.map((cell) => cell.textContent))).toEqual([
+        ["gene", "24", "0", "3"],
+        ["TP53", "3.9", "1", ""],
+        ["MYC", "2", "7", "x"],
+      ]);
+    }
+    expect(calls).toEqual([URL_EXACT, "/api/v1/artifacts/a-1/preview-table?version_id=v-1"]);
+  });
+
   it("the default table viewer asks the server about binary bytes, and keeps its card for a non-table", async () => {
     const gzipAsText = "\u001f\u008b\u0008\u0000" + "\u0000\u0001\u0002\u0003".repeat(400);
     reply = async (url) =>

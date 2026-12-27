@@ -190,6 +190,31 @@ export function columnNames(header: string[], width: number): string[] {
 }
 
 /**
+ * A table's rows keyed by column name, and those names from left to right. The
+ * keys of a row do not say it: an object lists names that are whole numbers
+ * before all others, so `gene,0,24` was drawn as `0, 24, gene`.
+ */
+export interface TableRows extends Array<Record<string, unknown>> {
+  columns: string[];
+}
+
+/** Not enumerable: compared or printed, the rows are a plain list. */
+const withColumns = (rows: Record<string, unknown>[], columns: string[]): TableRows =>
+  Object.defineProperty(rows, "columns", { value: columns }) as TableRows;
+
+/** Rows of cells in the order of `columns`, keyed by them; `read` is given every cell. */
+export function keyedRows(columns: string[], rows: string[][], read = (cell: string): string => cell): TableRows {
+  // A row starts from this: assigned to `{}`, a column of that name would be no key.
+  const blank = Object.fromEntries(columns.filter((name) => name === "__proto__").map((name) => [name, ""]));
+  const keyed = rows.map((row) => {
+    const record: Record<string, unknown> = { ...blank };
+    columns.forEach((name, i) => { record[name] = read(row[i] ?? ""); });
+    return record;
+  });
+  return withColumns(keyed, columns);
+}
+
+/**
  * The beginning of a JSON table up to its last whole record, closed into a
  * document: `[{"a":1},{"a":2},{"a` gives `[{"a":1},{"a":2}]`, and "" where no
  * record is whole. A record stands where parseTable looks for one: in the
@@ -219,7 +244,8 @@ function wholeRecords(text: string): string {
   return text.slice(0, end) + closing;
 }
 
-const parseJson = (text: string, cut: boolean): unknown => JSON.parse(cut ? wholeRecords(text) : text);
+/** The JSON to parse: of a cut text, its whole records. */
+const wholeJson = (text: string, cut: boolean): string => (cut ? wholeRecords(text) : text);
 
 /**
  * Whether undeclared text opens as JSON does: a bracket after white space, and
@@ -235,11 +261,49 @@ function opensAsJson(text: string, cut: boolean): boolean {
   if (!lead) return false;
   if (!lead[0].slice(lead[0].lastIndexOf("\n") + 1).includes("\t")) return true;
   try {
-    parseJson(text, cut);
+    JSON.parse(wholeJson(text, cut));
     return true;
   } catch {
     return false;
   }
+}
+
+/**
+ * Gives `take` every name that stands `depth` brackets deep in JSON text, from
+ * left to right and with the place behind it, until it answers true.
+ */
+function eachName(text: string, depth: number, take: (name: string, end: number) => unknown, at = 0): void {
+  const colon = /\s*:/y;
+  for (let open = 0; at < text.length; at++) {
+    const c = text.charAt(at);
+    if (c === "[" || c === "{") open++;
+    else if (c === "]" || c === "}") open--;
+    else if (c === '"') {
+      const from = at++;
+      while (at < text.length && text.charAt(at) !== '"') at += text.charAt(at) === "\\" ? 2 : 1;
+      colon.lastIndex = at + 1;
+      // A text with a colon behind it is a name.
+      if (open === depth && colon.test(text) && take(JSON.parse(text.slice(from, at + 1)) as string, at + 1) === true) return;
+    }
+  }
+}
+
+/**
+ * The names in the records of a JSON table, each where `text` has it first; any
+ * that it has not follow. The text is read only if a name is a whole number, as
+ * the records tell the order of all others (see `TableRows`). `list` is the key
+ * of the list the records are in, undefined where the document is that list.
+ */
+function jsonColumns(text: string, records: Record<string, unknown>[], list?: string): string[] {
+  const names = new Set<string>();
+  for (const record of records) for (const name of Object.keys(record)) names.add(name);
+  if (![...names].some((name) => /^\d+$/.test(name))) return [...names];
+  let start = 0; // Of a list that is written twice, the last one counts.
+  if (list !== undefined) eachName(text, 1, (name, end) => { if (name === list) start = end; });
+  const columns = new Set<string>();
+  eachName(text, 2, (name) => columns.add(name).size === names.size, start);
+  for (const name of names) columns.add(name);
+  return [...columns];
 }
 
 /** Whether parseTable reads `text` as JSON rather than as a delimited table. */
@@ -295,17 +359,21 @@ export function parseTable(
   text: string,
   a: ArtifactRef = {},
   cut = false,
-): Record<string, unknown>[] | null {
+): TableRows | null {
   if (readsAsJson(text, a, cut)) {
     try {
-      let j = parseJson(text, cut);
+      const json = wholeJson(text, cut);
+      let j: unknown = JSON.parse(json);
+      let list: string | undefined;
       if (!Array.isArray(j)) {
-        const obj = j as Record<string, unknown> | null;
-        j = (obj && (obj.rows || obj.data || obj.candidates || obj.items)) || [];
+        const obj = (j || {}) as Record<string, unknown>;
+        list = ["rows", "data", "candidates", "items"].find((key) => obj[key]);
+        j = list && obj[list];
       }
       // A homogeneous array of arrays (`df.values.tolist()`) is a table whose
       // columns are positions; only a MIX of shapes is left as raw text.
-      if (Array.isArray(j) && j.length && j.every((row) => Array.isArray(row))) {
+      const lists = Array.isArray(j) && j.length > 0 && j.every((row) => Array.isArray(row));
+      if (lists) {
         j = (j as unknown[][]).map((row) =>
           Object.fromEntries(row.map((value, index) => [String(index), value])),
         );
@@ -314,22 +382,16 @@ export function parseTable(
         Array.isArray(j) && j.length &&
         j.every((row) => row !== null && typeof row === "object" && !Array.isArray(row))
       ) {
-        return j as Record<string, unknown>[];
+        // No text names a position.
+        return withColumns(j, jsonColumns(lists ? "" : json, j, list));
       }
     } catch {
       // invalid JSON is not a table
     }
     return null;
   }
-  const grid = readGrid(text, a, cut);
-  if (!grid.rows.length) return null;
-  return grid.rows.map((l) => {
-    const o: Record<string, unknown> = {};
-    grid.columns.forEach((c, i) => {
-      o[c] = (l[i] ?? "").trim();
-    });
-    return o;
-  });
+  const { columns, rows } = readGrid(text, a, cut);
+  return rows.length ? keyedRows(columns, rows, (cell) => cell.trim()) : null;
 }
 
 /** The rows `tableShape` keeps the cells of. */
@@ -349,7 +411,7 @@ export function tableShape(
   if (readsAsJson(text, a, cut)) {
     const rows = parseTable(text, a, cut);
     if (!rows) return null;
-    const columns = Object.keys(rows[0] || {});
+    const columns = rows.columns.filter((name) => Object.prototype.hasOwnProperty.call(rows[0], name));
     const cell = (value: unknown): string =>
       value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
     return { rows: rows.length, columns, head: rows.slice(0, HEAD_ROWS).map((row) => columns.map((key) => cell(row[key]))) };

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderStructuredText, renderTextArtifact } from "./renderers";
 import { setArtifactsFetch } from "./api";
+import { parseTable } from "../csv/csv";
 import {
   compareSheetCells,
   filterSheetRows,
@@ -276,6 +277,16 @@ describe("interactive default table (ART-3)", () => {
     toggle.onclick?.();
     expect(all("th")).toHaveLength(SHEET_MAX_COLUMNS);
     expect(SHEET_MAX_CELLS).toBe(SHEET_MAX_ROWS * SHEET_MAX_COLUMNS);
+  });
+
+  it("draws the first 100 columns of the file when the samples of a wide table are numbered", () => {
+    const samples = Array.from({ length: 150 }, (_, i) => String(i));
+    const { all } = mount(parseTable(["gene", ...samples].join() + "\nTP53" + ",1".repeat(150), { filename: "t.csv" })!);
+    const names = () => all("th").map((n) => n.textContent);
+    // `gene` stood behind the 150 numbers, so the table opened without the names of its rows.
+    expect(names()).toEqual(["gene", ...samples.slice(0, 99)]);
+    all("button")[0]!.onclick?.();
+    expect(names()).toEqual(["gene", ...samples]);
   });
 
   it("a head of a larger file says the file's shape, as a partial-preview notice (ART-11)", () => {

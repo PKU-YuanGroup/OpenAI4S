@@ -375,12 +375,14 @@ describe("read-only project files", () => {
     vi.mocked(api).mockResolvedValueOnce(listing("", [{ name: "demo.csv", path: "demo.csv", kind: "file" }]));
     await openProjectFiles("p", "P");
     vi.mocked(api).mockResolvedValueOnce({
-      path: "demo.csv", name: "demo.csv", content: "well,od\nA1,0.12\nA2,0.31\nA3,0.4", size: 300000, truncated: true,
+      path: "demo.csv", name: "demo.csv", content: "well,24,0\nA1,0.12,1\nA2,0.31,2\nA3,0.4", size: 300000, truncated: true,
     });
     nodes["#modal-body"]!.click("demo.csv");
     await vi.waitFor(() => expect(nodes["#modal-body"]!.texts()).toContain("A2"));
     const texts = nodes["#modal-body"]!.texts();
-    expect(texts).toEqual(expect.arrayContaining(["well", "od", "A1", "0.31"]));
+    expect(texts).toEqual(expect.arrayContaining(["A1", "0.31"]));
+    const heads = nodes["#modal-body"]!.all().filter((node) => node.tag === "th").map((node) => node.textContent);
+    expect(heads).toEqual(["well", "24", "0"]);
     // The record the size cap cut in half is not shown as a row.
     expect(texts).not.toContain("A3");
     expect(nodes["#modal-body"]!.all().some((node) => node.tag === "pre")).toBe(false);

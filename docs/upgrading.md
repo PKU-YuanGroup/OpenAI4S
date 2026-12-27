@@ -148,9 +148,12 @@ What else changes:
   JSON table names its columns, where 1.0.4 listed pieces of the file's text. A
   CSV whose lines end with a carriage return alone, as Excel's "CSV (Macintosh)"
   writes them, is shown as a table. One with thousands of blank or equal column
-  names no longer stops the page for seconds. In Markdown, a code span inside a
-  formula keeps its text; 1.0.4 drew a placeholder in its place, and a link with
-  such a formula in its address led elsewhere.
+  names no longer stops the page for seconds. The columns stand in the order of
+  the file. 1.0.4 put names that are whole numbers first, in the viewer and, for
+  JSON, on the card: `gene,0,24` was drawn as `0, 24, gene`, and a table with 100
+  or more numbered samples opened without its `gene` column. In Markdown, a code
+  span inside a formula keeps its text; 1.0.4 drew a placeholder in its place,
+  and a link with such a formula in its address led elsewhere.
 - **Diagnostics.** The page shows what the app's network policy does with a
   request (`ask` included) and which network a new local kernel is expected to
   have. It says so when no Cell can run with the current settings and, until the
