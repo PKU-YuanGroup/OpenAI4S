@@ -730,10 +730,11 @@ _NS: dict = {"__name__": "__openai4s__", "__builtins__": __builtins__}
 class _CellModule(types.ModuleType):
     """The module that the classes of the cells say they are from.
 
-    dataclasses and typing read its `__dict__` to find the names in an annotation
-    that is text. It has no attributes, though: no other process has this module, so
-    pickle must refuse at once what a cell defines, and cloudpickle has to send it
-    whole. With attributes, a pool of processes would wait forever for a function.
+    The annotations of a cell are text (_compile_cell), and dataclasses and typing
+    read the `__dict__` of this module to find the names in them. It has no
+    attributes, though: no other process has this module, so pickle must refuse at
+    once what a cell defines, and cloudpickle has to send it whole. With attributes,
+    a pool of processes would wait forever for a function.
     """
 
     @property
@@ -943,11 +944,13 @@ def _compile_cell(code: str, tag: str):
     SyntaxError chained under the second, with this file's `compile` line as
     its first frame.
 
-    `dont_inherit` keeps this file's own `from __future__ import annotations` out
-    of the cell: with it, every `@dataclass` with a field raised an AttributeError.
+    compile() hands on this file's own `from __future__ import annotations`, so the
+    annotations of a cell are text. That is kept on purpose: cells, and the kernel.py
+    of a person's Skill, which a cell compiles, have annotations that Python could
+    not work out, such as `x: np.array | None`.
     """
     try:
-        tree = compile(code, tag, "exec", ast.PyCF_ONLY_AST, dont_inherit=True)
+        tree = compile(code, tag, "exec", ast.PyCF_ONLY_AST)
     except SyntaxError as exc:
         hint = _ipython_syntax_hint(exc)
         if hint is None:
@@ -970,10 +973,8 @@ def _compile_cell(code: str, tag: str):
         and not _display_suppressed(code, tree.body[-1])
     ):
         last = ast.Expression(tree.body.pop().value)
-    body = compile(tree, tag, "exec", dont_inherit=True)
-    if last is None:
-        return body, None
-    return body, compile(last, tag, "eval", dont_inherit=True)
+    body = compile(tree, tag, "exec")
+    return body, (compile(last, tag, "eval") if last is not None else None)
 
 
 def _display_suppressed(code: str, node: ast.stmt) -> bool:

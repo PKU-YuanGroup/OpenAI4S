@@ -81,7 +81,7 @@ Before you stop the new daemon, refresh the open jobs of sandbox providers
 (`byoc:*`), and cancel those that are still running. The copy knows nothing of a
 job that was submitted after it was made, while its sandbox goes on billing.
 
-Five changes can need an edit in your own scripts:
+Four changes can need an edit in your own scripts:
 
 - **An empty list of child agents.** `host.collect([])` returns an empty
   result at once. In 1.0.4 an empty list meant every direct child, and without
@@ -131,11 +131,6 @@ Five changes can need an edit in your own scripts:
   its jobs were running, look for them on the host, or in the provider's own
   console. A Cell or a sub-agent that has been stopped, by you or by a deletion,
   can submit no more jobs; 1.0.4 sent one that came after the interrupt.
-- **Names in annotations.** Up to Python 3.13, a name in an annotation in a Python
-  Cell, such as `pd` in `def f(df: pd.DataFrame)`, now has to exist when the Cell
-  runs, as in any Python file. 1.0.4 did not look at it. Import or define it first,
-  put the annotation in quotes, or begin the Cell with
-  `from __future__ import annotations`. "Dataclasses in a Cell" below says why.
 
 What else changes:
 
@@ -557,12 +552,13 @@ What else changes:
   switch: "Restore checkpoint" does not bring them back either. As before, a value
   can come back different when a Cell read something that OpenAI4S does not
   compare: a file outside the session's folder, one that a library opens without
-  Python, as RDKit and `sqlite3` do, or one over 64 MiB that is not listed in the
-  session. So can one that a library drew at random without a seed, as
-  `df.sample(3)` does. A Cell that was running when OpenAI4S crashed or was killed
-  no longer keeps the variables of the session from being restored. One that was
-  running at `openai4s stop` or Ctrl-C still does. A review that had not ended when
-  you left its branch no longer looks as if it ran for good when you come back.
+  Python, as RDKit and `sqlite3` do, one over 64 MiB that is not listed in the
+  session, or one that was not there yet when the Cell looked for it. So can a
+  value that a library drew at random without a seed, as `df.sample(3)` does. A
+  Cell that was running when OpenAI4S crashed or was killed no longer keeps the
+  variables of the session from being restored. One that was running at
+  `openai4s stop` or Ctrl-C still does. A review that had not ended when you left
+  its branch no longer looks as if it ran for good when you come back.
 - **Going back to a checkpoint with a file that you have deleted since.** In 1.0.4
   this failed with `internal error`, and the session then refused every message, Cell
   and upload (`423`), also after a restart. It works now, and the page names the file
@@ -577,14 +573,9 @@ What else changes:
   not start for this reason, it starts after the upgrade, and you have nothing
   else to do. The file of the failed upload was not kept: upload it again.
 - **Dataclasses in a Cell.** In a Python Cell, `@dataclass` on a class with a field
-  such as `x: int` always failed with
-  `AttributeError: 'NoneType' object has no attribute '__dict__'`. It works now.
-  The reason was that annotations in a Cell were text instead of the types they
-  name. They are now what they are in any Python file. So up to Python 3.13 a name
-  in an annotation has to exist when the Cell runs, or stand in quotes: inside
-  `class Node`, write `def add(self, other: "Node")`. This also goes for the Cells
-  that 1.0.4 has run. A session in which one of them names something that did not
-  exist does not get its variables back: run the Cells again.
+  such as `x: int` always failed with `AttributeError: 'NoneType' object has no
+  attribute '__dict__'`. It works now. Annotations in a Cell are still text, as after
+  `from __future__ import annotations`; `typing.get_type_hints` gives the types.
 - **What an API client sees change.**
   `POST /frames/{fid}/compute/tasks/{job_id}/cancel` answers 409
   `already_terminal`, with how the job ended in `task`, for a job of this
