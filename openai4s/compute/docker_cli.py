@@ -6,12 +6,14 @@ the command as well. Without its settings it looks for the daemon at
 ``/var/run/docker.sock``, where there may be none. Before it pulls an image it asks
 the keychain for a password, and since that does not answer in there, the pull fails.
 
-So the host, which sees all this, gives the helper of such a provider a ``PATH`` that
-leads to the command, and settings of its own: the context in use, and no password
-or key.
+So the host, which sees all this, gives the helper of the provider that needs Docker a
+``PATH`` that leads to the command, and settings of its own: the context in use, and no
+password or key.
 
-Not on Linux, where the boundary hides the daemon's socket too, and on purpose: who
-can talk to the daemon can have it mount the home folder.
+Who can talk to the daemon can have it mount the home folder. So this is for a provider
+that ships with the app, and the host names it: no other can give it to itself, and the
+boundary keeps the helpers of all others from connecting to the daemon's socket. On Linux
+it does so for every helper.
 """
 
 from __future__ import annotations
@@ -20,11 +22,15 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any
 
 from openai4s.security.byoc_confinement import hides
+
+#: The folder of the provider that needs Docker, in the folder of the shipped skills.
+PROVIDER = "remote-compute-nvidia"
 
 #: What the command reads of a context to find the daemon. An old one can have the way
 #: to a Kubernetes cluster in the same file, with the password.
@@ -33,6 +39,11 @@ _CONTEXT = {
     "Metadata": {"GODEBUG": str},
     "Endpoints": {"docker": {"Host": str, "SkipTLSVerify": bool}},
 }
+
+
+def given_to(provider_py: str) -> bool:
+    """Whether the helper of this provider gets Docker, behind the boundary of here."""
+    return sys.platform == "darwin" and Path(provider_py).parent.name == PROVIDER
 
 
 def confined_settings(env: dict[str, str], stage: Path) -> dict[str, str]:

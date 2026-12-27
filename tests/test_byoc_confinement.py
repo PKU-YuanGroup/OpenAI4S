@@ -1117,6 +1117,25 @@ def test_the_profile_keeps_the_helper_out_of_other_processes():
         assert lines.index(rule) > allow_default, f"{rule} precedes allow default"
 
 
+def test_the_profile_closes_docker_and_what_others_exchange():
+    """Stated in the profile, like the two above. `tests/test_compute_docker_cli.py`
+    tries both on macOS."""
+    from openai4s.compute.manager import _exchange_dir
+
+    with _exchange_dir() as other:
+        shared = f'(deny file-read* (prefix "{str(other)[:-8]}"))'
+    lines = bc.build_profile("/tmp/stage-x", home="/tmp/home-x").splitlines()
+    own = lines.index(f'    (subpath "{os.path.realpath("/tmp/stage-x")}"))')
+    assert lines.index("(allow default)") < lines.index(shared) < own
+
+    sockets = lines.index("(deny network-outbound (remote unix-socket))")
+    addresses = '(allow network-outbound (literal "/private/var/run/mDNSResponder"))'
+    assert lines.index("(allow default)") < sockets < lines.index(addresses)
+    given = bc.build_profile("/tmp/stage-x", home="/tmp/home-x", docker=True)
+    assert "network-outbound" not in given
+    assert shared in given.splitlines()
+
+
 def test_the_helper_is_started_in_its_own_session(tmp_path, monkeypatch):
     """The other half of the macOS gate, pinned where CI can see it.
 

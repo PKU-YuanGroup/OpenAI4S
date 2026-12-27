@@ -3654,8 +3654,10 @@ class ComputeManager:
         plain_argv = [*base, "1" if expect_confined else "0"]
         argv, confined = plain_argv, False
         if self._confinement_mode != "off":
+            from openai4s.compute import docker_cli
             from openai4s.security import byoc_confinement
 
+            docker = docker_cli.given_to(prov["provider_py"])
             try:
                 argv = byoc_confinement.wrap(
                     [*base, "1"],
@@ -3665,6 +3667,7 @@ class ComputeManager:
                             (str(Path(prov["provider_py"]).resolve().parent),)
                         )
                     ),
+                    docker=docker,
                 )
                 confined = True
             except byoc_confinement.ConfinementUnavailable as exc:
@@ -3702,9 +3705,7 @@ class ComputeManager:
             from openai4s.security import byoc_confinement
 
             spawn_env = {**env, **byoc_confinement.probe_environment()}
-            if prov["meta"].get("needs_docker") and sys.platform == "darwin":
-                from openai4s.compute import docker_cli
-
+            if docker:
                 try:
                     told = docker_cli.confined_settings(env, stage)
                 except OSError as exc:

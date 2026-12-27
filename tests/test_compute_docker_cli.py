@@ -7,9 +7,13 @@ not installed, or that nothing answers at the address where Docker Desktop is no
 Where both were found, the image could not be pulled: a command that sees no
 configuration asks the keychain for a password, and that is closed in there as well.
 
+Who can talk to Docker can have it mount the home folder. So only the helper of that
+provider can, and nobody else can read the password that a `docker login` leaves in
+its settings.
+
 The manager, the helper, the provider and the boundary are the shipped ones here.
-Docker is a stand-in that takes its settings the way the real command does. Where
-the real one is installed, it is asked too.
+Docker is a stand-in that takes its settings the way the real command does, and
+listens where the real one does. Where the real one is installed, it is asked too.
 """
 
 from __future__ import annotations
@@ -19,8 +23,10 @@ import json
 import os
 import shutil
 import socket
+import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,10 +34,11 @@ from types import SimpleNamespace
 import pytest
 
 from openai4s.compute import docker_cli, states
-from openai4s.compute.manager import ComputeError
-from openai4s.security import byoc_confinement
+from openai4s.compute.manager import ComputeError, _exchange_dir
+from openai4s.security import byoc_confinement, sandbox
 from tests.test_compute_exchange_dir import (  # noqa: F401  (fixture reuse)
     _Docker,
+    _Request,
     _submit,
     _wait_for_the_end,
     agent,
@@ -68,8 +75,13 @@ if not address and context:
     except OSError as error:
         sys.exit(f"Failed to initialize: unable to resolve docker endpoint: {{error}}")
 address = address or {default!r}
-if not address.startswith("tcp://"):
-    sys.exit(f"failed to connect to the docker API at {{address}}")
+daemon = socket.socket(socket.AF_UNIX)
+try:
+    if address == {nowhere!r}:
+        raise FileNotFoundError(2, "No such file or directory")
+    daemon.connect(address.removeprefix("unix://"))
+except OSError as error:
+    sys.exit(f"failed to connect to the docker API at {{address}}: {{error}}")
 
 store = config.get("credsStore")
 if not (store or config.get("auths") or config.get("credHelpers")):
@@ -80,8 +92,7 @@ if args[0] == "run" and shutil.which(f"docker-credential-{{store}}"):
         sys.exit(f"docker: error getting credentials - err: exit status 1, out: {{asked.stdout}}")
 
 sent = sys.stdin.buffer.read() if "tar -x" in args[-1] else b""
-host, _, port = address.removeprefix("tcp://").partition(":")
-with socket.create_connection((host, int(port))) as daemon:
+with daemon:
     daemon.sendall(json.dumps(args).encode() + b"\\n" + sent)
     daemon.shutdown(socket.SHUT_WR)
     answer = daemon.makefile("rb")
@@ -90,6 +101,10 @@ with socket.create_connection((host, int(port))) as daemon:
 sys.stderr.write(says)
 sys.exit(code)
 """
+
+#: Where the command looks for a daemon that nothing else leads to. Not in these tests:
+#: there may be a real one.
+_NOWHERE = "unix:///var/run/docker.sock"
 
 #: The keychain. It is in the home folder, and it knows no password.
 _KEYCHAIN = """\
@@ -137,12 +152,24 @@ def installed():
 
 
 @pytest.fixture
-def docker(tmp_path, home, installed, monkeypatch):  # noqa: F811
+def folder_for_sockets():
+    """The path of a socket can have about a hundred bytes. `tmp_path` leaves too few."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as made:
+        yield Path(made).resolve()
+
+
+@pytest.fixture
+def docker(tmp_path, home, installed, folder_for_sockets, monkeypatch):  # noqa: F811
     """Docker Desktop, with the daemon started."""
-    with _Docker(tmp_path) as daemon:
-        serving = threading.Thread(target=daemon.serve_forever)
+    listens = folder_for_sockets / "docker.sock"
+    with (
+        _Docker(tmp_path) as daemon,
+        socketserver.ThreadingUnixStreamServer(str(listens), _Request) as server,
+    ):
+        server.answer = daemon.answer
+        serving = threading.Thread(target=server.serve_forever)
         serving.start()
-        address = f"tcp://127.0.0.1:{daemon.server_address[1]}"
+        address = f"unix://{listens}"
         default = None
         found_in = home / ".docker" / "bin"
         if installed == "for everyone":
@@ -153,7 +180,7 @@ def docker(tmp_path, home, installed, monkeypatch):  # noqa: F811
         application = tmp_path / "Docker.app" / "Contents" / "Resources" / "bin"
         application.mkdir(parents=True)
         command = _COMMAND.format(
-            python=sys.executable, default=default or "unix:///var/run/docker.sock"
+            python=sys.executable, default=default or _NOWHERE, nowhere=_NOWHERE
         )
         for name, script in {
             "docker": command,
@@ -177,7 +204,7 @@ def docker(tmp_path, home, installed, monkeypatch):  # noqa: F811
         for name in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"):
             monkeypatch.delenv(name, raising=False)
         yield daemon
-        daemon.shutdown()
+        server.shutdown()
         serving.join()
 
 
@@ -294,7 +321,7 @@ _TWO = {
 }
 _CURRENT = '{"currentContext": "desktop-linux"}'
 _FIRST, _SECOND = f"desktop-linux {_ONE}", f"other {_OTHER}"
-_DEFAULT = "default unix:///var/run/docker.sock"
+_DEFAULT = f"default {_NOWHERE}"
 _NESTED = "[" * 100_000
 _CONFIGURATIONS = {
     "the current context": (_CURRENT, _TWO, {}, _FIRST),
@@ -705,6 +732,8 @@ def test_the_application_looks_where_docker_desktop_puts_it(
         ("darwin", "nvidia", "auto", [71, 0], [True, False]),
         # No Docker, nothing to know about the user's.
         ("darwin", "modal", "auto", [0], [False]),
+        # It says of itself that it is the one, and that it needs Docker.
+        ("darwin", "mine", "auto", [0], [False]),
         # Here the boundary hides the daemon on purpose.
         ("linux", "nvidia", "auto", [0], [False]),
     ],
@@ -717,13 +746,16 @@ def test_which_helper_is_told(
     monkeypatch,
     platform,
     provider,
+    confinement,  # noqa: F811
     outcomes,
     told,
 ):
     skills = Path(__file__).resolve().parents[1] / "skills"
     folder = skills / f"remote-compute-{provider}"
-    meta = json.loads((folder / "provider.json").read_text("utf-8"))
-    started, left = [], list(outcomes)
+    meta = {"id": "nvidia", "needs_docker": True, "docker": True}
+    if provider != "mine":
+        meta = json.loads((folder / "provider.json").read_text("utf-8"))
+    started, left, open_to_docker = [], list(outcomes), []
 
     def spawn(argv, creds, env, deadline, op, stage):
         started.append(env)
@@ -732,12 +764,17 @@ def test_which_helper_is_told(
         (stage / "reply.json").write_text('{"ok": true}')
         return SimpleNamespace(returncode=left.pop(0))
 
+    def wrap(argv, stage, *, read_paths, docker):
+        open_to_docker.append(docker)
+        return argv
+
     monkeypatch.setattr(sys, "platform", platform)
-    monkeypatch.setattr(byoc_confinement, "wrap", lambda argv, stage, **kw: argv)
+    monkeypatch.setattr(byoc_confinement, "wrap", wrap)
     monkeypatch.setattr(agent, "_spawn_helper", spawn)
     prov = {"provider_py": str(folder / "provider.py"), "meta": meta}
     assert agent._run_helper(prov, "probe", {}, {}, stage) == {"ok": True}
 
+    assert open_to_docker == ([] if confinement == "off" else told[:1])
     # A login does not outlive the helper, though its directory may.
     assert sorted(file.name for file in stage.iterdir()) == ["reply.json", "req.json"]
     application = str(Path(shutil.which("docker")).resolve().parent)
@@ -746,6 +783,98 @@ def test_which_helper_is_told(
         assert (application in env["PATH"].split(os.pathsep)) is was_told
         if not was_told:
             assert env["PATH"] == os.environ["PATH"]
+
+
+# --------------------------------------------------------------------------
+# what the boundary closes to everybody else
+# --------------------------------------------------------------------------
+
+#: Connects to each of the sockets, and says which of them took it.
+_CONNECT = """\
+import socket, sys
+for path in sys.argv[1:]:
+    with socket.socket(socket.AF_UNIX) as client:
+        try:
+            client.connect(path)
+            print("connected")
+        except PermissionError:
+            print("refused")
+"""
+
+
+@macos_only
+@pytest.mark.parametrize("given, then", [(True, "connected"), (False, "refused")])
+def test_only_who_is_given_docker_can_connect_to_it(
+    folder_for_sockets, monkeypatch, given, then
+):
+    """Docker Desktop listens in the home folder, others elsewhere, and there may be a
+    link. The system's own socket, for the address of a host, is open to every helper.
+    """
+    home = folder_for_sockets / "home"  # noqa: F811
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    paths = [home / "docker.sock", folder_for_sockets / "docker.sock"]
+    link = folder_for_sockets / "link.sock"
+    link.symlink_to(paths[0])
+    listening = [socket.socket(socket.AF_UNIX) for _ in paths]
+    try:
+        for each, path in zip(listening, paths, strict=True):
+            each.bind(str(path))
+            each.listen()
+        with _exchange_dir() as stage:  # noqa: F811
+            names = [str(p) for p in (*paths, link, "/var/run/mDNSResponder")]
+            done = subprocess.run(
+                byoc_confinement.wrap(
+                    [sys.executable, "-I", "-c", _CONNECT, *names], stage, docker=given
+                ),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+    finally:
+        for each in listening:
+            each.close()
+    assert done.stdout.split() == [then, then, then, "connected"], done.stderr
+
+
+@macos_only
+def test_nobody_else_reads_what_a_login_has_saved(home, tmp_path):  # noqa: F811
+    """No Cell, and not the helper of another operation."""
+    (tmp_path / "ws").mkdir()
+    cell = sandbox.create_kernel_sandbox(tmp_path / "ws", mode="enforce")
+    try:
+        with _exchange_dir() as own, _exchange_dir() as other:
+            told = docker_cli.confined_settings({}, own)
+            config = Path(told["DOCKER_CONFIG"], "config.json")
+            config.write_text("a password")
+            look = ["/bin/cat", str(config)]
+            says = {
+                who: subprocess.run(argv, capture_output=True, text=True, timeout=60)
+                for who, argv in {
+                    "its own helper": byoc_confinement.wrap(look, own),
+                    "another helper": byoc_confinement.wrap(look, other),
+                    "a Cell": cell.wrap_command(look),
+                }.items()
+            }
+    finally:
+        cell.close()
+    assert says.pop("its own helper").stdout == "a password"
+    for who, done in says.items():
+        assert (done.stdout, "not permitted" in done.stderr) == ("", True), who
+
+
+@pytest.mark.parametrize("platform, hidden", [("darwin", True), ("linux", False)])
+def test_a_cell_is_kept_from_the_directories_where_a_login_can_be(
+    tmp_path, monkeypatch, platform, hidden
+):
+    """On Linux no login is saved there. And bubblewrap refuses to start a Cell when
+    what it is to cover has gone, as such a directory may at any time."""
+    monkeypatch.setattr(sys, "platform", platform)
+    with _exchange_dir() as made:
+        denied = sandbox._default_secret_read_denials(tmp_path)
+        assert hidden is any(
+            kind == "prefix" and str(made).startswith(path) for kind, path in denied
+        )
 
 
 def test_no_room_for_the_configuration_no_job(agent, docker, monkeypatch):  # noqa: F811

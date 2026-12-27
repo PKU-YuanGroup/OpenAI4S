@@ -517,6 +517,19 @@ def _credential_location_holding(workspace: str | os.PathLike[str]) -> str | Non
     return None
 
 
+def exchange_directories() -> str:
+    """How the path of each directory begins through which the daemon and the helper
+    of a compute provider exchange files (`_exchange_dir` in `compute/manager.py`).
+
+    On macOS the helper of the nvidia provider has its Docker settings in there, and
+    a `docker login` saves its password in them (`compute/docker_cli.py`). So nobody
+    else may read these directories: no Cell, and no helper of another operation.
+    """
+    from openai4s_compute_provider._constants import STAGE_PREFIX
+
+    return os.path.join(os.path.realpath(tempfile.gettempdir()), STAGE_PREFIX)
+
+
 def _default_secret_read_denials(
     workspace: str | os.PathLike[str],
 ) -> tuple[tuple[str, str], ...]:
@@ -547,6 +560,11 @@ def _default_secret_read_denials(
     entries.append(("subpath", str(home / ".ssh")))
     entries.append(("literal", str(home / ".netrc")))
     entries.append(("literal", str(home / ".pgpass")))
+    # Not on Linux. No password is saved in there, and bubblewrap could cover only
+    # the directories that exist when a Cell starts, and would refuse to start it
+    # when one is gone by then.
+    if sys.platform == "darwin":
+        entries.append(("prefix", exchange_directories()))
     # Canonicalize (follow symlinks): the OS sandbox matches on the real path,
     # e.g. macOS resolves /var -> /private/var, so an unresolved prefix would
     # never match the file the cell actually opens.

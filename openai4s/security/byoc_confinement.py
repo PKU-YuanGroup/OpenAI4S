@@ -16,7 +16,12 @@ this module has to produce.
 
 ## Why an unreadable home is not enough on macOS
 
-Twice over, for unrelated reasons.
+For three unrelated reasons.
+
+**Another process may read it for the helper.** Docker mounts the home folder for
+whoever talks to it. So the profile refuses connections to unix sockets, where
+Docker listens, except to the one provider that the host gives Docker to. On Linux
+a tmpfs over `/run` hides Docker's default socket.
 
 **The credential is not, in general, a file.** The secret broker stores it in
 the login keychain, and `security find-generic-password -w` does not read
@@ -120,7 +125,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from openai4s.security.sandbox import _PROCESS_INFO_DENIES
+from openai4s.security.sandbox import _PROCESS_INFO_DENIES, exchange_directories
 
 #: Where the sandbox binary lives on macOS. Probed rather than assumed so a
 #: stripped system reports unavailable instead of failing at exec time.
@@ -328,8 +333,11 @@ def build_profile(
     *,
     home: str | os.PathLike[str] | None = None,
     read_paths: tuple[str, ...] = (),
+    docker: bool = False,
 ) -> str:
     """The Seatbelt profile for one helper invocation.
+
+    ``docker`` leaves the way to Docker open, and with it a way past the rest.
 
     Order is load-bearing — SBPL takes the *last* matching rule — so the home
     denial comes after `allow default`, and the runtime read allowances come
@@ -455,7 +463,18 @@ def build_profile(
         '    (subpath "/Library/Keychains")',
         '    (subpath "/Network/Library/Keychains")',
         '    (subpath "/private/var/db/SystemKey"))',
+        # What other operations exchange with their helpers. The rule for `stage`
+        # below comes later, so this helper can read its own.
+        f"(deny file-read* (prefix {_quote(exchange_directories())}))",
     ]
+    if not docker:
+        # Docker listens on a unix socket, and it mounts the home folder for whoever
+        # connects. The API of a provider is reached over TCP. The one socket that is
+        # left is where the system asks for the address of a host.
+        lines += [
+            "(deny network-outbound (remote unix-socket))",
+            '(allow network-outbound (literal "/private/var/run/mDNSResponder"))',
+        ]
     allowed = list(read_paths) or runtime_read_paths()
     # The route to those trees, as distinct from the trees themselves. `literal`
     # and not `subpath`: metadata on `$HOME` must not become metadata on
@@ -1046,8 +1065,13 @@ def wrap(
     stage: str | os.PathLike[str],
     *,
     read_paths: tuple[str, ...] = (),
+    docker: bool = False,
 ) -> list[str]:
-    """Return ``argv`` wrapped in the boundary, or raise if there is none."""
+    """Return ``argv`` wrapped in the boundary, or raise if there is none.
+
+    ``docker`` makes a difference on macOS only. The boundary on Linux hides the
+    folder of Docker's socket from every helper.
+    """
     ok, reason = available()
     if not ok:
         raise ConfinementUnavailable(reason)
@@ -1061,7 +1085,7 @@ def wrap(
     executable = shutil.which(_SEATBELT)
     if not executable:  # pragma: no cover - available() already checked
         raise ConfinementUnavailable(f"{_SEATBELT} is not on PATH")
-    profile = build_profile(stage, read_paths=read_paths)
+    profile = build_profile(stage, read_paths=read_paths, docker=docker)
     return [executable, "-p", profile, *[str(part) for part in argv]]
 
 
