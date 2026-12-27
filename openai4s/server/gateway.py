@@ -25040,6 +25040,12 @@ class _GatewayHTTPServer(ThreadingHTTPServer):
         ConnectionAbortedError,
     )
 
+    #: Connections that may wait to be accepted. The stdlib lets five wait, and
+    #: a browser opens up to six for one page: with a second window opened at
+    #: the same moment macOS reset the rest, and a page came up without its
+    #: script or its stylesheet. macOS holds no more than 128 whatever is asked.
+    request_queue_size = 128
+
     def __init__(self, *args, runner: SessionRunner, **kwargs) -> None:
         self.runner = runner
         super().__init__(*args, **kwargs)
