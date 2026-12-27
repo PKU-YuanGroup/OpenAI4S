@@ -59,9 +59,8 @@ import {
 import type { SessionLike } from "./paging";
 
 export async function commitTitle(): Promise<void> {
-  if (!currentId.value) return;
   const name = (($("#conv-title") as HTMLInputElement | null)?.value || "").trim();
-  if (!name || name === _titleName.value) {
+  if (!currentId.value || !name || name === _titleName.value) {
     setTitle(_titleName.value);
     return;
   }

@@ -1109,14 +1109,15 @@ export function renderEmptySession(host: ParentNode | null = messagesHost()): vo
  * A link to a session that does not exist (or that this login may not see).
  * The workbench used to open as if it did -- an empty transcript, a usable
  * composer, and "Invalid running state" in the history banner -- with no way
- * back but the browser's. The function that it returns adds the way back to the
- * project later, when it is known that there still is one.
+ * back but the browser's. The way back to the project shows once it is known
+ * that it is `there`; its place is kept until then, so that nothing moves under
+ * the pointer.
  */
 export function renderMissingSession(
   host: ParentNode | null,
-  back: { project?: (() => void) | null; home: () => void },
-): (project: () => void) => void {
-  if (!host) return () => undefined;
+  back: { project?: { open: () => void; there: Promise<boolean> } | null; home: () => void },
+): void {
+  if (!host) return;
   const wrap = el("div", "empty-session missing-session");
   wrap.setAttribute("role", "alert");
   wrap.appendChild(el("div", "es-title", historyT("history.missing.title")));
@@ -1124,18 +1125,21 @@ export function renderMissingSession(
   // project this login is not in: the API answers 404 either way (TEAM-26).
   wrap.appendChild(el("div", "es-sub", teamUser.value ? teamT("team.missing.sub") : historyT("history.missing.sub")));
   const actions = el("div", "missing-actions");
-  const button = (label: string, onClick: () => void): void => {
+  const button = (label: string, onClick: () => void): HTMLButtonElement => {
     const b = el("button", "outline-btn", label) as HTMLButtonElement;
     b.type = "button";
     b.onclick = onClick;
-    actions.insertBefore(b, actions.firstChild);
+    actions.appendChild(b);
+    return b;
   };
-  const toProject = (open: () => void) => button(historyT("history.missing.project"), open);
+  if (back.project) {
+    const toProject = button(historyT("history.missing.project"), back.project.open);
+    toProject.style.visibility = "hidden";
+    void back.project.there.then((there) => { if (there) toProject.style.visibility = ""; });
+  }
   button(historyT("history.missing.home"), back.home);
-  if (back.project) toProject(back.project);
   wrap.appendChild(actions);
   host.appendChild(wrap);
-  return toProject;
 }
 
 export function interleaveHistory(

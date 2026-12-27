@@ -37,6 +37,8 @@ let shown: string | null = null;
 let unsessioned: Draft = { text: "", at: 0 };
 /** A session created from this composer, to receive its draft. */
 let carry: string | null = null;
+/** The open session is about to be closed because it is not there any more. */
+let held = false;
 let loaded = false;
 let stopFollowing: (() => void) | null = null;
 
@@ -116,6 +118,11 @@ export function carryDraftTo(fid: string): void {
   carry = fid;
 }
 
+/** The open session is not there any more: what was typed for it stays on screen until another one is opened. */
+export function holdDraft(): void {
+  held = true;
+}
+
 /** The composer now belongs to `next`: save the draft on screen, show `next`'s. */
 export function switchDraft(next: string | null): void {
   if (next === shown) return;
@@ -123,8 +130,9 @@ export function switchDraft(next: string | null): void {
   const previous = shown;
   shown = next;
   if (!box) return;
-  if (!previous && next && carry === next) {
-    carry = null;
+  const along = carry === next;
+  carry = null;
+  if (!previous && next && along) {
     saveDraft(next, box.value);
     return;
   }
@@ -156,7 +164,10 @@ export function bootDrafts(): void {
   if (stopFollowing) stopFollowing();
   stopFollowing = effect(() => {
     const next = currentId.value || null;
-    untracked(() => switchDraft(next));
+    untracked(() => {
+      if (next || !held) switchDraft(next);
+      held = false;
+    });
   });
 }
 
@@ -168,5 +179,6 @@ export function _resetDrafts(): void {
   shown = null;
   unsessioned = { text: "", at: 0 };
   carry = null;
+  held = false;
   loaded = false;
 }

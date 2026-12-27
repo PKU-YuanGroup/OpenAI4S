@@ -1551,24 +1551,43 @@ describe("a language switch", () => {
 // --------------------------------------------------------------------------
 
 describe("a missing session", () => {
-  it("says so and offers the way back to the project and Home", () => {
+  const buttons = () => Array.from(messages().querySelectorAll(".missing-session button")) as HTMLElement[];
+  const shown = () => buttons().filter((b) => b.style.visibility !== "hidden").map((b) => b.textContent);
+
+  it("says so and offers the way back to the project and Home", async () => {
     const toProject = vi.fn();
     const toHome = vi.fn();
-    renderMissingSession(messages(), { project: toProject, home: toHome });
+    renderMissingSession(messages(), { project: { open: toProject, there: Promise.resolve(true) }, home: toHome });
+    await Promise.resolve();
     const panel = messages().querySelector(".missing-session") as HTMLElement;
     expect(panel.getAttribute("role")).toBe("alert");
     expect(panel.querySelector(".es-title")?.textContent).toBe("Session not found");
-    const buttons = Array.from(panel.querySelectorAll("button")) as HTMLElement[];
-    expect(buttons.map((b) => b.textContent)).toEqual(["Back to the project", "Back to Home"]);
-    (buttons[0] as unknown as { onclick: () => void }).onclick();
-    (buttons[1] as unknown as { onclick: () => void }).onclick();
+    expect(shown()).toEqual(["Back to the project", "Back to Home"]);
+    buttons().forEach((b) => (b as unknown as { onclick: () => void }).onclick());
     expect(toProject).toHaveBeenCalledTimes(1);
     expect(toHome).toHaveBeenCalledTimes(1);
   });
 
-  it("offers only Home when the link's project is not one either", () => {
+  it.each([
+    [true, ["Back to the project", "Back to Home"]],
+    [false, ["Back to Home"]],
+  ])("keeps the place of the way to the project until it is known whether it is there (%s)", async (there, then) => {
+    let know = (_there: boolean): void => undefined;
+    const asked = new Promise<boolean>((resolve) => { know = resolve; });
+    renderMissingSession(messages(), { project: { open: vi.fn(), there: asked }, home: vi.fn() });
+    const before = buttons();
+    expect(shown()).toEqual(["Back to Home"]);
+    know(there);
+    await asked;
+    expect(shown()).toEqual(then);
+    // Nothing has moved under the pointer: the same buttons, one after the other.
+    expect(buttons()).toEqual(before);
+    expect(before.map((b) => b.textContent)).toEqual(["Back to the project", "Back to Home"]);
+  });
+
+  it("offers only Home when no project is known", () => {
     renderMissingSession(messages(), { project: null, home: vi.fn() });
-    expect(Array.from(messages().querySelectorAll("button")).map((b) => b.textContent)).toEqual(["Back to Home"]);
+    expect(buttons().map((b) => b.textContent)).toEqual(["Back to Home"]);
   });
 
   it("in team mode names the likely reason: no access to a teammate's session (TEAM-26)", async () => {

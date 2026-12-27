@@ -122,7 +122,7 @@ describe("bindWorkbench and the locale chunks", () => {
     // Routing gave up on the chunk, so the lists rendered through t() with
     // nothing to translate with ("dash.meta.sessions", "date.bucket.today",
     // "empty.title"...), and the boot repaint only reaches static labels.
-    const emptySession = { remove: vi.fn() };
+    const emptySession = { remove: vi.fn(), classList: { contains: () => false } };
     const messages = {
       querySelector: (selector: string) =>
         selector === ":scope > .empty-session" ? emptySession : null,
@@ -184,6 +184,21 @@ describe("bindWorkbench and the locale chunks", () => {
     expect(dashboard.repaintDashboard).toHaveBeenCalled();
     expect(lists.renderSessions).toHaveBeenCalled();
     expect(dashboard.loadDashboard).not.toHaveBeenCalled(); // no new reads
+  });
+
+  it("a language switch leaves the view of a session that is not there to the module that drew it", async () => {
+    const missing = { remove: vi.fn(), classList: { contains: (name: string) => name === "missing-session" } };
+    clicks["#messages"] = { querySelector: () => missing, addEventListener: vi.fn() };
+    const { bindWorkbench } = await import("./boot");
+    const ready = bindWorkbench();
+    gate.release();
+    await ready;
+    const i18n = await import("../../i18n");
+    await i18n.setLang("en");
+    await i18n.setLang("zh");
+    expect(missing.remove).not.toHaveBeenCalled();
+    expect(lists.renderEmptySession).not.toHaveBeenCalled();
+    await i18n.setLang("en");
   });
 
   it("a language switch while a turn runs keeps the composer's queueing placeholder", async () => {

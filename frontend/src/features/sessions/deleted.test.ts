@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const hint = vi.fn();
-vi.mock("./chrome", () => ({ hint: (...args: unknown[]) => hint(...args) }));
+vi.mock("./chrome", () => ({ hintThroughReread: (...args: unknown[]) => hint(...args) }));
 
 import { currentId, project, sessions } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
@@ -23,7 +23,8 @@ describe("SYNC-17: a session deleted in another tab", () => {
     registerBuiltinHandlers();
     setLoadSessionsImpl(vi.fn());
     hint.mockReset();
-    open = vi.fn(async () => undefined);
+    // As the real one does with a session that is gone: none is open then.
+    open = vi.fn(async () => { currentId.value = null; });
     vi.stubGlobal("openConversation", open);
     project.value = "p";
     currentId.value = "f-open";
@@ -46,7 +47,7 @@ describe("SYNC-17: a session deleted in another tab", () => {
     // out of the list, which that open draws (messages/open.ts).
     expect(open).toHaveBeenCalledWith("f-open", "p", { gone: true });
     expect((sessions.value as Array<{ id: string }>).map((row) => row.id)).toEqual(["f-other"]);
-    expect(hint).toHaveBeenCalledWith(sessionDeletedElsewhereText(), true);
+    expect(hint).toHaveBeenCalledWith(sessionDeletedElsewhereText, true, null);
   });
 
   it("leaves a session this tab is not showing alone", async () => {

@@ -16,16 +16,17 @@ vi.mock("./conversation", () => ({ openConversation: vi.fn(), resumeWatch: vi.fn
 vi.mock("./dashboard", () => ({ showDashboard: vi.fn(), showWorkspace: vi.fn() }));
 
 import { setLang, t } from "../../i18n";
-import { _foldersFor, currentId, folders, project, projects } from "../../stores/session";
+import { _foldersFor, currentId, folders, project } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
 import { running } from "../../stores/stream";
 import { askConfirm } from "../chrome/dialog";
+import { _resetDrafts, bootDrafts } from "../chrome/drafts";
 import { approvalCopy, approvalPendingFor } from "../messages/approval";
 import { FakeDoc, type FakeEl } from "../messages/fakeDom.testkit";
-import { openConversation } from "../messages/open";
+import { bindTranscriptLanguage, openConversation } from "../messages/open";
 import { clearWsDebouncers, registerBuiltinHandlers } from "../ws/handlers";
 import { onEvent, resetWsHandlers } from "../ws/registry";
-import { deleteSession } from "./actions";
+import { commitTitle, deleteSession } from "./actions";
 import { dropHint, hint } from "./chrome";
 import { openConversation as openNext } from "./conversation";
 import { forgetOwnDeletion, sessionDeletedElsewhereText } from "./deleted";
@@ -38,8 +39,10 @@ type Row = { id: string; project_id: string; name: string; folder_id?: string };
 /** The sessions as the server has them, and the deletions that it has not answered. */
 let rows: Row[];
 let open: Record<string, (httpStatus: number, body?: object) => void>;
-/** The answer to the list of projects. */
-let projectList: () => object | Promise<object>;
+/** The answer to the question for the project "p": `{}` when it is not there. */
+let projectRead: () => object | Promise<object>;
+/** What the page has asked the server to change, and for the project. */
+let asked: string[];
 let doc: FakeDoc;
 let narrow: boolean;
 
@@ -75,7 +78,7 @@ beforeEach(async () => {
   dialogs.notices = [];
   narrow = false;
   doc = new FakeDoc();
-  for (const id of ["session-list", "composer-hint", "messages", "workspace", "conv-title", "composer"]) {
+  for (const id of ["session-list", "composer-hint", "messages", "workspace", "conv-title", "composer", "send-btn"]) {
     const node = doc.createElement("div");
     node.id = id;
     doc.body.appendChild(node);
@@ -84,11 +87,18 @@ beforeEach(async () => {
   vi.stubGlobal("window", Object.assign(globalThis, { matchMedia: () => ({ matches: narrow }) }));
   open = {};
   rows = ["a", "b", "c"].map((id) => ({ id, project_id: "p", name: "Session " + id }));
-  projectList = () => ({ projects: [{ project_id: "p", name: "Research" }] });
+  projectRead = () => ({ project_id: "p", name: "Research" });
+  asked = [];
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const reply = (httpStatus: number, body: object) =>
       httpStatus ? new Response(JSON.stringify(body), { status: httpStatus }) : Promise.reject(new TypeError("Failed to fetch"));
-    if (/\/projects(\?|$)/.test(String(url))) return reply(200, await projectList());
+    if ((init?.method || "GET") !== "GET" || /\/projects\//.test(String(url))) asked.push(`${init?.method || "GET"} ${url}`);
+    if (/\/projects\/p$/.test(String(url))) return reply(200, await projectRead());
+    const one = /\/frames\/([^/?]+)$/.exec(String(url))?.[1];
+    if (one && init?.method !== "DELETE") {
+      const found = rows.find((row) => row.id === one);
+      return found ? reply(200, found) : reply(404, { error: "session not found", code: "not_found" });
+    }
     if (init?.method !== "DELETE") return reply(200, { frames: rows, folders: folders.value, has_more: false });
     const id = /\/frames\/([^?]*)/.exec(String(url))![1]!;
     return new Promise<Response>((resolve) => {
@@ -371,8 +381,11 @@ describe("a deletion that worked, though its answer was lost", () => {
 
 describe("the open session when another window deletes it", () => {
   const composer = () => doc.querySelector("#composer")!;
+  const title = () => doc.querySelector("#conv-title")!;
+  const sendIsOff = () => [composer().disabled, doc.querySelector("#send-btn")!.disabled];
   const view = () => doc.querySelector(".missing-session");
-  const waysBack = () => view()!.querySelectorAll("button").map((node) => node.textContent);
+  const waysBack = () => view()!.querySelectorAll("button")
+    .filter((node) => node.style.visibility !== "hidden").map((node) => node.textContent);
   const deletedElsewhere = () => {
     rows = rows.filter((one) => one.id !== "a");
     onEvent({ type: "session_status", frame_id: "a", project_id: "p", status: "deleted" });
@@ -385,7 +398,8 @@ describe("the open session when another window deletes it", () => {
     registerBuiltinHandlers();
     forgetOwnDeletion("a"); // the tests above deleted it from this window
     await openConversation("a", "p");
-    expect([view(), composer().disabled]).toEqual([null, false]);
+    expect([view(), ...sendIsOff()]).toEqual([null, false, false]);
+    asked = [];
   });
   afterEach(() => {
     clearWsDebouncers();
@@ -394,23 +408,67 @@ describe("the open session when another window deletes it", () => {
 
   it("is left at once, with the reason, and the way to its project is there once that is known", async () => {
     let read = (_body: object): void => undefined;
-    projectList = () => new Promise((resolve) => { read = resolve; });
+    projectRead = () => new Promise((resolve) => { read = resolve; });
     await deletedElsewhere();
-    expect(composer().disabled).toBe(true);
+    expect(sendIsOff()).toEqual([true, true]);
     expect(waysBack()).toEqual(["Back to Home"]);
     expect(line()).toBe("Error: " + sessionDeletedElsewhereText());
     expect(inList()).toEqual(["b", "c"]);
-    read({ projects: [{ project_id: "p", name: "Research" }] });
+    read({ project_id: "p", name: "Research" });
     await seconds(0);
     expect(waysBack()).toEqual(["Back to the project", "Back to Home"]);
     expect(line()).toBe("Error: " + sessionDeletedElsewhereText());
   });
 
   it("offers no project that was deleted with it", async () => {
-    projects.value = [{ project_id: "p", name: "Research" }];
-    projectList = () => ({ projects: [] });
+    projectRead = () => ({});
     await deletedElsewhere();
     await seconds(5);
     expect(waysBack()).toEqual(["Back to Home"]);
+  });
+
+  it("is not the open session any more, so nothing on the page acts on it", async () => {
+    await deletedElsewhere();
+    expect(currentId.value).toBeNull();
+    title().value = "A new name";
+    await commitTitle();
+    expect(title().value).toBe("Session not found");
+    expect(asked).toEqual(["GET /api/v1/projects/p"]);
+    await openConversation("b", "p");
+    expect([view(), title().value, ...sendIsOff()]).toEqual([null, "Session b", false, false]);
+  });
+
+  it("leaves what was typed for it in the message box, until another session is opened", async () => {
+    bootDrafts();
+    try {
+      composer().value = "half a question";
+      await deletedElsewhere();
+      expect(composer().value).toBe("half a question");
+      await openConversation("b", "p");
+      expect(composer().value).toBe("");
+    } finally {
+      _resetDrafts();
+    }
+  });
+
+  it("goes on saying so in the language of the page", async () => {
+    const stop = bindTranscriptLanguage();
+    try {
+      await deletedElsewhere();
+      asked = [];
+      await setLang("zh");
+      expect([title().value, view()!.querySelector(".es-title")!.textContent]).toEqual(["会话不存在", "会话不存在"]);
+      await seconds(0);
+      expect(waysBack()).toEqual(["返回项目", "返回首页"]);
+      expect(line()).toBe("错误：" + sessionDeletedElsewhereText());
+      expect(sendIsOff()).toEqual([true, true]);
+      expect(asked).toEqual([]);
+      // Only while it is there.
+      await openConversation("b", "p");
+      await setLang("en");
+      expect([view(), title().value, line()]).toEqual([null, "Session b", ""]);
+    } finally {
+      stop();
+    }
   });
 });

@@ -10,7 +10,7 @@
 
 import { LANG } from "../../i18n/runtime";
 import { currentId, project, sessions } from "../../stores/session";
-import { hint } from "./chrome";
+import { hintThroughReread } from "./chrome";
 
 const COPY: Record<"en" | "zh", string> = {
   en: "This session was deleted in another window or tab. Nothing more can be sent to it; anything you typed is still in the message box.",
@@ -63,5 +63,6 @@ export async function leaveDeletedSession(fid: string, projectId?: string | null
   } catch {
     /* the notice below is still the one thing worth showing */
   }
-  if (currentId.value === fid) hint(sessionDeletedElsewhereText(), true);
+  // Unless another one was opened meanwhile.
+  if (!currentId.value) hintThroughReread(sessionDeletedElsewhereText, true, null);
 }

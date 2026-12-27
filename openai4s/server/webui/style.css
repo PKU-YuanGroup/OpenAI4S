@@ -2894,7 +2894,7 @@ html[data-theme="dark"] #dash-theme,html[data-theme="dark"] #ws-theme{color:var(
 .activity .a-head .a-time{flex:none;color:var(--text-400);font-size:12px;font-variant-numeric:tabular-nums}
 .nb-send{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;padding:0;border:0;border-radius:999px;background:var(--clay);color:#fff;cursor:pointer}
 .nb-send:active{background:var(--clay-em)}
-.nb-card:has(#composer:placeholder-shown) .nb-send{background:var(--line);color:var(--text-400);cursor:default}
-html[data-theme="dark"] .nb-card:has(#composer:placeholder-shown) .nb-send{background:var(--bg-300)}
+.nb-card:has(#composer:placeholder-shown) .nb-send,.nb-send:disabled{background:var(--line);color:var(--text-400);cursor:default}
+html[data-theme="dark"] .nb-card:has(#composer:placeholder-shown) .nb-send,html[data-theme="dark"] .nb-send:disabled{background:var(--bg-300)}
 @media (max-width:900px){.nb-send{width:40px;height:40px;min-width:40px;min-height:40px}}
 @media (max-width:900px){body.sidebar-collapsed #sidebar{box-shadow:none}}

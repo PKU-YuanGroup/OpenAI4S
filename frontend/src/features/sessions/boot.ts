@@ -145,11 +145,11 @@ function repaintListsRenderedWithoutDictionaries(): void {
   repaintEmptySession();
 }
 
-/** Only an empty session has this node, and it is all that session shows. */
+/** Only an empty session has this node, and it is all that session shows. Not the view of one that is not there. */
 function repaintEmptySession(): void {
   const host = $("#messages");
   const empty = host?.querySelector(":scope > .empty-session");
-  if (host && empty) {
+  if (host && empty && !empty.classList.contains("missing-session")) {
     empty.remove();
     renderEmptySession(host);
   }

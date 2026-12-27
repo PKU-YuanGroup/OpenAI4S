@@ -117,6 +117,7 @@ describe("history reads", () => {
     expect(paths.some((path) => path.includes("/messages?") || path.endsWith("/status"))).toBe(false);
     expect(session.historyLoad.value).toBeNull();
     expect(session._titleName.value).toBe("Session not found");
+    expect(session.currentId.value).toBeNull();
     // Nothing subscribes to a session that is not there.
     expect(send.mock.calls.map(([raw]) => JSON.parse(String(raw)).type)).not.toContain("view_session");
   });

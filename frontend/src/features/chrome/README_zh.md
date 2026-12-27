@@ -23,8 +23,8 @@ F-20 工作台外壳：团队面、模态焦点陷阱、⌘K palette、上传 / 
 | [`docs.ts`](docs.ts) | G-43：`DOCS_URL`（项目文档站）和 `openDocs()`，以 `noopener,noreferrer` 在新标签页打开；侧栏底部的 `#ws-docs` 和命令面板的“文档”命令都用它。 |
 | [`docs.test.ts`](docs.test.ts) | 文档在新标签页打开且不带 opener 和 referrer，是命令面板里的命令，也是侧栏底部的链接。 |
 | [`dialog.test.ts`](dialog.test.ts) | 每条回答路径（确定、取消、不冒泡的 Esc、遮罩按下）、危险操作的初始焦点、文本提交与输入法回车、提示框、无 document；外加一次源码扫描，证明 `frontend/src` 里除测试外没有任何原生 `prompt()` / `confirm()` / `alert()` 调用。 |
-| [`drafts.ts`](drafts.ts) | SYNC-24 输入框草稿按会话保存：切换会话时保存当前草稿（连同 `@` 引用）并换上目标会话的草稿；刷新后从 `localStorage` 的 `os-composer-drafts` 恢复（最多 50 个会话、每条 20,000 字符，所有读写都在 try/catch 中）；发送后清除；从「尚无会话」的输入框新建的会话会带上草稿（`adoptCreatedFrame` 调用 `carryDraftTo`）。 |
-| [`drafts.test.ts`](drafts.test.ts) | 新建会话不带走 A 的草稿且回到 A 能找回、刷新恢复、发送后内存与存储都清除、草稿随新建会话迁移、`@` 引用跟随草稿、存储被禁用、长度上限。 |
+| [`drafts.ts`](drafts.ts) | SYNC-24 输入框草稿按会话保存：切换会话时保存当前草稿（连同 `@` 引用）并换上目标会话的草稿；刷新后从 `localStorage` 的 `os-composer-drafts` 恢复（最多 50 个会话、每条 20,000 字符，所有读写都在 try/catch 中）；发送后清除；从「尚无会话」的输入框新建的会话会带上草稿（`adoptCreatedFrame` 调用 `carryDraftTo`）。当前会话已不存在时，为它输入的内容留在框里，直到打开另一个会话（`holdDraft`）。 |
+| [`drafts.test.ts`](drafts.test.ts) | 新建会话不带走 A 的草稿且回到 A 能找回、刷新恢复、发送后内存与存储都清除、草稿随新建会话迁移、为已不存在的会话输入的内容、`@` 引用跟随草稿、存储被禁用、长度上限。 |
 | [`dom.ts`](dom.ts) | `$` / `el` / `icon` / `ago` / `localDateTime` / `localClock` / `hint` / `grow`。`icon` 取自共享的 `icons/paths.ts` 表。 `ago` / `agoMs` 按界面语言给出相对时间（刚刚 / 3 分钟前，just now / 3m）。 |
 | [`host.ts`](host.ts) | 用 `isReady` 查 window 能力。不 import `window-exports`。 G-39：命令面板引用时调用 `renderComposerRefChips`。 |
 | [`index.ts`](index.ts) | `bootChrome()`：window 赋值、快捷键、绑定、`bootTeam`。每一步相互隔离，某一步抛错不会让其余绑定落空。 G-7：启动更新说明和更新提示行。 |
