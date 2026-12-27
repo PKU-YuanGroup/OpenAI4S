@@ -639,6 +639,39 @@ def test_a_folder_that_opens_after_its_project_left_it_is_not_written_to(
     assert pid not in service._states
 
 
+def test_nothing_is_written_once_a_project_has_left_the_folder(tmp_path, monkeypatch):
+    """A save can wait for its folder at any call, and the person goes on meanwhile."""
+    source, cfg, store, pid, sid, workspace, service = _setup(tmp_path)
+    directory = history._Tree.directory
+
+    def files(folder):
+        return {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+    for calls in range(1000):
+        folder = tmp_path.resolve() / f"left-{calls}"
+        folder.mkdir()
+        store.update_project(pid, folder_path=str(folder))
+        until, written = [calls], []
+
+        def answer_late(tree, parts, **kwargs):
+            if tree.root == folder and not written:
+                until[0] -= 1
+                if until[0] < 0:
+                    written.append(files(folder))
+                    store.update_project(pid, folder_path=None, name=f"New {calls}")
+                    (workspace / "result.csv").write_text(f"New {calls}")
+            return directory(tree, parts, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(history._Tree, "directory", answer_late)
+            saves = [service.sync_project(pid), service.sync_session(sid)]
+        if not written:
+            break  # They made fewer calls than that.
+        assert saves[-1]["state"] in {"skipped", "error"}, (calls, saves)
+        assert files(folder) == written[0], calls
+    assert calls > 20
+
+
 class Watched:
     """A lock that says when somebody has to wait for it."""
 

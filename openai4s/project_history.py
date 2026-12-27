@@ -21,8 +21,9 @@ import uuid
 import weakref
 import zlib
 from contextlib import ExitStack, contextmanager, suppress
+from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 from openai4s.artifact_restore import trusted_snapshot_roots
 from openai4s.host.files import is_secret_path
@@ -231,8 +232,10 @@ class _Tree:
         self.fd = descriptor
         with _GUARD:
             self.locks = _LOCKS.setdefault((info.st_dev, info.st_ino), _Locks())
-        # For a save: when its daemon was started.
+        # Both are for a save: when its daemon was started, and what refuses to
+        # write once the project has left this folder.
         self.started = 0.0
+        self.check: Callable[[], None] | None = None
         # Measured by the first write that would grow the archive, then kept
         # current by every write; a save that adds nothing never walks it.
         self.used_bytes: int | None = None
@@ -444,6 +447,8 @@ class _Tree:
             elif self.used_bytes is None:
                 # Nothing walks the archive then, which would have tidied up here.
                 self._tidy(parent, os.listdir(parent))
+            if self.check is not None:
+                self.check()
             descriptor = os.open(
                 temporary,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
@@ -534,8 +539,9 @@ class ProjectHistoryService:
                 # directory. After one more wait it is saved to in any case: it can
                 # be replaced during the save as well.
                 if last or os.path.samestat(os.fstat(tree.fd), os.stat(root)):
-                    self._check_folder(pid, folder)
                     tree.started = self._started
+                    tree.check = partial(self._check_folder, pid, folder)
+                    tree.check()
                     yield tree
                     return
 
