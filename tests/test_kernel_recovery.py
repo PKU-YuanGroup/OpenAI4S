@@ -68,7 +68,9 @@ def _manifest():
     )
 
 
-def _orchestrator(candidate, events, published, executed, *, bootstrap=None):
+def _orchestrator(
+    candidate, events, published, executed, *, bootstrap=None, answer=None
+):
     return KernelRecoveryOrchestrator(
         build_candidate=lambda manifest: candidate,
         bootstrap_candidate=bootstrap
@@ -79,8 +81,10 @@ def _orchestrator(candidate, events, published, executed, *, bootstrap=None):
         hydrate_artifact=lambda current, payload: events.append(
             ("artifact", dict(payload))
         ),
-        execute_cell=lambda current, code, language: executed.append((language, code))
-        or {"error": None},
+        execute_cell=lambda current, code, language, _payload: executed.append(
+            (language, code)
+        )
+        or {"error": None, **(answer or {})},
         inspect_symbols=lambda current, language: current.symbols.get(language, set()),
         artifact_digest=lambda current, name: current.artifacts.get(name),
         inspect_environment=lambda current: current.environment,
@@ -893,6 +897,58 @@ def test_a_cell_whose_input_was_changed_is_skipped_and_the_file_is_named():
     assert (issue["type"], issue["files"]) == ("non_replayable", ["data/a.csv"])
     assert "data/a.csv" in issue["reason"]
     assert executed == published == []
+
+
+@pytest.mark.parametrize(
+    "answer, reason, files",
+    [
+        (
+            {"changed_inputs": ["b.csv"]},
+            "a file that this Cell opens is not as it was then: b.csv",
+            ["b.csv"],
+        ),
+        # What the page says of ``files`` is not true of these: they are as they were.
+        (
+            {"other_inputs": ["b.csv", "a.csv"]},
+            "this Cell did not open the same files as then: b.csv, a.csv",
+            None,
+        ),
+        # The Cell can have failed because of the file.
+        (
+            {"changed_inputs": ["b.csv"], "error": "KeyError: 'dose'"},
+            "a file that this Cell opens is not as it was then: b.csv",
+            ["b.csv"],
+        ),
+    ],
+)
+def test_a_cell_that_opened_other_files_is_not_restored(answer, reason, files):
+    """Its variables are in the candidate, so nothing but this says that they are wrong."""
+
+    candidate = _Candidate()
+    published = []
+    result = _orchestrator(candidate, [], published, [], answer=answer).restore(
+        root_frame_id="root",
+        branch_id=None,
+        manifest=_manifest(),
+        recipe=RecoveryRecipe(
+            steps=(
+                RecoveryStep(
+                    kind="replay_cell",
+                    step_id="cell-1",
+                    payload={"language": "python", "code": "df = tools.latest()"},
+                    replay_policy=REPLAY_SAFE,
+                ),
+            ),
+            required_symbols={"python": ("df",)},
+        ),
+        source_generation_id="old",
+    )
+
+    assert result.status == "partial"
+    assert (result.skipped_steps, published) == (("cell-1",), [])
+    skipped, lost = result.issues
+    assert (skipped["reason"], skipped.get("files")) == (reason, files)
+    assert (lost["type"], lost["names"]) == ("missing_symbols", ["df"])
 
 
 def test_replay_step_source_hash_is_rechecked_before_execution():

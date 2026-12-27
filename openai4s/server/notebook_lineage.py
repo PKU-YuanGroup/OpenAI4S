@@ -342,6 +342,41 @@ def _link_inputs(
             )
 
 
+def workspace_reads(
+    workspace: Path | str, observed_reads: Sequence[str]
+) -> tuple[list[str], set[str]]:
+    """The files of the workspace that a Cell was seen to read, each by its own name.
+
+    The second value is those observed under their resolved spelling. A Python read
+    reports the name it opened; if that name is a symlink, the target may have changed
+    since, so only a read that named the file itself can be pinned to it.
+    """
+
+    reads: list[str] = []
+    named_directly: set[str] = set()
+    resolved_root = Path(workspace).resolve()
+    for raw in observed_reads:
+        text = str(raw or "").replace("\\", "/").strip()
+        if (
+            not text
+            or text.startswith(_SKIP_PREFIXES)
+            or text.startswith("/")
+            or ".." in Path(text).parts
+        ):
+            continue
+        try:
+            relative = str((resolved_root / text).resolve().relative_to(resolved_root))
+        except (OSError, ValueError):
+            continue
+        if not relative:
+            continue
+        if relative not in reads:
+            reads.append(relative)
+        if posixpath.normpath(text) == relative.replace(os.sep, "/"):
+            named_directly.add(relative)
+    return reads, named_directly
+
+
 def bind_cell_lineage(
     store: Any,
     *,
@@ -372,31 +407,8 @@ def bind_cell_lineage(
     """
 
     root = Path(workspace)
-    reads: list[str] = []
-    # Reads observed under their resolved spelling. A Python read reports the
-    # name it opened; if that name is a symlink, the target may have changed
-    # since, so only a read that named the file itself can be pinned to it.
-    named_directly: set[str] = set()
     resolved_root = root.resolve()
-    for raw in observed_reads:
-        text = str(raw or "").replace("\\", "/").strip()
-        if (
-            not text
-            or text.startswith(_SKIP_PREFIXES)
-            or text.startswith("/")
-            or ".." in Path(text).parts
-        ):
-            continue
-        try:
-            relative = str((resolved_root / text).resolve().relative_to(resolved_root))
-        except (OSError, ValueError):
-            continue
-        if not relative:
-            continue
-        if relative not in reads:
-            reads.append(relative)
-        if posixpath.normpath(text) == relative.replace(os.sep, "/"):
-            named_directly.add(relative)
+    reads, named_directly = workspace_reads(root, observed_reads)
     output_ids = _output_version_ids(artifacts)
     if not output_ids or before is None or not reads:
         # Nothing this Cell owns can receive an edge (a capture that reused

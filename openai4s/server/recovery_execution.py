@@ -40,7 +40,7 @@ class RecoveryExecutionPorts:
     bootstrap_candidate: Callable[[Candidate, BootstrapManifest], Any]
     hydrate_workspace: Callable[[Candidate, Mapping[str, Any]], Any]
     hydrate_artifact: Callable[[Candidate, Mapping[str, Any]], Any]
-    execute_cell: Callable[[Candidate, str, str], Mapping[str, Any]]
+    execute_cell: Callable[[Candidate, str, str, Mapping[str, Any]], Mapping[str, Any]]
     inspect_symbols: Callable[[Candidate, str], Any]
     artifact_digest: Callable[[Candidate, str], str | None]
     inspect_environment: Callable[[Candidate], Mapping[str, Any]]

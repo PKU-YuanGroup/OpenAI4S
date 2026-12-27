@@ -30,7 +30,12 @@ import pytest
 from openai4s.config import Config, LLMConfig
 from openai4s.server import gateway as gateway_mod
 from openai4s.server import local_auth, recovery_runtime
-from openai4s.server.recovery_runtime import _left_out, _RecordedFiles, _spelling
+from openai4s.server.recovery_runtime import (
+    _left_out,
+    _opened_otherwise,
+    _RecordedFiles,
+    _spelling,
+)
 from openai4s.server.session_branching import project_branch_steps
 from openai4s.server.session_domain import SessionDomainService
 from openai4s.storage.snapshots import WorkspaceCAS, revert_recovery_setting_key
@@ -1448,6 +1453,198 @@ def test_nor_is_one_that_a_cell_made_because_a_file_was_not_there(daemon):
     ]
 
 
+def _restored(daemon):
+    """The person stops the kernel, and asks for the last checkpoint."""
+
+    daemon.ok("POST", f"/frames/{daemon.frame_id}/kernel/stop", {})
+    path = f"/frames/{daemon.frame_id}/recovery/actions/restore"
+    body = daemon.request("POST", path, {})[1]
+    issues = [issue for row in body["results"] for issue in row["issues"]]
+    return {"status": body["status"], "issues": issues}
+
+
+def _aged(folder, *names):
+    """Each of these files is older than the next one."""
+
+    for age, name in enumerate(reversed(names), start=1):
+        then = time.time() - 1000 * age
+        os.utime(folder / name, (then, then))
+
+
+@pytest.fixture
+def runs(daemon):
+    """A module of the session's own, and two files that it can choose from."""
+
+    (daemon.workspace() / "tools.py").write_text(
+        "import functools, glob, os\n"
+        "def newest(names):\n    return max(glob.glob(names), key=os.path.getmtime)\n"
+        "def read(name):\n    return open(name).read()\n"
+        "keep = functools.cache(read)\n",
+        encoding="utf-8",
+    )
+    for name in ("run_a.csv", "run_b.csv"):
+        daemon.upload(name, f"{name} as it was")
+    _aged(daemon.workspace(), "run_a.csv", "run_b.csv")
+    return daemon
+
+
+def _value(daemon):
+    """The variable that a test looks at, and None when it is not there."""
+
+    return daemon.cell("print(globals().get('value'))")["stdout"].strip()
+
+
+@pytest.mark.parametrize("way", ["a switch", "a restore"])
+@pytest.mark.parametrize(
+    "code",
+    [
+        "value = tools.read(tools.newest('run_*.csv'))",
+        "import glob\nvalue = [tools.read(name) for name in glob.glob('run_*.csv')]",
+    ],
+    ids=["the newest file", "every file"],
+)
+def test_nor_is_one_from_a_file_that_the_cell_would_open_only_now(runs, code, way):
+    """Nothing that the Cell opened then has changed."""
+
+    cell = runs.cell(f"import tools\n{code}\n")
+    assert cell["error"] in (None, ""), cell
+    left = _value(runs)
+    branch = runs.fork()
+
+    def back():
+        if way == "a restore":
+            return _restored(runs)
+        return _there_and_back(runs, branch)["dimensions"]["namespace"]
+
+    assert back()["status"] == "active"
+    assert _value(runs) == left
+
+    runs.upload("run_c.csv", "made since")
+    body = back()
+    assert body["status"] == "partial", _value(runs)
+    skipped, missing = body["issues"]
+    assert (skipped["type"], skipped["files"]) == ("non_replayable", ["run_c.csv"])
+    assert "value" in missing["names"]
+    assert _value(runs) == "None"
+
+
+@pytest.mark.parametrize("first", ["", "first = tools.read('run_a.csv')\n"])
+def test_nor_when_a_new_branch_has_other_times(runs, first):
+    """No file was changed. A new branch has copies, and another one is the newest."""
+
+    code = f"import tools\n{first}value = tools.read(tools.newest('run_*.csv'))\n"
+    assert runs.cell(code)["error"] in (None, "")
+    branch = runs.fork()
+    _aged(runs.workspace(branch), "run_b.csv", "run_a.csv")
+
+    body = runs.open(branch)[1]
+    assert _namespace(body) == ("partial", False), _value(runs)
+    skipped = body["dimensions"]["namespace"]["issues"][0]
+    assert "run_b.csv" in skipped["reason"], skipped
+    # That file is as it was, so the page must not say that it was changed.
+    assert "files" not in skipped
+    assert _value(runs) == "None"
+
+    assert _namespace(runs.open(runs.frame_id)[1]) == ("active", True)
+    assert _value(runs) == "run_b.csv as it was"
+
+
+def test_nor_is_one_from_the_folder_of_another_branch(runs):
+    """A full path leads there also when the Cell runs on the new branch."""
+
+    path = str(runs.workspace() / "run_a.csv")
+    runs.cell(f"import tools\nvalue = tools.read({path!r})\n")
+    branch = runs.fork()
+    runs.upload("run_a.csv", "made since")
+
+    assert _namespace(runs.open(branch)[1]) == ("partial", False), _value(runs)
+    assert _value(runs) == "None"
+
+
+def test_nor_when_a_link_leads_to_another_file(runs):
+    latest = runs.workspace() / "latest.csv"
+    latest.symlink_to("run_a.csv")
+    code = "value = tools.read('latest.csv') + tools.read('run_b.csv')"
+    runs.cell(f"import tools\n{code}\n")
+    branch = runs.fork()
+    # A new branch has no links. The Cell itself says so there.
+    failed = runs.open(branch)[1]["dimensions"]["namespace"]["issues"][0]
+    assert failed["type"] == "replay_failed", failed
+    assert "latest.csv" in failed["error"]
+    assert _namespace(runs.open(runs.frame_id)[1]) == ("active", True)
+
+    latest.unlink()
+    latest.symlink_to("run_b.csv")
+    body = _there_and_back(runs, branch)
+    assert _namespace(body) == ("partial", False), _value(runs)
+
+
+def test_nor_is_one_from_a_file_that_is_in_no_checkpoint(runs, monkeypatch):
+    """The one before a restore can fail, and a file can come after it."""
+
+    def disk_full(*_args, **_kwargs):
+        raise OSError("no space left on device")
+
+    runs.cell("import glob, tools\n")
+    code = "value = [tools.read(name) for name in glob.glob('late_*')]\n"
+    assert (runs.cell(code)["files_read"], _value(runs)) == ([], "[]")
+    (runs.workspace() / "late_1.csv").write_text("made since", encoding="utf-8")
+    with monkeypatch.context() as patched:
+        branching = runs.runner.session_domain.branching
+        patched.setattr(branching, "create_checkpoint", disk_full)
+        restored = _restored(runs)
+    assert restored["status"] == "partial", _value(runs)
+    assert restored["issues"][0]["files"] == ["late_1.csv"], restored
+
+
+@pytest.mark.parametrize("before", ["only prints", "is in the kernel before"])
+def test_a_file_that_a_module_keeps_costs_no_variable(runs, before):
+    """Another Cell opened it then than the one that opens it when they run again."""
+
+    module = runs.workspace() / "tools.py"
+    code = module.read_text(encoding="utf-8")
+    module.write_text(f"import more\n{code}", encoding="utf-8")
+    (runs.workspace() / "more.py").write_text("K = 1\n", encoding="utf-8")
+    opened = []
+    if before == "only prints":  # Such a Cell is not run again.
+        for code in (
+            "import tools",
+            "print(tools.keep('run_a.csv'))",
+            "value = tools.keep('run_a.csv')",
+        ):
+            opened.append(runs.cell(code)["files_read"])
+        assert opened[1:] == [["run_a.csv"], []]
+    else:  # Both are run again, in one kernel.
+        code = "import tools\nvalue = tools.keep('run_a.csv')"
+        opened.append(runs.cell(f"{code}\n")["files_read"])
+        runs.ok("POST", f"/frames/{runs.frame_id}/kernel/stop", {})
+        opened.append(runs.cell(f"{code} + ''\n")["files_read"])
+        assert opened[0][-1:] == opened[1][-1:] == ["run_a.csv"]
+    branch = runs.fork()
+    # The new branch has no compiled modules, and the other one does.
+    for body in (runs.open(branch)[1], runs.open(runs.frame_id)[1]):
+        assert _namespace(body) == ("active", True), body
+        assert _value(runs) == "run_a.csv as it was"
+
+
+def test_nor_does_one_that_a_helper_keeps_a_copy_of(runs):
+    with (runs.workspace() / "tools.py").open("a", encoding="utf-8") as module:
+        module.write(
+            "def load(name):\n"
+            "    kept = '.kept/' + name\n"
+            "    if os.path.exists(kept):\n        return read(kept)\n"
+            "    os.makedirs('.kept', exist_ok=True)\n"
+            "    open(kept, 'w').write(read(name))\n"
+            "    return read(name)\n"
+        )
+    cell = runs.cell("import tools\nvalue = tools.load('run_a.csv')\n")
+    assert (cell["files_read"][-1:], cell["files_written"]) == (["run_a.csv"], [])
+    branch = runs.fork()
+    for body in (runs.open(branch)[1], runs.open(runs.frame_id)[1]):
+        assert _namespace(body) == ("active", True), body
+        assert _value(runs) == "run_a.csv as it was"
+
+
 def test_nor_is_one_read_from_a_file_that_no_snapshot_holds(daemon, monkeypatch):
     pytest.importorskip("pandas")
     monkeypatch.setattr(daemon.runner.session_domain.cas, "max_file_bytes", 10)
@@ -1582,6 +1779,31 @@ def test_a_file_that_came_or_went_is_another_one():
     another = [name for name in names if then.is_another_in(now, f"{name}.csv")]
     assert another == ["edited", "gone", "new"]
     assert recorded().is_another_in(recorded(new=None), "new.csv")
+
+
+def test_which_files_a_cell_opened_otherwise():
+    def otherwise(then, now, loaded=()):
+        return _opened_otherwise(then, now, set(loaded), str.casefold)
+
+    assert otherwise(["a", "b"], ["b", "a"]) == []
+    assert otherwise(["a"], ["A"]) == []
+    assert otherwise(["a", "b"], ["a", "c"]) == ["c", "b"]
+    # The file that a module kept is not opened again.
+    assert otherwise(["a", "B"], ["a"], loaded=["b"]) == []
+    # What it would have to be told from is not on record, or not all of it.
+    assert otherwise([], ["a"]) == []
+    many = [f"{number}.csv" for number in range(256)]
+    assert otherwise(many, ["a"]) == []
+    assert otherwise(many[1:], many) == ["0.csv"]
+    # Which Cell loads a module, and whether it is compiled, does not count.
+    code = ["tools.py", "__pycache__/tools.cpython-314.pyc", "in/.venv/lib/a.json"]
+    assert otherwise(["a", *code], ["a"]) == otherwise(["a"], [*code, "a"]) == []
+    assert otherwise(["a"], code) == ["a"]
+    # A helper opens the copy that it keeps, or makes it anew.
+    assert otherwise(["a"], [".kept/a"]) == otherwise([".kept/a"], ["a"]) == []
+    assert otherwise(["a", ".kept/a"], ["a"]) == otherwise(["a"], ["a", ".list"]) == []
+    # That does not explain why it opened another file as well.
+    assert otherwise(["a"], [".list", "b"]) == otherwise([".list", "b"], ["a"]) == ["b"]
 
 
 def test_what_a_snapshot_left_out_is_not_taken_to_be_gone(tmp_path):

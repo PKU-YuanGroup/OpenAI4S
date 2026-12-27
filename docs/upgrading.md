@@ -564,16 +564,23 @@ What else changes:
   that 1.0.4 had already dropped from the list may not come back by itself: it is
   still in the branch's folder, and `host.save_artifact("name")` in a Cell lists it
   again. Variables are restored by running Cells again, as before. But if one of
-  these Cells read a file that was changed, renamed or deleted since, no variable
-  is restored. In 1.0.4 one could come back with a value that it had never had, and
-  it was reported as restored. The page names the variables and these files. Run
-  the Cells again to have them back, and once more after each later restart or
-  switch: "Restore checkpoint" does not bring them back either. As before, a value
-  can come back different when a Cell read something that OpenAI4S does not
-  compare: a file outside the session's folder, one that a library opens without
-  Python, as RDKit and `sqlite3` do, one over 64 MiB that is not listed in the
-  session, or one that was not there yet when the Cell listed its folder. So can a
-  value that a library drew at random without a seed, as `df.sample(3)` does. A
+  these Cells read a file that was changed, renamed or deleted since, or opens
+  other files than it did then, no variable is restored. In 1.0.4 one could come
+  back with a value that it had never had, and it was reported as restored. A Cell
+  opens other files when it takes the newest one or reads a whole folder, and there
+  are more files now. On a new branch it can do so although nothing was changed:
+  each file there is a new copy with a new time, and a full path leads to the folder
+  of the old branch. The page names the variables, and the files that were changed,
+  went or came. Run the Cells again to have them back, and once more after each
+  later restart or switch: "Restore checkpoint" does not bring them back either. As
+  before, a value can come back different when a Cell read something that OpenAI4S
+  does not compare: a file outside the session's folder, one that a library opens
+  without Python, as RDKit and `sqlite3` do, one that another thread of the Cell
+  opens, or one over 64 MiB that is not listed in the session. So can a value that a
+  Cell made of the names, sizes or times of files without opening them, and one that
+  a library drew at random without a seed, as `df.sample(3)` does. An object comes
+  back without a change that a Cell made only by a call, such as
+  `graph.add_edge("a", "b")`: that Cell is not run again. A
   Cell that was running when OpenAI4S was stopped or crashed, or when its kernel
   was stopped or died, no longer keeps the variables of the session from being
   restored. Nor does a Cell with a syntax error, or one that deletes a helper

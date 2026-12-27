@@ -1001,7 +1001,9 @@ class KernelRecoveryOrchestrator:
         bootstrap_candidate: Callable[[Candidate, BootstrapManifest], Any],
         hydrate_workspace: Callable[[Candidate, Mapping[str, Any]], Any],
         hydrate_artifact: Callable[[Candidate, Mapping[str, Any]], Any],
-        execute_cell: Callable[[Candidate, str, str], Mapping[str, Any]],
+        execute_cell: Callable[
+            [Candidate, str, str, Mapping[str, Any]], Mapping[str, Any]
+        ],
         inspect_symbols: Callable[[Candidate, str], Iterable[str]],
         artifact_digest: Callable[[Candidate, str], str | None],
         inspect_environment: Callable[[Candidate], Mapping[str, Any]],
@@ -1102,13 +1104,11 @@ class KernelRecoveryOrchestrator:
                 expected_code_hash = step.payload.get("code_hash")
                 observed_code_hash = _sha256(code.encode("utf-8"))
                 # Found by the caller, which knows what the files were.
-                changed_inputs = [
-                    str(name) for name in step.payload.get("changed_inputs") or ()
-                ]
+                changed_inputs = step.payload.get("changed_inputs")
+                response: Mapping[str, Any] = {}
                 error: str | None
                 if changed_inputs:
-                    error = "a file that this Cell opened is not as it was then: "
-                    error += ", ".join(changed_inputs)
+                    error = None
                 elif step.replay_policy != REPLAY_SAFE:
                     error = "step is not explicitly replay-safe"
                 elif (
@@ -1122,6 +1122,17 @@ class KernelRecoveryOrchestrator:
                         language=language,
                         declared_host_methods=step.payload.get("host_methods") or (),
                     )
+                if not changed_inputs and not error:
+                    response = self._execute(candidate, code, language, step.payload)
+                    changed_inputs = response.get("changed_inputs")
+                files = [str(name) for name in changed_inputs or ()]
+                others = [str(name) for name in response.get("other_inputs") or ()]
+                if files:
+                    error = "a file that this Cell opens is not as it was then: "
+                    error += ", ".join(files)
+                elif others:
+                    error = "this Cell did not open the same files as then: "
+                    error += ", ".join(others)
                 if error:
                     skipped.append(step.step_id)
                     issues.append(
@@ -1129,7 +1140,7 @@ class KernelRecoveryOrchestrator:
                             "type": "non_replayable",
                             "step_id": step.step_id,
                             "reason": error,
-                            **({"files": changed_inputs} if changed_inputs else {}),
+                            **({"files": files} if files else {}),
                         }
                     )
                     record(
@@ -1138,7 +1149,6 @@ class KernelRecoveryOrchestrator:
                         {"step_id": step.step_id, "reason": error},
                     )
                     continue
-                response = self._execute(candidate, code, language)
                 if response.get("error"):
                     issues.append(
                         {
