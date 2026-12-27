@@ -599,6 +599,11 @@ What else changes:
   Cell had ended, the next Cell could wait for good. Only a stop ended it, and the
   variables were gone with the kernel. Now the call waits for the next Cell and is
   answered while that Cell runs.
+- **Stopping a Cell that calls `host`.** When the stop came while a long request or
+  answer (more than about 64 KB) was on its way, the kernel was lost with all
+  variables. On Python 3.14 this could also happen when the stop came just as a call
+  began. Now only the Cell ends. A stop that came just as a thread of the Cell
+  printed something was lost; it ends the Cell now.
 - **Dataclasses in a Cell.** In a Python Cell, `@dataclass` on a class with a field
   such as `x: int` always failed with `AttributeError: 'NoneType' object has no
   attribute '__dict__'`. It works now. Annotations in a Cell are still text, as after

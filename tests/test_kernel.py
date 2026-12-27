@@ -1,6 +1,7 @@
 """Kernel tests: persistent namespace, print capture, error attribution,
 usage accounting, and host_call RPC round-trip (dispatcher stubbed)."""
 
+import io
 import ntpath
 import os
 import signal
@@ -1799,6 +1800,134 @@ def test_a_thread_that_waits_for_the_next_cell_does_not_keep_the_worker(tmp_path
     finally:
         kernel.shutdown()
     assert kernel._transport.process.returncode == 0  # nobody had to kill it
+
+
+@pytest.mark.parametrize("way", ["request", "answer", "answer and output"])
+def test_a_stop_in_the_middle_of_a_long_line_leaves_the_kernel(tmp_path, way):
+    """The host read half a request, or the main loop the rest of an answer, and the
+    kernel was lost. A long answer and a long response waited for each other."""
+
+    size = 1_000_000 if way != "answer" else 1_000
+    with Kernel(dispatcher=lambda _, args: args[0], cwd=str(tmp_path)) as kernel:
+        assert kernel.execute("kept = 1")["error"] is None
+        if way == "request":
+            read = kernel._readline
+
+            def read_late():
+                kernel._readline = read
+                time.sleep(0.4)  # The worker waits in its line: the pipe is full.
+                kernel.interrupt()
+                time.sleep(0.2)
+                return read()
+
+            kernel._readline = read_late
+        else:
+            write = kernel._transport.write_line
+
+            def in_two(line):
+                if '"host_response"' in line:
+                    write(line[:900])
+                    time.sleep(0.2)
+                    kernel.interrupt()
+                    time.sleep(0.2)
+                    line = line[900:]
+                write(line)
+
+            kernel._transport.write_line = in_two
+        printed = 300_000 if way == "answer and output" else 1
+        cell = _within(
+            kernel,
+            lambda: kernel.execute(
+                f"print('p' * {printed})\n_ = host._call('echo', ['x' * {size}])"
+            ),
+        )
+        assert cell["interrupted"] is True
+        cell = _within(
+            kernel, lambda: kernel.execute("print(kept, host._call('echo', ['on']))")
+        )
+        assert cell["stdout"] == "1 on\n"
+
+
+def _stop_state(monkeypatch):
+    """The Cell of this process runs, and a stop can come."""
+
+    monkeypatch.setattr(worker_mod.signal, "signal", lambda *_args: None)
+    for name, value in (
+        ("_in_user_code", True),
+        ("_sigint_delivered", False),
+        ("_sigint_pending", False),
+    ):
+        monkeypatch.setattr(worker_mod, name, [value])
+
+
+@pytest.mark.parametrize("which", ["number", "call"])
+def test_a_stop_while_a_lock_is_taken_does_not_leave_it_held(monkeypatch, which):
+    """Python 3.14 looks for signals between the `__enter__` of a `with` and its block."""
+
+    class _Lock:
+        held = False
+
+        def acquire(self, timeout=-1):
+            self.held = True
+            worker_mod._sigint_handler(signal.SIGINT, None)
+            return True
+
+        def release(self):
+            self.held = False
+
+        __enter__ = acquire
+
+        def __exit__(self, *_exc):
+            self.release()
+
+    _stop_state(monkeypatch)
+    lock = _Lock()
+    for name in ("_openai4s_protocol_lock", "_openai4s_host_call_lock"):
+        monkeypatch.setattr(sys, name, threading.Lock(), raising=False)
+    if which == "number":
+        monkeypatch.setattr(worker_mod, "_HOST_CALL_SEQ_LOCK", lock)
+    else:
+        monkeypatch.setattr(sys, "_openai4s_host_call_lock", lock)
+    monkeypatch.setattr(worker_mod, "_proto_out", io.StringIO)
+    with pytest.raises(KeyboardInterrupt):
+        worker_mod.host_call("ping", [])
+    assert lock.held is False
+
+
+def test_a_stop_is_raised_in_the_cell_and_not_in_a_thread_that_writes(monkeypatch):
+    """The thread took it, and the Cell ran on to its end."""
+
+    writes, may_go_on, got_it = threading.Event(), threading.Event(), []
+
+    class _Pipe:
+        def write(self, _text):
+            writes.set()
+            assert may_go_on.wait(20)
+
+        def flush(self):
+            pass
+
+    _stop_state(monkeypatch)
+    monkeypatch.setattr(sys, "_openai4s_protocol_lock", threading.Lock(), raising=False)
+    monkeypatch.setattr(worker_mod, "_proto_out", _Pipe)
+
+    def write():
+        try:
+            worker_mod._write_frame({"type": "log", "msg": "from a thread"})
+        except KeyboardInterrupt:
+            got_it.append("the thread")
+
+    thread = threading.Thread(target=write)
+    thread.start()
+    try:
+        assert writes.wait(20)
+        with pytest.raises(KeyboardInterrupt):
+            # Python runs the handler in the thread of the Cell.
+            worker_mod._sigint_handler(signal.SIGINT, None)
+    finally:
+        may_go_on.set()
+        thread.join(20)
+    assert got_it == []
 
 
 def test_sigint_interrupt_reports_interrupted_true_lineno_none():

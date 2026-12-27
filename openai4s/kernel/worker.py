@@ -528,19 +528,18 @@ def _write_frame(obj: dict) -> None:
     # So the signal is deferred across the write and raised the moment it is
     # done. Deferring, not masking: the interrupt is owed and paid microseconds
     # later, still inside user code, so the cell ends with interrupted=True.
-    deferred = _in_user_code[0]
-    if deferred:
-        _in_user_code[0] = False
+    deferred = _defer_stop()
     try:
-        with _write_lock():
-            out = _proto_out()
-            out.write(line)
-            out.flush()
+        _write_line(line)
     finally:
-        if deferred:
-            _in_user_code[0] = True
-    if deferred:
-        _raise_if_sigint_pending()
+        _allow_stop(deferred)
+
+
+def _write_line(line: str) -> None:
+    with _write_lock():
+        out = _proto_out()
+        out.write(line)
+        out.flush()
 
 
 # --- resource accounting -------------------------------------------
@@ -590,6 +589,9 @@ _CELL_RUNS = threading.Event()
 _CELL_RUNS.set()
 #: There is no next Cell: a call that waits fails, and its thread can end.
 _NO_MORE_CELLS = [False]
+#: The answer to a call has not been read. When its Cell was stopped, it still comes,
+#: and so may the rest of a line of which a part was read.
+_ANSWER_DUE = [False]
 _ACTIVE_CELL_ID: list[str | None] = [None]
 _ACTIVE_CELL_ORIGIN = [""]
 # The audit hook installed at worker initialization owns the observer.  A
@@ -682,9 +684,11 @@ def host_call(method: str, args: list) -> object:
     # else. Two threads of a Cell could interleave between them and send the
     # same id, and the id is all that tells a call's answer from a stale
     # answer to an abandoned one.
+    deferred = _defer_stop()
     with _HOST_CALL_SEQ_LOCK:
         _HOST_CALL_SEQ += 1
         seq = _HOST_CALL_SEQ
+    _allow_stop(deferred)
     call_id = f"hc-{int(time.time())}-{seq}"
     args = _attach_cell_context(method, args)
     payload = json.dumps(
@@ -698,24 +702,33 @@ def host_call(method: str, args: list) -> object:
             f"15MB wire cap (the host rejects oversized frames)"
         )
 
+    lock = _host_call_lock()
     while True:
         if not _CELL_RUNS.is_set():
             if threading.current_thread() is threading.main_thread():
                 raise RuntimeError(f"host.{method}: no Cell is running")
             _CELL_RUNS.wait()
-        with _host_call_lock():
+        # A stop must not come between taking the lock and the block that gives it
+        # back (on Python 3.14 a `with` lets it in there), nor in the middle of the
+        # line: the lock would stay held, or the host would read half a line.
+        deferred = _defer_stop()
+        if not lock.acquire(timeout=0.1 if deferred else -1):
+            _allow_stop(deferred)  # It does end the wait for another thread's call.
+            continue
+        try:
             if _NO_MORE_CELLS[0]:
                 raise RuntimeError("host channel closed during host_call")
             if _CELL_RUNS.is_set():
-                return _host_call_transaction(method, call_id, payload)
+                _write_line(payload + "\n")
+                _ANSWER_DUE[0] = True
+                _allow_stop(deferred)
+                return _read_answer(method, call_id)
+        finally:
+            lock.release()
+            _allow_stop(deferred)
 
 
-def _host_call_transaction(method: str, call_id: str, payload: str) -> object:
-    with _write_lock():
-        out = _proto_out()
-        out.write(payload + "\n")
-        out.flush()
-
+def _read_answer(method: str, call_id: str) -> object:
     discarded = 0
     while True:
         line = _readline_protocol()
@@ -727,18 +740,19 @@ def _host_call_transaction(method: str, call_id: str, payload: str) -> object:
             discarded += 1
             if discarded > _DISCARD_BUDGET:
                 raise RuntimeError(
-                    f"host.{method}: protocol desync, too many " f"out-of-order frames"
+                    f"host.{method}: protocol desync, too many out-of-order frames"
                 )
             continue
         if not isinstance(resp, dict) or resp.get("id") != call_id:
             discarded += 1
             if discarded > _DISCARD_BUDGET:
                 raise RuntimeError(
-                    f"host.{method}: protocol desync, too many " f"out-of-order frames"
+                    f"host.{method}: protocol desync, too many out-of-order frames"
                 )
             continue
         if resp.get("type") == "host_ack":
             continue  # ack is a pre-response; keep waiting for the real one
+        _ANSWER_DUE[0] = False
         if "error" in resp and resp["error"] is not None:
             raise RuntimeError(f"host.{method} error: {resp['error']}")
         return resp.get("data")
@@ -918,6 +932,27 @@ def _arm_sigint() -> bool:
             pass
         return False
     return True
+
+
+def _defer_stop() -> bool:
+    """From here to ``_allow_stop`` a stop is kept, and raised only then.
+
+    For the thread that a signal is raised in and no other: a thread that writes
+    while a stop comes would get it in place of the Cell, which would then run on.
+    """
+    if (
+        not _in_user_code[0]
+        or threading.current_thread() is not threading.main_thread()
+    ):
+        return False
+    _in_user_code[0] = False
+    return True
+
+
+def _allow_stop(deferred: bool) -> None:
+    if deferred:
+        _in_user_code[0] = True
+        _raise_if_sigint_pending()
 
 
 def _raise_if_sigint_pending() -> None:
@@ -2139,6 +2174,7 @@ def main() -> None:
     kernel_mode = os.environ.get("OPENAI4S_KERNEL_MODE", "repl")
     run_cell = partial(_run_cell, kernel_mode=kernel_mode)
     _CELL_RUNS.clear()
+    writer: threading.Thread | None = None
     while True:
         raw_line = _readline_protocol()
         if not raw_line:
@@ -2149,6 +2185,9 @@ def main() -> None:
         try:
             req = json.loads(line)
         except json.JSONDecodeError:
+            if _ANSWER_DUE[0]:
+                _ANSWER_DUE[0] = False
+                continue  # The rest of an answer whose Cell was stopped.
             _write_frame(
                 {
                     "type": "response",
@@ -2163,10 +2202,14 @@ def main() -> None:
             )
             continue
 
+        _ANSWER_DUE[0] = False
         rtype = req.get("type", "execute")
         if rtype == "shutdown":
             break
         if rtype == "execute":
+            if writer is not None:
+                writer.join()
+                writer = None
             _CELL_RUNS.set()
             resp = run_cell(
                 req.get("code", ""),
@@ -2177,7 +2220,16 @@ def main() -> None:
             _CELL_RUNS.clear()
             with _host_call_lock():
                 pass  # A call that a thread has begun is answered first.
-            _write_frame(resp)
+            if _ANSWER_DUE[0]:
+                # The host reads the response only after it has written the answer
+                # that the stopped Cell no longer waits for. Two long lines would
+                # wait for each other: this loop has to go on reading.
+                writer = threading.Thread(
+                    target=_write_frame, args=(resp,), daemon=True
+                )
+                writer.start()
+            else:
+                _write_frame(resp)
         elif rtype == "inspect_variables":
             request_id = req.get("id", "unknown")
             limit = req.get("limit", 200)
