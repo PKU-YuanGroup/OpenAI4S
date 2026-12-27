@@ -143,14 +143,14 @@ class _Session:
         self.state.messages = [{"role": "system", "content": "a prompt"}]
         self.jobs: list[str] = []
 
-    def run(self) -> dict:
+    def run(self, code: str = "1") -> dict:
         """A Cell that a person runs in the Notebook, from its start to its end."""
 
-        cell = self.runner.run_repl(self.frame_id, PROJECT, "1")["cell"]
+        cell = self.runner.run_repl(self.frame_id, PROJECT, code)["cell"]
         assert cell["status"] == "ok"
         return cell
 
-    def job(self):
+    def job(self, code: str = "2", origin: str = "agent"):
         """A background job that has done its work. Call the answer to end it."""
 
         self.runner._ensure_runtime(self.state)
@@ -161,7 +161,7 @@ class _Session:
         lease.__enter__()
         lease.bind_background_exec(exec_id)
         lease.record_background_outcome(
-            {"code": "2", "stdout": "two", "origin": "agent", "status": "done"}
+            {"code": code, "stdout": "two", "origin": origin, "status": "done"}
         )
         return lambda: lease.__exit__(None, None, None)
 

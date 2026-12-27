@@ -856,9 +856,9 @@ TO_104_ZH = "## 升级到 1.0.4（schema 52，无迁移）"
 
 def test_the_104_section_matches_the_code_it_describes():
     """1.0.4 adds no migration, and the section says what follows from that.
-    Each claim is read from the code that makes it true: the Store registers
-    no step above the 1.0.3 section's last one, a database opened a second
-    time gains no `schema_migrations` row and no `.bak` copy, and 1.0.3
+    Each claim is read from the code that makes it true: the section after it
+    starts at the schema at which the 1.0.3 section ends, a database opened a
+    second time gains no `schema_migrations` row and no `.bak` copy, and 1.0.3
     refuses only a newer schema with `future_schema`. The install pins name
     1.0.4 and the 1.0.3 it rolls back to. The names in its "What changes"
     list are the ones the code answers with."""
@@ -868,21 +868,13 @@ def test_the_104_section_matches_the_code_it_describes():
 
     from openai4s.endpoint_identity import UNPARSEABLE_ENDPOINT
     from openai4s.security.sandbox import SandboxConfigurationError
-    from openai4s.storage.migrations import SCHEMA_VERSION, FutureSchemaError
+    from openai4s.storage.migrations import FutureSchemaError
     from openai4s.store import Store
     from openai4s.tools import skills as skill_tools
     from openai4s.tools.network_access import RequestNetworkAccessTool
 
-    registered = {
-        int(number)
-        for number in re.findall(
-            r'^\s*(\d+): \(\s*"[a-z0-9_]+"',
-            (ROOT / "openai4s" / "store.py").read_text("utf-8"),
-            re.M,
-        )
-    }
-    assert SCHEMA_VERSION == 52 == max(registered)
     assert TO_103_EN.endswith("→ 52)") and TO_103_ZH.endswith("→ 52）")
+    assert "(schema 52 → " in AFTER_104_EN and "（schema 52 → " in AFTER_104_ZH
 
     with tempfile.TemporaryDirectory() as directory:
         db = Path(directory) / "openai4s.db"
@@ -936,10 +928,48 @@ def test_the_104_section_matches_the_code_it_describes():
         assert "`host.stop_child error: 'str' object has no attribute 'get'`" in text
 
 
-# -- the copy a reader makes before an upgrade, and the way back ---------------
+# -- upgrading to the release after 1.0.4 (schema 52 → 53) ---------------------
 
-AFTER_104_EN = "## Upgrading to the release after 1.0.4 (schema 52, no migration)"
-AFTER_104_ZH = "## 升级到 1.0.4 之后的版本（schema 52，无迁移）"
+AFTER_104_EN = "## Upgrading to the release after 1.0.4 (schema 52 → 53)"
+AFTER_104_ZH = "## 升级到 1.0.4 之后的版本（schema 52 → 53）"
+
+
+def test_the_section_after_104_matches_the_migration_it_describes():
+    """Each claim is read from the code that makes it true: the table has the
+    step that the Store registers for 53, the copy that the migration makes is
+    named for schema 52 and kept as `openai4s.db.pre-upgrade.bak`, and 1.0.4
+    refuses the upgraded database with `future_schema`. The way back installs
+    1.0.4 again."""
+    from openai4s.storage.migrations import SCHEMA_VERSION, FutureSchemaError
+
+    registered = {
+        int(number): name
+        for number, name in re.findall(
+            r'^\s*(\d+): \(\s*"([a-z0-9_]+)"',
+            (ROOT / "openai4s" / "store.py").read_text("utf-8"),
+            re.M,
+        )
+    }
+    assert SCHEMA_VERSION == max(registered)
+    assert _migration_keeps_its_backup_on_success()
+    english = " ".join(_section(UPGRADING, AFTER_104_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, AFTER_104_ZH).split())
+    for text in (english, chinese):
+        for number in range(53, SCHEMA_VERSION + 1):
+            assert f"| {number} | `{registered[number]}`" in text, number
+        assert "`openai4s.db.v52.bak`" in text
+        assert "`openai4s.db.pre-upgrade.bak`" in text
+        assert f"`{FutureSchemaError.code}`" in text
+        assert "cp -aH ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.4" in text
+        assert "cp -a ~/.openai4s-before-upgrade-from-1.0.4 ~/.openai4s" in text
+        assert 'python -m pip install "openai4s[science]==1.0.4"' in text
+    assert "Downgrade is unsupported" in english
+    assert "不支持降级" in chinese
+    assert f"refuses a schema {SCHEMA_VERSION} database" in english
+    assert f"遇到 schema {SCHEMA_VERSION} 的数据库" in chinese
+
+
+# -- the copy a reader makes before an upgrade, and the way back ---------------
 
 
 def _upgrade_copies(guide: Path) -> list[tuple[str, str, str]]:

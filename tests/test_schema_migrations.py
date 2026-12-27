@@ -206,6 +206,9 @@ def test_a_new_store_is_stamped_and_recorded(tmp_path):
         # Item 9 (52): saved network rules rewritten as a rule is stored
         # today; a rule that cannot be is kept and reported.
         "network_rules_stored_form",
+        # The branch of a Cell without an execution attempt. One nullable column,
+        # filled in for the background jobs whose branch another record says.
+        "execution_log_branch",
     ]
     assert state["applied"][0]["checksum"]
     assert state["applied"][0]["applied_at"] > 0

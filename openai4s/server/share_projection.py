@@ -597,6 +597,7 @@ class ShareProjectionBuilder:
             safe.pop("project_id", None)
             safe.pop("root_frame_id", None)
             safe.pop("frame_id", None)
+            safe.pop("branch_id", None)
             language = str(safe.get("language") or "python").lower()
             if language not in {"python", "r"}:
                 language = "python"

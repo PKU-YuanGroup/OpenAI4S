@@ -39,6 +39,7 @@ from openai4s.artifact_restore import (
     trusted_snapshot_roots,
 )
 from openai4s.execution import CaptureResult
+from openai4s.execution.dependencies import BACKGROUND_KERNEL_ID
 from openai4s.host.run_evidence import RUN_EVIDENCE, RunEvidence, run_evidence
 from openai4s.security.fsprobe import (
     lstat_is_symlink,
@@ -5444,11 +5445,6 @@ class BackgroundCaptureLifetime:
         return released
 
 
-#: The Notebook runtime segment a background cell is shown under. It ran in a
-#: kernel of its own, so nothing it defined exists in the session's kernel.
-BACKGROUND_KERNEL_ID = "python — background"
-
-
 def record_background_cell(
     store: Any,
     session: ArtifactSession,
@@ -5465,6 +5461,10 @@ def record_background_cell(
     it is never replayed. This runs on the job's own thread, at any moment of
     another cell, so the store numbers the cell where it writes it. A number
     read here first could be taken by a cell that starts before the write.
+
+    The cell has no execution attempt, so it says itself on which branch it ran.
+    ``session`` is the state the job started in, and a session gets a new one when
+    it changes its branch.
     """
 
     root = session.root_frame_id
@@ -5494,6 +5494,7 @@ def record_background_cell(
         language="python",
         replay_policy="never",
         files_written=written,
+        branch_id=getattr(session, "branch_id", None),
     )
     if emit is None:
         return

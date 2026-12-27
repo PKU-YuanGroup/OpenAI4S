@@ -3,8 +3,8 @@
 [中文说明](upgrading_zh.md)
 
 An install that is already on 1.0.4 reads "Upgrading to the release after
-1.0.4" before the first start of that release; it adds no migration. An
-install that is already on 1.0.3 reads "Upgrading to 1.0.4" before the
+1.0.4" before the first start of that release; its first open migrates schema
+52 to 53. An install that is already on 1.0.3 reads "Upgrading to 1.0.4" before the
 first start of 1.0.4; 1.0.4 adds no migration. An install that is already
 on 1.0.2 reads "Upgrading to 1.0.3" before the first start of 1.0.3; one
 that goes straight to 1.0.4 reads that section and "Upgrading to 1.0.4",
@@ -30,7 +30,7 @@ fixed earlier release, which may not be the one just before it; "How a release
 tests the upgrade" at the end of this page says which data and which channel
 that covers and how to roll back.
 
-## Upgrading to the release after 1.0.4 (schema 52, no migration)
+## Upgrading to the release after 1.0.4 (schema 52 → 53)
 
 Stop the daemon (`openai4s stop`, then check `openai4s status`) and copy the
 whole data directory while nothing is running, including any
@@ -47,13 +47,23 @@ that is not a backup.
 Where the data directory is, and what to back up for a container, is the same
 as in "Upgrading to 1.0.1" below.
 
-This release adds no migration. Its database is schema 52, as 1.0.4's is, so
-the first open of a 1.0.4 database runs no migration, adds no row to
-`schema_migrations` and makes no `.bak` copy. For the same reason 1.0.4 does
-not refuse a database that this release has opened. Go back with the copy you
-made all the same. Stop the new daemon, move the upgraded directory aside
-(keep it: it is the only copy of anything created after the upgrade) and
-restore the copy:
+The first command that opens the database migrates it from schema 52 to 53.
+The migration records itself in `schema_migrations`:
+
+| Version | Adds |
+| --- | --- |
+| 53 | `execution_log_branch`: a nullable `execution_log.branch_id`, the branch on which a background Cell ran. A background Cell that an earlier release recorded gets it if another record says which branch that was (see "Background Cells and branches" below). Every other Cell keeps NULL, and no other row is changed |
+
+As in every upgrade, the migration first copies the database, here to
+`openai4s.db.v52.bak`. Once the upgrade succeeds, the copy is renamed
+`openai4s.db.pre-upgrade.bak` and replaces the one that the upgrade before
+left. "Upgrading to 1.0.3" below says what it holds and when to delete it. It
+is the database alone, so it does not replace the copy you made above.
+
+Downgrade is unsupported: 1.0.4 refuses a schema 53 database with
+`future_schema` before it writes anything. To go back to 1.0.4, stop the new
+daemon, move the upgraded directory aside (keep it: it is the only copy of
+anything created after the upgrade) and restore the copy you made:
 
 ```bash
 mv ~/.openai4s ~/.openai4s-after-upgrade
@@ -69,9 +79,7 @@ Install 1.0.4 again before anything opens the restored copy: for PyPI,
 
 Before you stop the new daemon, refresh the open jobs of sandbox providers
 (`byoc:*`), and cancel those that are still running. The copy knows nothing of a
-job that was submitted after it was made, while its sandbox goes on billing. And
-if 1.0.4 opens the upgraded database, it lists these jobs but does not find their
-results: it calls them running until you cancel them.
+job that was submitted after it was made, while its sandbox goes on billing.
 
 Four changes can need an edit in your own scripts:
 
@@ -272,8 +280,32 @@ What else changes:
   the whole turn failed. Or the background Cell was missing, and nothing said
   so. Files that the missing Cell had written were listed, but the Cell they
   came from was not there. Now both Cells are in the Notebook, with numbers in a
-  row. What 1.0.4 has left out is not added. A background Cell of a session's
-  second branch is still listed in the Notebook of the first, as in 1.0.4.
+  row. What 1.0.4 has left out is not added.
+- **Background Cells and branches.** A background Cell (`host.exec_background`)
+  is now in the Notebook of the branch on which it ran, and of each branch that
+  was made from that one later. 1.0.4 listed it on the session's first branch
+  wherever it had run, and on no other. Exports, shares and reviews had it on the
+  wrong branch too, and so could a new branch that was made from a checkpoint of
+  the first. The upgrade moves the background Cells that earlier releases
+  recorded, if another record says where they ran. That is so for one that you
+  started in the Notebook, and for one that the agent started in 1.0.3 or later.
+  One that the agent started in 1.0.2, or in a session that you had imported from
+  a package before the upgrade, stays on the first branch. When you import a
+  package that an earlier release exported, the same rules apply. Checkpoints do
+  not change. One that an earlier release made on another branch right after a
+  background Cell does not cover that Cell, and neither does a branch that is made
+  from it.
+- **Variables of a session with background Cells.** A background Cell has a kernel
+  of its own, so what it assigns is not in the kernel of the session. 1.0.4 took it
+  for a part of that kernel. Once a background Cell had assigned a variable, the
+  session's first branch, and each branch that was made from it later, could not be
+  restored: neither "Restore checkpoint" nor a switch to the branch brought any
+  variable of the session back. A Cell that used the same name could be marked out
+  of date. The agent was told that a background Cell of yours had run in the kernel
+  that it shares with you. None of this happens now. A checkpoint that an earlier
+  release made still has the old steps, so the variables can be lost once more after
+  the upgrade. The next Cell or message on a branch makes a new checkpoint, and so
+  does a switch away from it.
 - **A remote job whose host does not answer.** When a refresh cannot ask the
   host, because the network is down, the sign-in is refused or the machine is
   off, the page now says so, and the job carries a note until its host answers

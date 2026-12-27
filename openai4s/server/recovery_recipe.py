@@ -21,7 +21,10 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from openai4s.execution.dependencies import normalize_string_list
+from openai4s.execution.dependencies import (
+    normalize_string_list,
+    ran_in_own_kernel,
+)
 from openai4s.kernel.recovery import BootstrapManifest, replay_safety_error
 
 _PYTHON_RUNTIME_SYMBOLS = frozenset(dir(builtins)) | frozenset(
@@ -132,7 +135,8 @@ def build_recovery_recipe(
     dependency, Host/effect, and determinism checks all pass.  Conversely, a
     failed/manual Cell with no possible namespace effect is omitted: workspace
     and Artifact hydration restore its durable outputs without repeating the
-    external action.
+    external action.  So is a background job, whose variables were never in the
+    session's kernel.
     """
 
     manifests = _bootstrap_manifests(generation_refs)
@@ -143,6 +147,8 @@ def build_recovery_recipe(
     manual_cells = 0
 
     for index, raw_cell in enumerate(cells):
+        if ran_in_own_kernel(raw_cell):
+            continue
         cell = dict(raw_cell)
         language = str(cell.get("language") or "python").strip().lower()
         reads = normalize_string_list(cell.get("variable_reads"))

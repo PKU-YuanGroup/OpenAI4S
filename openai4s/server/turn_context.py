@@ -10,6 +10,8 @@ from __future__ import annotations
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Mapping
 
+from openai4s.execution.dependencies import ran_in_own_kernel
+
 # --- G-133: what the files attached to a message are -------------------------
 # The model was told only that attachments are "in the working directory". It
 # listed the directory, read one CSV in three pages, globbed twice and tried a
@@ -265,7 +267,9 @@ def user_kernel_note(
     ``since_ms`` is the previous user message's time. An agent turn and a
     Notebook cell never run at once (one FIFO execution queue per session),
     so a cell recorded after the previous turn began ran after that turn's
-    last action, and one recorded before it was reported to that turn.
+    last action, and one recorded before it was reported to that turn. A
+    background job the user started is not one of them: it ran in a kernel of
+    its own and changed nothing in the shared one.
     """
 
     try:
@@ -280,6 +284,7 @@ def user_kernel_note(
         for cell in cells or ()
         if isinstance(cell, Mapping)
         and cell.get("origin") == USER_CELL_ORIGIN
+        and not ran_in_own_kernel(cell)
         and (since_ms is None or int(cell.get("created_at") or 0) > int(since_ms))
     ]
     if not ran:
