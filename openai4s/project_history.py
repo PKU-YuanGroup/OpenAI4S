@@ -469,10 +469,10 @@ class _Tree:
                 if existing is None:
                     self.used_entries += 1
         finally:
-            try:
+            # It is not there once the file has its name. When it cannot be removed, a
+            # later save does that; the directory must not stay open for it.
+            with suppress(OSError):
                 os.unlink(temporary, dir_fd=parent)
-            except FileNotFoundError:
-                pass
             os.close(parent)
 
     def names(self, path: str, limit: int = MAX_REVISIONS) -> list[str]:

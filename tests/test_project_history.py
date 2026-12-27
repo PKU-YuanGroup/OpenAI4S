@@ -1082,3 +1082,70 @@ def test_artifact_versions_are_read_without_a_query_per_version(tmp_path, monkey
     assert result["state"] == "saved", result
     files = service.read_session(pid, sid)["files"]
     assert [row["kind"] for row in files].count("artifact") == 2
+
+
+def test_a_file_begun_since_the_daemon_started_is_kept(tmp_path):
+    source, cfg, store, pid, sid, workspace, service = _setup(tmp_path)
+    assert service.sync_session(sid)["state"] == "saved"
+    pending = source / ".openai4s/objects" / (".pending-" + "0" * 32)
+    # Another daemon that saves here has begun it since this one was started,
+    # and before the save that finds it.
+    pending.write_text("half")
+    begun = time.time() - 30
+    os.utime(pending, (begun, begun))
+    service = ProjectHistoryService(store, cfg)
+    service._started = begun - 30
+    store.add_message(root_frame_id=sid, role="user", content="Next")
+    assert service.sync_session(sid)["state"] == "saved"
+    assert pending.read_text() == "half"
+    # Older than this daemon: nobody goes on with it.
+    service._started = begun + 1
+    store.add_message(root_frame_id=sid, role="user", content="One more")
+    assert service.sync_session(sid)["state"] == "saved"
+    assert not pending.exists()
+
+
+def test_a_name_is_given_between_the_two_syncs(tmp_path, monkeypatch):
+    """A power cut must not leave a name for bytes that are not on the disk."""
+    source, cfg, store, pid, sid, workspace, service = _setup(tmp_path)
+    calls, fsync, replace = [], os.fsync, os.replace
+
+    def synced(fd):
+        kind = stat.S_ISDIR(os.fstat(fd).st_mode)
+        calls.append("directory" if kind else "bytes")
+        fsync(fd)
+
+    def named(*args, **kwargs):
+        calls.append("name")
+        replace(*args, **kwargs)
+
+    monkeypatch.setattr(os, "fsync", synced)
+    monkeypatch.setattr(os, "replace", named)
+    assert service.sync_session(sid)["state"] == "saved"
+    names = [number for number, call in enumerate(calls) if call == "name"]
+    assert len(names) > 5
+    for number in names:
+        assert calls[number - 1 : number + 2] == ["bytes", "name", "directory"]
+
+
+def test_a_save_that_fails_leaves_no_directory_open(tmp_path, monkeypatch):
+    """On a drive that lost its rights, each save that failed left one more."""
+
+    _source, _cfg, store, _pid, sid, _workspace, service = _setup(tmp_path)
+
+    def refuse(*_args, **_kwargs):
+        raise PermissionError("read-only now")
+
+    def fails():
+        store.add_message(root_frame_id=sid, role="user", content="Next")
+        assert service.sync_session(sid)["state"] == "error"
+        return len(os.listdir("/dev/fd"))
+
+    assert service.sync_session(sid)["state"] == "saved"
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", refuse)
+        patch.setattr(os, "unlink", refuse)
+        before = fails()
+        assert max(fails() for _ in range(5)) <= before
+    store.add_message(root_frame_id=sid, role="user", content="Writable again")
+    assert service.sync_session(sid)["state"] == "saved"
