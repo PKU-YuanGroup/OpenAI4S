@@ -9,7 +9,7 @@ const messages = vi.hoisted(() => ({ fetchAllMessages: vi.fn() }));
 vi.mock("./messages", () => ({ ...messages, fetchRecentMessages: vi.fn() }));
 vi.mock("./chrome", () => {
   const hint = vi.fn();
-  return { hint, hintRefusal: (say: () => string) => hint(say(), true), openMenu: vi.fn() };
+  return { hint, dropHint: vi.fn(), hintRefusal: (say: () => string) => hint(say(), true), openMenu: vi.fn() };
 });
 
 // Some of these fill an export to its 16 MB of pictures: 1 s each on a CI runner, 10 s on a busy laptop.

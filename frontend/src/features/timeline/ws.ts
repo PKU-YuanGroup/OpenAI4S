@@ -12,7 +12,7 @@ import type { WsMessage } from "../ws/types";
 import {
   actionTimelineBranchScope,
   mergeDelegationChildEvent,
-  noteBranchSwitch,
+  noteBranchMove,
   rememberExecutionQueue,
   rememberExecutionState,
   scheduleActionTimelineRender,
@@ -135,7 +135,7 @@ function handleBranch(m: WsMessage): void {
   const fid = eventFrameId(m);
   if (!mine(fid)) return;
   if (m.type === "branch_projection_restored" || (m.type === "branch_activation_state" && m.branch_id)) {
-    if (m.type === "branch_activation_state") noteBranchSwitch(publicText(m.branch_id, 96));
+    noteBranchMove(publicText(m.branch_id, 96), publicText(m.checkpoint_id, 96));
     scheduleBranchConversationResync(String(fid));
     return;
   }

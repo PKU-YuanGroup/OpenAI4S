@@ -15,7 +15,7 @@ import { copyLookup } from "../../i18n/copy";
 import { queueRefusalText } from "../chrome/queue-refusal";
 import { publicText } from "../scrub/scrub";
 import { API, ApiError, apiErrorText } from "./api";
-import { hint, hintRefusal } from "./chrome";
+import { dropHint, hint, hintRefusal } from "./chrome";
 import { openConversation } from "./conversation";
 import { $ } from "./dom";
 import { loadProjects } from "./load";
@@ -68,13 +68,17 @@ export function byteSize(n: number): string {
   return n + " B";
 }
 
-/** A status line that clears itself, unless something else replaced it first. */
-export function flash(text: string, err = false, ms = 8000): void {
-  if (err) hintRefusal(() => text);
-  else hint(text);
+/**
+ * A status line that clears itself, unless something else replaced it first. An
+ * error comes as a way to say it, because its line follows the language.
+ */
+export function flash(text: string | (() => string), err = false, ms = 8000): void {
+  const say = typeof text === "string" ? () => text : text;
+  if (err) hintRefusal(say, "export");
+  else hint(say());
   setTimeout(() => {
     const shown = $("#composer-hint");
-    if (shown && (shown.textContent || "").endsWith(text)) hint("");
+    if (shown && (shown.textContent || "").endsWith(say())) hint("");
   }, ms);
 }
 
@@ -220,6 +224,7 @@ export async function saveExport(
   filename: string,
   onResponse?: (response: Response) => void,
 ): Promise<number | null> {
+  dropHint("export");
   try {
     const response = await fetch(url);
     if (!response.ok) {
@@ -240,7 +245,7 @@ export async function saveExport(
     setTimeout(() => URL.revokeObjectURL(href), 2000);
     return blob.size;
   } catch (error) {
-    flash(t("toast.exportFailed", queueRefusalText(error) || apiErrorText(error)), true);
+    flash(() => t("toast.exportFailed", queueRefusalText(error) || apiErrorText(error)), true);
     return null;
   }
 }

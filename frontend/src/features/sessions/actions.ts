@@ -740,7 +740,7 @@ export async function deleteSession(fid: string): Promise<void> {
     if (!(await sendDeletion("/frames/" + fid, "session", fid))) return;
   } catch (e) {
     const row = (sessions.value as SessionLike[]).find((f) => f.id === fid);
-    hintRefusal(() => deletionRefusalText("session", row?.project_id || project.value, e));
+    hintRefusal(() => deletionRefusalText("session", row?.project_id || project.value, e), "deletion");
     return;
   } finally {
     deleting.delete(fid);

@@ -17,9 +17,11 @@ import {
   showContextUsage,
 } from "./actions";
 import {
+  dropHint,
   hint,
   hintRefusal,
   hintThroughReread,
+  keepLastingHint,
   watchActivateKeys,
   watchCoveredHint,
   watchDisconnect,
@@ -74,6 +76,8 @@ export function installSessionExports(
   target.hint = hint;
   target.hintThroughReread = hintThroughReread;
   target.hintRefusal = hintRefusal;
+  target.dropHint = dropHint;
+  target.keepLastingHint = keepLastingHint;
   target.loadSessions = loadSessions;
   target.showDashboard = showDashboard;
   // The command palette reaches both of these through `hostFn`, and neither

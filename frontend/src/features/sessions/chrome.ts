@@ -59,8 +59,11 @@ export function hintLine(): ChildNode | null {
   return $("#composer-hint")?.firstChild ?? null;
 }
 
-/** The line that `hintThroughReread` wrote last, and how to say it again. */
-let lasting: { node: ChildNode | null; say: () => string; err: boolean } | null = null;
+/** The kinds of action whose line outlasts a re-read, and goes when the next action of the kind starts. */
+export type HintKind = "branch" | "deletion" | "export" | "kernel" | "location" | "recovery" | "share";
+
+/** The line that `hintThroughReread` wrote last, how to say it again, and the kind of action that it tells of. */
+let lasting: { node: ChildNode | null; say: () => string; err: boolean; of: HintKind } | null = null;
 
 /**
  * Write a line that the next read of this conversation leaves in place. A
@@ -68,11 +71,12 @@ let lasting: { node: ChildNode | null; say: () => string; err: boolean } | null 
  * of that read clears the status line: why a restart was refused, or which
  * files a switch did not bring back, stood there for a tenth of a second.
  * `say` is asked again then, so the words follow the language; with "" the
- * line has had its time. Anything else that is said replaces it as usual.
+ * line has had its time. Anything else that is said replaces it as usual, and
+ * the next action of the kind `of` takes it away (`dropHint`).
  */
-export function hintThroughReread(say: () => string, err = false): void {
+export function hintThroughReread(say: () => string, err: boolean, of: HintKind): void {
   hint(say(), err);
-  lasting = { node: hintLine(), say, err };
+  lasting = { node: hintLine(), say, err, of };
 }
 
 /**
@@ -80,21 +84,55 @@ export function hintThroughReread(say: () => string, err = false): void {
  * where the status line is out of sight. The start page hides it, and in a
  * narrow window the open sidebar lies over it.
  */
-export function hintRefusal(say: () => string): void {
+export function hintRefusal(say: () => string, of: HintKind): void {
   const underSidebar = isMobile() && !document.body.classList.contains("sidebar-collapsed");
   if (underSidebar || $("#workspace")?.classList.contains("hidden")) void showNotice(say());
-  else hintThroughReread(say, true);
+  else hintThroughReread(say, true, of);
 }
 
-/** The end of such a read: true when the line is still there, and stays. */
+/** An action of this kind starts: what the last one said goes. Not a line that somebody else wrote since. */
+export function dropHint(of: HintKind): void {
+  if (lasting?.of !== of) return;
+  lasting.say = () => "";
+  keepLastingHint();
+}
+
+/**
+ * True when such a line is still there, and stays. Asked at the end of a read
+ * of the conversation, and whenever what a line tells of has changed: it is
+ * said again as it is now, and goes when there is nothing left to say.
+ */
 export function keepLastingHint(): boolean {
   if (!lasting?.node || hintLine() !== lasting.node) return false;
-  const { node, say, err } = lasting;
+  const { node, say, err, of } = lasting;
   const text = say();
-  if (!text) return false;
   // Not written again as it was: a screen reader would read it out once more.
-  if (node.textContent !== (err ? errorPrefix() + text : text)) hintThroughReread(say, err);
-  return true;
+  if (node.textContent !== (err ? errorPrefix() + text : text)) hintThroughReread(say, err, of);
+  return !!text;
+}
+
+/** What lay under a line of `hintMeanwhile` that is over, for another one that still lies over it. */
+const uncovered = new WeakMap<ChildNode, ChildNode[]>();
+
+/**
+ * Say that something is under way, over the line that is there. The function
+ * that it returns takes that away, unless something else was said since, and
+ * puts back what was there, as it is now -- or not, when that is `over` as well.
+ */
+export function hintMeanwhile(text: string): (over?: boolean) => void {
+  const host = $("#composer-hint");
+  let before = [...(host?.childNodes ?? [])];
+  hint(text, false, true);
+  const line = hintLine();
+  return (over = false) => {
+    if (!host || !line) return;
+    while (before[0] && uncovered.has(before[0])) before = uncovered.get(before[0])!;
+    if (over) before = [];
+    uncovered.set(line, before);
+    if (hintLine() !== line) return;
+    host.replaceChildren(...before);
+    keepLastingHint();
+  };
 }
 
 /** The reader puts the line away, so nothing repeats it. */

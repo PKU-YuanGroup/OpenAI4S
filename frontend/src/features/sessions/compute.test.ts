@@ -105,7 +105,7 @@ vi.mock("./api", () => {
 });
 vi.mock("./chrome", () => {
   const hint = vi.fn();
-  return { hint, hintRefusal: vi.fn((say: () => string) => hint(say(), true)) };
+  return { hint, dropHint: vi.fn(), hintRefusal: vi.fn((say: () => string) => hint(say(), true)) };
 });
 vi.mock("./icon", () => ({ iconEl: () => new FakeEl("svg") }));
 vi.mock("./dom", () => ({
@@ -127,7 +127,7 @@ import { computeStatus } from "../../stores/timeline";
 import { _modalMode } from "../../stores/ui";
 import { queueRefusalText } from "../chrome/queue-refusal";
 import { ApiError, api } from "./api";
-import { hint, hintRefusal } from "./chrome";
+import { dropHint, hint, hintRefusal } from "./chrome";
 import { computeT as t, openRunLocationDialog, refreshComputeStatus } from "./compute";
 import { closeModalEl, openModalEl } from "./dom";
 
@@ -146,6 +146,7 @@ beforeEach(() => {
   vi.mocked(closeModalEl).mockClear();
   vi.mocked(hint).mockClear();
   vi.mocked(hintRefusal).mockClear();
+  vi.mocked(dropHint).mockClear();
   conv = new FakeEl("div");
   actions = conv.appendChild(new FakeEl("div", "conv-head-actions"));
   messages = conv.appendChild(new FakeEl("div"));
@@ -765,7 +766,9 @@ describe("run-location submission ownership", () => {
     option(t("compute.location.local")).onclick!();
     await vi.waitFor(() => expect(hint).toHaveBeenCalled());
     expect(hint).toHaveBeenLastCalledWith(queueRefusalText(refused), true);
-    expect(hintRefusal).toHaveBeenCalled(); // the line that the re-read after a switch leaves
+    // The line that the re-read after a switch leaves, and the next choice takes away.
+    expect(hintRefusal).toHaveBeenCalledWith(expect.any(Function), "location");
+    expect(dropHint).toHaveBeenCalledWith("location");
     expect(computeStatus.value?.unconfirmed).toBeUndefined();
   });
 

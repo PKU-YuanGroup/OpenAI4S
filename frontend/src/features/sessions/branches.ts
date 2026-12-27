@@ -128,7 +128,7 @@ export async function deleteSessionBranch(fid: string, branchId: string, name: s
     if (currentId.value === fid) hint(branchDeleteCopy("branchDelete.done", name));
   } catch (error) {
     stale = error instanceof ApiError && error.code === "branch_not_found";
-    if (currentId.value === fid) hintRefusal(() => deleteRefusal(error, name));
+    if (currentId.value === fid) hintRefusal(() => deleteRefusal(error, name), "deletion");
   } finally {
     deleting.delete(key);
   }

@@ -32,7 +32,7 @@ import { paintIcon } from "../icons/paths";
 import { renderMd } from "../md/render";
 import { publicText } from "../scrub/scrub";
 import { api } from "../sessions/api";
-import { hint, reportFailure } from "../sessions/chrome";
+import { hint, hintMeanwhile, reportFailure } from "../sessions/chrome";
 import { grow } from "../sessions/dom";
 import { iconEl } from "../sessions/icon";
 import { teamT } from "../chrome/team-copy";
@@ -345,35 +345,13 @@ function installForkMessageVisibility(): void {
   });
 }
 
-/**
- * Which fork owns the busy sentence in `#composer-hint`. Every session shows
- * the same sentence, so the text alone cannot tell a late settlement from
- * another session apart from this session's own pending fork.
- */
-let busyHintOwner = "";
-
-function clearBusyHint(owner: string, busy: string): void {
-  if (busyHintOwner !== owner) return;
-  busyHintOwner = "";
-  const doc = globalThis.document as { getElementById?: (id: string) => HTMLElement | null } | undefined;
-  if (!doc || typeof doc.getElementById !== "function") return;
-  const host = doc.getElementById("composer-hint");
-  if (host && (host.textContent || "").includes(busy)) hint();
-}
-
 function settleForkButton(
   button: HTMLButtonElement,
   frameId: string,
-  owner: string,
-  busy: string,
   label: string,
   result: ForkResult | null,
 ): void {
-  if (currentId.value !== frameId) {
-    clearBusyHint(owner, busy);
-    return;
-  }
-  if (busyHintOwner === owner) busyHintOwner = "";
+  if (currentId.value !== frameId) return;
   if (result && result.ok === false && result.presentation.noCheckpoint) {
     // R1-UIA-12: said in the UI language; the server's English stays on the
     // Timeline's stored branch error, not on the button.
@@ -404,7 +382,7 @@ function forkMessageControl(messageId: string): HTMLElement {
     // A repaint while the POST is pending: the first button still owns it.
     if (messageForkPending(frameId, messageId)) return;
     const busy = historyT("history.forkMessage.busy");
-    const owner = frameId + "\0" + messageId;
+    let answered = (): void => undefined;
     // VIEW-2: the question as its bubble shows it names the branch and goes
     // back into the composer once the branch is open.
     const wrap = row.parentNode as HTMLElement | null;
@@ -416,16 +394,20 @@ function forkMessageControl(messageId: string): HTMLElement {
       button.setAttribute("aria-busy", "true");
       button.textContent = busy;
       button.title = busy;
-      hint(busy, false, true);
-      busyHintOwner = owner;
+      answered = hintMeanwhile(busy);
+    };
+    // Whatever came of it is said elsewhere, on that line or not.
+    const settle = (result: ForkResult | null) => {
+      answered();
+      settleForkButton(button, frameId, label, result);
     };
     return forkFromMessage(frameId, messageId, { question, onCreating: creating }).then(
       (result) => {
-        settleForkButton(button, frameId, owner, busy, label, result);
+        settle(result);
         return result;
       },
       (error: unknown) => {
-        settleForkButton(button, frameId, owner, busy, label, null);
+        settle(null);
         throw error;
       },
     );

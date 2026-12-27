@@ -9,9 +9,11 @@ import { currentId } from "../../stores/session";
 import { running } from "../../stores/stream";
 import { forgetStopLine, recentStopLine, rememberStopLine } from "../compute/monitor";
 import {
+  dropHint,
   errorPrefix,
   hideDisconnectBanner,
   hint,
+  hintMeanwhile,
   hintRefusal,
   hintThroughReread,
   keepLastingHint,
@@ -162,6 +164,18 @@ class El {
   set innerHTML(_value: string) { this.childNodes = []; }
 }
 
+/** A page with a status line, and what it says: a line at work is a spinner and a text. */
+function statusLine(): () => string {
+  const line = new El();
+  const text = (node: El): string => node.childNodes.map(text).join("") || node.textContent;
+  vi.stubGlobal("document", {
+    querySelector: (selector: string) => (selector === "#composer-hint" ? line : null),
+    createElement: () => new El(),
+    createTextNode: (words: string) => Object.assign(new El(), { textContent: words }),
+  });
+  return () => text(line);
+}
+
 describe("the status line and how a kernel stop ended", () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -233,7 +247,7 @@ describe("a line that the re-read after a branch switch leaves in place", () => 
   afterEach(() => vi.unstubAllGlobals());
 
   it("stands as it was at the end of the read, without being read out a second time", () => {
-    hintThroughReread(() => "The restart was refused.", true);
+    hintThroughReread(() => "The restart was refused.", true, "kernel");
     const node = line.firstChild;
     expect(keepLastingHint()).toBe(true);
     expect(keepLastingHint()).toBe(true);
@@ -243,7 +257,7 @@ describe("a line that the re-read after a branch switch leaves in place", () => 
 
   it("is said again in other words, when these have changed with the language", () => {
     let words = "Switched to branch “Second”.";
-    hintThroughReread(() => words);
+    hintThroughReread(() => words, false, "branch");
     words = "已切换到分支「Second」。";
     expect(keepLastingHint()).toBe(true);
     expect(shown()).toBe(words);
@@ -251,33 +265,93 @@ describe("a line that the re-read after a branch switch leaves in place", () => 
   });
 
   it("is not kept once something else was said, the reader put it away, or its time is over", () => {
-    hintThroughReread(() => "Switched to branch “Second”.");
+    hintThroughReread(() => "Switched to branch “Second”.", false, "branch");
     hint("Uploaded a.csv.");
     expect(keepLastingHint()).toBe(false);
     expect(shown()).toBe("Uploaded a.csv."); // the caller decides about that line
 
-    hintThroughReread(() => "The restart was refused.", true);
+    hintThroughReread(() => "The restart was refused.", true, "kernel");
     line.childNodes[1]!.onclick!({ target: line });
     expect(keepLastingHint()).toBe(false);
     expect(shown()).toBe("");
 
     let words = "Switched to branch “Second”.";
-    hintThroughReread(() => words);
+    hintThroughReread(() => words, false, "branch");
     words = "";
     expect(keepLastingHint()).toBe(false);
+    expect(shown()).toBe(""); // at once: it is not the caller who has to take it away
+  });
+
+  it("goes when the next action of its kind starts, and stands when another one does", () => {
+    hintThroughReread(() => "Switched to branch “Second”.", false, "branch");
+    dropHint("deletion");
+    expect(shown()).toBe("Switched to branch “Second”.");
+    dropHint("branch");
+    expect(shown()).toBe("");
+    // Not the line that somebody else wrote over it.
+    hintThroughReread(() => "Switched to branch “Second”.", false, "branch");
+    hint("Uploaded a.csv.");
+    dropHint("branch");
+    expect(shown()).toBe("Uploaded a.csv.");
   });
 
   it("is what the Timeline and the Notebook write, which reach the status line through the page's globals", async () => {
     const installed: Record<string, unknown> = {};
     (await import("./boot")).installSessionExports(installed);
-    for (const name of ["hintThroughReread", "hintRefusal"]) vi.stubGlobal(name, installed[name]);
+    for (const name of ["hintThroughReread", "hintRefusal", "dropHint", "keepLastingHint"]) vi.stubGlobal(name, installed[name]);
     const timeline = await import("../timeline/api");
     const kept = (await import("./chrome")).keepLastingHint;
-    timeline.hintThroughReread(() => "Switched to branch “Second”.");
+    timeline.hintThroughReread(() => "Switched to branch “Second”.", "branch");
     expect([shown(), kept()]).toEqual(["Switched to branch “Second”.", true]);
-    timeline.hintRefusal(() => "The restart was refused.");
+    timeline.hintRefusal(() => "The restart was refused.", "kernel");
     expect([shown(), kept()]).toEqual([errorPrefix(LANG) + "The restart was refused.", true]);
+    timeline.keepLastingHint();
+    timeline.dropHint("branch");
+    expect(kept()).toBe(true);
+    timeline.dropHint("kernel");
+    expect([shown(), kept()]).toEqual(["", false]);
   }, 30_000);
+});
+
+describe("what is said while something is under way", () => {
+  let shown: () => string;
+  beforeEach(() => {
+    shown = statusLine();
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("gives back what was there when it ends, as that is now", () => {
+    let words = "Switched to branch “Second”.";
+    hintThroughReread(() => words, false, "branch");
+    const answered = hintMeanwhile("Creating a branch…");
+    expect(shown()).toContain("Creating a branch…");
+    words = "已切换到分支「Second」。";
+    answered();
+    expect(shown()).toBe(words);
+    // And nothing when that is over as well: the session that the line is of was deleted.
+    hintMeanwhile("Deleting…")(true);
+    expect(shown()).toBe("");
+  });
+
+  it("does not take away what was said since, nor bring back what that replaced", () => {
+    hint("Running…");
+    const answered = hintMeanwhile("Creating a branch…");
+    hint("The turn failed.", true);
+    answered();
+    expect(shown()).toBe(errorPrefix(LANG) + "The turn failed.");
+  });
+
+  it.each([
+    ["the first of two ends first", [0, 1]],
+    ["the second ends first", [1, 0]],
+  ])("leaves neither of two behind when %s", (_what, order) => {
+    hint("Running…");
+    const answered = [hintMeanwhile("Creating a branch…"), hintMeanwhile("Deleting…")];
+    answered[order[0]!]!();
+    expect(shown()).toContain(order[0] ? "Creating a branch…" : "Deleting…");
+    answered[order[1]!]!();
+    expect(shown()).toBe("Running…");
+  });
 });
 
 it("breaks a long file name on the status line, which made the page of a phone wider than its window", () => {
@@ -314,7 +388,7 @@ describe("why something was refused", () => {
   ])("stands %s", (_where, { narrow, sidebar, start }, where) => {
     Object.assign(hidden, { workspace: start, sidebar });
     vi.stubGlobal("window", { matchMedia: () => ({ matches: narrow }) });
-    hintRefusal(() => "Delete failed.");
+    hintRefusal(() => "Delete failed.", "deletion");
     if (where === "notice") {
       expect(showNotice.mock.calls).toEqual([["Delete failed."]]);
       expect(line.childNodes).toEqual([]);

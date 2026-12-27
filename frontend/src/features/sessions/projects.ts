@@ -611,7 +611,7 @@ export async function deleteProject(id: string): Promise<void> {
     }
   } catch (e) {
     if (shown()) showProjectModalError(deletionRefusalText("project", id, e));
-    else hintRefusal(() => deletionRefusalText("project", id, e));
+    else hintRefusal(() => deletionRefusalText("project", id, e), "deletion");
   } finally {
     if (btn) {
       btn.disabled = false;

@@ -690,7 +690,7 @@ describe("F-14 Notebook", () => {
     it("Fork sends one request while one is out, and says when the branch exists", async () => {
       branchState.value = { capabilities: { fork_from_cell: true } };
       const hints: string[] = [];
-      vi.stubGlobal("hint", (message: string) => hints.push(message));
+      vi.stubGlobal("hintThroughReread", (say: () => string) => hints.push(say()));
       const posts: string[] = [];
       let answer: (response: Response) => void = () => undefined;
       vi.stubGlobal("fetch", (url: string) => {
@@ -713,7 +713,7 @@ describe("F-14 Notebook", () => {
     it("Fork shows the server's refusal, not a success", async () => {
       branchState.value = { capabilities: { fork_from_cell: true } };
       const hints: string[] = [];
-      vi.stubGlobal("hint", (message: string) => hints.push(message));
+      vi.stubGlobal("hintThroughReread", (say: () => string) => hints.push(say()));
       const sentence = "historical source has no exact cursor checkpoint";
       vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: sentence }), { status: 409 }));
       await forkNotebookCell({ producing_cell_id: "c7", fork_checkpoint_id: "ckpt-1" });
@@ -1061,9 +1061,15 @@ describe("F-14 Notebook", () => {
     ];
 
     it.each(waiting)("says in the page's language that %s never got its turn, and why", async (_what, press, line) => {
+      const dropped: string[] = [];
+      vi.stubGlobal("dropHint", (of: string) => dropped.push(of));
       for (const code of ["execution_cancelled", "branch_changed"]) {
         hints.length = lasting.length = 0;
-        answer = json({ error: "the server's sentence", code, status: 409, request_id: "r1" }, 409);
+        const refused = json({ error: "the server's sentence", code, status: 409, request_id: "r1" }, 409);
+        answer = () => {
+          expect(dropped.splice(0)).toEqual(["kernel"]); // why the last try failed is gone by now
+          return refused();
+        };
         await press();
         expect(hints).toEqual([[t(line, queueRefusalText({ code })), true]]);
         // After a switch this window reads the session again, which clears any other line.

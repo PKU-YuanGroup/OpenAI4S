@@ -8,13 +8,13 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 vi.mock("./chrome", () => {
   const hint = vi.fn();
-  return { hint, hintRefusal: vi.fn((say: () => string) => hint(say(), true)) };
+  return { hint, dropHint: vi.fn(), hintRefusal: vi.fn((say: () => string) => hint(say(), true)) };
 });
 
 import { i18nReady, t } from "../../i18n";
 import { copyFailedText } from "../chrome/clipboard";
 import { queueRefusalText } from "../chrome/queue-refusal";
-import { hint, hintRefusal } from "./chrome";
+import { dropHint, hint, hintRefusal } from "./chrome";
 import { shareCopy } from "./copy";
 import {
   countsText,
@@ -99,6 +99,7 @@ beforeAll(async () => {
 beforeEach(() => {
   vi.mocked(hint).mockClear();
   vi.mocked(hintRefusal).mockClear();
+  vi.mocked(dropHint).mockClear();
   body = new FakeNode("body");
   vi.stubGlobal("HTMLElement", FakeNode);
   vi.stubGlobal("document", { body, createElement: (tag: string) => new FakeNode(tag) });
@@ -288,7 +289,9 @@ describe("share dialog state (TEAM-15, TEAM-16, TEAM-17)", () => {
     await create!.onclick!();
     await vi.waitFor(() => expect(hint).toHaveBeenCalled());
     expect(hint).toHaveBeenLastCalledWith(t("nb.action.failed", queueRefusalText(refused)), true);
-    expect(hintRefusal).toHaveBeenCalled(); // the line that the re-read after a switch leaves
+    // The line that the re-read after a switch leaves, and the next request takes away.
+    expect(hintRefusal).toHaveBeenCalledWith(expect.any(Function), "share");
+    expect(dropHint).toHaveBeenCalledWith("share");
   });
 
   it("shows what the snapshot publishes", async () => {
