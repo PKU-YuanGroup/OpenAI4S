@@ -11136,6 +11136,9 @@
           "script": {
             "type": "null"
           },
+          "script_outdated": {
+            "type": "boolean"
+          },
           "truncated": {
             "type": "boolean"
           },
@@ -11153,6 +11156,7 @@
           "language",
           "reason",
           "script",
+          "script_outdated",
           "truncated",
           "version_id"
         ],

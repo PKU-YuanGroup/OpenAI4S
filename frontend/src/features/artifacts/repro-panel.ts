@@ -12,7 +12,8 @@
  * model, from which Cells, when, and to be checked before use -- with Copy
  * and Download. The raw Cell code stays below it. With no model configured,
  * or no Python/R Cell behind the version, the button is disabled and says
- * why.
+ * why. Up to 1.0.4 a script could be made from the wrong Cells: one that was
+ * is shown with the right ones and the advice to generate it again.
  */
 
 import { agoMs } from "../chrome/dom";
@@ -48,6 +49,7 @@ export type ReproState = {
   input_files: string[];
   truncated: boolean;
   script: ReproScript | null;
+  script_outdated: boolean;
 };
 
 function strings(value: unknown): string[] {
@@ -88,6 +90,7 @@ export function validateReproState(value: unknown): ReproState {
     input_files: strings(v.input_files),
     truncated: v.truncated === true,
     script: script(v.script),
+    script_outdated: v.script_outdated === true,
   };
 }
 
@@ -166,23 +169,25 @@ function paint(card: HTMLElement, key: string, a: ArtifactRow): void {
   }
   const busy = running.has(key) || state.in_progress;
   const s = state.script;
+  const needed = cellList(state.cells.map((c) => c.cell_index));
   if (s) {
     const when = s.generated_at ? agoMs(s.generated_at) : "";
     card.appendChild(
       el("div", "repro-note", filesT("repro.label", s.model || filesT("repro.unknownModel"), cellList(s.cell_indices), when)),
     );
+    if (state.script_outdated) card.appendChild(el("div", "repro-note repro-error", filesT("repro.outdated", needed)));
     card.appendChild(el("div", "repro-note repro-warn", filesT("repro.check")));
     if (s.truncated) card.appendChild(el("div", "repro-note", filesT("repro.truncated")));
     card.appendChild(codeBlock(s.code, { lang: s.language, langLabel: s.filename }));
   } else {
     const n = state.cells.length;
     card.appendChild(
-      el("div", "repro-note", n ? filesT("repro.offer", n, cellList(state.cells.map((c) => c.cell_index))) : filesT("repro.offerNone")),
+      el("div", "repro-note", n ? filesT("repro.offer", n, needed) : filesT("repro.offerNone")),
     );
     card.appendChild(el("div", "repro-note", filesT("repro.privacy")));
   }
   const acts = el("div", "repro-acts");
-  const go = el("button", s ? "outline-btn small" : "solid-btn small", busy ? translate("prov.code.generating") : filesT(s ? "repro.regenerate" : "repro.generate")) as HTMLButtonElement;
+  const go = el("button", s && !state.script_outdated ? "outline-btn small" : "solid-btn small", busy ? translate("prov.code.generating") : filesT(s ? "repro.regenerate" : "repro.generate")) as HTMLButtonElement;
   go.setAttribute("type", "button");
   go.dataset.action = "generate-reproduction";
   go.disabled = busy || !state.available;
@@ -305,7 +310,7 @@ async function load(key: string, a: ArtifactRow): Promise<void> {
 const READ_FAILED = "read_failed";
 const UNREAD: ReproState = {
   available: false, reason: null, in_progress: false, language: null,
-  cells: [], input_files: [], truncated: false, script: null,
+  cells: [], input_files: [], truncated: false, script: null, script_outdated: false,
 };
 
 /** Forget a failed read and ask again. */

@@ -1177,6 +1177,30 @@ class SessionSnapshotRepository:
             ).fetchall()
         return {str(row["source_id"]): str(row["checkpoint_id"]) for row in rows}
 
+    def checkpoint_outlines(self, root_frame_id: str) -> dict[str, dict[str, Any]]:
+        """The checkpoints of a session by id, each without the state it holds.
+
+        An outline has all that ``project_branch_records`` reads of a checkpoint.
+        The whole one can be some hundred kilobytes, since its recovery recipe has
+        the code of the Cells before it, and a long session has one per Cell.
+        """
+
+        root_frame_id = self._text("root_frame_id", root_frame_id)
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT checkpoint_id,root_frame_id,branch_id,parent_checkpoint_id,"
+                "action_cursor,message_cursor,cell_cursor,auto_event_cursor,metadata "
+                "FROM session_checkpoints WHERE root_frame_id=?",
+                (root_frame_id,),
+            ).fetchall()
+        return {
+            row["checkpoint_id"]: {
+                **dict(row),
+                "metadata": self._load(row["metadata"], {}),
+            }
+            for row in rows
+        }
+
     def list_checkpoints(
         self,
         root_frame_id: str,

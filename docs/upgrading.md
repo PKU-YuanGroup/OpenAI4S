@@ -323,6 +323,16 @@ What else changes:
   `code = ...`, is not run again, and a branch with such a Cell does not get its
   variables back. Print the id instead of keeping it, and write the code inside the
   call or assign it in a Cell of its own: `print(host.exec_background(code)["exec_id"])`.
+- **The standalone reproduction script.** Provenance → Code can make a script that
+  creates a file again. 1.0.4 looked for the variables that its Cells use in the
+  whole session. It could take one from a Cell of another branch, from a Cell that
+  a revert had dropped or from a background Cell. The script then computed with
+  wrong values, and the page listed the wrong Cells. Now a variable comes from the
+  Cells that ran before in the same kernel. A background Cell is still in the script
+  if it wrote a file that the script needs. Scripts from before the upgrade are
+  kept. Where one can have wrong values, the page says so and names the Cells that
+  the file depends on: choose "Regenerate". A script that you have downloaded
+  carries no such note, so look at the page before you use it.
 - **A remote job whose host does not answer.** When a refresh cannot ask the
   host, because the network is down, the sign-in is refused or the machine is
   off, the page now says so, and the job carries a note until its host answers
@@ -596,6 +606,9 @@ What else changes:
   when one of them was deleted. `dimensions.workspace` counts the changed ones,
   and `dimensions.artifacts.missing` names the deleted ones. `checkpoint_id` can
   be a checkpoint that the switch has just taken.
+  `GET` and `POST /artifacts/{id}/reproduction` have a new field,
+  `script_outdated`. It is `true` when the stored `script` can have wrong values
+  because of the Cells it was made from; `cells` has the right ones.
 
 ## Upgrading to 1.0.4 (schema 52, no migration)
 

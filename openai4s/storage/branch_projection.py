@@ -63,6 +63,7 @@ def project_branch_records(
     record_position: PositionReader[Record],
     cursor_key: str,
     normalize_cursor: CursorNormalizer = inclusive_cursor,
+    as_of: int | None = None,
 ) -> list[Record]:
     """Return one branch's inherited/reverted prefix plus current local tail.
 
@@ -70,6 +71,11 @@ def project_branch_records(
     revert checkpoint instead projects the selected target checkpoint and
     records the physical pre-revert cursor from which later rows resume.  This
     keeps abandoned rows auditable while excluding them from provider/UI state.
+
+    ``as_of`` is the position of one of the branch's own rows.  The answer is
+    then the history that this row was added to, and the row is its last one.  A
+    revert or an undo that came later has no part in it, so it can be asked for
+    an abandoned row too.
     """
 
     root_frame_id = _required_text("root_frame_id", root_frame_id)
@@ -242,23 +248,39 @@ def project_branch_records(
     if not callable(get_branch) or not callable(read_checkpoint):
         if branch_id != root_frame_id:
             raise ValueError("branch projection requires checkpoint repository access")
-        return list(local(branch_id))
+        return segment(branch_id, after=None, upto=as_of)
     branch = get_branch(branch_id)
     if branch is None:
         if branch_id == root_frame_id:
-            return list(local(branch_id))
+            return segment(branch_id, after=None, upto=as_of)
         raise KeyError(f"unknown branch {branch_id!r} for this session")
     if branch.get("root_frame_id") != root_frame_id:
         raise KeyError(f"unknown branch {branch_id!r} for this session")
     head_id = branch.get("head_checkpoint_id")
     if not isinstance(head_id, str) or not head_id:
-        return list(local(branch_id))
+        return segment(branch_id, after=None, upto=as_of)
     head = get_checkpoint(head_id)
     if head is None or head.get("root_frame_id") != root_frame_id:
         raise ValueError("branch head checkpoint is unavailable")
     base, head_resume = checkpoint_projection(head_id, frozenset())
     resume = head_resume if str(head.get("branch_id") or "") == branch_id else None
-    return [*base, *segment(branch_id, after=resume, upto=None)]
+    passed = {head_id}
+    while as_of is not None and resume is not None and resume >= as_of:
+        # Taken when the row was already there.  The checkpoints of a branch are
+        # one chain in the order they were taken, whatever each one projects, so
+        # the row was added to the newest one that does not reach it.
+        parent_id = head.get("parent_checkpoint_id")
+        if not isinstance(parent_id, str) or not parent_id:
+            base, resume = [], None
+            break
+        if parent_id in passed:
+            raise ValueError("session checkpoint projection contains a cycle")
+        passed.add(parent_id)
+        base, resume = checkpoint_projection(parent_id, frozenset())
+        head = get_checkpoint(parent_id) or {}
+        if str(head.get("branch_id") or "") != branch_id:
+            resume = None  # where the branch began
+    return [*base, *segment(branch_id, after=resume, upto=as_of)]
 
 
 def _required_text(name: str, value: Any) -> str:
