@@ -131,17 +131,23 @@ describe("connectWS", () => {
     [1, 2].forEach((seq) => from("cell_output", seq));
     startOver("fid");
     from("cell_output", 3); // was on its way
+    from("replay_begin"); // and so was the answer to an earlier subscription
+    from("cell_output", 4);
     from("cell_output", 1, "another");
     sub("fid");
     expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ type: "view_session", root_frame_id: "fid", since_seq: 0 });
-    from("cell_output", 4); // and so was this one
+    from("cell_output", 5);
     expect(taken).toEqual([1, 2, 1]);
     taken.length = 0;
     from("replay_begin");
-    [1, 2, 3, 4, 4].forEach((seq) => from("cell_output", seq));
-    expect(taken).toEqual([1, 2, 3, 4]);
+    [1, 2, 3, 4, 5, 5].forEach((seq) => from("cell_output", seq));
+    expect(taken).toEqual([1, 2, 3, 4, 5]);
     sub("fid");
-    expect(JSON.parse(socket.sent.at(-1)!).since_seq).toBe(4);
+    expect(JSON.parse(socket.sent.at(-1)!).since_seq).toBe(5);
+    // The gate opens once: an ordinary answer leaves the cursor where it is.
+    from("replay_begin");
+    from("cell_output", 5);
+    expect(taken).toHaveLength(5);
   });
 
   it("pings every 25s while open", () => {

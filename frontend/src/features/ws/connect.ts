@@ -60,19 +60,24 @@ function conn(on: boolean): void {
   }
 }
 
+/** The session that starts over (`startOver`), once it was asked for again. */
+let askedAnew = "";
+
 /** app.js:5181 — subscribe with since_seq + epoch so the server can resume. */
 export function sub(f: string): void {
   try {
     const socket = wsSignal.value as WsSocket | null;
     if (socket && socket.readyState === 1) {
+      const anew = _seqSeen.value[f] === Infinity;
       socket.send(
         JSON.stringify({
           type: "view_session",
           root_frame_id: f,
-          since_seq: _seqSeen.value[f] === Infinity ? 0 : _seqSeen.value[f] || 0,
+          since_seq: anew ? 0 : _seqSeen.value[f] || 0,
           epoch: _streamEpoch.value || undefined,
         }),
       );
+      if (anew) askedAnew = f;
     }
   } catch {
     /* closed / mid-handshake */
@@ -82,10 +87,12 @@ export function sub(f: string): void {
 /**
  * For a view that is emptied while events may still be on their way to it. None
  * of them is taken any more, until the answer to the next `sub`: with that, a
- * running turn comes again from its start.
+ * running turn comes again from its start. The answer to an earlier one can be
+ * on its way too, and changes nothing.
  */
 export function startOver(f: string): void {
   _seqSeen.value[f] = Infinity;
+  askedAnew = "";
 }
 
 /**
@@ -173,7 +180,10 @@ export function handleIncomingMessage(data: unknown): void {
   // non-finite seq recorded as the cursor would drop every later event.
   const sq = typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : 0;
   // The answer after a `startOver`: from here on it is the running turn from its start.
-  if (rid && m.type === "replay_begin" && _seqSeen.value[rid] === Infinity) delete _seqSeen.value[rid];
+  if (rid && m.type === "replay_begin" && rid === askedAnew) {
+    askedAnew = "";
+    delete _seqSeen.value[rid];
+  }
   if (rid && sq && !UNSEQUENCED_TYPES.has(String(m.type)) && sq <= (_seqSeen.value[rid] || 0)) return;
   onEvent(m);
   if (sessionEventListener && rid && rid === currentId.value && (sq || m.type === "replay_end")) {
