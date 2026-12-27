@@ -1199,6 +1199,29 @@ def test_a_cell_that_ended_with_its_kernel_does_not_cost_the_variables(daemon, w
         assert daemon.cell("print(x)")["stdout"].strip() == "42"
 
 
+def test_ordinary_cells_do_not_cost_the_variables(daemon):
+    """Each of them alone kept every variable from coming back."""
+
+    daemon.cell("x = 41 + 1\n")
+    branch = daemon.fork()
+    for code in (
+        "y = (1",
+        "tmp = 1\na = tmp\ndel tmp",
+        "b = 0\nfor v in [1, 2]:\n    b += v\ndel v",
+        "n: int\nc = 3",
+        "try:\n    d = int('a')\nexcept ValueError as e:\n    d = str(e)",
+        "def f(p):\n    match p:\n        case [u, w]:\n            return u + w\ng = f([1, 2])",
+        "h = [i2 for i in range(3) if (i2 := i * 2)]",
+    ):
+        daemon.cell(code)
+    names = "print(sorted(name for name in dir() if not name.startswith('_')), x)"
+    left = daemon.cell(names)["stdout"]
+    body = _there_and_back(daemon, branch)
+    assert _namespace(body) == ("active", True), body
+    assert daemon.cell(names)["stdout"] == left
+    assert left.endswith("] 42\n")
+
+
 def test_a_cell_that_was_interrupted_may_have_changed_the_variables(daemon):
     """That kernel went on, so nobody knows what they were."""
 

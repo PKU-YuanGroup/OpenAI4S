@@ -162,6 +162,63 @@ def test_recipe_leaves_out_a_cell_that_left_nothing(ended):
         assert recipe["namespace_coverage"] == "unverified", error
 
 
+@pytest.mark.parametrize(
+    ("language", "error"),
+    [
+        ("python", "SyntaxError: '(' was never closed (<cell 2>, line 1)"),
+        ("r", "ParseError: <text>:2:0: unexpected end of input"),
+    ],
+)
+def test_recipe_leaves_out_a_cell_of_which_nothing_ran(language, error):
+    code = "x = (1" if language == "python" else "x <- (1"
+    recipe = build_recovery_recipe(
+        [
+            _cell("a = 1" if language == "python" else "a <- 1", 1, language=language),
+            _cell(code, 2, language=language, status="error", error=error),
+        ],
+        generation_refs={language: {"bootstrap": _manifest(language)}},
+        artifact_hashes={},
+    )
+
+    assert recipe["namespace_coverage"] == "verified"
+    assert len(recipe["steps"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("language", "first", "helper", "later"),
+    [
+        ("python", "a = 1", "tmp = a\nb = tmp\ndel tmp", "c = b"),
+        ("r", "a <- 1", "tmp <- a\nb <- tmp\nrm(tmp)", "c <- b"),
+    ],
+)
+def test_recipe_runs_a_cell_again_that_deletes_its_own_helper(
+    language, first, helper, later
+):
+    """The helper comes from no other Cell, and nobody has to find it afterwards."""
+
+    def recipe(*sources):
+        return build_recovery_recipe(
+            [_cell(code, i, language=language) for i, code in enumerate(sources, 1)],
+            generation_refs={language: {"bootstrap": _manifest(language)}},
+            artifact_hashes={},
+        )
+
+    whole = recipe(first, helper, later)
+    assert whole["namespace_coverage"] == "verified"
+    assert whole["required_symbols"] == {language: ["a", "b", "c"]}
+    assert whole["steps"][1]["payload"]["required_symbols"] == ["a"]
+
+    # A Cell that uses the name after that did not run in this order.
+    left = recipe(first, helper, later.replace("b", "tmp"))
+    assert left["steps"][2]["payload"]["manual_reasons"] == [
+        "unresolved input symbols: tmp"
+    ]
+    # One that sets it anew does have it.
+    again = recipe(first, helper + "\n" + first.replace("a", "tmp"), later)
+    assert again["namespace_coverage"] == "verified"
+    assert again["required_symbols"] == {language: ["a", "b", "c", "tmp"]}
+
+
 @pytest.mark.parametrize("text", sorted(RESTART_STEP_TEXT.values()))
 def test_recipe_keeps_a_cell_that_says_so_itself(text):
     session = {

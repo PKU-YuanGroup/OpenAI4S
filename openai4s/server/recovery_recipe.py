@@ -22,12 +22,13 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from openai4s.execution.dependencies import (
+    cell_never_ran,
+    left_undefined,
     normalize_string_list,
     ran_in_own_kernel,
 )
 from openai4s.kernel.recovery import BootstrapManifest, replay_safety_error
 from openai4s.server.cell_run import (
-    CELL_CANCELLED_BEFORE_START_MESSAGE,
     CELL_CANCELLED_MESSAGE,
     CELL_CANCELLED_RESET_UNAVAILABLE_MESSAGE,
     CELL_TIMEOUT_MESSAGE,
@@ -179,7 +180,8 @@ def build_recovery_recipe(
             cell.get("producing_cell_id")
             or f"cell-{cell.get('state_revision') or index + 1}"
         )
-        required = tuple(sorted(set(reads) | set(deletes)))
+        helpers = left_undefined(cell)
+        required = tuple(sorted(set(reads) | (set(deletes) - set(writes))))
         runtime_symbols = _runtime_symbols(language)
         language_producers = producers.setdefault(language, {})
         dependency_cells = sorted(
@@ -240,6 +242,8 @@ def build_recovery_recipe(
             if successful:
                 live_symbols.setdefault(language, set()).discard(name)
         for name in writes:
+            if name in helpers:
+                continue
             language_producers[name] = cell_id if not reasons else None
             if successful:
                 live_symbols.setdefault(language, set()).add(name)
@@ -275,9 +279,9 @@ def build_recovery_recipe(
 _STOPPED_WITH_IT = frozenset(
     {*RESTART_STEP_TEXT.values(), *KERNEL_STOPPED_STEP_TEXT.values()}
 )
-#: How one ends whose kernel died or was reset, and one that never began. The error
-#: of the code itself begins with "Traceback".
-_LEFT_NOTHING = tuple(
+#: How one ends whose kernel died or was reset. An error of the code itself begins
+#: with "Traceback".
+_KERNEL_GONE = tuple(
     message.partition(" ({")[0]
     for message in (
         KERNEL_EXITED_MESSAGE,
@@ -285,7 +289,6 @@ _LEFT_NOTHING = tuple(
         CELL_TIMEOUT_RESET_UNAVAILABLE_MESSAGE,
         CELL_CANCELLED_MESSAGE,
         CELL_CANCELLED_RESET_UNAVAILABLE_MESSAGE,
-        CELL_CANCELLED_BEFORE_START_MESSAGE,
     )
 )
 
@@ -293,10 +296,12 @@ _LEFT_NOTHING = tuple(
 def _left_nothing(cell: Mapping[str, Any]) -> bool:
     """Whether nothing that a Cell did can be in a variable, whatever it did."""
 
+    if cell_never_ran(cell):
+        return True
     error = str(cell.get("error") or "")
     if cell.get("interrupted") and error in _STOPPED_WITH_IT:
         return True
-    return error.startswith(_LEFT_NOTHING)
+    return error.startswith(_KERNEL_GONE)
 
 
 def _manual_reasons(
