@@ -109,6 +109,7 @@ describe.each(ways)("deleting a $kind in which remote jobs may run", ({ kind, pa
     expect(askConfirm.mock.calls[asked]![1]).toEqual({
       title: "3 remote jobs may still be running",
       danger: true,
+      unasked: true, // the answer may take a while, and the person may be typing
       okLabel: "Delete anyway",
       cancelLabel: `Keep ${kind}`,
     });

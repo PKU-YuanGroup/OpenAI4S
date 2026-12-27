@@ -570,7 +570,11 @@ describe("F-20 modal focus trap", () => {
     expect(close).toHaveBeenCalledTimes(2);
   });
 
-  describe("a notice, which comes on its own", () => {
+  describe.each([
+    ["a notice", (dialog: typeof import("./dialog")) => dialog.showNotice("Delete failed: internal error")],
+    ["a question to which an answer of the server led", (dialog: typeof import("./dialog")) =>
+      dialog.askConfirm("1 remote job may still be running", { danger: true, unasked: true })],
+  ])("%s, which comes on its own", (_what, show) => {
     let field: FakeEl;
     let notice: FakeEl;
     const dismissed = vi.fn();
@@ -585,8 +589,7 @@ describe("F-20 modal focus trap", () => {
       field = doc.createElement("textarea");
       doc.body.appendChild(field);
       field.focus();
-      const { showNotice } = await import("./dialog");
-      void showNotice("Delete failed: internal error").then(dismissed);
+      void show(await import("./dialog")).then(dismissed);
       notice = doc.body.children.at(-1)!;
       flush();
     });

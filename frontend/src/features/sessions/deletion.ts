@@ -153,6 +153,7 @@ export async function sendDeletion(path: string, kind: DeletedKind, own = ""): P
     const leave = await askConfirm(question.text, {
       title: question.title,
       danger: true,
+      unasked: true,
       okLabel: jobsLeftCopy("jobsLeft.delete"),
       cancelLabel: jobsLeftCopy("jobsLeft.keep." + kind),
     });
