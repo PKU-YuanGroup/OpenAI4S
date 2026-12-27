@@ -41,6 +41,10 @@ from openai4s.server.auto_mode_portability import (
 from openai4s.server.delivery import CompletionDeliveryService
 from openai4s.server.urls import artifact_version_url
 from openai4s.storage.annotations import settle_restored_annotation
+from openai4s.storage.background_cell_branches import (
+    background_cell_branches,
+    moved_checkpoints,
+)
 from openai4s.storage.delivery import json_sha256 as delivery_json_sha256
 from openai4s.storage.memories import MemoryLimitError
 from openai4s.storage.permissions import NetworkRuleRefused
@@ -2592,7 +2596,7 @@ class SessionPackageService:
 
             source_root = str(source["root_frame_id"])
             source_project = str(source["project_id"])
-            snapshots = documents["snapshots.json"]
+            background_branches, snapshots = self._placed_background_cells(documents)
             source_branches = list(snapshots.get("branches") or [])
             source_branch_ids = {str(item.get("branch_id")) for item in source_branches}
             source_branch_ids.add(source_root)
@@ -2642,6 +2646,8 @@ class SessionPackageService:
                 new_project_id,
                 documents["notebook.json"].get("cells") or [],
                 generation_map=generation_map,
+                branch_map=branch_map,
+                background_branches=background_branches,
             )
             self._import_attempts(
                 documents["ledger.json"].get("execution_attempts") or [],
@@ -3188,6 +3194,7 @@ class SessionPackageService:
             seen_revisions.add(revision)
             if str(cell.get("language") or "python").lower() not in {"python", "r"}:
                 raise SessionPackageError("cell language is invalid")
+            reference(cell.get("branch_id"), branch_ids, "cell branch")
             generation_id = cell.get("generation_id")
             if generation_id not in (None, "") and (
                 not isinstance(generation_id, str)
@@ -4083,6 +4090,42 @@ class SessionPackageService:
             return annotated
         return message
 
+    @staticmethod
+    def _placed_background_cells(
+        documents: Mapping[str, Any],
+    ) -> tuple[dict[str, str], dict[str, Any]]:
+        """The branches of the background Cells of an older package, by their id there.
+
+        In a package of 1.0.4 or older they do not name it. Its messages and
+        attempts say what they say in a database of that release, and its checkpoints
+        need the same correction. The second answer is the snapshots with it.
+        """
+        cells = documents["notebook.json"].get("cells") or []
+        snapshots = documents["snapshots.json"]
+        if all("branch_id" in cell for cell in cells):
+            return {}, snapshots
+        ledger = documents["ledger.json"]
+        group_branch = {
+            group.get("group_id"): group.get("branch_id")
+            for group in ledger.get("groups") or []
+        }
+        attempts = [
+            {**attempt, "branch_id": group_branch.get(attempt.get("group_id"))}
+            for attempt in ledger.get("execution_attempts") or []
+        ]
+        messages = documents["session.json"].get("messages") or []
+        branches = background_cell_branches(cells, messages, attempts)
+        checkpoints = snapshots.get("checkpoints") or []
+        first_branch = documents["session.json"]["source"]["root_frame_id"]
+        moved = {
+            checkpoint["checkpoint_id"]: checkpoint
+            for checkpoint in moved_checkpoints(
+                checkpoints, cells, attempts, branches, first_branch=first_branch
+            )
+        }
+        checkpoints = [moved.get(item["checkpoint_id"], item) for item in checkpoints]
+        return branches, {**snapshots, "checkpoints": checkpoints}
+
     def _import_cells(
         self,
         new_root: str,
@@ -4090,6 +4133,8 @@ class SessionPackageService:
         cells: list[Any],
         *,
         generation_map: Mapping[str, str],
+        branch_map: Mapping[str, str],
+        background_branches: Mapping[str, str],
     ) -> tuple[dict[str, str], dict[int, int]]:
         mapping = {
             str(item.get("producing_cell_id")): f"c-{uuid.uuid4().hex[:12]}"
@@ -4165,6 +4210,9 @@ class SessionPackageService:
                 # H-64: the recorded count, kept like the usage above; the
                 # store keeps only a positive integer.
                 egress_blocked=item.get("egress_blocked"),
+                branch_id=branch_map.get(
+                    item.get("branch_id") or background_branches.get(source_id, "")
+                ),
             )
         return mapping, revision_map
 

@@ -7,7 +7,7 @@ import { bytes } from "../artifacts/api";
 import { renderSheet } from "../artifacts/sheet";
 import { sessionBusyText } from "../chrome/session-busy";
 import { createUploadSession, uploadFiles, uploadTarget, type UploadCreation, type UploadResult } from "../chrome/upload";
-import { parseTable } from "../csv/csv";
+import { parseTable, type TableRows } from "../csv/csv";
 import { API, ApiError, api, apiErrorText } from "./api";
 import { projectFilesCopy as copy } from "./copy";
 import { $, closeModalEl, el } from "./dom";
@@ -33,7 +33,7 @@ type FilePreview = { path: string; name: string; content: string; size: number; 
  * same parser and sheet -- rather than as raw text. A preview cut at the size
  * cap ends mid-record, so its partial last line is left out.
  */
-function previewRows(name: string, text: string, truncated: boolean): Record<string, unknown>[] | null {
+function previewRows(name: string, text: string, truncated: boolean): TableRows | null {
   if (!/\.(csv|tsv)$/i.test(name)) return null;
   const rows = parseTable(text, { filename: name }, truncated);
   return rows && rows.length ? rows : null;

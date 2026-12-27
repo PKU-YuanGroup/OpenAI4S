@@ -103,7 +103,10 @@ vi.mock("./api", () => {
   }
   return { ApiError: MockApiError, api: vi.fn(), apiErrorText: String };
 });
-vi.mock("./chrome", () => ({ hint: vi.fn() }));
+vi.mock("./chrome", () => {
+  const hint = vi.fn();
+  return { hint, dropHint: vi.fn(), hintRefusal: vi.fn((say: () => string) => hint(say(), true)) };
+});
 vi.mock("./icon", () => ({ iconEl: () => new FakeEl("svg") }));
 vi.mock("./dom", () => ({
   $: (sel: string) => {
@@ -122,8 +125,9 @@ import { _openGen, currentId } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
 import { computeStatus } from "../../stores/timeline";
 import { _modalMode } from "../../stores/ui";
+import { queueRefusalText } from "../chrome/queue-refusal";
 import { ApiError, api } from "./api";
-import { hint } from "./chrome";
+import { dropHint, hint, hintRefusal } from "./chrome";
 import { computeT as t, openRunLocationDialog, refreshComputeStatus } from "./compute";
 import { closeModalEl, openModalEl } from "./dom";
 
@@ -141,6 +145,8 @@ beforeEach(() => {
   vi.mocked(openModalEl).mockClear();
   vi.mocked(closeModalEl).mockClear();
   vi.mocked(hint).mockClear();
+  vi.mocked(hintRefusal).mockClear();
+  vi.mocked(dropHint).mockClear();
   conv = new FakeEl("div");
   actions = conv.appendChild(new FakeEl("div", "conv-head-actions"));
   messages = conv.appendChild(new FakeEl("div"));
@@ -746,6 +752,24 @@ describe("run-location submission ownership", () => {
     expect(computeStatus.value?.unconfirmed).toBeUndefined();
     expect(computeStatus.value?.status?.location).toBe("cluster");
     expect(modalBody.texts()).not.toContain(t("compute.status.unconfirmed"));
+  });
+
+  it("says why a change of the location never got its turn", async () => {
+    daemon({ location: "cluster", readiness: { ready: true }, workload: { profile: "gpu" } }, [{ name: "gpu" }]);
+    const answered = vi.mocked(api).getMockImplementation()!;
+    const refused = { error: "server text", code: "execution_cancelled" };
+    vi.mocked(api).mockImplementation(async (path, options) => {
+      if (path.startsWith("/sessions/f/compute") && options?.method === "POST") throw new ApiError(refused, 409);
+      return answered(path, options);
+    });
+    await openRunLocationDialog("f");
+    option(t("compute.location.local")).onclick!();
+    await vi.waitFor(() => expect(hint).toHaveBeenCalled());
+    expect(hint).toHaveBeenLastCalledWith(queueRefusalText(refused), true);
+    // The line that the re-read after a switch leaves, and the next choice takes away.
+    expect(hintRefusal).toHaveBeenCalledWith(expect.any(Function), "location");
+    expect(dropHint).toHaveBeenCalledWith("location");
+    expect(computeStatus.value?.unconfirmed).toBeUndefined();
   });
 
   it("does not close or reopen the modal when a submitted change answers after dismissal", async () => {

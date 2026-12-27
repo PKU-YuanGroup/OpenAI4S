@@ -1,6 +1,6 @@
 import { el } from "./api";
 import { filesT } from "./copy";
-import { renderSheet } from "./sheet";
+import { renderSheet, type SheetRows } from "./sheet";
 import "./json-view.css";
 
 /**
@@ -112,7 +112,7 @@ export function jsonTree(value: unknown): HTMLElement {
  * text does not parse as JSON (a `.json` name over delimited text, say) there
  * is no document to show, and only the table is drawn, as before.
  */
-export function renderJsonTable(container: HTMLElement, rows: Record<string, unknown>[], text: string): void {
+export function renderJsonTable(container: HTMLElement, rows: SheetRows, text: string): void {
   let doc: unknown;
   try {
     doc = JSON.parse(text);

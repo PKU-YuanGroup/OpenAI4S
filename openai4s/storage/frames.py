@@ -298,6 +298,35 @@ _ACTIVITY_JOIN = (
 )
 
 
+def latest_state_revision(connection: sqlite3.Connection, root_frame_id: str) -> int:
+    """The highest number a Cell of this session has on record, or 0.
+
+    A Cell that is about to run has its number on its execution attempt, and one
+    that ended has it in the execution log, so both count. Indexed rows are
+    authoritative. The count of rows reserves ordinals for older unindexed rows
+    without fabricating per-row revision metadata for them.
+
+    The next Cell gets this number plus one. Hold the Store's lock from here
+    until that Cell or its attempt is written. Cells of one session start and end
+    on several threads, and two that read the same number get the same number.
+    """
+
+    row = connection.execute(
+        "SELECT (SELECT COUNT(*) FROM execution_log WHERE root_frame_id=?) "
+        "AS n,(SELECT MAX(COALESCE(state_revision,cell_index,0)) FROM "
+        "execution_log WHERE root_frame_id=?) AS logged_revision,"
+        "(SELECT MAX(a.state_revision) FROM execution_attempts AS a "
+        "JOIN action_groups AS g ON g.group_id=a.group_id "
+        "WHERE g.root_frame_id=?) AS attempt_revision",
+        (root_frame_id, root_frame_id, root_frame_id),
+    ).fetchone()
+    return max(
+        int(row["n"] or 0),
+        int(row["logged_revision"] or 0),
+        int(row["attempt_revision"] or 0),
+    )
+
+
 class FrameRepository:
     """Own the persisted conversation hierarchy on a Store connection.
 
@@ -1064,28 +1093,15 @@ class FrameRepository:
         }
 
     def latest_state_revision(self, root_frame_id: str) -> int:
-        """Return the durable session revision cursor used for the next Cell.
+        """The highest number a Cell of this session has on record, or 0.
 
-        Indexed historical rows are authoritative.  A count fallback reserves
-        ordinals for older unindexed rows without fabricating per-row revision
-        metadata for them.
+        For reading. By the time a caller could use it to number a new Cell,
+        another Cell may have taken the next number: ask for that with
+        ``next_revision`` where the Cell is written.
         """
 
         with self._lock:
-            row = self._connection.execute(
-                "SELECT (SELECT COUNT(*) FROM execution_log WHERE root_frame_id=?) "
-                "AS n,(SELECT MAX(COALESCE(state_revision,cell_index,0)) FROM "
-                "execution_log WHERE root_frame_id=?) AS logged_revision,"
-                "(SELECT MAX(a.state_revision) FROM execution_attempts AS a "
-                "JOIN action_groups AS g ON g.group_id=a.group_id "
-                "WHERE g.root_frame_id=?) AS attempt_revision",
-                (root_frame_id, root_frame_id, root_frame_id),
-            ).fetchone()
-        return max(
-            int(row["n"] or 0),
-            int(row["logged_revision"] or 0),
-            int(row["attempt_revision"] or 0),
-        )
+            return latest_state_revision(self._connection, root_frame_id)
 
     # --- semantic activity steps ------------------------------------
     def add_step(
@@ -1698,6 +1714,7 @@ class FrameRepository:
         root_frame_id: str | None = None,
         cell_index: int | None = None,
         state_revision: int | None = None,
+        next_revision: bool = False,
         kernel_id: str = "python",
         language: str = "python",
         visibility: str | None = None,
@@ -1709,7 +1726,22 @@ class FrameRepository:
         generation_id: str | None = None,
         inlined_script: Mapping[str, Any] | None = None,
         egress_blocked: int | None = None,
+        branch_id: str | None = None,
     ) -> str:
+        """Append one Cell to the execution log and return its id.
+
+        ``next_revision`` is for a Cell that has no number yet. It gets the
+        session's next one, as its ``cell_seq``, ``cell_index`` and
+        ``state_revision``, and :meth:`cell_detail` says which that was.
+
+        ``branch_id`` is for a Cell without an execution attempt, which would
+        otherwise say on which branch the Cell ran.
+        """
+        if next_revision:
+            if not root_frame_id:
+                raise ValueError("next_revision needs a root_frame_id")
+            if (cell_seq, cell_index, state_revision) != (None, None, None):
+                raise ValueError("next_revision numbers the Cell itself")
         cell_id = result.get("id") or f"c-{uuid.uuid4().hex[:12]}"
         script_json = _inlined_script_json(inlined_script)
         blocked = _egress_blocked(result, egress_blocked)
@@ -1730,6 +1762,9 @@ class FrameRepository:
             if result.get("interrupted")
             else ("error" if result.get("error") else "ok")
         )
+        # One hold of the lock from the read of the session's newest number to the
+        # write of the row. A Cell that another thread writes in between would
+        # take the number read here.
         with self._lock:
             reserved = self._connection.execute(
                 "SELECT state_revision FROM execution_attempts "
@@ -1737,91 +1772,103 @@ class FrameRepository:
                 "ORDER BY attempt_ordinal DESC LIMIT 1",
                 (cell_id,),
             ).fetchone()
-        reserved_revision = (
-            int(reserved["state_revision"]) if reserved is not None else None
-        )
-        if state_revision is None:
-            state_revision = (
-                reserved_revision if reserved_revision is not None else cell_index
+            reserved_revision = (
+                int(reserved["state_revision"]) if reserved is not None else None
             )
-        elif reserved_revision is not None and state_revision != reserved_revision:
-            raise ValueError("state_revision must match the durable execution attempt")
-        latest_revision = (
-            self.latest_state_revision(root_frame_id) if root_frame_id else 0
-        )
-        if state_revision is None and root_frame_id:
-            state_revision = latest_revision + 1
-        if state_revision is not None:
-            if isinstance(state_revision, bool) or not isinstance(state_revision, int):
-                raise TypeError("state_revision must be an integer")
-            if state_revision < 1:
-                raise ValueError("state_revision must be positive")
-            if (
-                root_frame_id
-                and reserved_revision is None
-                and state_revision <= latest_revision
-            ):
-                raise ValueError(
-                    "state_revision must advance the session revision cursor"
+            if state_revision is None:
+                state_revision = (
+                    reserved_revision if reserved_revision is not None else cell_index
                 )
-        # Execution history is an append-only audit record. A duplicate Cell ID
-        # means the caller is attempting to overwrite an already-observed
-        # execution, which must fail loudly instead of silently replacing its
-        # source, output, error, provenance, or timestamp.
-        self._execute(
-            "INSERT INTO execution_log(producing_cell_id,frame_id,"
-            "root_frame_id,project_id,cell_seq,cell_index,state_revision,"
-            "kernel_id,language,"
-            "status,origin,code,code_hash,visibility,pin,replay_policy,"
-            "variable_reads,variable_writes,variable_deletes,"
-            "mutation_uncertain,stdout,stderr,error,figures,files_read,"
-            "files_written,interrupted,wall_s,cpu_s,peak_rss_kb,created_at,"
-            "generation_id,inlined_script,egress_blocked) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
-            "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                cell_id,
-                frame_id,
-                root_frame_id,
-                project_id,
-                cell_seq,
-                cell_index,
-                state_revision,
-                kernel_id,
-                language,
-                status,
-                origin,
-                code,
-                dependencies.code_hash,
-                visibility,
-                1 if pin else 0,
-                replay_policy,
-                json.dumps(dependencies.reads, ensure_ascii=False),
-                json.dumps(dependencies.writes, ensure_ascii=False),
-                json.dumps(dependencies.deletes, ensure_ascii=False),
-                1 if dependencies.uncertain else 0,
-                result.get("stdout"),
-                result.get("stderr"),
-                result.get("error"),
-                json.dumps(figures or [], ensure_ascii=False),
-                json.dumps(files_read or [], ensure_ascii=False),
-                json.dumps(files_written or [], ensure_ascii=False),
-                1 if result.get("interrupted") else 0,
-                usage.get("wall_s"),
-                usage.get("cpu_s"),
-                usage.get("peak_rss_kb"),
-                self._clock_ms(),
-                generation_id,
-                script_json,
-                blocked,
-            ),
-        )
+            elif reserved_revision is not None and state_revision != reserved_revision:
+                raise ValueError(
+                    "state_revision must match the durable execution attempt"
+                )
+            latest_revision = (
+                self.latest_state_revision(root_frame_id) if root_frame_id else 0
+            )
+            if state_revision is None and root_frame_id:
+                state_revision = latest_revision + 1
+            if state_revision is not None:
+                if isinstance(state_revision, bool) or not isinstance(
+                    state_revision, int
+                ):
+                    raise TypeError("state_revision must be an integer")
+                if state_revision < 1:
+                    raise ValueError("state_revision must be positive")
+                if (
+                    root_frame_id
+                    and reserved_revision is None
+                    and state_revision <= latest_revision
+                ):
+                    raise ValueError(
+                        "state_revision must advance the session revision cursor"
+                    )
+            if next_revision:
+                cell_seq = cell_index = state_revision
+            # Execution history is an append-only audit record. A duplicate Cell ID
+            # means the caller is attempting to overwrite an already-observed
+            # execution, which must fail loudly instead of silently replacing its
+            # source, output, error, provenance, or timestamp.
+            self._execute(
+                "INSERT INTO execution_log(producing_cell_id,frame_id,"
+                "root_frame_id,project_id,cell_seq,cell_index,state_revision,"
+                "kernel_id,language,"
+                "status,origin,code,code_hash,visibility,pin,replay_policy,"
+                "variable_reads,variable_writes,variable_deletes,"
+                "mutation_uncertain,stdout,stderr,error,figures,files_read,"
+                "files_written,interrupted,wall_s,cpu_s,peak_rss_kb,created_at,"
+                "generation_id,inlined_script,egress_blocked,branch_id) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
+                "?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    cell_id,
+                    frame_id,
+                    root_frame_id,
+                    project_id,
+                    cell_seq,
+                    cell_index,
+                    state_revision,
+                    kernel_id,
+                    language,
+                    status,
+                    origin,
+                    code,
+                    dependencies.code_hash,
+                    visibility,
+                    1 if pin else 0,
+                    replay_policy,
+                    json.dumps(dependencies.reads, ensure_ascii=False),
+                    json.dumps(dependencies.writes, ensure_ascii=False),
+                    json.dumps(dependencies.deletes, ensure_ascii=False),
+                    1 if dependencies.uncertain else 0,
+                    result.get("stdout"),
+                    result.get("stderr"),
+                    result.get("error"),
+                    json.dumps(figures or [], ensure_ascii=False),
+                    json.dumps(files_read or [], ensure_ascii=False),
+                    json.dumps(files_written or [], ensure_ascii=False),
+                    1 if result.get("interrupted") else 0,
+                    usage.get("wall_s"),
+                    usage.get("cpu_s"),
+                    usage.get("peak_rss_kb"),
+                    self._clock_ms(),
+                    generation_id,
+                    script_json,
+                    blocked,
+                    branch_id,
+                ),
+            )
         return cell_id
 
     def list_cells(
         self, root_frame_id: str, *, branch_id: str | None = None
     ) -> list[dict]:
-        """Return a session's notebook execution log oldest first."""
+        """Return a session's notebook execution log oldest first.
+
+        With ``branch_id``, only the Cells that ran on that branch. The execution
+        attempt of a Cell says which one that is. A background Cell has no attempt
+        and says it itself. A Cell that no record places is on the first branch.
+        """
         branch_filter = ""
         params: list[Any] = [root_frame_id]
         if branch_id is not None:
@@ -1829,15 +1876,12 @@ class FrameRepository:
                 " AND (EXISTS (SELECT 1 FROM execution_attempts AS ba "
                 "JOIN action_groups AS bg ON bg.group_id=ba.group_id "
                 "WHERE ba.producing_cell_id=e.producing_cell_id "
-                "AND bg.root_frame_id=? AND bg.branch_id=?)"
+                "AND bg.root_frame_id=? AND bg.branch_id=?) "
+                "OR (COALESCE(e.branch_id,e.root_frame_id)=? AND NOT EXISTS "
+                "(SELECT 1 FROM execution_attempts AS any_attempt "
+                "WHERE any_attempt.producing_cell_id=e.producing_cell_id)))"
             )
-            params.extend((root_frame_id, branch_id))
-            if branch_id == root_frame_id:
-                branch_filter += (
-                    " OR NOT EXISTS (SELECT 1 FROM execution_attempts AS legacy "
-                    "WHERE legacy.producing_cell_id=e.producing_cell_id)"
-                )
-            branch_filter += ")"
+            params.extend((root_frame_id, branch_id, branch_id))
         with self._lock:
             rows = self._connection.execute(
                 "SELECT e.producing_cell_id,e.cell_index,e.state_revision,"

@@ -48,6 +48,12 @@ MAX_MEMORIES = 50_000
 MAX_STATE_BYTES = 64 << 20
 
 _REVIEW_KINDS = ("review", "review_settings")
+#: A review step as a checkpoint has it that was taken before the review ended.
+_UNFINISHED_REVIEW = {
+    "status": "error",
+    "summary": "Review unavailable",
+    "output": {"verdict": "unavailable", "reason": "saved_before_end"},
+}
 _REVIEW_SETTING_NAMES = {
     "auto_review": "review:auto:{root_frame_id}",
     "reviewer_model": "review:model:{root_frame_id}",
@@ -126,6 +132,16 @@ def _json_value(raw: Any, fallback: Any) -> Any:
         return json.loads(raw)
     except (TypeError, ValueError):
         return fallback
+
+
+def _comment_place(item: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    """The kind and locator of a comment; one from a package may be anything."""
+    kind, locator = item.get("kind"), item.get("locator")
+    try:
+        located = isinstance(json.loads(locator), dict)  # type: ignore[arg-type]
+    except (TypeError, ValueError, RecursionError):
+        located = False
+    return (kind if isinstance(kind, str) else None, locator if located else None)
 
 
 class CheckpointStateRepository:
@@ -267,6 +283,18 @@ class CheckpointStateRepository:
             # must never be advertised as available for activation.
             self._validated_state(row)
             return self._decode(row, include_state=include_state)
+
+    def is_current(self, checkpoint_id: str) -> bool:
+        """Whether a checkpoint has the plans, reviews and memories as they are now."""
+
+        with self._lock:
+            row = self._row(self._text("checkpoint_id", checkpoint_id))
+            if row is None:
+                return False
+            state = self._capture_state(
+                str(row["root_frame_id"]), str(row["project_id"])
+            )
+        return _sha256(_canonical_json(state)) == row["state_sha256"]
 
     def list(
         self,
@@ -551,7 +579,9 @@ class CheckpointStateRepository:
                 self._restore_plans(state["plans"], root_frame_id)
                 review = state["review"]
                 self._restore_review_steps(review["steps"], root_frame_id)
-                self._restore_annotations(review["annotations"], root_frame_id)
+                annotation_count = self._restore_annotations(
+                    review["annotations"], root_frame_id
+                )
                 self._restore_review_settings(review["settings"], root_frame_id)
                 memory = self._restore_memories(
                     state["memory"]["entries"], project_id, root_frame_id
@@ -573,7 +603,7 @@ class CheckpointStateRepository:
             "review": {
                 "applied": True,
                 "step_count": len(state["review"]["steps"]),
-                "annotation_count": len(state["review"]["annotations"]),
+                "annotation_count": annotation_count,
                 "settings_count": sum(
                     1
                     for item in state["review"]["settings"].values()
@@ -1044,6 +1074,15 @@ class CheckpointStateRepository:
         self._reject_foreign_ids("plans", "plan_id", "frame_id", root_frame_id, plans)
         self._connection.execute("DELETE FROM plans WHERE frame_id=?", (root_frame_id,))
         for item in plans:
+            # As deleting the file does: the plan stays, without the link to it.
+            artifact_id = item.get("artifact_id")
+            if (
+                self._connection.execute(
+                    "SELECT 1 FROM artifacts WHERE artifact_id=?", (artifact_id,)
+                ).fetchone()
+                is None
+            ):
+                artifact_id = None
             self._connection.execute(
                 "INSERT INTO plans(plan_id,frame_id,project_id,title,rationale,"
                 "confidence,steps,status,step_status,artifact_id,created_at,"
@@ -1059,7 +1098,7 @@ class CheckpointStateRepository:
                     _canonical_json(item.get("steps") or []).decode("utf-8"),
                     item.get("status") or "draft",
                     _canonical_json(item.get("step_status") or {}).decode("utf-8"),
-                    item.get("artifact_id"),
+                    artifact_id,
                     int(item.get("created_at") or 0),
                     int(item.get("updated_at") or 0),
                 ),
@@ -1076,6 +1115,10 @@ class CheckpointStateRepository:
             (root_frame_id, *_REVIEW_KINDS),
         )
         for item in steps:
+            if item.get("status") == "running":
+                # Its end was written where it ran, or nowhere, and it would go on
+                # for good. A review that still runs writes its result over this.
+                item = {**item, **_UNFINISHED_REVIEW}
             self._connection.execute(
                 "INSERT INTO frame_steps(step_id,frame_id,seq,kind,title,summary,"
                 "input,output,status,created_at,updated_at) "
@@ -1097,7 +1140,8 @@ class CheckpointStateRepository:
 
     def _restore_annotations(
         self, annotations: list[dict[str, Any]], root_frame_id: str
-    ) -> None:
+    ) -> int:
+        """Put the snapshot's comments back and return how many there are."""
         self._reject_foreign_ids(
             "annotations",
             "annotation_id",
@@ -1161,12 +1205,16 @@ class CheckpointStateRepository:
                 "AND state IN ('reserved','pending')",
                 (self._clock_ms(), holder, root_frame_id),
             )
+        restored = 0
         for item in annotations:
             artifact = self._connection.execute(
                 "SELECT root_frame_id FROM artifacts WHERE artifact_id=?",
                 (item.get("artifact_id"),),
             ).fetchone()
-            if artifact is None or artifact["root_frame_id"] != root_frame_id:
+            if artifact is None:
+                # The file was deleted, and its comments with it.
+                continue
+            if artifact["root_frame_id"] != root_frame_id:
                 raise ValueError("checkpoint annotation Artifact is unavailable")
             settled = settle_restored_annotation(item)
             self._connection.execute(
@@ -1188,8 +1236,8 @@ class CheckpointStateRepository:
                 # matches on the holder. Unresolvable by any UI action.
                 "INSERT INTO annotations(annotation_id,root_frame_id,artifact_id,"
                 "artifact_name,rel_x,rel_y,number,body,status,created_at,"
-                "updated_at,version_id,checksum,reservation_id) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "updated_at,version_id,checksum,reservation_id,kind,locator) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     item["annotation_id"],
                     root_frame_id,
@@ -1205,8 +1253,12 @@ class CheckpointStateRepository:
                     item.get("version_id"),
                     item.get("checksum"),
                     settled.get("reservation_id"),
+                    # Without them a comment on a PDF or a page has no place.
+                    *_comment_place(item),
                 ),
             )
+            restored += 1
+        return restored
 
     def _restore_review_settings(
         self, settings: Mapping[str, Any], root_frame_id: str

@@ -396,6 +396,44 @@ describe("sanitizeBranches / revert", () => {
   });
 });
 
+describe("branchUndoFromProjection", () => {
+  const checkpoint = (id: string, parent: string, reason: string, undo = "") => ({
+    checkpoint_id: id,
+    parent_checkpoint_id: parent,
+    reason,
+    metadata: undo ? { undo_checkpoint_id: undo } : {},
+  });
+  const revert = checkpoint("cp-revert", "cp-undo", "revert_continue", "cp-undo");
+  const offer = (head: string, ...checkpoints: unknown[]) =>
+    branchUndoFromProjection(
+      sanitizeBranches({
+        branch_id: "br",
+        capabilities: { revert: true },
+        branches: [{ branch_id: "br", head_checkpoint_id: head, checkpoints }],
+      }),
+    );
+
+  it("still offers it after the branch was left and opened again", () => {
+    const undo = { branch_id: "br", revert_checkpoint_id: "cp-revert" };
+    const left = checkpoint("cp-left", "cp-revert", "branch_left");
+    const opened = checkpoint("cp-opened", "cp-left", "branch_opened");
+    expect(offer("cp-revert", revert)).toEqual(undo);
+    expect(offer("cp-left", left, revert)).toEqual(undo);
+    // Two of one millisecond are listed in any order.
+    expect(offer("cp-opened", left, revert, opened)).toEqual(undo);
+  });
+
+  it("offers none once something else was done since", () => {
+    const cell = checkpoint("cp-cell", "cp-revert", "cursor_cell");
+    const left = checkpoint("cp-left", "cp-cell", "branch_left");
+    expect(offer("cp-cell", cell, revert)).toBeNull();
+    expect(offer("cp-left", left, cell, revert)).toBeNull();
+    // The revert is not among the listed ones, or the list goes in a circle.
+    expect(offer("cp-left", checkpoint("cp-left", "cp-gone", "branch_left"))).toBeNull();
+    expect(offer("cp-left", checkpoint("cp-left", "cp-left", "branch_left"))).toBeNull();
+  });
+});
+
 describe("sanitizeContext / security / delegations / compute", () => {
   it("keeps omitted reasons and compaction history", () => {
     const ctx = sanitizeContext({

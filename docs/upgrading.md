@@ -3,8 +3,8 @@
 [中文说明](upgrading_zh.md)
 
 An install that is already on 1.0.4 reads "Upgrading to the release after
-1.0.4" before the first start of that release; it adds no migration. An
-install that is already on 1.0.3 reads "Upgrading to 1.0.4" before the
+1.0.4" before the first start of that release; its first open migrates schema
+52 to 53. An install that is already on 1.0.3 reads "Upgrading to 1.0.4" before the
 first start of 1.0.4; 1.0.4 adds no migration. An install that is already
 on 1.0.2 reads "Upgrading to 1.0.3" before the first start of 1.0.3; one
 that goes straight to 1.0.4 reads that section and "Upgrading to 1.0.4",
@@ -30,7 +30,7 @@ fixed earlier release, which may not be the one just before it; "How a release
 tests the upgrade" at the end of this page says which data and which channel
 that covers and how to roll back.
 
-## Upgrading to the release after 1.0.4 (schema 52, no migration)
+## Upgrading to the release after 1.0.4 (schema 52 → 53)
 
 Stop the daemon (`openai4s stop`, then check `openai4s status`) and copy the
 whole data directory while nothing is running, including any
@@ -47,13 +47,23 @@ that is not a backup.
 Where the data directory is, and what to back up for a container, is the same
 as in "Upgrading to 1.0.1" below.
 
-This release adds no migration. Its database is schema 52, as 1.0.4's is, so
-the first open of a 1.0.4 database runs no migration, adds no row to
-`schema_migrations` and makes no `.bak` copy. For the same reason 1.0.4 does
-not refuse a database that this release has opened. Go back with the copy you
-made all the same. Stop the new daemon, move the upgraded directory aside
-(keep it: it is the only copy of anything created after the upgrade) and
-restore the copy:
+The first command that opens the database migrates it from schema 52 to 53.
+The migration records itself in `schema_migrations`:
+
+| Version | Adds |
+| --- | --- |
+| 53 | `execution_log_branch`: a nullable `execution_log.branch_id`, the branch on which a background Cell ran. In a session with more than one branch, a background Cell that an earlier release recorded gets it if another record says which branch that was (see "Background Cells and branches" below). Every other Cell keeps NULL. A checkpoint says up to which Cell it covers its branch, and that number is corrected for the Cells that moved. No other row is changed |
+
+As in every upgrade, the migration first copies the database, here to
+`openai4s.db.v52.bak`. Once the upgrade succeeds, the copy is renamed
+`openai4s.db.pre-upgrade.bak` and replaces the one that the upgrade before
+left. "Upgrading to 1.0.3" below says what it holds and when to delete it. It
+is the database alone, so it does not replace the copy you made above.
+
+Downgrade is unsupported: 1.0.4 refuses a schema 53 database with
+`future_schema` before it writes anything. To go back to 1.0.4, stop the new
+daemon, move the upgraded directory aside (keep it: it is the only copy of
+anything created after the upgrade) and restore the copy you made:
 
 ```bash
 mv ~/.openai4s ~/.openai4s-after-upgrade
@@ -69,11 +79,9 @@ Install 1.0.4 again before anything opens the restored copy: for PyPI,
 
 Before you stop the new daemon, refresh the open jobs of sandbox providers
 (`byoc:*`), and cancel those that are still running. The copy knows nothing of a
-job that was submitted after it was made, while its sandbox goes on billing. And
-if 1.0.4 opens the upgraded database, it lists these jobs but does not find their
-results: it calls them running until you cancel them.
+job that was submitted after it was made, while its sandbox goes on billing.
 
-Three changes can need an edit in your own scripts:
+Four changes can need an edit in your own scripts:
 
 - **An empty list of child agents.** `host.collect([])` returns an empty
   result at once. In 1.0.4 an empty list meant every direct child, and without
@@ -107,6 +115,22 @@ Three changes can need an edit in your own scripts:
   For the same reason a declared lifetime has to be at least eleven minutes now,
   or ten and the job's `timeout_seconds` if that is less than a minute. A shorter
   one is refused.
+- **Deleting a session, a branch or a project that still has remote jobs.**
+  1.0.4 deleted it without a word. Its jobs went on, a rented sandbox went on
+  billing, and nothing in the app could list or cancel them any more. While a
+  job may still be running there, on whichever branch, `DELETE /frames/{id}`,
+  `DELETE /frames/{id}/branches/{branch_id}` and `DELETE /projects/{id}` now
+  answer `409 remote_jobs_running` and delete nothing. The answer says how many
+  jobs there are and where. If the record of jobs cannot be read, they answer
+  `503 compute_record_unavailable` and delete nothing either. A script that means
+  to leave the jobs sends the request again with `?leave_remote_jobs=1`. The page
+  asks a second time instead, and says how to stop them. The old `app.js` UI
+  (`OPENAI4S_WEBUI=legacy`) does neither. It only shows the refusal: to stop a
+  job, or to delete all the same, open the default workbench. Jobs that 1.0.4
+  left behind in this way are still not listed. If you deleted something while
+  its jobs were running, look for them on the host, or in the provider's own
+  console. A Cell or a sub-agent that has been stopped, by you or by a deletion,
+  can submit no more jobs; 1.0.4 sent one that came after the interrupt.
 
 What else changes:
 
@@ -121,6 +145,26 @@ What else changes:
   Also, a message with a very long word in it, such as a DNA sequence of 100,000
   letters, no longer keeps every other request waiting for minutes while its
   turn begins.
+- **Stopping a kernel.** In 1.0.4 and earlier, stopping the kernel in the moment in
+  which a message or a Cell had just started could leave the two waiting for each
+  other. So could stopping it while others were queued, when the running one ended
+  at once. That session then ran nothing more, and could be neither stopped nor
+  deleted until the daemon was restarted. Stop now always comes back: it first
+  cancels what is queued, then what is running, and a Cell that had only just
+  started is recorded as cancelled before any of its code ran. A review that you
+  asked for ends with it; in 1.0.4, Stop and the deletion of the session waited
+  until the reviewer's model had answered. A message that you sent while another
+  branch was being opened can be cancelled and stopped, which 1.0.4 could not do. A
+  Start or a Restart that waited for that branch is refused, and you can press it
+  again; 1.0.4 started a kernel for the branch that you had left, and nothing could
+  stop it. Deleting a session in the moment in which its Cell or message starts
+  leaves no kernel behind.
+- **Several windows at once.** When two or more windows opened at the same
+  moment, as when a browser restores its tabs, 1.0.4 on macOS could refuse some
+  of their requests, and a page then stayed blank or came up without its styles.
+  Up to 128 connections can now wait for the daemon, where 1.0.4 let five wait.
+  The relay that you run for shared sessions and the port that cluster workers
+  dial now let as many wait.
 - **A session exported as Markdown.** Under each Cell stands the image that
   this Cell saved, with the version and the name the file has now. 1.0.4 used
   the file's newest version, and only under the first Cell that wrote a file of
@@ -213,11 +257,20 @@ What else changes:
   running until a cancel is confirmed, because it may have finished its work.
   A job that its sandbox reports as over without an exit code gets a note as
   well, because the sandbox may still be billing. A refresh also lists only
-  the files that it brought back. 1.0.4 listed whatever had changed in the
+  files that have come back from the job. 1.0.4 listed whatever had changed in the
   workspace meanwhile, such as a file that a Cell was still writing. And when
   a Cell that was running at the time ended, 1.0.4 listed the job's files
-  again, as that Cell's own. Now a Cell lists them only if it wrote to them
-  itself. Files that a cancel brings back are treated in the same way.
+  again, as that Cell's own. Now a Cell does not list what a refresh has brought
+  back, unless it wrote to it itself. Files that a cancel brings back are treated
+  in the same way.
+- **The agent asking after a remote job.** The agent asks for a job's result
+  again and again until the job is over. In 1.0.4 each of these requests listed
+  whatever had changed in the workspace meanwhile, such as a file that a
+  background Cell (`host.exec_background`) was still writing. That file got one
+  more version every time, even while the job was still running. Now such a
+  request lists only files that have come back from a remote job. So a file that a
+  sub-agent, or a program that a Cell has left running, writes in that time is not
+  listed by the way any more: `host.save_artifact("name")` in a Cell lists it.
 - **Where a fold or a score was computed.** When a Cell has called
   `host.fold` or `host.score_mutations`, Provenance names the machine and the
   engine for the files that the Cell wrote. 1.0.4 could put this on files that
@@ -235,6 +288,46 @@ What else changes:
   it itself, or wrote it through `host`. What a thread, a compiled library or
   another program wrote names none, and neither does a file that two Cells wrote
   at the same time. What 1.0.4 already recorded is not corrected.
+- **A background Cell that ends while another Cell starts.** When a background
+  Cell (`host.exec_background`) ended at the very moment another Cell started,
+  1.0.4 left one of the two out of the Notebook. Either the other Cell answered
+  `internal error` although it had run to its end, and if it was the agent's,
+  the whole turn failed. Or the background Cell was missing, and nothing said
+  so. Files that the missing Cell had written were listed, but the Cell they
+  came from was not there. Now both Cells are in the Notebook, with numbers in a
+  row. What 1.0.4 has left out is not added.
+- **Background Cells and branches.** A background Cell (`host.exec_background`) is
+  now in the Notebook of the branch on which it ran, and of each branch that was
+  made from that one later. 1.0.4 listed it on the session's first branch wherever
+  it had run, and on no other. Exports, shares and reviews had it on the wrong
+  branch too, and so could a new branch that was made from a checkpoint of the
+  first. The upgrade moves the background Cells that earlier releases recorded, if
+  another record says where they ran. That is so for one that you started in the
+  Notebook, and for one that the agent started in 1.0.3 or later. One that the
+  agent started in 1.0.2 stays on the first branch, and so does each one of a
+  session that you had imported from a package before the upgrade. Where Cells
+  move, the session's checkpoints are corrected with them, so a branch that was
+  made from a checkpoint, or went back to one, has the right background Cells as
+  well. When you import a package that an earlier release exported, the same rules
+  apply. On any branch but the first, the automatic review of a turn could also be
+  without the Cells of that turn, even with no background Cell in the session. It
+  has them now.
+- **Variables of a session with background Cells.** A background Cell has a kernel
+  of its own, so what it assigns is not in the kernel of the session. 1.0.4 took it
+  for a part of that kernel. Once a background Cell had assigned a variable, the
+  session's first branch, and each branch that was made from it later, could not be
+  restored: neither "Restore checkpoint" nor a switch to the branch brought any
+  variable of the session back. A Cell that used the same name could be marked out
+  of date. The agent was told that a background Cell of yours had run in the kernel
+  that it shares with you. None of this happens now. A checkpoint that an earlier
+  release made still has the old steps, so the variables can be lost once more
+  after the upgrade. The next Cell or message on a branch makes a new checkpoint,
+  and so does a switch away from it. One thing is as before: a Cell that calls
+  `host.exec_background` and also assigns a variable, such as `job = ...` or
+  `code = ...`, or has an import, a `def` or a `for` loop, is not run again, and a
+  branch with such a Cell does not get its variables back. Print the id instead of
+  keeping it, and write the code inside the call or assign it in a Cell of its own:
+  `print(host.exec_background(code)["exec_id"])`.
 - **A remote job whose host does not answer.** When a refresh cannot ask the
   host, because the network is down, the sign-in is refused or the machine is
   off, the page now says so, and the job carries a note until its host answers
@@ -351,10 +444,50 @@ What else changes:
   Restoring, renaming, deleting, uploading and importing files give this reason in
   the interface's language, and a refused restore gives it in the version history,
   which used to cover it.
-- **Stopping a kernel.** The question before it, in the Notebook and in the
+- **Deleting a project from its settings.** Before it deletes a project that has a
+  project folder, the server saves the local history into that folder, and keeps
+  the project when it cannot, for example because the folder was moved. Project
+  settings now gives this reason in the interface's language, with the way to
+  delete the project all the same: remove the path of the project folder, press
+  Save, then delete. The files in the folder are kept. In 1.0.4 the dialog covered
+  the reason, so Delete seemed to do nothing.
+- **A project folder that does not answer.** From 0.3.1 to 1.0.4, one project
+  folder that did not answer, such as one on a network drive that was cut off, held
+  up every project: nothing more was saved to the other folders, and each deletion
+  of a session or a project waited ten seconds and was refused, also where no
+  folder was linked. Removing the path of that folder did not help while another
+  project had one. Now it holds up only its own project. Its sessions are still
+  kept while they cannot be saved, and are deleted at once when the path has been
+  removed. One limit is left: for the ten seconds that a deletion of that project
+  waits for the folder, no other project can be deleted, because only one is
+  deleted at a time. A crash, or a stop while a slow drive was being written to,
+  could also leave a folder in a state in which nothing more was saved to it and
+  nothing in its project could be deleted. A save that is cut off no longer does
+  that, and a folder that 1.0.4 has left like this is saved to again. A session in
+  such a project that you delete while OpenAI4S is stopping is now kept, and the
+  page says why, if it can no longer be saved. 1.0.4 deleted it, and its last
+  messages and files were missing from the folder.
+- **What a stop cancels.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
   that the stop is not confirmed and does not send it again.
+- **Why something was refused, and what a deletion does.** Starting, restarting or
+  stopping a kernel, running a Cell by hand, opening, making or deleting a branch,
+  an export and a share can be refused, because the session is busy, was just
+  stopped or is opening another branch. The page now says in the interface's
+  language that nothing was done, why, and what to do, and the line stays until
+  there is something else to say or you try again. 1.0.4 showed the server's
+  English sentence, and after a change of the branch it was gone at once. When you
+  open or revert a branch, the line names the files that have been deleted: up to
+  three of them, and how many there are. The branch panel names up to eight. While
+  a session is being deleted, its row in the sidebar says so. A session whose
+  history cannot be saved, because its project folder is gone, is still kept, but
+  the page now says how to delete it all the same. When a session or its project is
+  deleted in one window, the other ones leave it at once, also after a lost
+  connection, and what was typed there stays in the message box. In 1.0.4 they went
+  on showing the sessions of a deleted project. On a team server, the windows of
+  everybody who could see a deleted session are told. In 1.0.4 only those of an
+  administrator were.
 - **Narrow windows.** Where the window is 900 px wide or less, the panel on the
   right covers the whole page. The status line under the composer, which says
   what a stop, a cancel or a refresh achieved, is now repeated at the foot of
@@ -384,9 +517,14 @@ What else changes:
   JSON table names its columns, where 1.0.4 listed pieces of the file's text. A
   CSV whose lines end with a carriage return alone, as Excel's "CSV (Macintosh)"
   writes them, is shown as a table. One with thousands of blank or equal column
-  names no longer stops the page for seconds. In Markdown, a code span inside a
-  formula keeps its text; 1.0.4 drew a placeholder in its place, and a link with
-  such a formula in its address led elsewhere.
+  names no longer stops the page for seconds. The columns stand in the order of
+  the file. 1.0.4 put names that are whole numbers first, in the viewer and, for
+  JSON, on the card: `gene,0,24` was drawn as `0, 24, gene`, and a table with 100
+  or more numbered samples opened without its `gene` column. The card of a JSON
+  table counts every column, as the viewer does; 1.0.4 counted those of the first
+  record. In Markdown, a code
+  span inside a formula keeps its text; 1.0.4 drew a placeholder in its place,
+  and a link with such a formula in its address led elsewhere.
 - **Diagnostics.** The page shows what the app's network policy does with a
   request (`ask` included) and which network a new local kernel is expected to
   have. It says so when no Cell can run with the current settings and, until the
@@ -401,7 +539,60 @@ What else changes:
   reason. A sub-agent's own notebook now lists the files its Cells wrote, and
   its clean form embeds the images among them whose names end in .png, .jpg,
   .jpeg, .gif or .svg, within the usual size limits; other files are listed by
-  name.
+  name. The Markdown form calls each Cell by its number in the Notebook; on a
+  branch, 1.0.4 counted them from 1.
+- **Switching branches and back.** A branch that you come back to is now as you
+  left it. In 1.0.4, opening a branch went back to its last Cell or message. Files
+  that an upload, or a refresh or cancel of a remote job, had added after that were
+  no longer listed, although they were still on disk. Once a file had been edited,
+  replaced or renamed on the page after that, the branch could not be opened again;
+  nor could one that had held a file deleted since. All of these open now, with the
+  files that are in the branch's folder, and so do the branches that 1.0.4 could
+  not open. The page names the files that were deleted. A deletion or a new name
+  still goes for all branches of the session. A remote job's files that arrive
+  after you have left its branch are listed when you open that branch again. A file
+  that 1.0.4 had already dropped from the list may not come back by itself: it is
+  still in the branch's folder, and `host.save_artifact("name")` in a Cell lists it
+  again. Variables are restored by running Cells again, as before. But if one of
+  these Cells read a file that was changed, renamed or deleted since, no variable
+  is restored. In 1.0.4 one could come back with a value that it had never had, and
+  it was reported as restored. The page names the variables and these files. Run
+  the Cells again to have them back, and once more after each later restart or
+  switch: "Restore checkpoint" does not bring them back either. As before, a value
+  can come back different when a Cell read something that OpenAI4S does not
+  compare: a file outside the session's folder, one that a library opens without
+  Python, as RDKit and `sqlite3` do, one over 64 MiB that is not listed in the
+  session, or one that was not there yet when the Cell looked for it. So can a
+  value that a library drew at random without a seed, as `df.sample(3)` does. A
+  Cell that was running when OpenAI4S crashed or was killed no longer keeps the
+  variables of the session from being restored. One that was running at
+  `openai4s stop` or Ctrl-C still does. A review that had not ended when you left
+  its branch no longer looks as if it ran for good when you come back.
+- **Going back to a checkpoint with a file that you have deleted since.** In 1.0.4
+  this failed with `internal error`, and the session then refused every message, Cell
+  and upload (`423`), also after a restart. It works now, and the page names the file
+  that is not there. A session that 1.0.4 left like this takes messages and Cells
+  again after the upgrade.
+- **Uploads that kept OpenAI4S from starting.** In 1.0.4 and earlier, OpenAI4S
+  could refuse to start after a file had been uploaded or edited on the page. It
+  said `artifact upload recovery could not be verified`. This was the end of an
+  upload (`upload commit failed`) when another branch of the session had got a file
+  of that name after the two had parted, or when a revert had taken the file back.
+  It also came from a very long name, on Linux of about 75 Chinese characters or
+  226 letters, from a program that was still writing to the file that was replaced,
+  and from an upload that was interrupted when that file had been changed since its
+  last version. Such uploads go through now, and another branch keeps its own file.
+  If your OpenAI4S does not start for this reason, it starts after the upgrade: an
+  upload that was interrupted is completed or taken back, and a file that a program
+  has put there or written to meanwhile is kept. Should a damaged record still keep
+  it from starting, `openai4s serve` names that file and says what to do. The file
+  of an upload that failed was not kept: upload it again. On a Mac, uploading
+  `Late.txt` where the session has a `late.txt` now makes a new version of it;
+  1.0.4 listed two files for the one on the disk.
+- **Dataclasses in a Cell.** In a Python Cell, `@dataclass` on a class with a field
+  such as `x: int` always failed with `AttributeError: 'NoneType' object has no
+  attribute '__dict__'`. It works now. Annotations in a Cell are still text, as after
+  `from __future__ import annotations`; `typing.get_type_hints` gives the types.
 - **What an API client sees change.**
   `POST /frames/{fid}/compute/tasks/{job_id}/cancel` answers 409
   `already_terminal`, with how the job ended in `task`, for a job of this
@@ -418,6 +609,14 @@ What else changes:
   its sandbox. `hint` is no longer one fixed sentence: it says why a cancel did
   not go through, if the record does. A job of another session, or one that does
   not exist, is still 404.
+  A request that waits for its turn, such as `POST /frames/{fid}/kernel/start`
+  behind a running Cell, answers 409 `execution_cancelled` when Stop cancels it
+  there, and 409 `branch_changed` when the session has switched to another branch
+  meanwhile. 1.0.4 answered 500 to the first, and could do the second for the
+  branch that was left. A checkpoint, a revert or its undo with the `branch_id` of
+  a branch that is not open answers 409 `branch_changed` too. 1.0.4 answered 500 to
+  the last two, and to the first it saved the files and comments of the open branch
+  as those of the named one.
   `POST /frames/{fid}/compute/tasks/{job_id}/refresh` answers `polled: false`
   when the job's host gave no usable answer; 1.0.4 answered `true` there as
   well. In `GET /diagnostics/status`,
@@ -426,6 +625,11 @@ What else changes:
   Cell; 1.0.4 answered as if its Cells ran. It now always carries
   `if_self_test_fails`, the `state` if the sandbox fails the self-test that a
   new kernel runs.
+  `POST /frames/{fid}/branches/{branch_id}/activate` no longer answers 500 when
+  the files in the branch's folder were changed after its last checkpoint, or
+  when one of them was deleted. `dimensions.workspace` counts the changed ones,
+  and `dimensions.artifacts.missing` names the deleted ones. `checkpoint_id` can
+  be a checkpoint that the switch has just taken.
 
 ## Upgrading to 1.0.4 (schema 52, no migration)
 

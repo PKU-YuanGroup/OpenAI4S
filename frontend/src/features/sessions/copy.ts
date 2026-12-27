@@ -45,6 +45,8 @@ export const projectFilesCopy = copyLookup({
     overlapsData: "A project folder cannot contain, or be inside, the OpenAI4S data folder.",
     localOnly: "Project folders are available only when OpenAI4S runs on this computer for one user.",
     accessDenied: "OpenAI4S cannot read this folder. On macOS, allow the app or terminal that runs OpenAI4S in System Settings → Privacy & Security → Files and Folders.",
+    deleteHistoryUnsaved: "the local history could not be saved to the project folder. To delete the project without this last save, first remove the path from the “Project folder” field in Project settings and press Save. The files in the folder are kept. Details: {0}",
+    deleteSessionHistoryUnsaved: "the local history could not be saved to the project folder, so nothing was deleted. To delete the session without this last save, first remove the path from the “Project folder” field in Project settings and press Save. The files in the folder are kept. Details: {0}",
   },
   zh: {
     folder: "项目文件夹（可选）",
@@ -88,6 +90,8 @@ export const projectFilesCopy = copyLookup({
     overlapsData: "项目文件夹不能包含 OpenAI4S 数据目录，也不能位于其中。",
     localOnly: "项目文件夹仅在 OpenAI4S 以本机单用户方式运行时可用。",
     accessDenied: "OpenAI4S 无法读取这个文件夹。在 macOS 上，请在「系统设置 → 隐私与安全性 → 文件与文件夹」中允许运行 OpenAI4S 的应用或终端访问它。",
+    deleteHistoryUnsaved: "本地历史没能存进项目文件夹。不需要再存的话，请先在项目设置中删掉「项目文件夹」一栏里的路径并点「保存」，再删除项目；文件夹里的文件都会保留。详情：{0}",
+    deleteSessionHistoryUnsaved: "本地历史没能存进项目文件夹，所以什么都没有删除。不需要再存的话，请先在项目设置中删掉「项目文件夹」一栏里的路径并点「保存」，再删除会话；文件夹里的文件都会保留。详情：{0}",
   },
 });
 
@@ -245,7 +249,8 @@ export function sessionCopy(
     | "foldersError"
     | "retry"
     | "exportWebPage"
-    | "emptyOpen",
+    | "emptyOpen"
+    | "deleting",
   value?: string | number,
 ): string {
   const copy = LANG === "en" ? {
@@ -254,12 +259,14 @@ export function sessionCopy(
     retry: "Retry reading",
     exportWebPage: "Export read-only web page",
     emptyOpen: "The open session appears here once you send its first message",
+    deleting: "Deleting…",
   } : {
     sessionsError: "无法读取会话列表，可重试读取。",
     foldersError: "无法读取文件夹。",
     retry: "重试读取",
     exportWebPage: "导出只读网页",
     emptyOpen: "发出第一条消息后，当前会话会出现在这里",
+    deleting: "正在删除…",
   };
   return copy[key].replace("{0}", value == null ? "" : String(value));
 }
@@ -434,6 +441,61 @@ export const branchDeleteCopy = copyLookup({
     "branchDelete.mainLine": "主线不能删除。",
     "branchDelete.busy": "会话正在运行，请等它结束后再删除分支。",
     "branchDelete.notFound": "分支「{0}」已经不存在了。",
+  },
+});
+
+/**
+ * The second question of a deletion, asked when remote jobs may still run in what is
+ * to be deleted (`deletion.ts`). Its buttons name what they do: "Cancel" is what one
+ * presses to stop a job.
+ */
+export const jobsLeftCopy = copyLookup({
+  en: {
+    "jobsLeft.one": "1 remote job may still be running",
+    "jobsLeft.many": "{0} remote jobs may still be running",
+    "jobsLeft.unread": "Remote jobs may still be running: their record could not be read",
+    "jobsLeft.goesOn.session":
+      "Deleting the session does not stop a remote job: it goes on running, and a rented sandbox goes on billing. After the deletion the app no longer lists the job, and you can no longer cancel it or collect its files here.",
+    "jobsLeft.goesOn.branch":
+      "Deleting the branch does not stop a remote job: it goes on running, and a rented sandbox goes on billing. After the deletion the app no longer lists the job, and you can no longer cancel it or collect its files here.",
+    "jobsLeft.goesOn.project":
+      "Deleting the project does not stop a remote job: it goes on running, and a rented sandbox goes on billing. After the deletion the app no longer lists the job, and you can no longer cancel it or collect its files here.",
+    "jobsLeft.line": "• {0}: {1} ({2})",
+    "jobsLeft.branch": "Branch “{0}”",
+    "jobsLeft.session": "Session “{0}”",
+    "jobsLeft.sessionBranch": "Session “{0}”, branch “{1}”",
+    "jobsLeft.unlisted": "• Not listed here: {0}",
+    "jobsLeft.stop.session": "To stop a job, keep the session, open the branch it is on, and cancel it under {0}.",
+    "jobsLeft.stop.branch": "To stop a job, keep the branch, switch to it, and cancel the job under {0}.",
+    "jobsLeft.stop.project":
+      "To stop a job, keep the project, open the session and the branch it is on, and cancel it under {0}.",
+    "jobsLeft.keep.session": "Keep session",
+    "jobsLeft.keep.branch": "Keep branch",
+    "jobsLeft.keep.project": "Keep project",
+    "jobsLeft.delete": "Delete anyway",
+  },
+  zh: {
+    "jobsLeft.one": "还有 1 个远程任务可能在运行",
+    "jobsLeft.many": "还有 {0} 个远程任务可能在运行",
+    "jobsLeft.unread": "可能还有远程任务在运行：没能读出任务记录",
+    "jobsLeft.goesOn.session":
+      "删除会话不会停止远程任务：任务会继续运行，租用的沙箱会继续计费。删除之后，应用里不再列出这些任务，也无法再取消它们或收回文件。",
+    "jobsLeft.goesOn.branch":
+      "删除分支不会停止远程任务：任务会继续运行，租用的沙箱会继续计费。删除之后，应用里不再列出这些任务，也无法再取消它们或收回文件。",
+    "jobsLeft.goesOn.project":
+      "删除项目不会停止远程任务：任务会继续运行，租用的沙箱会继续计费。删除之后，应用里不再列出这些任务，也无法再取消它们或收回文件。",
+    "jobsLeft.line": "• {0}：{1} 个（{2}）",
+    "jobsLeft.branch": "分支「{0}」",
+    "jobsLeft.session": "会话「{0}」",
+    "jobsLeft.sessionBranch": "会话「{0}」的分支「{1}」",
+    "jobsLeft.unlisted": "• 这里没有列出的：{0} 个",
+    "jobsLeft.stop.session": "要停止某个任务，请先保留会话，打开它所在的分支，在「{0}」里取消它。",
+    "jobsLeft.stop.branch": "要停止某个任务，请先保留分支，切换到这个分支，在「{0}」里取消它。",
+    "jobsLeft.stop.project": "要停止某个任务，请先保留项目，打开它所在的会话和分支，在「{0}」里取消它。",
+    "jobsLeft.keep.session": "保留会话",
+    "jobsLeft.keep.branch": "保留分支",
+    "jobsLeft.keep.project": "保留项目",
+    "jobsLeft.delete": "仍然删除",
   },
 });
 

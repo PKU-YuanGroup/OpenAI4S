@@ -300,7 +300,14 @@ def _fill_the_queue(client):
         client.runner._queue_execution(
             state, owner="agent", owner_id=f"j{index}", reason="fill"
         )
-    return finish
+
+    def _finish():
+        # No thread waits for these. If the first of them got its turn, closing the
+        # session would wait a minute for it to give that up.
+        client.runner.executions.drain_queued(client.frame_id, reason="test over")
+        finish()
+
+    return _finish
 
 
 def test_a_full_queue_says_so_instead_of_claiming_a_server_fault(client):

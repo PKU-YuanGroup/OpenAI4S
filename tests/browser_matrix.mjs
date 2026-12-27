@@ -16,6 +16,9 @@
 
 const REQUESTED = (process.argv.find((a) => a.startsWith("--browser=")) || "").split("=")[1];
 const ENGINES = REQUESTED ? [REQUESTED] : ["chromium", "firefox", "webkit"];
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { authenticate, redactSecrets } from "./browser_auth.mjs";
 import { editorChecks } from "./browser_editor.mjs";
 import { filesChecks } from "./browser_files.mjs";
@@ -374,6 +377,69 @@ async function runEngine(engineName) {
       const detail = await probe(frameId);
       await refusesUnknownFrame(probe);
       return detail;
+    });
+
+    // ---- project settings: a deletion the daemon refuses ------------------
+    // The daemon saves a linked project's local history into its folder before
+    // it deletes the project, and keeps the project when it cannot. The reason
+    // used to go to the composer status line, which the open dialog covers: the
+    // DOM had it and nobody could read it. So ask the engine what is on top.
+    await check(engineName, "a refused project deletion says why in its dialog", async () => {
+      const name = `matrix-linked-${engineName}-${Date.now()}`;
+      const folder = fs.mkdtempSync(path.join(os.tmpdir(), "openai4s-matrix-"));
+      const elsewhere = `${folder}-moved`;
+      const dialog = page.locator("#proj-modal");
+      try {
+        const made = await api("/projects", { method: "POST", data: { name, folder_path: folder } });
+        if (made.status >= 400) throw new Error(`POST /projects → ${made.status} ${JSON.stringify(made.body)}`);
+        const project = made.body.project_id;
+        const session = await api("/frames", { method: "POST", data: { project_id: project } });
+        if (session.status >= 400) throw new Error(`POST /frames → ${session.status}`);
+        await page.evaluate(() => window.showDashboard());
+        await page.locator("#dash-projects .d-row").filter({ hasText: name }).waitFor();
+        await page.evaluate(([fid, pid]) => window.openConversation(fid, pid), [session.body.id, project]);
+        const settings = await page.evaluate(() => window.t("proj.menu.settings"));
+        const remove = async () => {
+          await page.locator("#proj-btn").click();
+          await page.getByRole("menuitem", { name: settings, exact: true }).click();
+          await page.locator("#pm-delete").click();
+          await page.locator(".app-dialog-modal .app-dialog-ok").click();
+        };
+
+        fs.renameSync(folder, elsewhere);
+        await remove();
+        const reason = page.locator("#pm-error");
+        await reason.waitFor({ timeout: 10000 });
+        // Save is what the reason asks for, so it has to be in reach as well.
+        const covered = await page.evaluate(() => ["pm-error", "pm-create"].filter((id) => {
+          const node = document.getElementById(id);
+          const box = node.getBoundingClientRect();
+          return [box.top + 2, box.bottom - 2].some(
+            (y) => !node.contains(document.elementFromPoint(box.left + box.width / 2, y)),
+          );
+        }));
+        if (covered.length) throw new Error(`out of sight after the refusal: ${covered.join(", ")}`);
+        const text = await reason.textContent();
+        if (!text.includes("project folder not found")) throw new Error(`the reason is not in it: ${text}`);
+        if (!/“Project folder”|「项目文件夹」/.test(text)) throw new Error(`the way out is not in it: ${text}`);
+
+        // Doing what it says works: unlink the folder, save, delete.
+        await page.locator("#pm-folder").fill("");
+        await page.locator("#pm-create").click();
+        await dialog.waitFor({ state: "hidden" });
+        await remove();
+        await dialog.waitFor({ state: "hidden" });
+        // Its session was open, so the page goes home when it has read the list
+        // again. Until then it is not ready for the check below, which opens one.
+        await page.locator("#dashboard").waitFor();
+        const listed = await api("/projects");
+        if (listed.body.projects.some((row) => row.project_id === project)) throw new Error("the project is still listed");
+        return "refused, unlinked, deleted";
+      } finally {
+        // Left open by a failure, the dialog would cover the check below.
+        await page.evaluate(() => document.getElementById("proj-modal").classList.add("hidden"));
+        for (const left of [folder, elsewhere]) fs.rmSync(left, { recursive: true, force: true });
+      }
     });
 
     // ---- composer: typing + Enter is the only way to send ----------------

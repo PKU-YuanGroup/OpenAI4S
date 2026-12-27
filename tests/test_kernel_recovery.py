@@ -855,6 +855,40 @@ def test_non_replayable_step_yields_partial_and_preserves_old_generation():
     assert old["alive"] is True
 
 
+def test_a_cell_whose_input_was_changed_is_skipped_and_the_file_is_named():
+    published = []
+    executed = []
+    recipe = RecoveryRecipe(
+        steps=(
+            RecoveryStep(
+                "replay_cell",
+                {
+                    "language": "python",
+                    "code": "total = sum(values)",
+                    "changed_inputs": ["data/a.csv"],
+                },
+                REPLAY_SAFE,
+                step_id="read-the-old-file",
+            ),
+        )
+    )
+
+    result = _orchestrator(_Candidate(), [], published, executed).restore(
+        root_frame_id="root",
+        branch_id=None,
+        manifest=_manifest(),
+        recipe=recipe,
+        source_generation_id="old",
+    )
+
+    assert result.status == "partial"
+    assert result.skipped_steps == ("read-the-old-file",)
+    issue = result.issues[0]
+    assert (issue["type"], issue["files"]) == ("non_replayable", ["data/a.csv"])
+    assert "data/a.csv" in issue["reason"]
+    assert executed == published == []
+
+
 def test_replay_step_source_hash_is_rechecked_before_execution():
     candidate = _Candidate()
     executed = []
@@ -914,11 +948,14 @@ def test_validation_failure_is_partial_and_bootstrap_failure_is_failed():
         root_frame_id="root",
         branch_id=None,
         manifest=_manifest(),
-        recipe=RecoveryRecipe(required_symbols={"python": ("model",)}),
+        recipe=RecoveryRecipe(required_symbols={"python": ("model", "df")}),
         source_generation_id="old",
     )
     assert partial.status == "partial"
-    assert partial.issues[0]["type"] == "missing_symbols"
+    # The candidate had the data, but it is dropped.
+    assert partial.issues == (
+        {"type": "missing_symbols", "language": "python", "names": ["df", "model"]},
+    )
     assert candidate.shutdown_calls == 1
 
     broken = _Candidate("candidate-broken")

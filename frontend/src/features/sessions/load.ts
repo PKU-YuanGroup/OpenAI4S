@@ -452,6 +452,36 @@ export function syncCurrentTitle(): void {
   }
 }
 
+/** Sessions whose deletion was sent and is not answered yet: it can take a minute. */
+const deletingSessions = new Set<string>();
+
+export function isDeleting(fid: string): boolean {
+  return deletingSessions.has(fid);
+}
+
+/**
+ * The row of such a session looks busy and says so in place of its badges. It is
+ * painted where it is: the focus goes back to its menu button, from which the
+ * deletion was started. A list that is drawn again asks for it (`sessionRow`).
+ */
+export function markDeleting(fid: string, on: boolean): void {
+  if (on) deletingSessions.add(fid);
+  else deletingSessions.delete(fid);
+  $("#session-list")?.querySelectorAll<HTMLElement>(".session").forEach((row) => {
+    if (row.dataset.frameId === fid) paintDeleting(row, on);
+  });
+}
+
+function paintDeleting(row: HTMLElement, on: boolean): void {
+  row.classList.toggle("deleting", on);
+  row.querySelector(".s-badge.deleting")?.remove();
+  if (on) {
+    row.setAttribute("aria-busy", "true");
+    const badge = el("span", "s-badge run deleting", sessionCopy("deleting"));
+    row.insertBefore(badge, row.querySelector(".s-menu"));
+  } else row.removeAttribute("aria-busy");
+}
+
 export function sessionRow(f: SessionLike): HTMLElement {
   // A turn blocked on an approval request is not just "running": the server
   // says so for every session, and this tab knows it for the one on screen.
@@ -524,6 +554,7 @@ export function sessionRow(f: SessionLike): HTMLElement {
     }
   };
   d.onclick = open;
+  if (f.id && isDeleting(f.id)) paintDeleting(d, true);
   return d;
 }
 

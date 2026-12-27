@@ -11,12 +11,17 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import stat
+import time
+import uuid
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
+from openai4s.kernel.recovery import BootstrapManifest
 from openai4s.server.action_timeline import ActionTimelineService
 from openai4s.server.errors import GatewayError
 from openai4s.server.execution_sources import ExecutionSourcesService
@@ -25,6 +30,8 @@ from openai4s.server.recovery_control import RecoveryControlService
 from openai4s.server.recovery_recipe import build_recovery_recipe
 from openai4s.server.renderers import RendererRegistry
 from openai4s.server.session_branching import (
+    BRANCH_LEFT,
+    BRANCH_OPENED,
     BranchDeletionRefused,
     SessionBranchingService,
 )
@@ -236,6 +243,9 @@ class _SnapshotFacade:
     def get_checkpoint(self, checkpoint_id: str) -> dict | None:
         return self.store.get_session_checkpoint(checkpoint_id)
 
+    def checkpoint_state_is_current(self, checkpoint_id: str) -> bool:
+        return self.store.checkpoint_state_is_current(checkpoint_id)
+
     def get_checkpoint_for_source(
         self, root_frame_id: str, *, source_kind: str, source_id: str
     ) -> dict | None:
@@ -331,6 +341,24 @@ class SessionDomainService:
             ),
         }
 
+    def _open_branch(self, root_frame_id: str, branch_id: str | None) -> str:
+        """The open branch, which has to be the one that the caller means.
+
+        A page names the branch that it shows, and another window may have opened
+        a different one since. The files, comments and settings that are in place
+        are then not those of the branch it names: a checkpoint of that branch
+        would put them where its own were.
+        """
+
+        current = self.store.active_session_branch(root_frame_id)
+        if branch_id and branch_id != current:
+            raise GatewayError(
+                409,
+                "another branch of the session is open; nothing was done",
+                "branch_changed",
+            )
+        return current
+
     def create_checkpoint(
         self,
         root_frame_id: str,
@@ -342,7 +370,7 @@ class SessionDomainService:
     ) -> dict:
         return self.branching.create_checkpoint(
             root_frame_id,
-            branch_id=(branch_id or self.store.active_session_branch(root_frame_id)),
+            branch_id=self._open_branch(root_frame_id, branch_id),
             reason=reason,
             expected_head=expected_head,
             metadata=metadata,
@@ -667,7 +695,14 @@ class SessionDomainService:
         *,
         branch_id: str,
     ) -> dict[str, Any]:
-        """Validate and materialize the exact branch head before publication."""
+        """Validate the exact branch head and make sure its folder is there.
+
+        The files in a branch's folder are the branch's files, also when they
+        were changed after its last checkpoint: they are never written over or
+        brought back here. ``workspace_differs`` says that they are not what
+        the checkpoint recorded. Only a folder with nothing in it is filled from
+        the checkpoint, as for the other branches of an imported session.
+        """
 
         branch = self.store.get_session_branch(branch_id)
         if (
@@ -694,35 +729,80 @@ class SessionDomainService:
             raise ValueError("branch head has no workspace snapshot")
         workspace = Path(self._workspace(root_frame_id, branch_id)).resolve()
         workspace.mkdir(parents=True, exist_ok=True)
-        preview = self.cas.preview_restore(
-            str(tree_id),
-            workspace,
-            baseline_tree_id=str(tree_id),
+        preview: dict[str, int | None] = dict.fromkeys(
+            (
+                "writes_count",
+                "deletes_count",
+                "preserved_untracked_count",
+                "changed_count",
+                "missing_count",
+            ),
+            0,
         )
-        if preview.get("conflicts"):
-            raise RuntimeError("branch workspace changed after its head checkpoint")
-        restored = self.cas.restore(
-            str(tree_id),
-            workspace,
-            baseline_tree_id=str(tree_id),
-        )
-        if not restored.get("applied"):
-            raise RuntimeError("branch workspace could not be materialized")
+        if any(workspace.iterdir()):
+            changes = self._workspace_changes(workspace, str(tree_id))
+            preview.update(changes)
+            differs = any(count != 0 for count in changes.values())
+        else:
+            differs = False
+            preview["writes_count"] = self._fill_workspace(
+                root_frame_id, branch_id, workspace, str(tree_id)
+            )
         return {
             "root_frame_id": root_frame_id,
             "branch_id": branch_id,
             "checkpoint_id": str(checkpoint_id),
             "checkpoint": checkpoint,
             "workspace": workspace,
-            "materialized": True,
-            "workspace_preview": {
-                "writes_count": len(preview.get("writes") or ()),
-                "deletes_count": len(preview.get("deletes") or ()),
-                "preserved_untracked_count": len(
-                    preview.get("preserved_untracked") or ()
-                ),
-            },
+            "workspace_differs": differs,
+            "workspace_preview": preview,
         }
+
+    def _workspace_changes(
+        self, workspace: Path, tree_id: str
+    ) -> dict[str, int | None]:
+        """How many files are not what the tree recorded; None is not known.
+
+        A folder that cannot be compared does not keep the branch from being
+        opened: what cannot be read is reported by whatever reads it next.
+        """
+
+        try:
+            preview = self.cas.preview_restore(
+                tree_id, workspace, baseline_tree_id=tree_id
+            )
+        except (KeyError, OSError, ValueError):
+            return {"changed_count": None, "missing_count": None}
+        missing = sum(item["observed_blob"] is None for item in preview["conflicts"])
+        return {
+            "preserved_untracked_count": len(preview["preserved_untracked"]),
+            "changed_count": len(preview["conflicts"]) - missing,
+            "missing_count": missing,
+        }
+
+    def _fill_workspace(
+        self, root_frame_id: str, branch_id: str, workspace: Path, tree_id: str
+    ) -> int:
+        """Write a tree into a branch's empty folder, all of it or nothing.
+
+        Next time the folder is taken as it is, so one that a crash left half
+        full would lose the other files for good. They are written beside it,
+        where the session's branches are, and then take its place.
+        """
+
+        if not self.cas.get_tree(tree_id)["entries"]:
+            return 0
+        beside = Path(self._workspace(root_frame_id, f"{branch_id}:opening")).resolve()
+        if beside == workspace:
+            raise RuntimeError("branch workspaces must be isolated from each other")
+        shutil.rmtree(beside)
+        try:
+            written = self.cas.materialize(tree_id, beside)["written"]
+            workspace.rmdir()
+            beside.rename(workspace)
+        finally:
+            shutil.rmtree(beside, ignore_errors=True)
+        return len(written)
 
     def publish_activation(
         self,
@@ -731,23 +811,83 @@ class SessionDomainService:
         branch_id: str,
         checkpoint_id: str,
         expected_current_branch_id: str,
+        workspace_differs: bool = False,
     ) -> dict[str, Any]:
+        """Make the branch the active one, as it is now.
+
+        When that is not what its head recorded, the branch gets a new head
+        that does, under ``checkpoint``.
+        """
+
         result = self.store.activate_session_branch_checkpoint(
             root_frame_id=root_frame_id,
             branch_id=branch_id,
             checkpoint_id=checkpoint_id,
             expected_current_branch_id=expected_current_branch_id,
+            restore_rules=False,
+            workspace=self._workspace(root_frame_id, branch_id),
         )
+        artifacts = result["artifacts"]
+        if workspace_differs or artifacts["added_count"] or artifacts["missing_count"]:
+            opened = self._keep_branch(root_frame_id, branch_id, reason=BRANCH_OPENED)
+            if opened is not None:
+                result["checkpoint"] = opened
+                checkpoint_id = str(opened["checkpoint_id"])
         self._record_domain_event(
             {
                 "type": "branch_activated",
                 "root_frame_id": root_frame_id,
                 "branch_id": branch_id,
                 "checkpoint_id": checkpoint_id,
+                # Going back to a branch that has not changed is a switch as well.
+                "operation_id": f"switch-{uuid.uuid4().hex}",
                 "ok": True,
             }
         )
         return result
+
+    def leave_branch(self, root_frame_id: str, branch_id: str) -> dict | None:
+        """Keep the branch as it is, so that opening it again finds it so.
+
+        A branch is opened from its head checkpoint, and only Cells, messages
+        and the person's own checkpoints leave one. What happened after the
+        last of them is kept here. The caller has stopped everything that the
+        branch was running.
+        """
+
+        # The listed files are those of the open branch, and this one is no
+        # longer open when an earlier request in the queue has left it.
+        if self.store.active_session_branch(root_frame_id) != branch_id:
+            return None
+        return self._keep_branch(root_frame_id, branch_id, reason=BRANCH_LEFT)
+
+    def _keep_branch(
+        self, root_frame_id: str, branch_id: str, *, reason: str
+    ) -> dict | None:
+        """An internal checkpoint, or a warning on record: never in the way.
+
+        A branch that is as its head has it needs no other one. Looking at a
+        branch and going back would push the person's own checkpoints out of
+        the list.
+        """
+
+        try:
+            return self.branching.create_checkpoint(
+                root_frame_id,
+                branch_id=branch_id,
+                reason=reason,
+                internal=True,
+                only_if_changed=True,
+            )
+        except Exception as error:  # noqa: BLE001 - the switch goes on without it
+            self._record_cursor_checkpoint_warning(
+                root_frame_id,
+                branch_id=branch_id,
+                source_kind="branch",
+                source_id=branch_id,
+                error=error,
+            )
+            return None
 
     def revert_preview(
         self,
@@ -769,9 +909,7 @@ class SessionDomainService:
         target_checkpoint_id: str,
         branch_id: str | None = None,
     ) -> dict[str, Any]:
-        selected = branch_id or self.store.active_session_branch(root_frame_id)
-        if selected != self.store.active_session_branch(root_frame_id):
-            raise ValueError("revert requires the current active branch")
+        selected = self._open_branch(root_frame_id, branch_id)
         result = self.branching.revert_and_continue(
             root_frame_id,
             branch_id=selected,
@@ -786,9 +924,7 @@ class SessionDomainService:
         revert_checkpoint_id: str,
         branch_id: str | None = None,
     ) -> dict[str, Any]:
-        selected = branch_id or self.store.active_session_branch(root_frame_id)
-        if selected != self.store.active_session_branch(root_frame_id):
-            raise ValueError("undo requires the current active branch")
+        selected = self._open_branch(root_frame_id, branch_id)
         result = self.branching.undo_revert(
             root_frame_id,
             branch_id=selected,
@@ -1023,6 +1159,9 @@ class SessionDomainService:
 
     # Composition internals ----------------------------------------------------
     def _checkpoint_state(self, root_frame_id: str, branch_id: str) -> dict[str, Any]:
+        # Before anything is read: what is registered from here on may be
+        # missing below, and opening the branch looks for it by this time.
+        read_at = int(time.time() * 1000)
         frame = self.store.get_frame(root_frame_id)
         if frame is None:
             raise KeyError(f"unknown session {root_frame_id!r}")
@@ -1045,19 +1184,13 @@ class SessionDomainService:
             default=0,
         )
         workspace = Path(self._workspace(root_frame_id, branch_id)).resolve()
-        generations = self.store.list_kernel_generations(
-            root_frame_id,
-            branch_id=branch_id,
+        branch = self.store.get_session_branch(branch_id) or {}
+        head = self.store.get_session_checkpoint(
+            str(branch.get("head_checkpoint_id") or "")
         )
-        latest: dict[str, dict] = {}
-        for generation in generations:
-            language = str(generation.get("language") or "")
-            if language and (
-                language not in latest
-                or int(generation.get("ordinal") or 0)
-                >= int(latest[language].get("ordinal") or 0)
-            ):
-                latest[language] = generation
+        latest, generation_cursor = self._latest_generations(
+            root_frame_id, branch_id, head or {}, cells
+        )
         generation_refs = {
             language: {
                 key: generation.get(key)
@@ -1072,6 +1205,13 @@ class SessionDomainService:
             }
             for language, generation in latest.items()
         }
+        inherited_refs = self._inherited_generation_refs(
+            head or {},
+            workspace,
+            own=latest,
+            python_env=frame.get("runtime_env"),
+        )
+        generation_refs.update(inherited_refs)
         capability_state = self._capability_state(project_id, root_frame_id)
         permission_state = self.store.list_permission_rules_for_frame(
             root_frame_id=root_frame_id,
@@ -1154,7 +1294,7 @@ class SessionDomainService:
                     language: (generation.get("environment") or {}).get(
                         "environment_name"
                     )
-                    for language, generation in latest.items()
+                    for language, generation in {**latest, **inherited_refs}.items()
                     if isinstance(generation.get("environment"), Mapping)
                 },
             },
@@ -1171,8 +1311,112 @@ class SessionDomainService:
                 "plans": plans,
                 "memories": memories,
                 "state_source": "canonical_store_projection",
+                "state_read_at": read_at,
+                "generation_cursor": generation_cursor,
             },
         }
+
+    def _latest_generations(
+        self,
+        root_frame_id: str,
+        branch_id: str,
+        head: Mapping[str, Any],
+        cells: list[dict[str, Any]],
+    ) -> tuple[dict[str, dict], dict[str, int]]:
+        """The branch's kernel of each language, and the number of the last one.
+
+        A revert goes back to the kernel that its target names. The ones started
+        since then stay on record, and are not the branch's any more: the last of
+        them could belong to an environment that the revert took back. So only the
+        kernel that the head names counts, those started after the head, and those
+        that a Cell of the branch ran in. When the last one never got ready, the
+        branch has none, and `_inherited_generation_refs` says what it goes on with.
+        """
+
+        metadata = head.get("metadata") or {}
+        undo_id = metadata.get("undo_checkpoint_id")
+        if undo_id:
+            # A revert has the state of its target. This one was taken with it.
+            undo = self.store.get_session_checkpoint(str(undo_id)) or {}
+            metadata = undo.get("metadata") or {}
+        last = metadata.get("generation_cursor")
+        if head.get("branch_id") != branch_id or not isinstance(last, Mapping):
+            last = None
+        named = {
+            ref.get("generation_id")
+            for ref in (head.get("generation_refs") or {}).values()
+            if isinstance(ref, Mapping)
+        }
+        used = {cell.get("generation_id") for cell in cells}
+        latest: dict[str, dict] = {}
+        cursor: dict[str, int] = {}
+        for generation in sorted(
+            self.store.list_kernel_generations(root_frame_id, branch_id=branch_id),
+            key=lambda item: int(item.get("ordinal") or 0),
+        ):
+            language = str(generation.get("language") or "")
+            ordinal = int(generation.get("ordinal") or 0)
+            if not language:
+                continue
+            cursor[language] = ordinal
+            if last is not None:
+                started_since = ordinal > int(last.get(language, -1))
+            else:
+                # The head is of another branch or of an older release.
+                started_since = int(generation.get("started_at") or 0) >= int(
+                    head.get("created_at") or 0
+                )
+            identity = generation.get("generation_id")
+            bootstrap = generation.get("bootstrap") or {}
+            # The manifest is written when a kernel has started.
+            ready = bootstrap.get("version") and bootstrap.get("status") != "failed"
+            if identity in used or (ready and (started_since or identity in named)):
+                latest[language] = generation
+            elif started_since:
+                latest.pop(language, None)
+        return latest, cursor
+
+    @staticmethod
+    def _inherited_generation_refs(
+        head: Mapping[str, Any],
+        workspace: Path,
+        *,
+        own: Mapping[str, Any],
+        python_env: str | None,
+    ) -> dict[str, dict[str, Any]]:
+        """What a branch's head names for the languages it has no kernel of.
+
+        A fork whose variables could not be restored has no kernel of its own,
+        nor has a branch whose last one never got ready. A checkpoint that then
+        named none would have nothing to restore, and the next switch to the
+        branch would report that nothing is missing. Python is left out once
+        another environment was chosen for the branch.
+        """
+
+        refs: dict[str, dict[str, Any]] = {}
+        for language, ref in (head.get("generation_refs") or {}).items():
+            if language in own or not isinstance(ref, Mapping):
+                continue
+            environment = ref.get("environment")
+            if (
+                language == "python"
+                and python_env
+                and isinstance(environment, Mapping)
+                and environment.get("environment_name") != python_env
+            ):
+                continue
+            refs[language] = dict(ref)
+            bootstrap = ref.get("bootstrap")
+            try:
+                manifest = BootstrapManifest.from_record(bootstrap or {})
+            except (TypeError, ValueError):
+                continue  # cannot be restored, and it goes on saying so
+            # It named the folder of the branch it was made in.
+            refs[language]["bootstrap"] = {
+                **bootstrap,
+                **replace(manifest, working_directory=str(workspace)).record(),
+            }
+        return refs
 
     def _branch_cells(self, root_frame_id: str, branch_id: str) -> list[dict]:
         """Return inherited Cell prefix plus branch-local Cells."""

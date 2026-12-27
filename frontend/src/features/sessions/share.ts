@@ -2,8 +2,9 @@
 
 import { t } from "../../i18n";
 import { copyFailedText, copyText } from "../chrome/clipboard";
+import { queueRefusalText } from "../chrome/queue-refusal";
 import { API, ApiError, apiErrorText } from "./api";
-import { hint } from "./chrome";
+import { dropHint, hint, hintRefusal } from "./chrome";
 import { shareCopy } from "./copy";
 import { icon } from "./icon";
 import type { SessionLike } from "./paging";
@@ -470,6 +471,7 @@ export async function openShareDialog(fid: string, frame: SessionLike = {}): Pro
     return b;
   }
   async function shareCall(method: string, path: string, body?: unknown): Promise<unknown> {
+    dropHint("share");
     try {
       const r = await fetch(path, {
         method,
@@ -480,7 +482,7 @@ export async function openShareDialog(fid: string, frame: SessionLike = {}): Pro
       if (!r.ok) throw new ApiError(j, r.status);
       return j;
     } catch (error) {
-      hint(t("nb.action.failed", apiErrorText(error)), true);
+      hintRefusal(() => t("nb.action.failed", queueRefusalText(error) || apiErrorText(error)), "share");
       return null;
     }
   }

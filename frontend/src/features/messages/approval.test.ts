@@ -82,6 +82,7 @@ let host: Node;
 let pill: Node;
 let label: Node;
 let list: Node;
+let line: Node;
 let hints: string[];
 let doc: { title: string };
 
@@ -115,6 +116,7 @@ beforeEach(async () => {
   badge.textContent = t("dash.badge.running");
   row.children.push(badge);
   list.children.push(row);
+  line = new Node();
   hints = [];
   doc = { title: "OpenAI4S" };
   vi.stubGlobal("requestAnimationFrame", (cb: () => void) => {
@@ -131,7 +133,7 @@ beforeEach(async () => {
       doc.title = value;
     },
     querySelector: (sel: string) =>
-      sel === "#messages" ? host : sel === "#jump-pill" ? pill : sel === "#session-list" ? list : null,
+      ({ "#messages": host, "#jump-pill": pill, "#session-list": list, "#composer-hint": line })[sel] ?? null,
     createElement: () => new Node(),
   });
   bindMessageScroll(host as unknown as HTMLElement);
@@ -161,9 +163,23 @@ describe("an open approval card", () => {
     syncPendingApproval();
     expect(approvalPendingFor.value).toBeNull();
     expect(doc.title).toBe("OpenAI4S");
-    expect(hints.at(-1)).toBe(t("toast.running"));
+    expect(hints.at(-1)).toBe(""); // to what the session has to say (sessions/chrome.test.ts)
     expect(badge.textContent).toBe(t("dash.badge.running"));
     expect(list.children[0]!.classList.contains("awaiting")).toBe(false);
+  });
+
+  // Its turn may have ended by then: the line said that it waits until something else came.
+  it.each([
+    ["goes with a card that is settled after its turn has ended", () => approvalCopy("waiting"), true],
+    ["does not take away what was said since", () => "This turn failed.", false],
+  ])("in the status line %s", (_what, says, cleared) => {
+    openCard("perm-1", { top: 300, bottom: 480, height: 180 });
+    syncPendingApproval();
+    running.value = false;
+    line.textContent = says();
+    (permCards.value as Record<string, { resolved: boolean }>)["perm-1"]!.resolved = true;
+    syncPendingApproval();
+    expect(hints).toEqual([approvalCopy("waiting"), ...(cleared ? [""] : [])]);
   });
 
   it("is brought into view with its buttons clear of the pill", () => {

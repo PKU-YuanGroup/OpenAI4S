@@ -88,8 +88,8 @@ describe("reading a delimited table", () => {
    * of two or more cells, reads back as the rows and cells it was written
    * from: every header kept as written (a bracketed one too), a repeated
    * header given its own `.1`/`.2` key, every cell past the header kept under
-   * its position, blank rows left out, and the row count and column names
-   * the Files tile shows agreeing with it.
+   * its position, blank rows left out, and the row count and the column names
+   * the Files tile shows, from left to right, agreeing with it.
    * Generalises: 613bf0c53, 54ef6e8cf
    */
   it("keeps every header and every cell", async () => {
@@ -118,13 +118,12 @@ describe("reading a delimited table", () => {
         expect(parsed).not.toBeNull();
         expect(parsed!.length).toBe(kept.length);
         const width = Math.max(head.length, ...kept.map(filledWidth));
-        const names = Object.keys(parsed![0] as object);
-        expect(names.length).toBe(width);
         const shape = tableShape(text, ref);
         expect(shape?.rows).toBe(kept.length);
         const columns = shape!.columns;
         expect(new Set(columns).size).toBe(width);
-        expect(new Set(names)).toEqual(new Set(columns));
+        expect(parsed!.columns).toEqual(columns);
+        expect(new Set(Object.keys(parsed![0] as object))).toEqual(new Set(columns));
         columns.forEach((name, i) => {
           const base = i < head.length ? (head[i] as string).trim() : String(i);
           expect(name === base || (name.startsWith(base + ".") && /^\d+$/.test(name.slice(base.length + 1)))).toBe(true);
@@ -275,6 +274,49 @@ describe("reading a delimited table", () => {
           for (let end = open!.length - 1; whole < written.length && (end += 1 + written[whole]!.length) <= cut; ) whole++;
           const read = parseTable(text.slice(0, cut), { filename: "t.json" }, true);
           expect(JSON.stringify(read)).toBe(JSON.stringify(whole ? records.slice(0, whole) : null));
+        },
+      ),
+    );
+  });
+
+  /**
+   * Rule: the columns of a JSON table stand as its records write them, each
+   * where it comes first, whatever they are called and whatever the values or
+   * the document around the records hold, and the Files tile shows the same.
+   * The beginning of the file has the columns of its whole records.
+   */
+  it("keeps the columns of a JSON table in the order of the file", async () => {
+    const name = fc.constantFrom("gene", "0", "7", "24", "2024", "01", "-1", "", "rows", 'a"b', "\\", "数据", "__proto__");
+    const value = fc.oneof(
+      name,
+      fc.constantFrom<unknown>(1, null, "x", '"7": 1', '{"7":', "]", "}", '\\"', [], {}),
+      fc.dictionary(name, fc.nat(), { maxKeys: 3 }),
+      fc.array(fc.dictionary(name, fc.nat(), { maxKeys: 3 }), { maxLength: 2 }),
+    );
+    const record = fc.uniqueArray(fc.tuple(name, value), { maxLength: 6, selector: ([key]) => key });
+    const written = (pairs: Array<[string, unknown]>, space: string) =>
+      "{" + pairs.map(([key, val]) => space + JSON.stringify(key) + space + ":" + JSON.stringify(val)).join(",") + "}";
+    await fc.assert(
+      fc.property(
+        fc.array(record, { minLength: 1, maxLength: 5 }),
+        fc.constantFrom(
+          ["[", "]"], ['{"rows":[', "]}"], ['{"7":[{"7":1,"gene":2}],"n":{"data":[{"24":1,"0":2}]},"data":[', '],"rows":null,"more":[{"9":1}]}'],
+          ['{"rows":[{"24":1,"gene":2,"0":3}],"rows":[', "]}"],
+        ),
+        fc.constantFrom("", " ", "\n  "),
+        fc.double({ min: 0, max: 1, noNaN: true }),
+        (records, [open, close], space, at) => {
+          const lines = records.map((pairs) => written(pairs, space));
+          const text = open + lines.join(",") + close;
+          const names = (whole: number) => [...new Set(records.slice(0, whole).flatMap((pairs) => pairs.map(([key]) => key)))];
+          expect(parseTable(text, { filename: "t.json" })?.columns).toEqual(names(records.length));
+          expect(tableShape(text, { filename: "t.json" })?.columns).toEqual(names(records.length));
+          const cut = Math.floor(at * text.length);
+          let whole = 0;
+          for (let end = open!.length - 1; whole < lines.length && (end += 1 + lines[whole]!.length) <= cut; ) whole++;
+          // Of a list that is written twice, the last one counts, once a record of it is whole.
+          const earlier = open!.startsWith('{"rows":[{') && cut > open!.indexOf("}") ? ["24", "gene", "0"] : undefined;
+          expect(parseTable(text.slice(0, cut), { filename: "t.json" }, true)?.columns).toEqual(whole ? names(whole) : earlier);
         },
       ),
     );

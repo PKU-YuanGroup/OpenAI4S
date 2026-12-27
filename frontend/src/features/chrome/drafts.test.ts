@@ -10,6 +10,7 @@ import {
   carryDraftTo,
   clearDraft,
   draftFor,
+  holdDraft,
   switchDraft,
 } from "./drafts";
 
@@ -110,6 +111,24 @@ describe("SYNC-24 composer drafts are per session", () => {
     currentId.value = "f-created";
     expect(box.value).toBe("first question");
     expect(draftFor("f-created")).toBe("first question");
+  });
+
+  it("what was typed for a session that is gone stays on screen, and does not go along to a new one", () => {
+    currentId.value = "f-gone";
+    bootDrafts();
+    type("typed for the one that is gone");
+    holdDraft();
+    currentId.value = null;
+    expect(box.value).toBe("typed for the one that is gone");
+    carryDraftTo("f-new");
+    currentId.value = "f-new";
+    expect(box.value).toBe("");
+    // The new one has a draft of its own, also after a visit to the start page.
+    type("typed for the new one");
+    currentId.value = null;
+    expect(box.value).toBe("");
+    currentId.value = "f-new";
+    expect(box.value).toBe("typed for the new one");
   });
 
   it("the @ pins go and come back with their draft", () => {

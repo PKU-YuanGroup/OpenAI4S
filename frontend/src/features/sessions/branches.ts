@@ -21,9 +21,10 @@ import { branchState } from "../../stores/timeline";
 import { askConfirm } from "../chrome/dialog";
 import { branchDisplayName } from "../execution/branch";
 import { branchT } from "../execution/copy";
-import { ApiError, api, apiErrorText } from "./api";
-import { hint } from "./chrome";
+import { ApiError, apiErrorText } from "./api";
+import { hint, hintRefusal } from "./chrome";
 import { branchDeleteCopy } from "./copy";
+import { sendDeletion } from "./deletion";
 import { $, el } from "./dom";
 import { iconEl } from "./icon";
 import { callLane } from "./lane";
@@ -121,14 +122,13 @@ export async function deleteSessionBranch(fid: string, branchId: string, name: s
   let deleted = false;
   let stale = false;
   try {
-    await api(`/frames/${encodeURIComponent(fid)}/branches/${encodeURIComponent(branchId)}`, {
-      method: "DELETE",
-    });
+    const path = `/frames/${encodeURIComponent(fid)}/branches/${encodeURIComponent(branchId)}`;
+    if (!(await sendDeletion(path, "branch"))) return false;
     deleted = true;
     if (currentId.value === fid) hint(branchDeleteCopy("branchDelete.done", name));
   } catch (error) {
     stale = error instanceof ApiError && error.code === "branch_not_found";
-    if (currentId.value === fid) hint(deleteRefusal(error, name), true);
+    if (currentId.value === fid) hintRefusal(() => deleteRefusal(error, name), "deletion");
   } finally {
     deleting.delete(key);
   }

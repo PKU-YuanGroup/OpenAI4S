@@ -570,6 +570,55 @@ describe("F-20 modal focus trap", () => {
     expect(close).toHaveBeenCalledTimes(2);
   });
 
+  describe.each([
+    ["a notice", (dialog: typeof import("./dialog")) => dialog.showNotice("Delete failed: internal error")],
+    ["a question to which an answer of the server led", (dialog: typeof import("./dialog")) =>
+      dialog.askConfirm("1 remote job may still be running", { danger: true, unasked: true })],
+  ])("%s, which comes on its own", (_what, show) => {
+    let field: FakeEl;
+    let notice: FakeEl;
+    const dismissed = vi.fn();
+    const where = () => [doc.activeElement?.tagName, notice.contains(doc.activeElement)];
+    const press = (name: string) => {
+      const event = { ...key(name), stopPropagation: vi.fn(), target: doc.activeElement };
+      for (const listener of notice.listeners.get("keydown") || []) listener(event);
+    };
+
+    beforeEach(async () => {
+      dismissed.mockClear();
+      field = doc.createElement("textarea");
+      doc.body.appendChild(field);
+      field.focus();
+      void show(await import("./dialog")).then(dismissed);
+      notice = doc.body.children.at(-1)!;
+      flush();
+    });
+
+    it("puts the focus on no button, so the key that somebody is typing does not close it unread", async () => {
+      expect(where()).toEqual(["DIV", true]);
+      press(" ");
+      press("Enter");
+      await Promise.resolve();
+      expect(dismissed).not.toHaveBeenCalled();
+    });
+
+    it("is left with Tab for its button, in both directions, and never for the page behind it", () => {
+      const forward = key("Tab");
+      api.trapModalKeydown(forward);
+      expect(forward.preventDefault).not.toHaveBeenCalled(); // the browser goes on to the button
+      const back = key("Tab", true);
+      api.trapModalKeydown(back);
+      expect(back.preventDefault).toHaveBeenCalled();
+      expect(where()).toEqual(["BUTTON", true]);
+    });
+
+    it("closes with Escape and gives the focus back", async () => {
+      press("Escape");
+      await vi.waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
+      expect(doc.activeElement === field).toBe(true);
+    });
+  });
+
   it("source does not import window-exports (Proxy install is a side effect)", () => {
     const src = readFileSync(join(here, "modal.ts"), "utf8");
     expect(src).not.toContain("window-exports");

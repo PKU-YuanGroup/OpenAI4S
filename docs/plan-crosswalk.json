@@ -149,7 +149,7 @@
       "tests": "tests/test_compute_owner_and_harvest.py,tests/test_compute_harvest_safety.py,tests/test_compute_lifecycle.py,tests/test_compute_trust_boundary.py,tests/test_artifact_scope_closure.py,tests/test_materialisation_atomicity.py,tests/test_stage11_remote_compute.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "613d4171222051d9ce7f3a558a1015cd119c8eca89c5212620c20976fa026343"
+      "evidence_digest": "cac2aadf6abed99627953e93e203046cebaae07adb0e48db6180268d0471e124"
     },
     {
       "source": "R2",
@@ -314,7 +314,7 @@
       "tests": "tests/test_compute_owner_and_harvest.py,tests/test_compute_task_centre.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "e1fe4b040540174e87a71a6681bf7c707a51d98e2034addccc879a3cce893770"
+      "evidence_digest": "3501a3681e1500604418168e200ee6ca897ca427a3313c4903af2721efc4d8d6"
     },
     {
       "source": "R3",
@@ -523,7 +523,7 @@
       "tests": "tests/test_public_exception_projector.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "cb3a4f67c55954a8b361f788467ba181b5689ac5db356237f004d9013444d6f1"
+      "evidence_digest": "602b6ddc6634c58f67b7f00a106d4c9003abbc07915a7cd757242eb8d6165e39"
     },
     {
       "source": "R5",
@@ -602,11 +602,11 @@
       "integrated": "P0-2",
       "plan_conclusion": "纳入",
       "status": "closed",
-      "status_note": "identity/scope: closed. Agent-SQL authorizer with session-scoped my_* views; foreign and absent artifact refusals made indistinguishable; view_image and lineage inputs scope-validated; materialisation and upload validate before mutating, stage, and replace atomically (the live file is no longer hardlinked to an immutable snapshot); model dispatch honours profile_id+revision including on a queued follow-up, and delete is a tombstone; compute idempotency is owner-scoped; compute_result declares writes_files so a native harvest becomes one Artifact version per file. Re-audited: the byte contract was closed, but the route it guards answered 500 for every session outside the `default` project -- `upload` asserted a project the client had never sent, and the resulting scope refusal escaped as a bare ValueError. Found by uploading through a running daemon.",
+      "status_note": "identity/scope: closed. Agent-SQL authorizer with session-scoped my_* views; foreign and absent artifact refusals made indistinguishable; view_image and lineage inputs scope-validated; materialisation and upload validate before mutating, stage, and replace atomically (the live file is no longer hardlinked to an immutable snapshot); model dispatch honours profile_id+revision including on a queued follow-up, and delete is a tombstone; compute idempotency is owner-scoped; compute_result declares writes_files so a native harvest becomes one Artifact version per file. Re-audited: the byte contract was closed, but the route it guards answered 500 for every session outside the `default` project -- `upload` asserted a project the client had never sent, and the resulting scope refusal escaped as a bare ValueError. Found by uploading through a running daemon. Re-audited 2026-12-27 after an interrupted upload was made to end in a daemon that starts: a committed version is now judged by its stored bytes and no longer by the inode at the live name, so four tests of test_upload_scope_resolution.py keep the version, and the file that somebody else put there, where they rolled back before. Validation before mutation, staging and atomic replacement are as audited.",
       "tests": "tests/test_artifact_scope_closure.py,tests/test_artifact_mutation_service.py,tests/test_materialisation_atomicity.py,tests/test_model_profile_identity.py,tests/test_compute_owner_and_harvest.py,tests/test_upload_scope_resolution.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "eecd381340dc48d3b1d89ef19722dac4b10c4a367964c6feaa361901e34abb39"
+      "evidence_digest": "e393e6402f3c0e7e2c2d82ac102569f83ca276fb1b991d6bf3c367cddc4835b0"
     },
     {
       "source": "R6",
@@ -717,7 +717,7 @@
       "tests": "tests/test_public_exception_projector.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "cb3a4f67c55954a8b361f788467ba181b5689ac5db356237f004d9013444d6f1"
+      "evidence_digest": "602b6ddc6634c58f67b7f00a106d4c9003abbc07915a7cd757242eb8d6165e39"
     },
     {
       "source": "R7",
@@ -773,7 +773,7 @@
       "tests": "tests/test_notebook_export.py,tests/test_gateway_session_domain_routes.py",
       "browser_evidence": "tests/browser_smoke.mjs",
       "external_evidence": "",
-      "evidence_digest": "e04b0a7873fcea6da3b19f9ecade914691e32f21c7ed7fc608934e79c26bfc33"
+      "evidence_digest": "9f57b22f83b6cb4164266d1b01344a67aeb1dceff5b48dd54845b64264ed594f"
     },
     {
       "source": "R7",

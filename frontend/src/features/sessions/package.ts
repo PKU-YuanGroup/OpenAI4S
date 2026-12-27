@@ -12,11 +12,11 @@
 
 import { t } from "../../i18n";
 import { copyLookup } from "../../i18n/copy";
+import { queueRefusalText } from "../chrome/queue-refusal";
 import { publicText } from "../scrub/scrub";
 import { API, ApiError, apiErrorText } from "./api";
-import { hint } from "./chrome";
+import { dropHint, hintRefusal, hintThroughReread, keepLastingHint } from "./chrome";
 import { openConversation } from "./conversation";
-import { $ } from "./dom";
 import { loadProjects } from "./load";
 
 export const MAX_PACKAGE_BYTES = 128 * 1024 * 1024;
@@ -67,13 +67,19 @@ export function byteSize(n: number): string {
   return n + " B";
 }
 
-/** A status line that clears itself, unless something else replaced it first. */
-export function flash(text: string, err = false, ms = 8000): void {
-  if (err) hint(text, true);
-  else hint(text);
+/**
+ * A status line whose time is over after `ms`, also when something that is under
+ * way lies over it then. An error comes as a way to say it, because its line
+ * follows the language.
+ */
+export function flash(text: string | (() => string), err = false, ms = 8000): void {
+  let over = false;
+  const say = () => (over ? "" : typeof text === "string" ? text : text());
+  if (err) hintRefusal(say, "export");
+  else hintThroughReread(say, false, "export");
   setTimeout(() => {
-    const shown = $("#composer-hint");
-    if (shown && (shown.textContent || "").endsWith(text)) hint("");
+    over = true;
+    keepLastingHint();
   }, ms);
 }
 
@@ -219,6 +225,7 @@ export async function saveExport(
   filename: string,
   onResponse?: (response: Response) => void,
 ): Promise<number | null> {
+  dropHint("export");
   try {
     const response = await fetch(url);
     if (!response.ok) {
@@ -239,7 +246,7 @@ export async function saveExport(
     setTimeout(() => URL.revokeObjectURL(href), 2000);
     return blob.size;
   } catch (error) {
-    flash(t("toast.exportFailed", apiErrorText(error)), true);
+    flash(() => t("toast.exportFailed", queueRefusalText(error) || apiErrorText(error)), true);
     return null;
   }
 }

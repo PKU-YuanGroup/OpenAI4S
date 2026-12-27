@@ -203,6 +203,25 @@ def username_key(username: str) -> str:
     return _username_key(username.strip())
 
 
+def _may_see_session(
+    user: dict | None, owner: dict | None, is_member: Callable[[Any], bool]
+) -> bool:
+    """The rule of `TeamRepository.session_visible_to`, on rows already read."""
+    if user is None:
+        return False
+    if user.get("role") == "admin" or user.get("kind") == "service":
+        return True
+    if owner is None:
+        return False
+    if owner["user_id"] == user.get("id"):
+        return True
+    if owner["visibility"] != "project" or not owner["project_id"]:
+        return False
+    if user.get("role") == "guest":
+        return False
+    return is_member(user.get("id"))
+
+
 class LastAdminError(ValueError):
     """Disabling this account would leave the instance with no enabled admin."""
 
@@ -621,25 +640,33 @@ class TeamRepository:
         ownership row names no project is private by construction (D4:
         无项目 → private).
         """
-        if user is None:
-            return False
-        if user.get("role") == "admin" or user.get("kind") == "service":
-            return True
         owner = self.session_owner(session_id)
-        if owner is None:
-            return False
-        if owner["user_id"] == user.get("id"):
-            return True
-        if owner["visibility"] != "project" or not owner["project_id"]:
-            return False
-        if user.get("role") == "guest":
-            return False
+
+        def is_member(user_id: Any) -> bool:
+            with self._lock:
+                row = self._connection.execute(
+                    "SELECT role FROM project_members WHERE project_id=? AND user_id=?",
+                    ((owner or {}).get("project_id"), user_id),
+                ).fetchone()
+            return row is not None and str(row[0]) == "member"
+
+        return _may_see_session(user, owner, is_member)
+
+    def session_visibility(self, session_id: str) -> Callable[[dict | None], bool]:
+        """:meth:`session_visible_to` for one session, with the rows of now.
+
+        A deletion takes the rows that say who may see a session, and it is these
+        people who have to be told about it afterwards.
+        """
+        owner = self.session_owner(session_id)
         with self._lock:
-            row = self._connection.execute(
-                "SELECT role FROM project_members WHERE project_id=? AND" " user_id=?",
-                (owner["project_id"], user.get("id")),
-            ).fetchone()
-        return row is not None and str(row[0]) == "member"
+            rows = self._connection.execute(
+                "SELECT user_id FROM project_members"
+                " WHERE project_id=? AND role='member'",
+                ((owner or {}).get("project_id"),),
+            ).fetchall()
+        members = {str(row[0]) for row in rows}
+        return lambda user: _may_see_session(user, owner, members.__contains__)
 
     def session_replayable_by(self, session_id: str, user: dict | None) -> bool:
         """May this user open the read-only replay (M2-3/D3)?

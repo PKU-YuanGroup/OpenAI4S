@@ -15,8 +15,10 @@ import { branchState, workbenchErrors } from "../../stores/timeline";
 import { isReady } from "../../compat/stub";
 import { LANG } from "../../i18n/runtime";
 import { askConfirm } from "../chrome/dialog";
+import { queueRefusalText } from "../chrome/queue-refusal";
 import { historyT } from "../messages/copy";
 import { publicText } from "../scrub/scrub";
+import { dropHint, hintRefusal, hintThroughReread, laneCall } from "../timeline/api";
 import { actionErrorText, timelineT } from "../timeline/copy";
 import { api, ApiError } from "./api";
 import { branchT } from "./copy";
@@ -27,9 +29,19 @@ import {
   type ForkPresentation,
 } from "./conflict";
 
-function hint(msg: string, err?: boolean): void {
-  const fn = (globalThis as unknown as { hint?: unknown }).hint;
-  if (isReady(fn)) (fn as (m: string, e?: boolean) => void)(msg, err);
+/**
+ * The Timeline's branch-error banner: how to say it, or null for none. A new
+ * object, so a subscriber sees it change; an open panel is drawn again.
+ */
+function setBranchError(say: (() => string) | null): void {
+  workbenchErrors.value = { ...(workbenchErrors.value || {}), branchAction: say };
+  laneCall("renderActionTimeline");
+}
+
+/** A fork goes out: what the last branch action said goes, from the banner and from the status line. */
+function startFork(): void {
+  if (workbenchErrors.value?.branchAction) setBranchError(null);
+  dropHint("branch");
 }
 
 /**
@@ -40,16 +52,14 @@ function hint(msg: string, err?: boolean): void {
  * same (`timeline/island.ts`).
  */
 export function applyForkPresentation(presentation: ForkPresentation): void {
-  // A new object, so a subscriber to workbenchErrors sees the banner change.
-  workbenchErrors.value = {
-    ...(workbenchErrors.value || {}),
-    branchAction: forkErrorDisplay(presentation),
-  };
-  if (presentation.noCheckpoint) hint(branchT("branch.noCheckpoint"), false);
-  else hint(timelineT("branch.actionFailed", forkErrorDisplay(presentation)), true);
+  const why = () => forkErrorDisplay(presentation);
+  setBranchError(why);
+  if (presentation.noCheckpoint) hintThroughReread(() => branchT("branch.noCheckpoint"), "branch");
+  else hintRefusal(() => timelineT("branch.actionFailed", why()), "branch");
 }
 
 export async function forkFromCell(frameId: string, cellId: string): Promise<ForkPresentation | null> {
+  startFork();
   const attempt = await forkOnce(() =>
     api(`/frames/${encodeURIComponent(frameId)}/branches/fork`, {
       method: "POST",
@@ -57,7 +67,7 @@ export async function forkFromCell(frameId: string, cellId: string): Promise<For
     }),
   );
   if (attempt.ok) return null;
-  applyForkPresentation(attempt.presentation);
+  if (stillOnFrame(frameId)) applyForkPresentation(attempt.presentation);
   return attempt.presentation;
 }
 
@@ -129,7 +139,7 @@ export function questionBranchName(question: string): string {
 
 type ActivateBranch = (
   branchId: string,
-  options: { confirmed: true; name: string },
+  options: { confirmed: true; name: string; refused: (why: () => string) => void },
 ) => Promise<boolean> | boolean | void;
 
 /**
@@ -195,6 +205,7 @@ export async function forkFromMessage(
         return null;
       if (!stillOnFrame(frameId)) return null;
     }
+    startFork();
     if (options.onCreating) options.onCreating();
     const body: Record<string, string | boolean> = { from_message_id: messageId };
     if (name) body.name = name;
@@ -217,12 +228,18 @@ export async function forkFromMessage(
     const created = branchLabel(attempt.result);
     if (!stillOnFrame(frameId)) return { ok: true, ...created };
     refreshAfterMessageFork();
-    if (activate && (await activate(created.branch_id, { confirmed: true, name: created.name })) === true) {
+    let why = null as (() => string) | null;
+    const refused = (reason: () => string) => void (why = reason);
+    if (activate && (await activate(created.branch_id, { confirmed: true, name: created.name, refused })) === true) {
       if (stillOnFrame(frameId)) prefillQuestion(question);
       return { ok: true, ...created, activated: true };
     }
     // Not switched (no activation here, or it was refused): the branch exists.
-    if (stillOnFrame(frameId)) hint(historyT("history.forkMessage.created", created.name));
+    if (stillOnFrame(frameId)) {
+      const reason = why;
+      if (reason) hintRefusal(() => historyT("history.forkMessage.notOpened", created.name, reason()), "branch");
+      else hintThroughReread(() => historyT("history.forkMessage.created", created.name), "branch");
+    }
     return { ok: true, ...created };
   } finally {
     messageForkInFlight.delete(key);
@@ -236,6 +253,7 @@ export async function forkFromCheckpoint(
 ): Promise<ForkPresentation | null> {
   const body: Record<string, string> = { from_checkpoint_id: checkpointId };
   if (name) body.name = name;
+  startFork();
   const attempt = await forkOnce(() =>
     api(`/frames/${encodeURIComponent(frameId)}/branches/fork`, {
       method: "POST",
@@ -243,7 +261,7 @@ export async function forkFromCheckpoint(
     }),
   );
   if (attempt.ok) return null;
-  applyForkPresentation(attempt.presentation);
+  if (stillOnFrame(frameId)) applyForkPresentation(attempt.presentation);
   return attempt.presentation;
 }
 
@@ -255,6 +273,8 @@ export type KernelOutcome = {
   missing: string[];
   /** Why it stopped, when it failed outright. */
   message: string;
+  /** Files that were changed after a cell had read them: it was not run again. */
+  changedFiles?: string[];
 };
 
 function record(value: unknown): Record<string, unknown> {
@@ -278,25 +298,59 @@ export function kernelOutcome(result: unknown): KernelOutcome {
   const rec = record(result);
   const status = publicText(rec.status, 32).toLowerCase() || "failed";
   const missing: string[] = [];
+  const changedFiles: string[] = [];
   let message = "";
   for (const raw of issueLists(rec)) {
     const issue = record(raw);
-    if (issue.type === "missing_symbols" && Array.isArray(issue.names)) {
-      for (const name of issue.names) {
-        const text = publicText(name, 80);
-        if (text && !missing.includes(text)) missing.push(text);
-      }
-    } else if (!message && issue.error) {
-      message = publicText(issue.error, 240);
-    }
+    if (issue.type === "missing_symbols") addNames(missing, issue.names, 80);
+    else if (issue.type === "non_replayable") addNames(changedFiles, issue.files, 120);
+    else if (!message && issue.error) message = publicText(issue.error, 240);
   }
-  return { status, missing, message };
+  return { status, missing, message, ...(changedFiles.length ? { changedFiles } : {}) };
+}
+
+function addNames(to: string[], names: unknown, limit: number): void {
+  for (const name of Array.isArray(names) ? names : []) {
+    const text = publicText(name, limit);
+    if (text && !to.includes(text)) to.push(text);
+  }
 }
 
 /** The names a sentence lists: the first eight, then an ellipsis. */
+function listedNames(names: string[]): string {
+  const shown = names.slice(0, 8).join(LANG === "zh" ? "、" : ", ");
+  return names.length > 8 ? shown + " …" : shown;
+}
+
 export function missingNames(outcome: KernelOutcome): string {
-  const shown = outcome.missing.slice(0, 8).join(LANG === "zh" ? "、" : ", ");
-  return outcome.missing.length > 8 ? shown + " …" : shown;
+  return listedNames(outcome.missing);
+}
+
+/** Why a cell was not replayed, when that is a file it read; "" otherwise. */
+export function changedFilesText(outcome: KernelOutcome): string {
+  return outcome.changedFiles ? branchT("branch.kernelGapChanged", listedNames(outcome.changedFiles)) : "";
+}
+
+/**
+ * Files that the checkpoint had and that were deleted since: deleting removes
+ * them from every branch. An older checkpoint may tell only how many. "" for
+ * none. A switch answers with `dimensions`, a revert and its undo with
+ * `projection`. At most `most` are named, beside how many there are. `listed`
+ * are the session's files now: one that is among them again is not gone.
+ */
+export function deletedFilesText(result: unknown, most: number, listed: unknown[] = []): string {
+  const answer = record(result);
+  const artifacts = record(record(answer.dimensions || answer.projection).artifacts);
+  const missing = Array.isArray(artifacts.missing) ? artifacts.missing : [];
+  const gone = missing.filter((name) => !listed.includes(name));
+  const count = Math.max(Number(artifacts.missing_count) || 0, missing.length) - (missing.length - gone.length);
+  if (count <= 0) return "";
+  const names: string[] = [];
+  addNames(names, gone.slice(0, most), 120);
+  if (!names.length) return branchT("branch.deletedFilesCount", count);
+  return count > names.length
+    ? branchT("branch.deletedFilesMore", count, listedNames(names), count - names.length)
+    : branchT("branch.deletedFiles", listedNames(names));
 }
 
 /**
@@ -368,6 +422,9 @@ export function checkpointLabel(checkpoint: unknown): string {
   if (reason === "cursor_message_before") return branchT("branch.cp.beforeMessage", when);
   if (reason === "cursor_message" || cp.source_kind === "message") return branchT("branch.cp.message", when);
   if (reason === "cursor_cell" || cp.source_kind === "cell") return branchT("branch.cp.cell", when);
+  if (reason === "manual") return branchT("branch.cp.manual", when);
+  if (reason === "branch_left") return branchT("branch.cp.left", when);
+  if (reason === "branch_opened") return branchT("branch.cp.opened", when);
   return when ? branchT("branch.cp.other", reason || "checkpoint", when) : reason || "checkpoint";
 }
 
@@ -386,7 +443,8 @@ export async function restoreBranchKernel(frameId: string, branchId: string): Pr
   } catch (error) {
     const body = error instanceof ApiError ? record(error.body) : {};
     if (typeof body.status === "string") return kernelOutcome(body);
-    return { status: "failed", missing: [], message: actionErrorText(error) };
+    // Asked again whenever it is said, so that it follows the language.
+    return { status: "failed", missing: [], get message() { return actionErrorText(error); } };
   }
 }
 
@@ -404,6 +462,6 @@ export async function postRecoveryAction(
     return { ok: true };
   } catch (error) {
     const presented = presentForkError(error);
-    return { ok: false, message: publicText(presented.message, 240) };
+    return { ok: false, message: queueRefusalText(error) || publicText(presented.message, 240) };
   }
 }

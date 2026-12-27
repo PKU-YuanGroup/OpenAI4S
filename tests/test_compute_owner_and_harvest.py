@@ -192,35 +192,60 @@ def test_the_result_tool_declares_that_it_writes_files():
     assert tool.writes_files is True
 
 
+class _HarvestManager:
+    """Publishes the files once, as `_publish_harvest` does.
+
+    A later poll only reads the state on record. A stand-in that rewrote the files
+    every time would be measuring itself.
+    """
+
+    def __init__(self, workspace):
+        self.folder = workspace / "hpc" / "job-abc123"
+
+    def result(self, spec):
+        assert spec["job_id"] == self.folder.name
+        cached = self.folder.exists()
+        self.folder.mkdir(parents=True, exist_ok=True)
+        files = {"model.pdb": "ATOM\n", "confidence.json": "{}"}
+        for name, text in files.items():
+            if not cached:
+                (self.folder / name).write_text(text, encoding="utf-8")
+        return {
+            "status": "succeeded",
+            "cached": cached,
+            "output_files": [str(self.folder / name) for name in files],
+        }
+
+
+def _poll(runner, state) -> tuple[str, bool]:
+    """The agent's own call, through the dispatcher and the wrapper of the Web."""
+    from openai4s.tools.registry import execute_tool_call
+
+    call = {
+        "name": "compute_result",
+        "arguments": {"provider": "byoc:fake", "job_id": "job-abc123"},
+    }
+    return runner._invoke_control_with_artifacts(
+        state, call, [].append, lambda: execute_tool_call(state.dispatcher, call)
+    )
+
+
 def test_a_native_harvest_creates_one_artifact_version_per_file(tmp_path):
     """Driven through `_invoke_control_with_artifacts`, the real Web wrapper.
 
-    Without `writes_files` the wrapper returns at its first branch, no `before`
-    snapshot is taken, and the harvested bytes cannot be recovered as artifacts
-    afterwards -- the mtime diff has nothing to diff against.
+    Without `writes_files` the wrapper returns at its first branch. Nobody asks then
+    what the poll brought in, and no later capture finds it out.
     """
     from openai4s.server import gateway as gateway_mod
 
     runner = gateway_mod.SessionRunner(_cfg(tmp_path), _Hub())
     frame_id = runner.store.new_frame(kind="turn", project_id="default", status="ready")
     state = runner._state(frame_id, "default")
-    events: list = []
+    runner._ensure_runtime(state)._compute = _HarvestManager(state.workspace)
 
-    harvest_dir = state.workspace / "hpc" / "job-abc123"
-
-    def harvest():
-        harvest_dir.mkdir(parents=True, exist_ok=True)
-        (harvest_dir / "model.pdb").write_text("ATOM\n", encoding="utf-8")
-        (harvest_dir / "confidence.json").write_text("{}", encoding="utf-8")
-        return {"status": "succeeded"}, True
-
-    result = runner._invoke_control_with_artifacts(
-        state,
-        SimpleNamespace(name="compute_result"),
-        events.append,
-        harvest,
-    )
-    assert result == ({"status": "succeeded"}, True)
+    observation, ok = _poll(runner, state)
+    assert ok is True, observation
+    assert "succeeded" in observation
 
     # Registered under the workspace-relative path, so a nested harvest keeps
     # its shape rather than colliding on basenames across jobs.
@@ -245,24 +270,10 @@ def test_polling_again_does_not_capture_the_same_files_twice(tmp_path):
     runner = gateway_mod.SessionRunner(_cfg(tmp_path), _Hub())
     frame_id = runner.store.new_frame(kind="turn", project_id="default", status="ready")
     state = runner._state(frame_id, "default")
-    events: list = []
-    harvest_dir = state.workspace / "hpc" / "job-abc123"
-
-    def harvest():
-        # Faithful to `_publish_harvest`, which does not republish on a repeat
-        # poll: the archive is extracted and published once, and a later poll
-        # only reads the already-terminal state. A test that rewrote the file
-        # every time would be measuring its own fixture.
-        harvest_dir.mkdir(parents=True, exist_ok=True)
-        target = harvest_dir / "model.pdb"
-        if not target.exists():
-            target.write_text("ATOM\n", encoding="utf-8")
-        return {"status": "succeeded"}, True
+    runner._ensure_runtime(state)._compute = _HarvestManager(state.workspace)
 
     for _ in range(3):
-        runner._invoke_control_with_artifacts(
-            state, SimpleNamespace(name="compute_result"), events.append, harvest
-        )
+        assert _poll(runner, state)[1] is True
 
     artifact = runner.store.artifact_by_filename(
         "hpc/job-abc123/model.pdb", frame_id, strict=True

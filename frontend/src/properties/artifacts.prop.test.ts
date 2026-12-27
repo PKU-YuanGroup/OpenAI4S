@@ -9,15 +9,17 @@ import { escapeHtml, popupHtml } from "../features/artifacts/genome-browser";
 import { siblingPath } from "../features/artifacts/markdown-assets";
 import { versionAtAnswer } from "../features/artifacts/links";
 import { genomeCountText } from "../features/artifacts/renderers";
-import { compareSheetCells, sheetCellText, sheetHiddenText, sheetShapeText } from "../features/artifacts/sheet";
+import { compareSheetCells, renderSheet, sheetCellText, sheetHiddenText, sheetShapeText } from "../features/artifacts/sheet";
 import { sdfRecords, structureInputs } from "../features/artifacts/structure-depiction";
 import { moveTab, moveTabTo } from "../features/artifacts/tab-order";
+import { previewRecords, type TablePreviewPayload } from "../features/artifacts/table-preview";
 import { decodeArtifactBytes } from "../features/artifacts/text-encoding";
 import { thumbShapeLabel } from "../features/artifacts/thumbs";
 import type { ArtifactRow, ArtifactVersionRow } from "../features/artifacts/types";
 import { dockTabHints, dockTabLabel } from "../features/artifacts/ui";
 import { type StubNode, stubDocument, stubRoot } from "../features/artifacts/viewer-dom-stub";
 import { computeCount } from "../features/compute/copy";
+import { parseTable } from "../features/csv/csv";
 import { renderTableInto } from "../features/notebook/chrome";
 import { setLang } from "../i18n/runtime";
 import { _tbl } from "../stores/artifacts";
@@ -180,6 +182,40 @@ const cell = fc.oneof(
   fc.constantFrom("", " ", "\t", "NaN", "Infinity", "-0", "1e3", ".5", "0x1A", "  12 ", "a10", "a9", "A9", "é", "é", "数据", "\ud800"),
   fc.string({ maxLength: 6 }),
 );
+
+describe("drawing a table", () => {
+  /**
+   * Rule: a table is drawn as its file has it: the columns from left to right
+   * whatever their names are, and every cell below its own name, whether the
+   * browser read the file or the server its first rows.
+   */
+  it("keeps the columns in the order of the file", async () => {
+    vi.stubGlobal("document", stubDocument());
+    // An object lists the names up to 4294967294 that are whole numbers before all others.
+    const name = fc.oneof(
+      fc.nat({ max: 12 }).map(String),
+      fc.constantFrom("gene", "", "T24", "-1", "01", "1.5", "2024", "4294967294", "4294967295", "constructor", "__proto__"),
+    );
+    const table = fc
+      .uniqueArray(name, { minLength: 1, maxLength: 8 })
+      .filter((names) => names.some(Boolean))
+      .chain((names) => {
+        const row = fc.array(fc.stringMatching(/^[a-z0-9.]{1,4}$/), { minLength: names.length, maxLength: names.length });
+        return fc.array(row, { minLength: 1, maxLength: 4 }).map((rows) => ({ names, rows }));
+      });
+    await fc.assert(
+      fc.property(table, ({ names, rows }) => {
+        const text = [names, ...rows].map((row) => row.join(",")).join("\n");
+        const head = { columns: names, rows, row_numbers: null } as unknown as TablePreviewPayload;
+        for (const records of [parseTable(text, { filename: "t.csv" })!, previewRecords(head)]) {
+          const root = stubRoot();
+          renderSheet(root as unknown as HTMLElement, records);
+          expect(root.querySelectorAll("tr").map((tr) => tr.children.map((c) => c.textContent))).toEqual([names, ...rows]);
+        }
+      }),
+    );
+  });
+});
 
 describe("sorting a table column", () => {
   /**

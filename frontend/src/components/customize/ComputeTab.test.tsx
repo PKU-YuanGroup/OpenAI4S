@@ -61,6 +61,7 @@ import {
   resetTimerLeases,
   type TimerLease,
 } from "../../features/customize/timers";
+import { queueRefusalText } from "../../features/chrome/queue-refusal";
 import { teamUser } from "../../features/chrome/team-identity";
 import { setLang } from "../../i18n/runtime";
 import { COMPUTE_GUIDE_URL, ComputeTab } from "./ComputeTab";
@@ -239,6 +240,23 @@ describe("Compute runtime environments", () => {
     expect(status.props!.class).toContain("err");
     // SCI-04: only there. The status line sits behind the dialog's scrim.
     expect(mocks.hint).not.toHaveBeenCalled();
+  });
+
+  it("says why an install never got its turn", async () => {
+    serve({});
+    await load();
+    const answered = mocks.fetch.getMockImplementation()!;
+    const refused = { error: "server text", code: "execution_cancelled", status: 409 };
+    mocks.fetch.mockImplementation((url: string, init?: RequestInit) =>
+      init?.method === "POST"
+        ? Promise.resolve({ ok: false, status: 409, text: () => Promise.resolve(JSON.stringify(refused)) })
+        : answered(url, init));
+    find(render(), (node) => node.type === "input" && node.props?.placeholder === "cust.compute.installPlaceholder")!
+      .props!.onInput!({ target: { value: "openpyxl" } });
+    await button("cust.compute.installBtn").props!.onClick!();
+    await flush();
+    const status = find(expanded(render()), (node) => node.props?.role === "status" && text(node) !== "")!;
+    expect(text(status)).toBe("Install failed: " + queueRefusalText(refused));
   });
 });
 

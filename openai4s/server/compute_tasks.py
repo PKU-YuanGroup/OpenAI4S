@@ -265,6 +265,32 @@ def collected_files(
     return [path for path in arrived if os.path.realpath(path) in named]
 
 
+def files_of_another_poll(
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    outcome: Mapping[str, Any] | None,
+) -> dict[str, str | None]:
+    """What arrived in the job's folder while this poll waited for another one.
+
+    Such a poll is told what is on record. That names the job's files, and each comes
+    with the checksum that it has there: a Cell can have written to it since.
+    """
+    if outcome is None or not outcome.get("cached"):
+        return {}
+    recorded = {
+        os.path.realpath(path): entry.get("sha256")
+        for path, entry in zip(
+            outcome.get("output_files") or (), outcome.get("artifact_manifest") or ()
+        )
+    }
+    return {
+        path: recorded[there]
+        for path, identity in after.items()
+        if before.get(path) != identity
+        and (there := os.path.realpath(path)) in recorded
+    }
+
+
 def _first(q: Mapping[str, Any], name: str) -> str | None:
     raw = q.get(name)
     if isinstance(raw, (list, tuple)):
@@ -452,6 +478,7 @@ __all__ = [
     "already_terminal",
     "collected_files",
     "ended_task",
+    "files_of_another_poll",
     "owner_tasks",
     "parse_options",
     "public_task",

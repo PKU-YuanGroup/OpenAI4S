@@ -58,6 +58,9 @@ import { branchState, executionQueue, securityState } from "../../stores/timelin
 import { activeTab, dock } from "../../stores/ui";
 import { t } from "../../i18n/runtime";
 import { copyFailedText } from "../chrome/clipboard";
+import { queueRefusalText } from "../chrome/queue-refusal";
+import { FakeDoc } from "../messages/fakeDom.testkit";
+import { hint as statusLine } from "../sessions/chrome";
 import { LIVE_OUTPUT_CHAR_CAP, LIVE_OUTPUT_TRUNCATION } from "../stream/cap";
 import { registerBuiltinHandlers, setArtifactCreatedSideEffects } from "../ws/handlers";
 import { onEvent, resetWsHandlers } from "../ws/registry";
@@ -116,6 +119,7 @@ import {
   invalidateKernelCache,
   kernelView,
   nbSwitchEnv,
+  nbUseDefaultR,
   notebookOnTurnDone,
   promoteNotebookCell,
   reconcileReplReceipts,
@@ -688,7 +692,7 @@ describe("F-14 Notebook", () => {
     it("Fork sends one request while one is out, and says when the branch exists", async () => {
       branchState.value = { capabilities: { fork_from_cell: true } };
       const hints: string[] = [];
-      vi.stubGlobal("hint", (message: string) => hints.push(message));
+      vi.stubGlobal("hintThroughReread", (say: () => string) => hints.push(say()));
       const posts: string[] = [];
       let answer: (response: Response) => void = () => undefined;
       vi.stubGlobal("fetch", (url: string) => {
@@ -711,7 +715,7 @@ describe("F-14 Notebook", () => {
     it("Fork shows the server's refusal, not a success", async () => {
       branchState.value = { capabilities: { fork_from_cell: true } };
       const hints: string[] = [];
-      vi.stubGlobal("hint", (message: string) => hints.push(message));
+      vi.stubGlobal("hintThroughReread", (say: () => string) => hints.push(say()));
       const sentence = "historical source has no exact cursor checkpoint";
       vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: sentence }), { status: 409 }));
       await forkNotebookCell({ producing_cell_id: "c7", fork_checkpoint_id: "ckpt-1" });
@@ -771,6 +775,7 @@ describe("F-14 Notebook", () => {
     const posts: string[] = [];
     const dialogs: string[] = [];
     const hints: Array<[string, boolean]> = [];
+    const lasting: string[] = [];
     let answer: () => Response | Promise<Response>;
     let before = LANG;
 
@@ -799,6 +804,11 @@ describe("F-14 Notebook", () => {
         return true;
       };
       vi.stubGlobal("hint", (msg: string, err?: boolean) => void hints.push([msg, err === true]));
+      lasting.length = 0;
+      vi.stubGlobal("hintRefusal", (say: () => string) => {
+        lasting.push(say());
+        hints.push([say(), true]);
+      });
       vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
         posts.push(`${init?.method || "GET"} ${url}`);
         return answer();
@@ -1043,6 +1053,74 @@ describe("F-14 Notebook", () => {
       answer = json({ error: "kernel is busy", status: 409 }, 409);
       await kernelCtl("start");
       expect(hints).toEqual([["内核操作失败：kernel is busy", true]]);
+    });
+
+    const waiting: Array<[string, () => Promise<unknown>, string]> = [
+      ["Start", () => kernelCtl("start"), "nb.kernel.opFailed"],
+      ["Restart", () => kernelCtl("restart"), "nb.kernel.opFailed"],
+      ["another environment", () => nbSwitchEnv("science"), "nb.kernel.envSwitchFailed"],
+      ["the default R", () => nbUseDefaultR(), "nb.kernel.envSwitchFailed"],
+    ];
+
+    it.each(waiting)("says in the page's language that %s never got its turn, and why", async (_what, press, line) => {
+      const dropped: string[] = [];
+      vi.stubGlobal("dropHint", (of: string) => dropped.push(of));
+      for (const code of ["execution_cancelled", "branch_changed"]) {
+        hints.length = lasting.length = 0;
+        const refused = json({ error: "the server's sentence", code, status: 409, request_id: "r1" }, 409);
+        answer = () => {
+          expect(dropped.splice(0)).toEqual(["kernel"]); // why the last try failed is gone by now
+          return refused();
+        };
+        await press();
+        expect(hints).toEqual([[t(line, queueRefusalText({ code })), true]]);
+        // After a switch this window reads the session again, which clears any other line.
+        expect(lasting).toEqual([hints[0]![0]]);
+        expect(hints[0]![0]).not.toMatch(/[A-Za-z]{3}/);
+      }
+      // A failure keeps its text, and the id under which the server logged it.
+      hints.length = 0;
+      answer = json({ error: "Internal server error", code: "internal_error", status: 500, request_id: "req-7" }, 500);
+      await press();
+      expect(hints).toEqual([[t(line, "Internal server error [req-7]"), true]]);
+    });
+
+    // Where the refusal is a notice, the line went on saying that the restart will run.
+    it("says that a restart waits for the agent only as long as it waits", async () => {
+      const page = new FakeDoc();
+      const line = page.createElement("div");
+      line.id = "composer-hint";
+      page.body.appendChild(line);
+      vi.stubGlobal("document", page);
+      vi.stubGlobal("hintRefusal", () => undefined);
+      running.value = true;
+      executionQueue.value = { owner: { execution_id: "t-1", owner: { kind: "agent", id: "t-1" } }, queue: [] };
+      const said: string[] = [];
+      answer = () => {
+        said.push(line.textContent.trim());
+        currentId.value = "frame-2"; // where a turn runs as well
+        statusLine("");
+        said.push(line.textContent.trim());
+        currentId.value = "frame-1";
+        running.value = false; // the turn ends, and the restart has its turn
+        statusLine("");
+        said.push(line.textContent);
+        running.value = true;
+        statusLine("");
+        return json({ error: "x", code: "execution_cancelled", status: 409 }, 409)();
+      };
+      await kernelCtl("restart");
+      expect(said).toEqual([nbT("nb.kernel.restartWaits"), t("toast.running"), ""]);
+      expect(line.textContent.trim()).toBe(t("toast.running"));
+    });
+
+    it.each(waiting)("does not say in another session why %s was refused", async (_what, press) => {
+      answer = () => {
+        currentId.value = "frame-2";
+        return json({ error: "x", code: "branch_changed", status: 409 }, 409)();
+      };
+      await press();
+      expect(hints).toEqual([]);
     });
   });
 
@@ -2130,9 +2208,23 @@ describe("P0-2 manual Cell submission receipts", () => {
     });
     expect(await executeNotebookCode("x = 1", "python")).toBe(false);
     expect(pendingReplIdentity.value).toBeNull();
-    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.refused", "branch_changed") });
+    expect(replNotice.value).toEqual({
+      sid: "frame-1",
+      text: nbT("nb.receipt.refused", queueRefusalText({ code: "branch_changed" })),
+    });
     expect(keys()).toEqual([]);
     expect(posts()).toHaveLength(1);
+  });
+
+  it("a refusal that has no words here shows its code", async () => {
+    api({
+      "/kernel/execute": () => {
+        throw new TypeError("network down");
+      },
+      receipt: () => ({ admission_state: "refused", refusal: { code: "queue_full", status: 429 } }),
+    });
+    expect(await executeNotebookCode("x = 1", "python")).toBe(false);
+    expect(replNotice.value).toEqual({ sid: "frame-1", text: nbT("nb.receipt.refused", "queue_full") });
   });
 
   it("503 and offline receipt reads leave the submission pending, and Check again asks without a POST", async () => {

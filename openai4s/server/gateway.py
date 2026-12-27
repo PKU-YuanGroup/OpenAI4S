@@ -83,6 +83,7 @@ from openai4s.config import (
 from openai4s.execution import (
     CaptureResult,
     CellRequest,
+    CoordinatorClosed,
     QueueDepthExceeded,
     WatchdogPolicy,
     execute_with_watchdog,
@@ -338,7 +339,11 @@ from openai4s.server.security_headers import (
     workbench_security_headers,
 )
 from openai4s.server.session_branching import BranchDeletionRefused
-from openai4s.server.session_deletion import SessionDeletionService
+from openai4s.server.session_deletion import (
+    SessionDeletionService,
+    branch_workspace,
+    leaves_remote_jobs,
+)
 from openai4s.server.session_domain import (
     CursorCheckpointUnavailable,
     SessionDomainService,
@@ -468,6 +473,9 @@ def _share_expires_at(body: dict) -> tuple[bool, int | None]:
 
 _WATCHDOG_INTERRUPT_GRACE_S = 10.0
 _WATCHDOG_KILL_GRACE_S = 10.0
+# How long closing a session waits for the execution it has cancelled. That one
+# ends at once, or when the kernel that it is starting has started.
+_DROP_WAIT_SECONDS = 60.0
 
 
 # Re-exported from openai4s.server.errors, which owns them so that route
@@ -1201,6 +1209,8 @@ class WSConnection:
         #: single-user default) means every subscription stays valid, which is
         #: the behaviour a daemon with no team mode has always had.
         self.visibility_check: Any = None
+        #: Team mode: who is signed in here now, or None. Set with the check above.
+        self.user_now: Any = None
         self._visibility_denied: set[str] = set()
         self._last_delivered_seq: dict[str, int] = {}
         self._q: "queue.Queue" = queue.Queue(maxsize=self._QUEUE_CAP)
@@ -1295,6 +1305,13 @@ class WSConnection:
         except Exception:  # noqa: BLE001 — undecidable is refused
             allowed = False
         return allowed
+
+    def is_among(self, visible_to: Callable[[dict | None], bool]) -> bool:
+        """Whether a session that is gone was visible to who is signed in here now."""
+        try:
+            return bool(visible_to(self.user_now()))
+        except Exception:  # noqa: BLE001 — undecidable is refused
+            return False
 
     def commit_visibility(self, root_frame_id: str, *, allowed: bool) -> int | None:
         """Commit one checked answer in the hub's ordered fan-out section.
@@ -2193,7 +2210,12 @@ class WSHub:
         return any(c.alive and root_frame_id in c.subs for c in conns)
 
     def notify_directory(
-        self, root_frame_id: str, project_id: str | None, obj: dict
+        self,
+        root_frame_id: str,
+        project_id: str | None,
+        obj: dict,
+        *,
+        visible_to: Callable[[dict | None], bool] | None = None,
     ) -> None:
         """Tell every tab whose sidebar lists this session's project about it.
 
@@ -2203,7 +2225,8 @@ class WSHub:
         the others minutes later. Unsequenced on purpose -- a directory is not
         a session stream, and a number here would desynchronise a cursor.
         Visibility is asked per connection outside the hub lock, exactly as a
-        broadcast does.
+        broadcast does. A session that is gone can no longer be asked about: in
+        team mode ``visible_to`` says who could see it.
         """
         with self._lock:
             targets = [
@@ -2214,7 +2237,10 @@ class WSHub:
                 and getattr(c, "directory", None) in ("*", project_id)
             ]
         for c in targets:
-            allowed = c.refresh_visibility(root_frame_id)
+            if visible_to is not None:
+                allowed = c.is_among(visible_to)
+            else:
+                allowed = c.refresh_visibility(root_frame_id)
             if allowed is None:
                 allowed = c.may_receive(root_frame_id)
             if allowed:
@@ -2375,6 +2401,8 @@ class SessionState:
         # H-50: the memory section at the end of the system prompt, exactly
         # as placed, so a turn can tell whether it changed.
         self.memory_section = ""
+        # The number of the Cell this session runs, or ran last, outside the
+        # background. The store gives it when it puts the Cell on record.
         self.cell_index = 0
         self.booted = False
         self.turn_lock = threading.Lock()
@@ -2384,6 +2412,10 @@ class SessionState:
         self.stop_finished = threading.Event()
         self.stop_finished.set()
         self.stop_lock = threading.Lock()
+        # Set by `drop_session` when it has taken this state from the session. A
+        # request that still holds it must not start a kernel on it: nobody could
+        # stop that one any more.
+        self.detached = False
         # Admission intent is shorter-lived than ``turn_lock``.  It closes the
         # tiny race between a lifecycle Stop reserving FIFO ownership and a new
         # message/REPL ticket being submitted.
@@ -2473,8 +2505,17 @@ class SessionState:
         return self.kernels.kernel("r")
 
     @contextmanager
-    def execution_barrier(self, *, deadline: float | None = None):
-        """Serialize a turn while giving an already-requested Stop priority."""
+    def execution_barrier(
+        self, *, deadline: float | None = None, admitted: bool = False
+    ):
+        """Serialize a turn while giving an already-requested Stop priority.
+
+        ``admitted``: the caller owns the session's execution. A Stop then waits
+        behind it in the queue, so it goes on instead of waiting for the Stop;
+        the Stop has cancelled it, or is about to. A signal that came before the
+        lock is cleared here like any other, and `_session_execution` sets it
+        again from the ticket.
+        """
 
         def remaining() -> float | None:
             if deadline is None:
@@ -2491,12 +2532,17 @@ class SessionState:
                 acquired = self.turn_lock.acquire(timeout=wait_s)
             if not acquired:
                 raise TimeoutError("timed out waiting for session execution barrier")
-            # Admission and cancellation reset are one critical section. If a
-            # Stop arrives after this clear, its newly-set signal survives; if
-            # it arrived before, stop_requested makes this entrant yield.
-            self.cancel.clear()
-            if not self.stop_requested.is_set():
-                break
+            # A Stop that is known already keeps its signal: the lock of a state
+            # that a switch has just made is free while the switch, which the
+            # Stop has cancelled, is still at work.
+            if admitted or not self.stop_requested.is_set():
+                # Admission and cancellation reset are one critical section. If a
+                # Stop arrives after this clear, its newly-set signal survives; if
+                # it arrived before, stop_requested makes this entrant yield,
+                # unless it is an admitted one (see above).
+                self.cancel.clear()
+                if admitted or not self.stop_requested.is_set():
+                    break
             self.turn_lock.release()
             stop_wait_s = remaining()
             if stop_wait_s is not None and stop_wait_s <= 0:
@@ -3427,6 +3473,7 @@ class SessionRunner:
             drop_resume_window=getattr(
                 self.hub, "drop_frame", lambda _root_frame_id: None
             ),
+            resume_session=self._resume_session,
             revoke_shares=self.shares.revoke_for_session,
             release_compute=self._release_session_compute,
             cleanup_frameless_uploads=True,
@@ -3810,9 +3857,10 @@ class SessionRunner:
         The manager does **not** register artifacts -- this docstring used to say
         it did, so a person clicking Refresh got the bytes published into
         `hpc/<job_id>/` and no Artifact version, no Timeline entry and no lineage.
-        The files are registered here, and only those that this call collected: a
-        Cell may be writing others meanwhile. A call that fails halfway does not
-        say which it had, so the job's folder is read before it as well.
+        The files are registered here: those that this call collected, and those that
+        somebody else did while it waited and does not list soon. No others are, as a
+        Cell may be writing them. A call that fails halfway does not say which it had,
+        so the job's folder is read before it as well.
 
         The manager is built with this session's workspace, so its owner scope
         is the same one the listing reads. A job id belonging to another
@@ -3823,7 +3871,10 @@ class SessionRunner:
         rehydrated). Refresh answers with the recorded row and does not probe:
         "no such job" would deny a row the listing is showing.
         """
-        workspace = self.active_workspace_for(root_frame_id)
+        # Once, before anything else: the person may open another branch at any
+        # time, and the files belong to the one that this job was refreshed on.
+        st = self._state(root_frame_id, "default")
+        workspace = st.workspace
         dispatcher = build_dispatcher(
             self.cfg, frame_id=root_frame_id, workspace=workspace
         )
@@ -3840,12 +3891,11 @@ class SessionRunner:
             raise GatewayError(
                 503, "remote compute is not available here", "no_provider"
             ) from error
-        from openai4s.compute.manager import harvest_dir_name
+        from openai4s.compute.manager import harvest_folder
 
-        st = self._state(root_frame_id, "default")
         emit = self.hub.emitter(root_frame_id)
-        folder = f"hpc/{harvest_dir_name(job_id)}"
-        before = self.artifacts.files_in(workspace, folder)
+        folder = harvest_folder(workspace, job_id)
+        before = self.artifacts.watch(workspace, folder)
         self.artifacts.protect_latest(st)
         outcome: dict[str, Any] | None = None
         recorded_row: dict[str, Any] | None = None
@@ -3950,9 +4000,10 @@ class SessionRunner:
                 try:
                     self.artifacts.capture_collected(
                         st,
-                        compute_tasks.collected_files(
+                        self.artifacts.brought_in(
+                            workspace,
+                            folder,
                             before,
-                            self.artifacts.files_in(workspace, folder),
                             outcome,
                             published=getattr(manager, "has_published", True),
                         ),
@@ -3962,8 +4013,10 @@ class SessionRunner:
                         artifact_receipts=receipts,
                     )
                 except Exception as error:  # noqa: BLE001
-                    # Capture must not convert a successful harvest into an error;
-                    # the files remain on disk and the next capture will see them.
+                    # Capture must not convert a successful harvest into an error.
+                    # The files are on disk. A Cell that was running when they came, or
+                    # a poll that waited for the job, lists them; if there was none,
+                    # they are not listed.
                     record_diagnostic(
                         error,
                         surface="compute:refresh_capture",
@@ -4034,7 +4087,10 @@ class SessionRunner:
                 'cancelling a remote job requires {"confirm": true}',
                 "confirmation_required",
             )
-        workspace = self.active_workspace_for(root_frame_id)
+        # Before the files arrive: the person may change the branch meanwhile, and
+        # they are in the workspace of this one.
+        session = self._state(root_frame_id, "default")
+        workspace = session.workspace
         dispatcher = build_dispatcher(
             self.cfg, frame_id=root_frame_id, workspace=workspace
         )
@@ -4055,9 +4111,6 @@ class SessionRunner:
             is_terminal,
         )
 
-        # Before the files arrive: the person may change the branch meanwhile, and
-        # they are in the workspace of this one.
-        session = self._state(root_frame_id, "default")
         try:
             # Whatever becomes of this job: another one may have finished in the
             # sandbox that is destroyed for it, and is collected first.
@@ -4188,6 +4241,43 @@ class SessionRunner:
                 error, surface="compute:cancel_capture", request_id=correlation_id()
             )
 
+    @contextmanager
+    def _names_what_a_poll_collects(
+        self, workspace: Path, arguments: Any
+    ) -> Iterator[Callable[[Any], dict[str, str | None]]]:
+        """For the agent's own poll of a job, which `arguments` names.
+
+        Yields what tells, by the answer to the poll, which files to register: what
+        it brought in, and what somebody else brought in meanwhile that is not taken
+        care of, as `refresh_compute_task` does for a person.
+
+        Nobody else can collect the job until this is over. So its files are on the
+        list before anybody that waits for the same job is answered, and takes them
+        for its own.
+        """
+        from openai4s.compute.manager import harvest_folder
+
+        job_id = arguments.get("job_id") if isinstance(arguments, Mapping) else None
+        folder = harvest_folder(workspace, str(job_id or ""))
+        before = self.artifacts.watch(workspace, folder)
+        # The manager has collected other jobs before, so it cannot say this.
+        published = False
+
+        def announce(staging: Path, name: str) -> None:
+            nonlocal published
+            published = True
+            self.artifacts.expect_collected(workspace, staging, name)
+
+        def collected(answer: Any) -> dict[str, str | None]:
+            failed = not isinstance(answer, Mapping) or "error" in answer
+            outcome = None if failed else answer
+            return self.artifacts.brought_in(
+                workspace, folder, before, outcome, published=published
+            )
+
+        with hold_collected_jobs(), announce_collected_jobs(announce):
+            yield collected
+
     def workspace_for(self, root_frame_id: str) -> Path:
         ws = self._ws_root / root_frame_id
         ws.mkdir(parents=True, exist_ok=True)
@@ -4196,11 +4286,7 @@ class SessionRunner:
     def workspace_for_branch(self, root_frame_id: str, branch_id: str) -> Path:
         """Return an isolated writable directory for a checkpoint branch."""
 
-        if branch_id == root_frame_id:
-            return self.workspace_for(root_frame_id)
-        root_key = hashlib.sha256(root_frame_id.encode("utf-8")).hexdigest()[:24]
-        branch_key = hashlib.sha256(branch_id.encode("utf-8")).hexdigest()[:24]
-        workspace = self._ws_root / ".branches" / root_key / branch_key
+        workspace = branch_workspace(self._ws_root, root_frame_id, branch_id)
         workspace.mkdir(parents=True, exist_ok=True)
         return workspace
 
@@ -4528,18 +4614,20 @@ class SessionRunner:
             }
         return dict(stop(str(exec_id)))
 
-    def _interrupt_background(self, st: SessionState) -> None:
+    def _interrupt_background(self, st: SessionState) -> bool:
+        """End the background Cells. ``False`` if the session has had none yet."""
+
         dispatcher = st.dispatcher
         executor = getattr(dispatcher, "_bg_executor", None) if dispatcher else None
         if executor is None:
-            return
+            return False
         shutdown = getattr(executor, "shutdown", None)
         if callable(shutdown):
             try:
                 shutdown()
             except Exception:  # noqa: BLE001 — continue session cleanup
                 pass
-            return
+            return True
         for job in self._background_jobs(st):
             if str(job.get("status") or "").lower() != "running":
                 continue
@@ -4547,21 +4635,22 @@ class SessionRunner:
                 executor.interrupt(job["exec_id"])
             except Exception:  # noqa: BLE001 — cleanup remains best-effort
                 pass
+        return True
 
     def _release_idle_session(self, st: SessionState, reason: str) -> bool:
         """Cross the session barrier and release both slots if still eligible."""
 
         emit = self.hub.emitter(st.root_frame_id)
         with st.stop_lock:
-            ticket = self.executions.submit(
-                st.root_frame_id,
-                owner="recovery",
-                owner_id=f"idle-{uuid.uuid4().hex[:12]}",
-                branch_id=st.branch_id,
-                resource_keys=("workspace", "kernel:python", "kernel:r"),
-                metadata={"reason": reason},
-            )
             try:
+                ticket = self.executions.submit(
+                    st.root_frame_id,
+                    owner="recovery",
+                    owner_id=f"idle-{uuid.uuid4().hex[:12]}",
+                    branch_id=st.branch_id,
+                    resource_keys=("workspace", "kernel:python", "kernel:r"),
+                    metadata={"reason": reason},
+                )
                 with self.executions.admitted(
                     ticket, cancel_event=st.cancel, timeout=0.0
                 ):
@@ -4623,7 +4712,8 @@ class SessionRunner:
                         }
                     )
                     return True
-            except (ExecutionCancelled, TimeoutError):
+            except (CoordinatorClosed, ExecutionCancelled, TimeoutError):
+                # Closed: this one is being deleted. The round goes on.
                 return False
 
     def drop_session(
@@ -4636,8 +4726,11 @@ class SessionRunner:
         if st is None:
             return False
         with st.stop_lock:
-            st.stop_finished.clear()
-            st.stop_requested.set()
+            # As in `stop_kernel`: a request is in the queue before this, and is
+            # cancelled there, or it waits for the stop and finds `detached`.
+            with st.admission_lock:
+                st.stop_finished.clear()
+                st.stop_requested.set()
             try:
                 self._cancel_current_for_lifecycle(
                     root_frame_id,
@@ -4645,24 +4738,44 @@ class SessionRunner:
                 )
                 self.cancel_review(root_frame_id)
                 self.executions.close_session(root_frame_id, reason=reason)
-                runner = st.delegation_runner
-                if runner is not None:
-                    runner.close(cancel=True)
-                    st.delegation_runner = None
-                self._interrupt_background(st)
+                self._close_delegation_runner(st)
+                closed = self._interrupt_background(st)
+                # Nobody waits any more for what a background Cell had asked.
+                self._deny_pending_approvals(root_frame_id)
+                # An execution that was given its turn a moment ago may not have
+                # ``turn_lock`` yet. It is cancelled, but it would still go on,
+                # and start a kernel or store a message for a session that is
+                # gone by then. Its queue is closed, so nothing follows it.
+                if self.executions.current(root_frame_id) is None:
+                    self.executions.wait_until_idle(
+                        root_frame_id, timeout=_DROP_WAIT_SECONDS
+                    )
                 with st.turn_lock:
                     from openai4s.orchestration.models import Reason
 
+                    if not closed:
+                        # The Cell that this waited for may have caught the interrupt
+                        # and started the first one. Nothing would ever stop that.
+                        self._interrupt_background(st)
+                        self._deny_pending_approvals(root_frame_id)
                     self._release_bound_compute_in_execution(
                         st, reason=Reason.USER_CANCELLED
                     )
                     st.kernels.stop("python", manual=False, reason=reason)
                     st.kernels.stop("r", manual=False, reason=reason)
+                    st.detached = True
             finally:
                 st.stop_requested.clear()
                 st.stop_finished.set()
         with self._lock:
-            self._sessions.pop(root_frame_id, None)
+            replaced = self._sessions.get(root_frame_id) is not st
+            if not replaced:
+                self._sessions.pop(root_frame_id)
+        if replaced:
+            # A switch of branches that had its turn before this has given the
+            # session another state meanwhile, maybe with a kernel.
+            self.drop_session(root_frame_id, reason=reason)
+            return True
         try:
             from openai4s.permissions import broker
 
@@ -4671,7 +4784,32 @@ class SessionRunner:
             pass
         return True
 
-    def delete_session(self, root_frame_id: str) -> dict[str, Any]:
+    def _resume_session(self, root_frame_id: str, reason: str) -> None:
+        """Let a session take work again that `drop_session` stopped for nothing.
+
+        What ran was stopped and the kernels are gone, as after an idle release, and
+        the page is told so in the same way.
+        """
+
+        st = self._existing_state(root_frame_id)
+        background = getattr(getattr(st, "dispatcher", None), "_bg_executor", None)
+        if background is not None:
+            # The stop itself broke off, and what it had begun to close is in use.
+            background.reopen()
+        if self.executions.reopen_session(root_frame_id):
+            self.hub.emitter(root_frame_id)(
+                {
+                    "type": "kernel_status",
+                    "frame_id": root_frame_id,
+                    "status": "ended",
+                    "state": "ended",
+                    "ended_reason": reason,
+                }
+            )
+
+    def delete_session(
+        self, root_frame_id: str, *, leave_remote_jobs: bool = False
+    ) -> dict[str, Any]:
         with self._lock:
             frame = self.store.get_frame(root_frame_id)
             project_id = str((frame or {}).get("project_id") or "")
@@ -4681,7 +4819,9 @@ class SessionRunner:
                 raise GatewayError(409, "session deletion is already in progress")
             self._deleting_sessions.add(root_frame_id)
         try:
-            result = self.deletions.delete_session(root_frame_id)
+            result = self.deletions.delete_session(
+                root_frame_id, leave_remote_jobs=leave_remote_jobs
+            )
             self.project_history_autosave.forget_session(root_frame_id)
             return result
         finally:
@@ -4920,7 +5060,13 @@ class SessionRunner:
                 return fid
         return None
 
-    def delete_project(self, project_id: str) -> dict[str, Any]:
+    def delete_project(
+        self,
+        project_id: str,
+        *,
+        leave_remote_jobs: bool = False,
+        may_name: Callable[[str], bool] | None = None,
+    ) -> dict[str, Any]:
         roots: tuple[str, ...] = ()
         with self._lock:
             if project_id in self._deleting_projects:
@@ -4948,7 +5094,9 @@ class SessionRunner:
             archived = self.project_history_autosave.flush_project_settings(project_id)
             if archived.get("state") == "error":
                 raise _history_save_refusal(archived, "the project was retained")
-            result = self.deletions.delete_project(project_id)
+            result = self.deletions.delete_project(
+                project_id, leave_remote_jobs=leave_remote_jobs, may_name=may_name
+            )
             self.project_history_autosave.forget_project(project_id, roots)
             return result
         finally:
@@ -5820,9 +5968,7 @@ class SessionRunner:
             "python", manual=False, reason="branch_revert_requires_recovery"
         )
         st.kernels.stop("r", manual=False, reason="branch_revert_requires_recovery")
-        if st.delegation_runner is not None:
-            st.delegation_runner.close(cancel=True)
-            st.delegation_runner = None
+        self._close_delegation_runner(st)
         st.runtime = SessionRuntime()
         st.messages = []
         st.env_name = None
@@ -5893,6 +6039,8 @@ class SessionRunner:
             ) as execution,
             old.trusted_capture.external_mutation(),
         ):
+            # A revert that was ahead in the queue may have failed half way.
+            self.require_session_writable(root_frame_id, "opening another branch")
             prepared = self.session_domain.prepare_activation(
                 root_frame_id,
                 branch_id=branch_id,
@@ -5911,6 +6059,15 @@ class SessionRunner:
             candidate.model = old.model
             candidate.plan = old.plan
             candidate.explore = old.explore
+            # The session's signals, not one set per branch. A message that waited
+            # for this switch was submitted with the old state, and it is cancelled
+            # and stopped through that one's event. A Stop that waits for this
+            # switch holds the others: what comes for the new state waits for it.
+            candidate.cancel = old.cancel
+            candidate.stop_lock = old.stop_lock
+            candidate.stop_requested = old.stop_requested
+            candidate.stop_finished = old.stop_finished
+            candidate.admission_lock = old.admission_lock
             candidate.cell_index = self.store.latest_state_revision(root_frame_id)
             pins = checkpoint.get("environment_pins") or {}
             if isinstance(pins, Mapping):
@@ -5922,21 +6079,27 @@ class SessionRunner:
             # The admitted lifecycle ticket guarantees there is no protocol
             # reader left in either old slot before detachment.
             self._interrupt_background(old)
-            if old.delegation_runner is not None:
-                old.delegation_runner.close(cancel=True)
-                old.delegation_runner = None
+            self._close_delegation_runner(old)
+            self._deny_pending_approvals(root_frame_id)
             from openai4s.orchestration.models import Reason
 
             self._release_bound_compute_in_execution(old, reason=Reason.USER_CANCELLED)
             old.kernels.stop("python", manual=False, reason="branch_activated")
             old.kernels.stop("r", manual=False, reason="branch_activated")
 
+            # Nothing of the old branch is running any more: this is how it was
+            # left, and how it is found again.
+            self.session_domain.leave_branch(root_frame_id, old.branch_id)
             projection = self.session_domain.publish_activation(
                 root_frame_id,
                 branch_id=branch_id,
                 checkpoint_id=str(prepared["checkpoint_id"]),
                 expected_current_branch_id=old.branch_id,
+                workspace_differs=bool(prepared.get("workspace_differs")),
             )
+            # The branch has a newer head when its last one was out of date.
+            checkpoint = dict(projection.get("checkpoint") or checkpoint)
+            checkpoint_id = str(checkpoint["checkpoint_id"])
             with self._lock:
                 if self._sessions.get(root_frame_id) is not old:
                     raise RuntimeError(
@@ -6041,7 +6204,7 @@ class SessionRunner:
                 "frame_id": root_frame_id,
                 "root_frame_id": root_frame_id,
                 "branch_id": branch_id,
-                "checkpoint_id": prepared["checkpoint_id"],
+                "checkpoint_id": checkpoint_id,
                 "status": status,
                 "state": status,
             }
@@ -6053,7 +6216,7 @@ class SessionRunner:
                 "root_frame_id": root_frame_id,
                 "previous_branch_id": old.branch_id,
                 "current_branch_id": branch_id,
-                "checkpoint_id": prepared["checkpoint_id"],
+                "checkpoint_id": checkpoint_id,
                 "execution_id": execution.execution_id,
                 "owner": execution.owner.as_dict(),
                 "dimensions": dimensions,
@@ -6065,13 +6228,23 @@ class SessionRunner:
         root_frame_id: str,
         project_id: str,
         branch_id: str,
+        *,
+        leave_remote_jobs: bool = False,
     ) -> dict[str, Any]:
         """M-73: delete a branch that is neither the active one nor the main line.
 
         Refused rather than queued while anything runs in the Session. The
         domain check runs first, read-only, and again under the lifecycle
-        ticket, where no activation can make the branch the active one.
+        ticket, where no activation can make the branch the active one. Its remote
+        jobs are counted there too: nobody can start one on it meanwhile.
         """
+
+        def delete() -> dict[str, Any]:
+            if not leave_remote_jobs:
+                self.deletions.refuse_while_jobs_run(
+                    [root_frame_id], branch_id=branch_id
+                )
+            return self.session_domain.delete_branch(root_frame_id, branch_id=branch_id)
 
         try:
             self.session_domain.check_branch_delete(root_frame_id, branch_id=branch_id)
@@ -6086,9 +6259,7 @@ class SessionRunner:
                 root_frame_id,
                 project_id,
                 operation="delete_branch",
-                mutate=lambda: self.session_domain.delete_branch(
-                    root_frame_id, branch_id=branch_id
-                ),
+                mutate=delete,
             )
         except BranchDeletionRefused as error:
             status = 404 if error.code == "branch_not_found" else 409
@@ -6239,6 +6410,11 @@ class SessionRunner:
                 control=self.session_domain.recovery,
                 cas=self.session_domain.cas,
                 checkpoint=self.store.get_session_checkpoint,
+                cell_checkpoint=lambda cell_id: (
+                    self.store.get_session_checkpoint_for_source(
+                        st.root_frame_id, source_kind="cell", source_id=cell_id
+                    )
+                ),
                 artifact_version=self.store.version_meta,
                 dispatcher=lambda: self._ensure_runtime(st),
                 python_runtime=python_runtime,
@@ -6580,11 +6756,14 @@ class SessionRunner:
             self.require_session_writable(root_frame_id, "starting a live runtime")
         project_id = scope["project_id"]
         with self._lock:
-            if root_frame_id in self._deleting_sessions:
-                raise GatewayError(409, "session deletion is in progress")
-            if project_id in self._deleting_projects:
-                raise GatewayError(409, "project deletion is in progress")
             st = self._sessions.get(root_frame_id)
+            # Not for work that had been given its turn before the deletion. The
+            # deletion ends it like any other, and it is kept if that is refused.
+            if st is None or self.executions.current(root_frame_id) is None:
+                if root_frame_id in self._deleting_sessions:
+                    raise GatewayError(409, "session deletion is in progress")
+                if project_id in self._deleting_projects:
+                    raise GatewayError(409, "project deletion is in progress")
             if st is None:
                 # A handful of in-process/compatibility callers intentionally
                 # exercise an ephemeral SessionState without first persisting a
@@ -6606,10 +6785,8 @@ class SessionRunner:
                     clock_ms=lambda: int(self._clock() * 1000),
                     trusted_capture_enabled=self.stage1_trusted_delivery,
                 )
-                # A direct REPL Cell allocates its attempt before lazy language
-                # preparation calls ``_seed_messages``.  Seed the durable
-                # cursor at SessionState creation so a daemon reopen can never
-                # reserve revision 1 over an existing session history.
+                # Where the session left off, until its next Cell runs. The store
+                # numbers that one from the record, not from this copy.
                 st.cell_index = self.store.latest_state_revision(root_frame_id)
                 self._sessions[root_frame_id] = st
             return st
@@ -6658,6 +6835,12 @@ class SessionRunner:
             try:
                 if st.stop_requested.is_set():
                     continue
+                if st.detached:
+                    raise GatewayError(
+                        409,
+                        "the session was stopped while this request waited; "
+                        "send it again",
+                    )
                 try:
                     return self.executions.submit(
                         st.root_frame_id,
@@ -6729,12 +6912,19 @@ class SessionRunner:
             if st.root_frame_id in held:
                 yield
                 return
-            with st.execution_barrier(deadline=admission_deadline):
+            with st.execution_barrier(deadline=admission_deadline, admitted=True):
                 # An exact cancel may arrive after admission but before a
                 # legacy holder releases turn_lock.  execution_barrier clears
                 # the old Event on entry, so restore the ticket-owned signal.
-                if ticket.cancellation.is_set():
+                cancelled = ticket.cancellation.is_set()
+                if cancelled:
                     st.cancel.set()
+                # A message and a Cell look at that signal, and are recorded as
+                # stopped. Nothing else does: a Start would go on, and whoever
+                # cancelled it would wait for its kernel, or be gone by then.
+                records = ticket.owner.kind in ("agent", "user_repl")
+                if st.detached or (cancelled and not records):
+                    raise ExecutionCancelled(ticket.cancellation.reason or "stopped")
                 held.append(st.root_frame_id)
                 try:
                     yield
@@ -6753,6 +6943,7 @@ class SessionRunner:
                     cancel_event=st.cancel,
                     timeout=remaining_admission_s,
                 ):
+                    self._refuse_replaced_state(st)
                     with turn_barrier():
                         yield ticket
                 return
@@ -6760,6 +6951,23 @@ class SessionRunner:
                 yield ticket
         finally:
             self.project_history_autosave.schedule_session(st.root_frame_id)
+
+    def _refuse_replaced_state(self, st: SessionState) -> None:
+        """Refuse work whose session moved to another branch while it waited.
+
+        The switch gave the session a new state. On the old one, a Start would
+        start a kernel for the branch that was left, which nothing can reach or
+        stop, and a second switch would begin from there.
+        """
+
+        with self._lock:
+            live = self._sessions.get(st.root_frame_id)
+        if live is not None and live is not st:
+            raise GatewayError(
+                409,
+                "the session switched to another branch while this waited; try again",
+                repl_receipts.BRANCH_CHANGED,
+            )
 
     def _seed_messages(self, st: SessionState) -> None:
         """Build the system prompt (+ project context + skills + memory) once,
@@ -6920,13 +7128,6 @@ class SessionRunner:
                 branch_id=st.branch_id,
             ),
         ]
-        # Re-seed from the durable transaction cursor, not row count.  Failed
-        # attempts can reserve a revision before an execution-log row exists,
-        # and that ordinal must never be reused after daemon reopen.
-        st.cell_index = max(
-            st.cell_index,
-            self.store.latest_state_revision(st.root_frame_id),
-        )
 
     def _skills_for(self, st: SessionState):
         """Return the exact project/session-scoped loader used by Host RPC.
@@ -8717,14 +8918,27 @@ class SessionRunner:
                     result = {**result, "background_stopped": stopped}
         with self._lock:
             self.reviews.cancel_locked(root_frame_id)
-        # Release any pending permission prompt for this conversation (deny).
+        self._deny_pending_approvals(root_frame_id)
+        return result
+
+    @staticmethod
+    def _close_delegation_runner(st: SessionState) -> None:
+        """End the sub-agents. A deletion may do the same in the same moment."""
+
+        runner, st.delegation_runner = st.delegation_runner, None
+        if runner is not None:
+            runner.close(cancel=True)
+
+    @staticmethod
+    def _deny_pending_approvals(root_frame_id: str) -> None:
+        """Release any pending permission prompt for this conversation (deny)."""
+
         try:
             from openai4s.permissions import broker
 
             broker().cancel_root(root_frame_id)
         except Exception:  # noqa: BLE001
             pass
-        return result
 
     def interrupt_kernel(
         self,
@@ -9031,7 +9245,7 @@ class SessionRunner:
                 else (persisted or {}).get("ended_reason")
             ),
             "turn_running": self.is_running(root_frame_id),
-            "cell_count": (st.cell_index if st else 0),
+            "cell_count": self.store.latest_state_revision(root_frame_id) if st else 0,
             "manual_stop": bool(supervisor_status and supervisor_status["manual_stop"]),
             "env": self._env_summary(st),
             "repl_enabled": official_notebook_enabled(self.cfg, self.store),
@@ -9202,23 +9416,26 @@ class SessionRunner:
                 with st.admission_lock:
                     st.stop_finished.clear()
                     st.stop_requested.set()
-                    cancel_result = self._cancel_current_for_lifecycle(
-                        root_frame_id,
-                        reason="manual kernel stop",
-                    )
-                    # ...and everything queued behind it. Stop used to cancel
-                    # only the running execution, then submit its own ticket to
-                    # the back of the same FIFO — so anything already waiting
-                    # ran first, and a turn admitted after `stop_requested` is
-                    # set blocks on `stop_finished` as soon as it submits
-                    # anything, which is exactly what Stop sets when it
-                    # finishes. Measured: no return after 40s with three items
-                    # queued behind a turn that cancelled correctly.
+                    # Everything queued goes first. Stop used to cancel only the
+                    # running execution, then submit its own ticket to the back
+                    # of the same FIFO — so anything already waiting ran first,
+                    # and a turn admitted after `stop_requested` is set blocks
+                    # on `stop_finished` as soon as it submits anything, which
+                    # is exactly what Stop sets when it finishes. Measured: no
+                    # return after 40s with three items queued behind a turn
+                    # that cancelled correctly.
                     #
                     # Cancelling them is also what the user asked for: a queued
                     # follow-up is waiting for a kernel that is being stopped.
                     drained = self.executions.drain_queued(
                         root_frame_id, reason="kernel stopped"
+                    )
+                    # ...and only then the running one. The other way round, a
+                    # turn that ended at once let the first queued item start,
+                    # and Stop waited for that one.
+                    cancel_result = self._cancel_current_for_lifecycle(
+                        root_frame_id,
+                        reason="manual kernel stop",
                     )
                     ticket = self.executions.submit(
                         root_frame_id,
@@ -9230,17 +9447,22 @@ class SessionRunner:
                     )
                 # A pre-coordinator legacy holder has no execution id to cancel.
                 # Freeze its leases and use ABA-safe exact interrupts rather
-                # than the old broad supervisor interrupt.
+                # than the old broad supervisor interrupt. A review that a person
+                # asked for is one: it holds the turn until its model answers.
                 if not (cancel_result or {}).get("ok"):
+                    self.reviews.cancel(root_frame_id)
                     st.kernels.interrupt_preparing()
                     for language in ("python", "r"):
                         lease = st.kernels.lease(language)
                         if lease is not None:
                             st.kernels.interrupt_if_current(lease)
                 with self.executions.admitted(ticket, cancel_event=st.cancel):
+                    # A switch of branches that was ahead of this has given the
+                    # session another state, and that one has the kernel now.
+                    live = self._sessions.get(root_frame_id) or st
                     # Wait for the single protocol reader to leave before
                     # detaching and shutting down its exact worker slots.
-                    with st.turn_lock:
+                    with live.turn_lock:
                         manager = getattr(self, "compute_sessions", None)
                         if (
                             manager is not None
@@ -9249,10 +9471,10 @@ class SessionRunner:
                             from openai4s.orchestration.models import Reason
 
                             manager.release(root_frame_id, reason=Reason.USER_CANCELLED)
-                            self._sync_placement_workspace(st, None)
-                        st.kernels.stop("python", manual=True, reason="manual_stop")
-                        st.kernels.stop("r", manual=True, reason="manual_stop")
-                    stopped_status = st.kernels.status("python")
+                            self._sync_placement_workspace(live, None)
+                        live.kernels.stop("python", manual=True, reason="manual_stop")
+                        live.kernels.stop("r", manual=True, reason="manual_stop")
+                    stopped_status = live.kernels.status("python")
                     self.executions.mark_finalizing(
                         ticket, reason="publishing stopped kernel state"
                     )
@@ -10336,6 +10558,11 @@ class SessionRunner:
         # launch cannot enter the snapshot/action/capture interval.
         ticket = self.executions.current(st.root_frame_id)
         download_binder = getattr(st.dispatcher, "bind_download_cancellation", None)
+        arguments = (
+            call.get("arguments")
+            if isinstance(call, dict)
+            else getattr(call, "arguments", None)
+        )
         # Capture the ticket on the admitted caller thread. Its cancellation
         # event is never cleared by a later turn, unlike SessionState.cancel.
         with (
@@ -10345,36 +10572,67 @@ class SessionRunner:
                 if ticket is not None and callable(download_binder)
                 else nullcontext()
             ),
+            (
+                self._names_what_a_poll_collects(st.workspace, arguments)
+                if name == "compute_result"
+                else nullcontext()
+            ) as collected,
         ):
             return self._invoke_writing_control_with_artifacts_bound(
-                st, emit, invoke, tool_name=str(name), call=call
+                st,
+                emit,
+                invoke,
+                tool_name=str(name),
+                call=call,
+                collected=collected,
             )
 
     def _invoke_writing_control_with_artifacts_bound(
-        self, st, emit, invoke, *, tool_name: str, call: Any = None
+        self,
+        st,
+        emit,
+        invoke,
+        *,
+        tool_name: str,
+        call: Any = None,
+        collected: Callable[[Any], dict[str, str | None]] | None = None,
     ):
-        """Run one declared writing action inside its capture lease."""
+        """Run one declared writing action inside its capture lease.
 
-        before = self.artifacts.snapshot(st.workspace)
+        ``collected`` comes with a poll of a remote job. Such a poll says which files
+        it brought in. Whatever else has changed by then is somebody else's work: a
+        background Cell may be writing all the while, and the agent asks often.
+        """
+
+        before = self.artifacts.snapshot(st.workspace) if collected is None else {}
         self.artifacts.protect_latest(st)
 
         captured_holder: list = []
         commit_failure: list[BaseException] = []
+        evidence: Any = None
 
         def capture_written_files(
             receipts: tuple[Mapping[str, Any], ...] = (),
         ) -> CaptureResult:
             artifact_receipts = artifact_receipt_map(receipts)
-            captured = self.artifacts.capture(
-                st,
-                st.cell_index,
-                None,
-                before,
-                emit,
-                language="native",
-                drain_remote_provenance=self._remote_provenance_drain(st),
-                artifact_receipts=artifact_receipts,
-            )
+            if collected is not None:
+                captured = self.artifacts.capture_collected(
+                    st,
+                    collected(getattr(evidence, "answer", None)),
+                    emit,
+                    artifact_receipts=artifact_receipts,
+                )
+            else:
+                captured = self.artifacts.capture(
+                    st,
+                    st.cell_index,
+                    None,
+                    before,
+                    emit,
+                    language="native",
+                    drain_remote_provenance=self._remote_provenance_drain(st),
+                    artifact_receipts=artifact_receipts,
+                )
             captured_holder.append(captured)
             if tool_name == "project_import_file" and captured.artifacts:
                 # UP-5: a copy of the person's own project file is an input,
@@ -11091,6 +11349,7 @@ class SessionRunner:
         step_count_before: int = 0,
         mode: str = "auto",
         recheck: list[dict] | None = None,
+        cancel: threading.Event | None = None,
     ) -> dict | None:
         return self.reviews.run(
             st,
@@ -11102,6 +11361,7 @@ class SessionRunner:
             step_count_before=step_count_before,
             mode=mode,
             recheck=recheck,
+            cancel=cancel,
         )
 
     def _offer_skill_suggestion(
@@ -14677,12 +14937,13 @@ class SessionRunner:
         attempt = self.store.allocate_execution_attempt(
             group_id=group_id,
             producing_cell_id=cell_id,
-            state_revision=st.cell_index,
+            next_revision=True,
             generation_id=(
                 status.get("generation_id") if status.get("alive") else None
             ),
             owner_instance_id=self._owner_instance_id,
         )
+        st.cell_index = attempt["state_revision"]
         # P0-2 (D1): a receipted manual Cell's exact evidence that it ran, and
         # where the execution log has it. Best-effort; never fails the Cell.
         # By the ticket, not its execution id: only the receipt's own ticket
@@ -16661,6 +16922,13 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
         if cfg.team_mode
         else None
     )
+
+    def _who_may_see(root_frame_ids: list[str]) -> dict[str, Any]:
+        """Sessions that are about to be deleted, for `_announce_deleted`."""
+        if _team_auth is None:
+            return dict.fromkeys(root_frame_ids)
+        return {fid: store.team.session_visibility(fid) for fid in root_frame_ids}
+
     from openai4s.config import data_root_policies as _data_root_policies
     from openai4s.server.file_area import FileArea as _FileArea
 
@@ -19733,7 +20001,18 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             if m:
                 pid = m.group(1)
                 if method == "DELETE":
-                    self._json(runner.delete_project(pid))
+                    caller = getattr(self, "_team_identity", None)
+                    sessions = _who_may_see(store.project_session_ids(pid))
+                    result = runner.delete_project(
+                        pid,
+                        leave_remote_jobs=leaves_remote_jobs(q),
+                        may_name=lambda root: team_policy.may_use_session(
+                            store, caller, root
+                        ),
+                    )
+                    # Another window may be showing one of them.
+                    _announce_deleted(hub, sessions, pid)
+                    self._json(result)
                     return
                 if method in ("PUT", "PATCH"):
                     # An UPDATE naming no row succeeds, and `_project_json({})`
@@ -20076,16 +20355,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     return
                 if method == "DELETE":
                     deleted = store.get_frame(fid) or {}
-                    runner.delete_session(fid)
+                    sessions = _who_may_see([fid] if deleted else [])
+                    runner.delete_session(fid, leave_remote_jobs=leaves_remote_jobs(q))
                     # Other tabs' sidebars drop the row without a reload.
-                    notify = getattr(hub, "notify_directory", None)
-                    if callable(notify) and deleted:
-                        project_id = deleted.get("project_id")
-                        notify(
-                            fid,
-                            project_id,
-                            _session_status_event(fid, project_id, "deleted"),
-                        )
+                    _announce_deleted(hub, sessions, deleted.get("project_id"))
                     self._json({"ok": True})
                     return
             m = re.fullmatch(r"/frames/([^/]+)/messages", sub)
@@ -21735,6 +22008,7 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                         frame_id,
                         str(frame.get("project_id") or "default"),
                         unquote(m.group(2)),
+                        leave_remote_jobs=leaves_remote_jobs(q),
                     )
                 )
                 return
@@ -24011,6 +24285,7 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 root = frame.get("root_frame_id") or rid
                 return store.team.session_visible_to(str(root), user)
 
+            conn.user_now = _ws_user_now
             hub.add(conn)
             try:
                 while conn.alive:
@@ -24246,6 +24521,25 @@ def _session_status_event(
         "project_id": project_id,
         "status": status,
     }
+
+
+def _announce_deleted(
+    hub: Any,
+    sessions: dict[str, Callable[[dict | None], bool] | None],
+    project_id: str | None,
+) -> None:
+    """Tell the other windows: a sidebar drops the row, an open session is left.
+
+    ``sessions`` has what `_who_may_see` said about each of them before.
+    """
+    notify = getattr(hub, "notify_directory", None)
+    if callable(notify):
+        for fid, visible_to in sessions.items():
+            event = _session_status_event(fid, project_id, "deleted")
+            if visible_to is None:
+                notify(fid, project_id, event)
+            else:
+                notify(fid, project_id, event, visible_to=visible_to)
 
 
 def _session_is_unused(store: Store, fj: dict) -> bool:
@@ -24863,6 +25157,12 @@ class _GatewayHTTPServer(ThreadingHTTPServer):
         BrokenPipeError,
         ConnectionAbortedError,
     )
+
+    #: Connections that may wait to be accepted. The stdlib lets five wait, and
+    #: a browser opens up to six for one page: with a second window opened at
+    #: the same moment macOS reset the rest, and a page came up without its
+    #: script or its stylesheet. macOS holds no more than 128 whatever is asked.
+    request_queue_size = 128
 
     def __init__(self, *args, runner: SessionRunner, **kwargs) -> None:
         self.runner = runner
@@ -25765,7 +26065,8 @@ _LEGACY_DEMO_NAMES = ("NIF3/DUF34 phylogeny (live UniProt + RCSB PDB + MCP)",)
 def _retire_demo_frame(runner: "SessionRunner", frame_id: str) -> None:
     """Delete a superseded demo through the complete session lifecycle."""
     try:
-        runner.delete_session(frame_id)
+        # Nobody is there to be asked about remote jobs while the daemon starts.
+        runner.delete_session(frame_id, leave_remote_jobs=True)
     except Exception:  # noqa: BLE001
         traceback.print_exc()
 

@@ -124,10 +124,28 @@ describe("JSON table with the raw document (H-102)", () => {
     expect(values).toEqual(['"<b>bold</b>"', "{}", "[]"]);
   });
 
+  it("draws the table's columns as the records write them, whole numbers included", () => {
+    const columns = (text: string) => {
+      const root = stubRoot();
+      renderStructuredText(asElement(root), { id: "c", filename: "t.json" }, text);
+      return root.querySelectorAll("th").map((th) => th.textContent);
+    };
+    expect(columns('[{"gene":"TP53","24":3.9,"0":1},{"gene":"MYC","note":"x","0":7}]')).toEqual(["gene", "24", "0", "note"]);
+    // Names count in the records of the table alone: not in another list, a value or a text.
+    expect(
+      columns('{"dose":[{"0":1,"24":2,"gene":3}],"rows":[{"gene":{"24":1,"0":2},"note":"24","0":"\\"24\\": 1, {","24":[{"0":1}]}],"more":[{"7":1}]}'),
+    ).toEqual(["gene", "note", "0", "24"]);
+    // Of a list that is written twice, the last one is the table.
+    const [first, second] = ['"rows":[{"gene":"TP53","7":1,"0":2}]', '"rows":[{"0":2,"gene":"TP53"}]'];
+    expect(columns(`{${first},${second}}`)).toEqual(["0", "gene"]);
+    expect(columns(`{${second},${first}}`)).toEqual(["gene", "7", "0"]);
+  });
+
   it("draws only the table when the text is not a JSON document", () => {
     const root = stubRoot();
-    renderStructuredText(asElement(root), { id: "c", filename: "export", content_type: "application/json" }, "a,b\n1,2\n");
+    renderStructuredText(asElement(root), { id: "c", filename: "export", content_type: "application/json" }, "gene,0\nTP53,2\n");
     expect(root.querySelectorAll("table")).toHaveLength(1);
+    expect(root.querySelectorAll("th").map((th) => th.textContent)).toEqual(["gene", "0"]);
     expect(tabs(root)).toHaveLength(0);
   });
 });

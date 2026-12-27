@@ -7,7 +7,12 @@ import { sessions } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
 const messages = vi.hoisted(() => ({ fetchAllMessages: vi.fn() }));
 vi.mock("./messages", () => ({ ...messages, fetchRecentMessages: vi.fn() }));
-vi.mock("./chrome", () => ({ hint: vi.fn(), openMenu: vi.fn() }));
+vi.mock("./chrome", () => {
+  const hint = vi.fn();
+  const hintThroughReread = (say: () => string) => hint(say());
+  const hintRefusal = (say: () => string) => hint(say(), true);
+  return { hint, dropHint: vi.fn(), hintRefusal, hintThroughReread, keepLastingHint: vi.fn(), openMenu: vi.fn() };
+});
 
 // Some of these fill an export to its 16 MB of pictures: 1 s each on a CI runner, 10 s on a busy laptop.
 describe("Markdown export requires confirmed reads", { timeout: 30_000 }, () => {

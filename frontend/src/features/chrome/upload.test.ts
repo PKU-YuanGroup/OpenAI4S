@@ -665,7 +665,7 @@ describe("UP-1/UP-2: several files and a busy session", () => {
         }
       : { status: 200, body: {} });
     const said: string[] = [];
-    const line = { innerHTML: "", appendChild: (n: { textContent: string }) => said.push(n.textContent) };
+    const line = { innerHTML: "", setAttribute: () => undefined, appendChild: (n: { textContent: string }) => said.push(n.textContent) };
     vi.stubGlobal("window", {});
     vi.stubGlobal("document", {
       querySelector: (sel: string) => (sel === "#composer-hint" ? line : null),

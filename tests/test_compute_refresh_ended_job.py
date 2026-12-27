@@ -35,10 +35,15 @@ from types import SimpleNamespace
 
 import pytest
 
+from openai4s.compute import manager as compute_manager
 from openai4s.compute import registry, states
 from openai4s.compute.manager import ComputeError, ComputeManager
+from openai4s.config import Config
+from openai4s.project_history import ProjectHistoryService
+from openai4s.sdk.bash import _workspace_snapshot
 from openai4s.server import compute_tasks
 from openai4s.server.artifacts import ArtifactManager, BackgroundCaptureLifetime
+from openai4s.storage.snapshots import WorkspaceCAS
 from openai4s.tools.registry import execute_tool_call
 from tests import test_compute_cancel_ended_job as cancel_tests
 from tests.test_compute_cancel_ended_job import (
@@ -578,14 +583,20 @@ def _the_record_cannot_be_written(client, monkeypatch) -> list[str]:
     return THREE_FILES
 
 
-def _the_disk_is_full_halfway(client, monkeypatch) -> list[str]:
-    """The workspace is on another disk, and one of the files still fits."""
+def _on_another_disk(monkeypatch) -> None:
+    """The workspace is there, so a job's files are copied and not moved."""
     rename = os.rename
 
     def across_disks(src, dst, **where):
-        if "dst_dir_fd" in where:
+        if "dst_dir_fd" in where and "src_dir_fd" not in where:
             raise OSError(errno.EXDEV, "cross-device link")
         return rename(src, dst, **where)
+
+    monkeypatch.setattr("openai4s.compute.manager.os.rename", across_disks)
+
+
+def _the_disk_is_full_halfway(client, monkeypatch) -> list[str]:
+    """One of the files still fits. Half of a job's files is not shown as the job's."""
 
     def copy(staging, root_fd, name):
         os.mkdir(name, dir_fd=root_fd)
@@ -599,9 +610,9 @@ def _the_disk_is_full_halfway(client, monkeypatch) -> list[str]:
             os.close(at)
         raise OSError(errno.ENOSPC, "no space left on device")
 
-    monkeypatch.setattr("openai4s.compute.manager.os.rename", across_disks)
+    _on_another_disk(monkeypatch)
     monkeypatch.setattr("openai4s.compute.manager._copytree_at", copy)
-    return ["answer.txt"]
+    return []
 
 
 @pytest.mark.parametrize(
@@ -623,13 +634,48 @@ def test_files_that_arrived_before_a_refresh_failed_are_registered(
         return None
 
     lab.answer = write_meanwhile
-    arrived = fail(client, monkeypatch)
-
-    status, body = _refresh(client, frame, job_id)
+    with monkeypatch.context() as failing:
+        arrived = fail(client, failing)
+        status, body = _refresh(client, frame, job_id)
 
     assert (status, body["code"]) == (502, "refresh_failed")
     assert _collected(client, frame, job_id) == arrived
     assert _registered(client, frame) == _results_of(job_id, arrived)
+    assert [p.name for p in (root / "hpc").iterdir()] == ([job_id] if arrived else [])
+
+    # Once that is over, the next refresh brings them all in. A receipt (Stage 11)
+    # is for a version of its own.
+    assert _refresh(client, frame, job_id)[0] == 200
+    assert _collected(client, frame, job_id) == THREE_FILES
+    assert _registered(client, frame).keys() == _results_of(job_id).keys()
+
+
+def test_files_that_are_still_arriving_are_taken_for_nobodys(
+    client, lab, monkeypatch, tmp_path
+):
+    """Whoever looks at the folder meanwhile would keep them under a hidden name."""
+    frame = client.session()
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
+    root = Path(client.owner_key(frame))
+    (root / "notes.txt").write_text("mine")
+    copytree, seen = compute_manager._copytree_at, []
+
+    def copy(staging, root_fd, name):
+        copytree(staging, root_fd, name)
+        assert (root / "hpc" / name / "answer.txt").exists()
+        history = ProjectHistoryService(client.store, Config(data_dir=tmp_path / "h"))
+        kept = WorkspaceCAS(tmp_path / "cas").capture(root)
+        seen.append([entry["path"] for entry in kept["entries"]])
+        seen.append(sorted(_workspace_snapshot(root)[0]))
+        saved = history._file_sources(frame, root, [])
+        seen.append([str(path) for _row, _root, path in saved])
+
+    _on_another_disk(monkeypatch)
+    monkeypatch.setattr(compute_manager, "_copytree_at", copy)
+
+    assert _refresh(client, frame, job_id)[0] == 200
+    assert seen == [["notes.txt"]] * 3
+    assert _collected(client, frame, job_id) == THREE_FILES
 
 
 def test_a_folder_that_is_a_link_brings_in_nobody_elses_files(client, lab):
@@ -901,6 +947,7 @@ def _collect_under_a_poll(client, lab, monkeypatch, state, ask, run, broken=Fals
     _until((lab.own(job_id) / "rc").exists, "the job to end")
     collecting, polled, over = (threading.Event() for _ in range(3))
     result, collected = ComputeManager.result, ArtifactManager.capture_collected
+    asking = []
 
     def hold(script, _run):
         if _is_transfer(script):
@@ -909,17 +956,23 @@ def _collect_under_a_poll(client, lab, monkeypatch, state, ask, run, broken=Fals
         return None
 
     def poll(self, kw):
-        if self is manager:
+        if self is manager and threading.current_thread() not in asking:
             polled.set()
         return result(self, kw)
 
     def register(self, *args, **kwargs):
+        if threading.current_thread() not in asking:
+            return collected(self, *args, **kwargs)
         # Slower than any run, unless the run cannot end before this is done.
         over.wait(1)
         with monkeypatch.context() as patch:
             if broken:
                 patch.setattr(ArtifactManager, "register_file", _locked)
             return collected(self, *args, **kwargs)
+
+    def ask_for_it():
+        asking.append(threading.current_thread())
+        return ask(client, state.root_frame_id, job_id)
 
     def wait_for_it():
         try:
@@ -931,7 +984,7 @@ def _collect_under_a_poll(client, lab, monkeypatch, state, ask, run, broken=Fals
     lab.answer = hold
     monkeypatch.setattr(ComputeManager, "result", poll)
     monkeypatch.setattr(ArtifactManager, "capture_collected", register)
-    asked, ran = _at_once(lambda: ask(client, state.root_frame_id, job_id), wait_for_it)
+    asked, ran = _at_once(ask_for_it, wait_for_it)
     for answer in (asked, ran):
         assert not isinstance(answer, BaseException), answer
     assert lab.count(_is_transfer) == 1

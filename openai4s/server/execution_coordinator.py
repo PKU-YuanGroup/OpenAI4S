@@ -501,7 +501,8 @@ class WebExecutionCoordinator:
         three items queued behind a turn that cancelled correctly.
 
         The running execution is not touched here — `cancel_current` owns that,
-        and it runs first.
+        and it runs after this. The other way round, a running execution that
+        ends at once lets the first of these start.
         """
         cancelled: list[str] = []
         for item in list(self.snapshot(session_id).get("queue") or []):
@@ -527,12 +528,20 @@ class WebExecutionCoordinator:
             self._signal_binding(str(active["execution_id"]))
         return changed
 
+    def wait_until_idle(self, session_id: str, *, timeout: float) -> bool:
+        """Wait for the execution that owns a closed session to give it up."""
+
+        return self._coordinator.wait_until_idle(session_id, timeout)
+
     def cleanup_session(self, session_id: str, *, reason: str) -> bool:
         active = self.snapshot(session_id).get("owner")
         changed = self._coordinator.cleanup_session(session_id, reason=reason)
         if active and active.get("execution_id"):
             self._signal_binding(str(active["execution_id"]))
         return changed
+
+    def reopen_session(self, session_id: str) -> bool:
+        return self._coordinator.reopen_session(session_id)
 
     def close(self, *, reason: str = "daemon shutdown") -> None:
         active_ids = [

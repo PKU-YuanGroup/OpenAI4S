@@ -10,21 +10,26 @@ vi.mock("../chrome/dialog", () => ({
   askText: async () => null,
   showNotice: async () => undefined,
 }));
-import { setLang } from "../../i18n/runtime";
+import { LANG, setLang } from "../../i18n/runtime";
 import { currentId } from "../../stores/session";
 import { branchState, workbenchErrors } from "../../stores/timeline";
+import { queueRefusalText } from "../chrome/queue-refusal";
 import { historyT } from "../messages/copy";
 import { actionErrorText, timelineT } from "../timeline/copy";
 import { setExecutionFetch } from "./api";
 import {
   applyForkPresentation,
   branchDisplayName,
+  changedFilesText,
   checkpointLabel,
+  deletedFilesText,
   forkFromCell,
+  forkFromCheckpoint,
   forkFromMessage,
   kernelGapText,
   kernelOutcome,
   missingNames,
+  postRecoveryAction,
   questionBranchName,
   recoveryActionWords,
   restoreBranchKernel,
@@ -50,6 +55,9 @@ function conflict409(message = FORK_NO_CHECKPOINT_MESSAGE): {
 } {
   return { status: 409, code: "conflict", message, error: message };
 }
+
+/** Why the last branch action failed, as the branch panel would say it now. */
+const panelReason = () => (workbenchErrors.value.branchAction as () => string)();
 
 describe("fork 409 presentation (CursorCheckpointUnavailable)", () => {
   it("presents the server sentence for fork-without-checkpoint and never retries", () => {
@@ -157,8 +165,8 @@ describe("forkFromMessage", () => {
     const refresh = vi.fn();
     setMessageForkRefresh(refresh);
     const posts: Array<{ url: string; body: unknown }> = [];
-    vi.stubGlobal("hint", (message: string) => {
-      hints.push(message);
+    vi.stubGlobal("hintThroughReread", (say: () => string) => {
+      hints.push(say());
     });
     setExecutionFetch(async (url, init) => {
       posts.push({ url: String(url), body: JSON.parse(String(init?.body || "{}")) });
@@ -195,7 +203,7 @@ describe("forkFromMessage", () => {
         message: FORK_NO_CHECKPOINT_MESSAGE,
       },
     });
-    expect(workbenchErrors.value.branchAction).toBe(FORK_NO_CHECKPOINT_MESSAGE);
+    expect(panelReason()).toBe(FORK_NO_CHECKPOINT_MESSAGE);
     expect(refresh).not.toHaveBeenCalled();
   });
 
@@ -209,7 +217,7 @@ describe("forkFromMessage", () => {
       ok: false,
       presentation: { message: historyT("history.forkMessage.failed"), retry: false },
     });
-    expect(workbenchErrors.value.branchAction).toBe(historyT("history.forkMessage.failed"));
+    expect(panelReason()).toBe(historyT("history.forkMessage.failed"));
   });
 
   it("a second call while the first is in flight does not post", async () => {
@@ -240,8 +248,8 @@ describe("forkFromMessage", () => {
     setMessageForkRefresh(refresh);
     const held = { recoveryAction: "keep" };
     workbenchErrors.value = held;
-    vi.stubGlobal("hint", (message: string) => {
-      hints.push(message);
+    vi.stubGlobal("hintThroughReread", (say: () => string) => {
+      hints.push(say());
     });
     let release: (response: Response) => void = () => undefined;
     setExecutionFetch(() => new Promise<Response>((resolve) => {
@@ -268,8 +276,8 @@ describe("forkFromMessage", () => {
     setMessageForkRefresh(refresh);
     const held = { recoveryAction: "keep" };
     workbenchErrors.value = held;
-    vi.stubGlobal("hint", (message: string) => {
-      hints.push(message);
+    vi.stubGlobal("hintThroughReread", (say: () => string) => {
+      hints.push(say());
     });
     let release: (response: Response) => void = () => undefined;
     setExecutionFetch(() => new Promise<Response>((resolve) => {
@@ -297,8 +305,8 @@ describe("forkFromMessage", () => {
       calls += 1;
       throw new Error("refresh down");
     });
-    vi.stubGlobal("hint", (message: string) => {
-      hints.push(message);
+    vi.stubGlobal("hintThroughReread", (say: () => string) => {
+      hints.push(say());
     });
     setExecutionFetch(async () => jsonResponse({ branch_id: "br-5", name: "kept" }, 200));
     await expect(forkFromMessage("frame-1", "msg-9")).resolves.toEqual({
@@ -337,10 +345,10 @@ describe("forking from a question opens the branch", () => {
       },
     };
     vi.stubGlobal("document", { getElementById: (id: string) => (id === "composer" ? composer : null) });
-    vi.stubGlobal("hint", (message: string) => {
-      hints.push(message);
+    vi.stubGlobal("hintThroughReread", (say: () => string) => {
+      hints.push(say());
     });
-    const activate = vi.fn(async () => activated);
+    const activate = vi.fn(async (_branch: string, _options: { refused: (why: () => string) => void }) => activated);
     vi.stubGlobal("activateSessionBranch", activate);
     const posts: unknown[] = [];
     setExecutionFetch(async (_url, init) => {
@@ -376,7 +384,7 @@ describe("forking from a question opens the branch", () => {
     // VIEW-2b: the question is asked again from the composer, so the branch
     // must end just before it, not already hold it.
     expect(posts).toEqual([{ from_message_id: "msg-9", name, before_source: true }]);
-    expect(activate).toHaveBeenCalledWith("br-q", { confirmed: true, name });
+    expect(activate).toHaveBeenCalledWith("br-q", { confirmed: true, name, refused: expect.any(Function) });
     expect(result).toEqual({ ok: true, branch_id: "br-q", name, activated: true });
     expect(composer.value).toBe(QUESTION);
     expect(composer.events).toEqual(["input"]);
@@ -419,6 +427,24 @@ describe("forking from a question opens the branch", () => {
     expect(composer.value).toBe("");
   });
 
+  it("says why the switch to the created branch was refused, instead of only that it exists", async () => {
+    const { activate } = setup(false);
+    vi.stubGlobal("hintRefusal", (say: () => string) => hints.push("refused: " + say()));
+    // Left there by an earlier action: not the reason for this one.
+    workbenchErrors.value = { branchAction: () => "an older refusal" };
+    await forkFromMessage("frame-1", "msg-9", { question: QUESTION });
+    const name = questionBranchName(QUESTION);
+    expect(hints.splice(0)).toEqual([historyT("history.forkMessage.created", name)]);
+
+    // `activateSessionBranch` hands its reason over instead of saying it as well.
+    activate.mockImplementation(async (_branch, options) => {
+      options.refused(() => "a turn is running");
+      return false;
+    });
+    await forkFromMessage("frame-1", "msg-9", { question: QUESTION });
+    expect(hints).toEqual(["refused: " + historyT("history.forkMessage.notOpened", name, "a turn is running")]);
+  });
+
   it("where the session cannot switch branches, creates the branch without asking", async () => {
     const { activate, posts } = setup();
     branchState.value = { capabilities: { activate: false, fork_from_message: true } };
@@ -453,7 +479,8 @@ describe("applyForkPresentation", () => {
     applyForkPresentation(presentForkError(conflict409()));
     stop();
     expect(seen).toHaveLength(2);
-    expect(seen[1]).toEqual({ recoveryAction: "earlier", branchAction: FORK_NO_CHECKPOINT_MESSAGE });
+    expect(seen[1]).toEqual({ recoveryAction: "earlier", branchAction: expect.any(Function) });
+    expect(panelReason()).toBe(FORK_NO_CHECKPOINT_MESSAGE);
   });
 });
 
@@ -475,6 +502,67 @@ describe("kernel outcome after a branch switch", () => {
     expect(switchedText("Q2", kernelOutcome({ status: "active" }))).toBe(branchT("branch.switched", "Q2"));
     expect(branchDisplayName({ branch_id: "br-0123456789abcdef" })).toBe("br-01234…");
     expect(branchDisplayName({ branch_id: "br-1", name: "Q2" })).toBe("Q2");
+  });
+
+  it("names the file that a cell had read and that was changed since", () => {
+    const outcome = kernelOutcome({
+      status: "partial",
+      dimensions: {
+        namespace: {
+          issues: [
+            { type: "non_replayable", files: ["a.csv", "b.csv"] },
+            { type: "non_replayable", files: ["a.csv"] },
+            { type: "missing_symbols", names: ["total"] },
+          ],
+        },
+      },
+    });
+    expect(outcome).toEqual({ status: "partial", missing: ["total"], message: "", changedFiles: ["a.csv", "b.csv"] });
+    expect(changedFilesText(outcome)).toBe(branchT("branch.kernelGapChanged", "a.csv, b.csv"));
+    expect(changedFilesText(kernelOutcome({ status: "active" }))).toBe("");
+  });
+
+  it("names the files that were deleted since the branch was left, or says how many", () => {
+    const answer = (artifacts: unknown) => deletedFilesText({ status: "active", dimensions: { artifacts } }, 8);
+    expect(answer({ missing: ["mine.txt", "plots/fit.png"], missing_count: 2 })).toBe(
+      branchT("branch.deletedFiles", "mine.txt, plots/fit.png"),
+    );
+    // A checkpoint of an older version does not tell the names.
+    expect(answer({ missing: [], missing_count: 3 })).toBe(branchT("branch.deletedFilesCount", 3));
+    expect(answer({ missing: [], missing_count: 0 })).toBe("");
+    // A daemon that does not know the field.
+    expect(answer({ applied: true, version_count: 4 })).toBe("");
+    expect(deletedFilesText(undefined, 8)).toBe("");
+  });
+
+  it("says how many files were deleted when a sentence does not name them all", async () => {
+    const many = Array.from({ length: 30 }, (_, index) => `f${index}.txt`);
+    const answer = (missing: string[], most: number) =>
+      deletedFilesText({ dimensions: { artifacts: { missing, missing_count: missing.length } } }, most);
+    const before = LANG;
+    try {
+      await setLang("en");
+      expect(answer(many, 3)).toBe(
+        "30 artifacts were deleted, so this branch no longer lists them: f0.txt, f1.txt, f2.txt and 27 more.",
+      );
+      expect(answer(many, 8)).toContain("f7.txt and 22 more.");
+      // As many as fit are simply named.
+      expect(answer(many.slice(0, 3), 3)).toBe(branchT("branch.deletedFiles", "f0.txt, f1.txt, f2.txt"));
+      await setLang("zh");
+      expect(answer(many, 3)).toBe("有 30 个产物已被删除，这个分支里也不再列出：f0.txt、f1.txt、f2.txt 等。");
+    } finally {
+      await setLang(before);
+    }
+  });
+
+  it("leaves out a deleted file that the session has again, and says nothing when it has them all", () => {
+    const answer = { dimensions: { artifacts: { missing: ["again.csv", "gone.csv", "plots/again.png"], missing_count: 3 } } };
+    expect(deletedFilesText(answer, 8, ["again.csv", "input.csv", "plots/again.png"])).toBe(
+      branchT("branch.deletedFiles", "gone.csv"),
+    );
+    expect(deletedFilesText(answer, 8, ["gone.csv", "again.csv", "plots/again.png"])).toBe("");
+    // A file of the same name in another folder is another file.
+    expect(deletedFilesText(answer, 1, ["again.csv", "again.png"])).toBe(branchT("branch.deletedFilesMore", 2, "gone.csv", 1));
   });
 
   it("reads a partial Restore answered with 409 as an outcome, and a refusal as a failure", async () => {
@@ -527,6 +615,15 @@ describe("recovery and checkpoint words", () => {
       branchT("branch.cp.cell", new Date(at).toLocaleTimeString("en-US", { hour12: false })),
     );
     expect(checkpointLabel({ reason: "before cleanup" })).toBe("before cleanup");
+    // Taken by a switch, not "branch_left · …".
+    for (const [reason, key] of [
+      ["branch_left", "branch.cp.left"],
+      ["branch_opened", "branch.cp.opened"],
+      ["manual", "branch.cp.manual"],
+    ] as const)
+      expect(checkpointLabel({ reason, created_at: at })).toBe(
+        branchT(key, new Date(at).toLocaleTimeString("en-US", { hour12: false })),
+      );
     // VIEW-2b: the boundary a question branch starts from, not "cursor_message_before · …".
     expect(checkpointLabel({ reason: "cursor_message_before", created_at: at })).toBe(
       branchT("branch.cp.beforeMessage", new Date(at).toLocaleTimeString("en-US", { hour12: false })),
@@ -545,7 +642,8 @@ describe("a fork refused for want of a checkpoint says why (R1-UIA-12)", () => {
     await setLang("en");
   });
   function refuse(status: number, body: Record<string, unknown>): void {
-    vi.stubGlobal("hint", (message: string, error?: boolean) => hints.push([message, error]));
+    vi.stubGlobal("hintThroughReread", (say: () => string, error: boolean) => hints.push([say(), error]));
+    vi.stubGlobal("hintRefusal", (say: () => string) => hints.push([say(), true]));
     vi.stubGlobal("document", { querySelectorAll: () => [], documentElement: { lang: "", setAttribute: () => {} } });
     setExecutionFetch(async () => new Response(JSON.stringify(body), { status }));
   }
@@ -558,7 +656,7 @@ describe("a fork refused for want of a checkpoint says why (R1-UIA-12)", () => {
     await forkFromCell("frame-1", "c-7");
     expect(hints).toEqual([[branchT("branch.noCheckpoint"), false]]);
     expect(hints[0]![0]).not.toMatch(/失败|failed|cursor/);
-    expect(workbenchErrors.value.branchAction).toBe(FORK_NO_CHECKPOINT_MESSAGE);
+    expect(panelReason()).toBe(FORK_NO_CHECKPOINT_MESSAGE);
     hints.length = 0;
     await setLang("en");
     await forkFromCell("frame-1", "c-7");
@@ -579,6 +677,7 @@ describe("a fork refused for want of a checkpoint says why (R1-UIA-12)", () => {
 
 describe("a fork from a cell or a message is refused in the page's language (R1-UIA-21)", () => {
   const hints: Array<[string, unknown]> = [];
+  const lasting: string[] = [];
   afterEach(async () => {
     hints.length = 0;
     vi.unstubAllGlobals();
@@ -588,7 +687,11 @@ describe("a fork from a cell or a message is refused in the page's language (R1-
     await setLang("en");
   });
   function refuse(status: number, body: Record<string, unknown>): void {
-    vi.stubGlobal("hint", (message: string, error?: boolean) => hints.push([message, error]));
+    vi.stubGlobal("hintThroughReread", (say: () => string, error: boolean) => hints.push([say(), error]));
+    vi.stubGlobal("hintRefusal", (say: () => string) => {
+      lasting.push(say());
+      hints.push([say(), true]);
+    });
     vi.stubGlobal("document", { querySelectorAll: () => [], documentElement: { lang: "", setAttribute: () => {} } });
     setExecutionFetch(async () => new Response(JSON.stringify(body), { status }));
   }
@@ -609,9 +712,9 @@ describe("a fork from a cell or a message is refused in the page's language (R1-
         refuse(status, body);
         await fork();
         expect(hints).toEqual([[timelineT("branch.actionFailed", timelineT(key)), true]]);
-        expect(workbenchErrors.value.branchAction).toBe(timelineT(key));
+        expect(panelReason()).toBe(timelineT(key));
         // The same words the Timeline's own controls give the same refusal.
-        expect(workbenchErrors.value.branchAction).toBe(actionErrorText({ ...body, status, message: body.error }));
+        expect(panelReason()).toBe(actionErrorText({ ...body, status, message: body.error }));
         expect(hints[0]![0]).not.toMatch(/[A-Za-z]{3}/);
       }
     }
@@ -623,7 +726,7 @@ describe("a fork from a cell or a message is refused in the page's language (R1-
     refuse(409, { error: FORK_NO_CHECKPOINT_MESSAGE, code: "conflict", status: 409 });
     await forkFromCell("frame-1", "c-7");
     expect(hints).toEqual([[branchT("branch.noCheckpoint"), false]]);
-    expect(workbenchErrors.value.branchAction).toBe(FORK_NO_CHECKPOINT_MESSAGE);
+    expect(panelReason()).toBe(FORK_NO_CHECKPOINT_MESSAGE);
     hints.length = 0;
     refuse(409, { error: "session deletion is already in progress", code: "conflict", status: 409 });
     await forkFromMessage("frame-1", "msg-9");
@@ -635,5 +738,53 @@ describe("a fork from a cell or a message is refused in the page's language (R1-
     expect(forkErrorDisplay(presentForkError({ status: 400, code: "not_a_session_root", message: "a model is chosen for a session root" }))).toBe(
       "a model is chosen for a session root",
     );
+  });
+
+  it("words the two 409s of a fork that never got its turn", async () => {
+    await setLang("zh");
+    currentId.value = "frame-1";
+    for (const code of ["execution_cancelled", "branch_changed"]) {
+      for (const fork of [() => forkFromCell("frame-1", "c-7"), () => forkFromMessage("frame-1", "msg-9")]) {
+        hints.length = lasting.length = 0;
+        refuse(409, { error: "the server's sentence", code, status: 409, request_id: "r1" });
+        await fork();
+        expect(hints).toEqual([[timelineT("branch.actionFailed", queueRefusalText({ code })), true]]);
+        // After a switch this window reads the session again, which clears any other line.
+        expect(lasting).toEqual([hints[0]![0]]);
+        expect(hints[0]![0]).not.toMatch(/[A-Za-z]{3}/);
+      }
+    }
+  });
+
+  it("is not told in a session that was opened while the fork waited for its turn", async () => {
+    for (const fork of [
+      () => forkFromCell("frame-1", "c-7"),
+      () => forkFromMessage("frame-1", "msg-9"),
+      () => forkFromCheckpoint("frame-1", "cp-1"),
+    ]) {
+      const refused = { error: "the server's sentence", code: "branch_changed", status: 409 };
+      refuse(409, refused);
+      setExecutionFetch(async () => {
+        currentId.value = "frame-2";
+        return new Response(JSON.stringify(refused), { status: 409 });
+      });
+      currentId.value = "frame-1";
+      await fork();
+      expect([hints, workbenchErrors.value.branchAction]).toEqual([[], undefined]);
+    }
+  });
+
+  it("words them for a recovery action too, whose other refusals keep the server's sentence", async () => {
+    await setLang("zh");
+    refuse(409, { error: "the session switched", code: "branch_changed", status: 409 });
+    expect(await postRecoveryAction("frame-1", "retry", "br-1", false)).toEqual({
+      ok: false,
+      message: queueRefusalText({ code: "branch_changed" }),
+    });
+    refuse(409, { error: "no failed recovery to retry", code: "conflict", status: 409 });
+    expect(await postRecoveryAction("frame-1", "retry", "br-1", false)).toEqual({
+      ok: false,
+      message: "no failed recovery to retry",
+    });
   });
 });

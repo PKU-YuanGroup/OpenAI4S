@@ -10,11 +10,17 @@ and data projections still describe another branch.
 Project/global capability and permission rows are deliberately never touched.
 They remain live organization policy layered below the checkpoint's restored
 conversation overrides.
+
+Switching between branches is not a revert. The conversation's own permission
+rules belong to the session, not to a branch, so a switch leaves them alone, and
+the Artifact versions registered in the branch's folder after its checkpoint
+are part of the branch as well.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import uuid
 from collections.abc import Mapping, Sequence
@@ -152,12 +158,22 @@ class SessionActivationRepository:
         branch_id: str,
         checkpoint_id: str,
         expected_current_branch_id: str | None = None,
+        restore_rules: bool = True,
+        workspace: str | os.PathLike[str] | None = None,
     ) -> dict[str, Any]:
         """Restore checkpoint-backed current projections and select its branch.
 
         All target records are validated before the first mutation.  A failure
         therefore leaves the previously active branch and its projections
         untouched.
+
+        A switch to another branch passes ``restore_rules=False`` and the
+        branch's folder as ``workspace``: the Artifact versions registered
+        there after the checkpoint are then current as well. A revert passes
+        neither, because it goes back to exactly what the checkpoint recorded.
+
+        A version that was deleted since the checkpoint is left out and
+        reported by name under ``artifacts.missing``.
         """
 
         root_frame_id = self._text("root_frame_id", root_frame_id)
@@ -208,7 +224,6 @@ class SessionActivationRepository:
                 )
 
             capabilities = self._json(checkpoint["capability_state"], {})
-            permission_state = self._json(checkpoint["permission_state"], {})
             environment_pins = self._json(checkpoint["environment_pins"], {})
             artifact_versions = self._json(checkpoint["artifact_versions"], [])
             frame = self._connection.execute(
@@ -219,10 +234,31 @@ class SessionActivationRepository:
             session_capabilities = self._session_capabilities(
                 capabilities, root_frame_id, project_id
             )
-            conversation_rules = self._conversation_rules(
-                permission_state, root_frame_id
+            conversation_rules = (
+                self._conversation_rules(
+                    self._json(checkpoint["permission_state"], {}), root_frame_id
+                )
+                if restore_rules
+                else None
             )
-            version_heads = self._artifact_heads(root_frame_id, artifact_versions)
+            recorded_heads, deleted_versions = self._artifact_heads(
+                root_frame_id, artifact_versions
+            )
+            deleted_names = (
+                self._deleted_names(checkpoint, recorded_heads, deleted_versions)
+                if deleted_versions
+                else []
+            )
+            version_heads = {
+                **recorded_heads,
+                **(
+                    self._later_heads(
+                        root_frame_id, checkpoint, workspace, recorded_heads
+                    )
+                    if workspace is not None
+                    else {}
+                ),
+            }
             python_env = environment_pins.get("python")
             if python_env is not None and not isinstance(python_env, str):
                 raise ValueError("checkpoint Python environment pin is invalid")
@@ -280,34 +316,16 @@ class SessionActivationRepository:
                         ),
                     )
 
-                self._connection.execute(
-                    "DELETE FROM permission_rules WHERE scope='conversation' "
-                    "AND scope_id=?",
-                    (root_frame_id,),
-                )
-                for item in conversation_rules:
-                    self._connection.execute(
-                        "INSERT INTO permission_rules("
-                        "rule_id,scope,scope_id,tool,pattern,decision,created_at,"
-                        "updated_at) VALUES(?,?,?,?,?,?,?,?)",
-                        (
-                            f"perm_{uuid.uuid4().hex[:12]}",
-                            "conversation",
-                            root_frame_id,
-                            item["tool"],
-                            item["pattern"],
-                            item["decision"],
-                            now,
-                            now,
-                        ),
+                if conversation_rules is not None:
+                    self._replace_conversation_rules(
+                        root_frame_id, conversation_rules, now
                     )
-                # Owner decision 9: a checkpoint holds the conversation's rules
-                # as they stood when it was taken, and one taken before
-                # migration 52 holds a network rule as an earlier release kept
-                # it (``Example.ORG:443``, an allow that opened nothing). Each
-                # is stored as that migration stores a saved rule.
-                normalise_network_rules(
-                    self._connection, only=("conversation", root_frame_id)
+                rule_count = int(
+                    self._connection.execute(
+                        "SELECT COUNT(*) FROM permission_rules "
+                        "WHERE scope='conversation' AND scope_id=?",
+                        (root_frame_id,),
+                    ).fetchone()[0]
                 )
 
                 self._connection.execute(
@@ -350,14 +368,23 @@ class SessionActivationRepository:
             "artifacts": {
                 "applied": True,
                 "version_count": len(version_heads),
+                # Registered in the branch's folder after its checkpoint.
+                "added_count": sum(
+                    recorded_heads.get(artifact_id) != version_id
+                    for artifact_id, version_id in version_heads.items()
+                ),
+                # Deleted since the checkpoint. An older checkpoint may not
+                # tell the names, so the count stands on its own.
+                "missing_count": len(deleted_versions),
+                "missing": deleted_names,
             },
             "capabilities": {
                 "applied": True,
                 "session_override_count": len(session_capabilities),
             },
             "permissions": {
-                "applied": True,
-                "conversation_rule_count": len(conversation_rules),
+                "applied": restore_rules,
+                "conversation_rule_count": rule_count,
             },
         }
         if state_projection is not None:
@@ -365,12 +392,51 @@ class SessionActivationRepository:
             result["partial"] = bool(state_projection.get("partial"))
         return result
 
-    def _artifact_heads(self, root_frame_id: str, raw_versions: Any) -> dict[str, str]:
+    def _replace_conversation_rules(
+        self, root_frame_id: str, rules: list[dict[str, str]], now: int
+    ) -> None:
+        self._connection.execute(
+            "DELETE FROM permission_rules WHERE scope='conversation' AND scope_id=?",
+            (root_frame_id,),
+        )
+        for item in rules:
+            self._connection.execute(
+                "INSERT INTO permission_rules("
+                "rule_id,scope,scope_id,tool,pattern,decision,created_at,"
+                "updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                (
+                    f"perm_{uuid.uuid4().hex[:12]}",
+                    "conversation",
+                    root_frame_id,
+                    item["tool"],
+                    item["pattern"],
+                    item["decision"],
+                    now,
+                    now,
+                ),
+            )
+        # Owner decision 9: a checkpoint holds the conversation's rules
+        # as they stood when it was taken, and one taken before
+        # migration 52 holds a network rule as an earlier release kept
+        # it (``Example.ORG:443``, an allow that opened nothing). Each
+        # is stored as that migration stores a saved rule.
+        normalise_network_rules(self._connection, only=("conversation", root_frame_id))
+
+    def _artifact_heads(
+        self, root_frame_id: str, raw_versions: Any
+    ) -> tuple[dict[str, str], list[str]]:
+        """The checkpoint's heads that still exist, and the versions that do not.
+
+        Deleting a file removes every version of it, also from what the other
+        branches had recorded. Refusing the checkpoint for that would lock each
+        of them for good.
+        """
         if not isinstance(raw_versions, Sequence) or isinstance(
             raw_versions, (str, bytes)
         ):
             raise ValueError("checkpoint artifact version set is invalid")
         heads: dict[str, str] = {}
+        deleted: list[str] = []
         for value in raw_versions:
             version_id = self._text("version_id", str(value))
             row = self._connection.execute(
@@ -379,7 +445,10 @@ class SessionActivationRepository:
                 "WHERE v.version_id=?",
                 (version_id,),
             ).fetchone()
-            if row is None or row["root_frame_id"] != root_frame_id:
+            if row is None:
+                deleted.append(version_id)
+                continue
+            if row["root_frame_id"] != root_frame_id:
                 raise ValueError(
                     f"checkpoint Artifact version is unavailable: {version_id}"
                 )
@@ -387,7 +456,102 @@ class SessionActivationRepository:
             if artifact_id in heads and heads[artifact_id] != version_id:
                 raise ValueError("checkpoint contains multiple heads for one Artifact")
             heads[artifact_id] = version_id
-        return heads
+        return heads, deleted
+
+    def _deleted_names(
+        self,
+        checkpoint: sqlite3.Row,
+        heads: Mapping[str, str],
+        deleted: Sequence[str],
+    ) -> list[str]:
+        """What the deleted files were called, or nothing when that is not sure.
+
+        Their rows are gone. The recovery recipe has the name and the bytes of
+        every file that the checkpoint listed, so the names that no remaining
+        head accounts for are theirs.
+        """
+        recipe = self._json(checkpoint["recovery_recipe"], {})
+        recorded = recipe.get("artifact_hashes") if isinstance(recipe, Mapping) else {}
+        if not isinstance(recorded, Mapping):
+            return []
+        names: dict[str, set[str]] = {}
+        for name, checksum in recorded.items():
+            names.setdefault(str(checksum), set()).add(str(name))
+        unsure: list[str] = []
+        for version_id in heads.values():
+            row = self._connection.execute(
+                "SELECT a.filename,v.path,v.checksum FROM artifact_versions AS v "
+                "JOIN artifacts AS a ON a.artifact_id=v.artifact_id "
+                "WHERE v.version_id=?",
+                (version_id,),
+            ).fetchone()
+            checksum = str(row["checksum"] or "")
+            if not checksum:
+                continue
+            path = str(row["path"] or "").replace(os.sep, "/")
+            # A file goes by its place in the folder, or else by its name.
+            same = names.get(checksum, set())
+            known = [
+                name
+                for name in same
+                if name == row["filename"] or path.endswith("/" + name)
+            ]
+            if known:
+                same.remove(max(known, key=len))
+            else:
+                unsure.append(checksum)
+        for checksum in unsure:
+            same = names.get(checksum, set())
+            if len(same) != 1:
+                return []
+            same.clear()
+        left = [name for same in names.values() for name in same]
+        return sorted(left) if len(left) == len(deleted) else []
+
+    def _later_heads(
+        self,
+        root_frame_id: str,
+        checkpoint: sqlite3.Row,
+        workspace: str | os.PathLike[str],
+        recorded: Mapping[str, str],
+    ) -> dict[str, str]:
+        """The newest version of each file registered in ``workspace`` since.
+
+        Every change of a file's current version adds a version, with the path
+        it was registered at, so the folder tells which branch it belongs to. A
+        remote job's files can arrive after the branch was left, and a switch
+        whose own checkpoint failed left none at all.
+        """
+        metadata = self._json(checkpoint["metadata"], {})
+        read_at = (
+            metadata.get("state_read_at") if isinstance(metadata, Mapping) else None
+        )
+        # The state is read before the folder is copied and the row written, and
+        # a version from in between is not in it. A checkpoint that does not say
+        # when it was read is taken to hold everything up to its own time.
+        since = (
+            read_at
+            if isinstance(read_at, int) and not isinstance(read_at, bool)
+            else int(checkpoint["created_at"] or 0) + 1
+        )
+        folder = os.path.realpath(workspace)
+        later: dict[str, str] = {}
+        for row in self._connection.execute(
+            "SELECT v.artifact_id,v.version_id,v.path FROM artifact_versions AS v "
+            "JOIN artifacts AS a ON a.artifact_id=v.artifact_id "
+            "WHERE a.root_frame_id=? AND v.created_at>=? ORDER BY v.rowid",
+            (root_frame_id, since),
+        ).fetchall():
+            artifact_id, version_id = str(row["artifact_id"]), str(row["version_id"])
+            # A clock that was set back gives an older version a later time.
+            older = self._connection.execute(
+                "SELECT 1 FROM artifact_versions AS v, artifact_versions AS head "
+                "WHERE v.version_id=? AND head.version_id=? AND v.rowid<=head.rowid",
+                (version_id, recorded.get(artifact_id)),
+            ).fetchone()
+            if older is None and _is_below(str(row["path"] or ""), folder):
+                later[artifact_id] = version_id
+        return later
 
     @staticmethod
     def _session_capabilities(
@@ -470,6 +634,21 @@ class SessionActivationRepository:
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"{name} must be a non-empty string")
         return value
+
+
+def _is_below(path: str, folder: str) -> bool:
+    """Whether ``path`` names a file in ``folder``, which is already resolved.
+
+    A path is stored as it was spelled, and the data directory may be behind a
+    link. Only the file's folder is resolved: the file itself may be gone.
+    """
+    if not os.path.isabs(path):
+        return False
+    parent = os.path.realpath(os.path.dirname(path))
+    try:
+        return os.path.commonpath([parent, folder]) == folder
+    except ValueError:  # another drive
+        return False
 
 
 __all__ = ["ACTIVATION_SCHEMA", "SessionActivationRepository"]

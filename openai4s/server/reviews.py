@@ -960,13 +960,15 @@ class ReviewService:
         step_count_before: int = 0,
         mode: str = "auto",
         recheck: list[dict[str, Any]] | None = None,
+        cancel: threading.Event | None = None,
     ) -> dict | None:
         """Persist and stream one constrained Reviewer step, and wait for it.
 
         H-15: ``recheck`` (the findings a follow-up was given, each with the
         agent's reported outcome) makes it the light re-review: only those
         findings are checked, with at most ``RECHECK_MAX_STEPS`` tool steps.
-        The session's Stop (``state.cancel``) cancels it.
+        The session's Stop (``state.cancel``) cancels it, or ``cancel`` if the
+        review has a signal of its own.
         """
         prepared = self.prepare(
             state,
@@ -981,7 +983,7 @@ class ReviewService:
         )
         if prepared is None:
             return None
-        return self.complete(prepared, cancel=state.cancel)
+        return self.complete(prepared, cancel=cancel or state.cancel)
 
     def prepare(
         self,
@@ -1732,8 +1734,17 @@ class ReviewService:
                         cell_count_before=0,
                         step_count_before=0,
                         mode="manual",
+                        # Not ``state.cancel``: this review holds the session's
+                        # turn without a place in its queue, and whatever is
+                        # admitted meanwhile clears that one. A Stop or a
+                        # deletion would then wait for the model's answer.
+                        cancel=operation_cancel,
                     )
-                    job_status = "cancelled" if state.cancel.is_set() else "completed"
+                    job_status = (
+                        "cancelled"
+                        if operation_cancel.is_set() or state.cancel.is_set()
+                        else "completed"
+                    )
                     job_result = {
                         "status": job_status,
                         "frame_id": root_frame_id,

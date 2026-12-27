@@ -10,6 +10,7 @@
  * second time.
  */
 
+import { queueRefusalText } from "../chrome/queue-refusal";
 import {
   executionPosition,
   forgetStamp,
@@ -145,7 +146,8 @@ export async function queryReplReceipt(fid: string, id: string): Promise<ReplRec
   };
 }
 
-export function replRefusalCode(record: ReplReceiptRecord | undefined): string {
+/** Why the server did not take a manual Cell: in words where there are some, else its code. */
+export function replRefusalText(record: ReplReceiptRecord | undefined): string {
   const refusal = record && record.refusal;
-  return String((refusal && refusal.code) || "refused");
+  return queueRefusalText(refusal) || String((refusal && refusal.code) || "refused");
 }

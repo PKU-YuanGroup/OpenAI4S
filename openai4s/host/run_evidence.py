@@ -27,7 +27,7 @@ RUN_EVIDENCE = "_openai4s_run_evidence"
 class RunEvidence:
     """Where one run's results were computed, and which files it surely wrote."""
 
-    __slots__ = ("remote", "written")
+    __slots__ = ("answer", "remote", "written")
 
     def __init__(self) -> None:
         #: One entry for every fold and mutation score that the run asked for.
@@ -35,6 +35,9 @@ class RunEvidence:
         #: Paths in the workspace. A file that is missing here can still be the
         #: run's: a thread or another program may have written it.
         self.written: set[str] = set()
+        #: What the last of the daemon's own tools that write files answered. The
+        #: agent gets it as text, which does not say everything that is in it.
+        self.answer: dict[str, Any] | None = None
 
     def accompany(self, result: dict[str, Any]) -> None:
         """Go with ``result``, which names the files its kernel saw it open."""
@@ -70,13 +73,16 @@ class RunEvidenceScope:
             self._local.evidence = previous
 
     def note_written(self, result: object) -> None:
-        """Note the file that a tool of the daemon's wrote for the run.
+        """Note what a tool of the daemon's that writes files did for the run.
 
         A tool that failed answers with an ``error``, and names no ``path``.
         """
         evidence = self.current()
-        path = result.get("path") if isinstance(result, dict) else None
-        if evidence is not None and isinstance(path, str):
+        if evidence is None or not isinstance(result, dict):
+            return
+        evidence.answer = result
+        path = result.get("path")
+        if isinstance(path, str):
             evidence.written.add(path)
 
 

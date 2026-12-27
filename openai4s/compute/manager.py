@@ -73,10 +73,11 @@ import threading
 import time
 import uuid
 import weakref
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import IO, Any, Callable, Collection, Iterator, NamedTuple
 
+from openai4s.artifact_paths import harvest_root_name
 from openai4s.compute import manifest, registry, states
 from openai4s.compute.safe_archive import UnsafeArchiveError, safe_extract_tar
 
@@ -751,6 +752,11 @@ def harvest_dir_name(job_id: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", str(job_id or "")).strip("._") or "job"
 
 
+def harvest_folder(workspace: Path, job_id: str) -> str:
+    """That folder's path in ``workspace``, by the names that a look through it finds."""
+    return f"{harvest_root_name(workspace)}/{harvest_dir_name(job_id)}"
+
+
 # How much of a remote command's stderr is ever kept. Only a tail is reported,
 # and the transfer runs for as long as its timeout allows, so a remote that
 # writes stderr continuously would otherwise grow the daemon's heap without
@@ -1110,7 +1116,8 @@ def announce_collected_jobs(announce: Callable[[Path, str], None]) -> Iterator[N
     have in ``hpc/``. It must not raise. Nothing can be registered before it is there,
     and with many files that takes a second or two to begin. Moving them is one
     rename, so each is still the same file, and a run that ends in that time can tell
-    that it is not its own.
+    that it is not its own. Files that have to be copied from another disk are other
+    ones afterwards, and are announced again as what they have become.
     """
     outer = getattr(_ANNOUNCING, "announce", None)
     _ANNOUNCING.announce = announce
@@ -1210,6 +1217,9 @@ class _OtherMachine(ComputeError):
 class _NoAnswer(ComputeError):
     """A host did not say what became of a job that it was asked to stop."""
 
+
+#: The answer to a submit that comes after the stop of what it comes from.
+_STOPPED_FIRST = "a Stop came before this job was sent; nothing was submitted"
 
 #: On record for a job that was stopped because of the lifetime of its sandbox.
 _SANDBOX_DEADLINE_NOTE = (
@@ -2559,6 +2569,9 @@ class ComputeManager:
         A symlink anywhere on the path is refused, and the resolved directory
         is re-checked for containment against the root resolved at construction
         — before any cell had run.
+
+        It is called what the workspace calls it, since the files are registered
+        by that name.
         """
         name = harvest_dir_name(job_id)
         if os.path.islink(self._hpc_root):
@@ -2580,7 +2593,8 @@ class ComputeManager:
                 f"the harvest directory for {name!r} escapes the hpc root",
                 "unsafe_archive",
             )
-        return dest
+        workspace = self._hpc_root.parent
+        return workspace / harvest_folder(workspace, job_id)
 
     def _host_staging_dir(self, job_id: str) -> Path:
         """A fresh, host-owned, unguessable directory to extract a harvest into.
@@ -2621,20 +2635,10 @@ class ComputeManager:
             )
         try:
             name = dest.name
-            try:
-                existing = os.lstat(name, dir_fd=root_fd)
-            except FileNotFoundError:
-                existing = None
-            if existing is not None:
-                if stat.S_ISLNK(existing.st_mode) or not stat.S_ISDIR(existing.st_mode):
-                    # A symlink or a plain file at the entry: unlink the entry
-                    # itself, never whatever it points at.
-                    os.unlink(name, dir_fd=root_fd)
-                else:
-                    # A real directory (possibly cell-planted content): drop it
-                    # fd-relatively so a swapped `hpc` pathname cannot redirect
-                    # the recursive removal outside the opened root.
-                    _rmtree_at(root_fd, name)
+            # What is there now, possibly planted by a cell. It goes fd-relatively,
+            # so a swapped `hpc` pathname cannot redirect the recursive removal
+            # outside the opened root, and a link goes without what it points at.
+            _rmtree_at(root_fd, name)
             announce = getattr(_ANNOUNCING, "announce", None)
             if announce is not None:
                 announce(Path(staging), name)
@@ -2643,11 +2647,23 @@ class ComputeManager:
             except OSError as move_err:
                 if getattr(move_err, "errno", None) != errno.EXDEV:
                     raise
-                # Cross-device: the entry was removed above, so create a fresh
-                # directory *under the fd* and copy into it — again anchored to
+                # Cross-device. Copying takes as long as the files are large, and
+                # makes other files of them. Under a name with a dot no run lists
+                # them, half of one or whole. So copy beside the entry, announce the
+                # copies, and only then give the folder its name. Again anchored to
                 # the fd, never the `hpc` pathname, and never following a symlink
                 # from the staging tree.
-                _copytree_at(Path(staging), root_fd, name)
+                arriving = f".{name}.arriving"
+                _rmtree_at(root_fd, arriving)
+                try:
+                    _copytree_at(Path(staging), root_fd, arriving)
+                    if announce is not None:
+                        announce(self._hpc_root / arriving, name)
+                    os.rename(arriving, name, src_dir_fd=root_fd, dst_dir_fd=root_fd)
+                except BaseException:
+                    with suppress(OSError):
+                        _rmtree_at(root_fd, arriving)
+                    raise
                 shutil.rmtree(staging, ignore_errors=True)
         finally:
             os.close(root_fd)
@@ -3321,6 +3337,12 @@ class ComputeManager:
             # refuse. reconcile() cannot see this job, but the run still
             # completes and reports instead of being denied outright.
             pass
+        # Asked with the row in place. A deletion of the session first stops all that
+        # could submit in there and then reads the rows, so it sees this one, or this
+        # sees the stop. Nothing has been sent yet.
+        if self._turn_stopped():
+            self._discard_claim(job_id, _STOPPED_FIRST, states.REASON_SUBMIT_REJECTED)
+            raise ComputeError(_STOPPED_FIRST, indeterminate=False)
         return job_id
 
     def reconcile(self, kw: dict | None = None) -> dict:
@@ -4358,10 +4380,7 @@ class ComputeManager:
         while True:
             # Asked before each look: to pack the inputs may have taken minutes.
             if self._turn_stopped():
-                raise ComputeError(
-                    "a Stop came before this job was sent; nothing was submitted",
-                    indeterminate=False,
-                )
+                raise ComputeError(_STOPPED_FIRST, indeterminate=False)
             with _AT_WORK_LOCK:
                 sandbox_id = self._sandboxes.get(pid)
                 if sandbox_id and self._is_destroyed(pid, sandbox_id):

@@ -18,11 +18,14 @@ import stat
 import threading
 import time
 import uuid
+import weakref
 import zlib
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager, suppress
+from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Callable, Iterable, Iterator
 
+from openai4s.artifact_paths import ARRIVING_DIR, UPLOAD_COPY_NAME
 from openai4s.artifact_restore import trusted_snapshot_roots
 from openai4s.host.files import is_secret_path
 from openai4s.project_folders import ProjectFolderError, project_folder_path
@@ -55,12 +58,26 @@ _CHUNK_SPLIT = 8
 _CHUNK_RECORDS = 2 * _CHUNK_SPLIT
 _ID = re.compile(r"[A-Za-z0-9_-]{1,160}\Z")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
-#: Per-archive locks, keyed by the project folder. Saves of one archive run
-#: one at a time; readers never wait for a save, only for the replacement of
-#: the two pointer files they read (``index.json``, ``revisions.json``).
+#: What a file is called until all of it is on disk; see ``_Tree.write``.
+_PENDING = re.compile(r"\.pending-[0-9a-f]{32}\Z")
+
+
+class _Locks:
+    """Saves of one archive run one at a time; readers never wait for a save,
+    only for the replacement of the two pointer files they read
+    (``index.json``, ``revisions.json``)."""
+
+    def __init__(self) -> None:
+        self.saving, self.pointers = threading.RLock(), threading.RLock()
+
+
 _GUARD = threading.Lock()
-_SAVING: dict[str, threading.RLock] = {}
-_POINTERS: dict[str, threading.RLock] = {}
+#: By the project folder itself, not by its path: "Research" and "research" can
+#: be one directory, and a path can name another one later. An entry lasts as
+#: long as a tree of that directory, which holds it.
+_LOCKS: weakref.WeakValueDictionary[tuple[int, int], _Locks] = (
+    weakref.WeakValueDictionary()
+)
 #: Error code for a reached archive limit. Retrying cannot clear it, so the
 #: deletion refusal names the way out instead of only "retry".
 LIMIT_CODE = "project_history_limit"
@@ -114,11 +131,6 @@ def _json(value: Any) -> bytes:
 
 def _hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
-
-
-def _archive_lock(table: dict[str, threading.RLock], root: Path) -> threading.RLock:
-    with _GUARD:
-        return table.setdefault(str(root), threading.RLock())
 
 
 def _chunks(lines: list[bytes]) -> list[bytes]:
@@ -214,10 +226,17 @@ class _Tree:
                 child = os.open(part, _flags(True), dir_fd=descriptor)
                 os.close(descriptor)
                 descriptor = child
+            info = os.fstat(descriptor)
         except BaseException:
             os.close(descriptor)
             raise
         self.fd = descriptor
+        with _GUARD:
+            self.locks = _LOCKS.setdefault((info.st_dev, info.st_ino), _Locks())
+        # Both are for a save: when its daemon was started, and what refuses to
+        # write once the project has left this folder.
+        self.started = 0.0
+        self.check: Callable[[], None] | None = None
         # Measured by the first write that would grow the archive, then kept
         # current by every write; a save that adds nothing never walks it.
         self.used_bytes: int | None = None
@@ -257,6 +276,9 @@ class _Tree:
         try:
             descriptor = os.open(parts[-1], _flags(), dir_fd=parent)
             before = os.fstat(descriptor)
+            if self.started and before.st_nlink != 1:
+                self._tidy(parent, os.listdir(parent))
+                before = os.fstat(descriptor)
             if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
                 raise ProjectHistoryError("archive file is not a private regular file")
             if before.st_size > limit:
@@ -300,6 +322,23 @@ class _Tree:
         finally:
             os.close(parent)
 
+    def _tidy(self, parent: int, names: Iterable[str]) -> None:
+        """Remove what a save that ended in the middle left in a directory.
+
+        Up to 1.0.4 that could be the second name of a file that is complete,
+        which is refused everywhere. A file that has no other name can be another
+        daemon's that saves here now, unless it is older than this daemon.
+        """
+        for name in names:
+            if _PENDING.fullmatch(name):
+                # What cannot be removed is judged like any other file.
+                with suppress(OSError):
+                    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                    if stat.S_ISREG(info.st_mode) and (
+                        info.st_nlink > 1 or info.st_mtime <= self.started
+                    ):
+                        os.unlink(name, dir_fd=parent)
+
     def measure(self) -> int:
         """Walk the archive once; refuse unsafe entries and reached limits."""
         total = entries = 0
@@ -311,30 +350,37 @@ class _Tree:
             except FileNotFoundError:
                 continue
             try:
+                found = []
                 with os.scandir(descriptor) as items:
                     for entry in items:
-                        entries += 1
-                        if entries > MAX_SCAN_ENTRIES:
+                        found.append(entry)
+                        if entries + len(found) > MAX_SCAN_ENTRIES:
                             raise ProjectHistoryError(
                                 "project history reached its entry limit",
                                 409,
                                 LIMIT_CODE,
                             )
+                self._tidy(descriptor, (entry.name for entry in found))
+                for entry in found:
+                    try:
                         info = entry.stat(follow_symlinks=False)
-                        if stat.S_ISDIR(info.st_mode):
-                            stack.append((*parts, entry.name))
-                        elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                            total += info.st_size
-                        else:
-                            raise ProjectHistoryError(
-                                "project history contains an unsafe file"
-                            )
-                        if total > MAX_ARCHIVE_BYTES:
-                            raise ProjectHistoryError(
-                                "project history reached its storage limit",
-                                409,
-                                LIMIT_CODE,
-                            )
+                    except FileNotFoundError:
+                        continue
+                    entries += 1
+                    if stat.S_ISDIR(info.st_mode):
+                        stack.append((*parts, entry.name))
+                    elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                        total += info.st_size
+                    else:
+                        raise ProjectHistoryError(
+                            "project history contains an unsafe file"
+                        )
+                    if total > MAX_ARCHIVE_BYTES:
+                        raise ProjectHistoryError(
+                            "project history reached its storage limit",
+                            409,
+                            LIMIT_CODE,
+                        )
             finally:
                 os.close(descriptor)
         self.used_bytes, self.used_entries = total, entries
@@ -363,6 +409,9 @@ class _Tree:
         try:
             try:
                 existing = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+                if existing.st_nlink != 1:
+                    self._tidy(parent, os.listdir(parent))
+                    existing = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
             except FileNotFoundError:
                 existing = None
             if existing is not None:
@@ -396,6 +445,11 @@ class _Tree:
                     raise ProjectHistoryError(
                         "project history reached its entry limit", 409, LIMIT_CODE
                     )
+            elif self.used_bytes is None:
+                # Nothing walks the archive then, which would have tidied up here.
+                self._tidy(parent, os.listdir(parent))
+            if self.check is not None:
+                self.check()
             descriptor = os.open(
                 temporary,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
@@ -406,34 +460,20 @@ class _Tree:
                 sink.write(data)
                 sink.flush()
                 os.fsync(sink.fileno())
-            if immutable:
-                try:
-                    os.link(
-                        temporary,
-                        parts[-1],
-                        src_dir_fd=parent,
-                        dst_dir_fd=parent,
-                        follow_symlinks=False,
-                    )
-                except FileExistsError:
-                    if self.read(path, max(MAX_METADATA_BYTES, MAX_FILE_BYTES)) != data:
-                        raise ProjectHistoryError(
-                            "immutable project history was modified"
-                        )
-                    # An identical copy won the race; nothing new is stored.
-                    return
-            else:
-                os.replace(temporary, parts[-1], src_dir_fd=parent, dst_dir_fd=parent)
+            # Not linked, which would leave two names if the process ended before
+            # it removed the first. An immutable file that another daemon put there
+            # meanwhile says the same: its path is made from its content.
+            os.replace(temporary, parts[-1], src_dir_fd=parent, dst_dir_fd=parent)
             os.fsync(parent)
             if self.used_bytes is not None:
                 self.used_bytes += delta
                 if existing is None:
                     self.used_entries += 1
         finally:
-            try:
+            # It is not there once the file has its name. When it cannot be removed, a
+            # later save does that; the directory must not stay open for it.
+            with suppress(OSError):
                 os.unlink(temporary, dir_fd=parent)
-            except FileNotFoundError:
-                pass
             os.close(parent)
 
     def names(self, path: str, limit: int = MAX_REVISIONS) -> list[str]:
@@ -465,14 +505,55 @@ class ProjectHistoryService:
     def __init__(self, store: Any, cfg: Any):
         self.store, self.cfg = store, cfg
         self._states: dict[str, dict] = {}
+        self._states_lock = threading.Lock()
         # (source, metadata, secret set) -> archived digest, so an unchanged
         # file is not re-read and re-hashed on every autosave.
         self._digests: dict[tuple, str] = {}
+        self._started = time.time()
 
     def _root(self, pid: str) -> Path:
         return project_folder_path(self.store, self.cfg, pid)
 
-    def _error(self, pid: str, error: Exception, *, remember: bool = True) -> dict:
+    def _folder(self, pid: str) -> str:
+        """The folder a project is linked to now; "" without one or once deleted."""
+        return str((self.store.get_project(pid) or {}).get("folder_path") or "")
+
+    def _check_folder(self, pid: str, folder: str) -> None:
+        """Refuse to write to a folder its project left while it was opened.
+
+        A drive that stopped answering can open one hours later, when the
+        project may be unlinked, moved or deleted and the folder be another's.
+        """
+        if self._folder(pid) != folder:
+            raise ProjectHistoryError(
+                "session branch or project folder changed; save again",
+                409,
+                CHANGED_CODE,
+            )
+
+    @contextmanager
+    def _saving(self, pid: str, folder: str, root: Path) -> Iterator[_Tree]:
+        """Open the folder of a project to save to it, after the saves that run there."""
+        for last in (False, True):
+            with _Tree(root) as tree, tree.locks.saving:
+                # While this one waited, the path can have come to name another
+                # directory. After one more wait it is saved to in any case: it can
+                # be replaced during the save as well.
+                if last or os.path.samestat(os.fstat(tree.fd), os.stat(root)):
+                    tree.started = self._started
+                    tree.check = partial(self._check_folder, pid, folder)
+                    tree.check()
+                    yield tree
+                    return
+
+    def _keep(self, pid: str, folder: str | None, result: dict) -> dict:
+        """Remember what became of a save, unless its project left the folder."""
+        with self._states_lock, suppress(Exception):
+            if folder and self._folder(pid) == folder:
+                self._states[pid] = result
+        return result
+
+    def _error(self, pid: str, error: Exception) -> dict:
         skipped = isinstance(error, ProjectFolderError) and error.code in {
             "no_project_folder",
             "local_project_folders_only",
@@ -496,14 +577,17 @@ class ProjectHistoryService:
                 else getattr(error, "code", "project_history_denied")
             ),
         }
-        if self._states.get(pid, {}).get("last_saved_at"):
-            result["last_saved_at"] = self._states[pid]["last_saved_at"]
-        if remember:
-            self._states[pid] = result
+        last_saved_at = self._states.get(pid, {}).get("last_saved_at")
+        if last_saved_at:
+            result["last_saved_at"] = last_saved_at
         return result
 
     def _settings(self, pid: str, secrets: tuple[bytes, ...] | None = None) -> dict:
-        project = self.store.get_project(pid) or {}
+        project = self.store.get_project(pid)
+        if project is None:
+            # Deleted while it was being saved. Its folder has the only copy of
+            # them now, which a save without any must not replace.
+            raise ProjectHistoryError("project not found", 409, CHANGED_CODE)
         return _scrub(
             {
                 "schema_version": 1,
@@ -536,11 +620,11 @@ class ProjectHistoryService:
             tree.write(".openai4s/settings.json", data)
 
     def sync_project(self, pid: str, *, include_sessions: bool = False) -> dict:
+        folder = None
         try:
-            root = self._root(pid)
-            settings = self._settings(pid)
-            with _archive_lock(_SAVING, root), _Tree(root) as tree:
-                self._write_settings(tree, settings)
+            folder = self._folder(pid)
+            with self._saving(pid, folder, self._root(pid)) as tree:
+                self._write_settings(tree, self._settings(pid))
             if include_sessions:
                 sessions = self.store.project_session_ids(pid)
                 if len(sessions) > MAX_FILES:
@@ -556,10 +640,9 @@ class ProjectHistoryService:
                 "last_saved_at": int(time.time() * 1000),
                 "error": None,
             }
-            self._states[pid] = result
-            return result
+            return self._keep(pid, folder, result)
         except Exception as error:
-            return self._error(pid, error)
+            return self._keep(pid, folder, self._error(pid, error))
 
     def _file_sources(
         self, rootid: str, workspace: Path, omissions: list[dict]
@@ -600,6 +683,10 @@ class ProjectHistoryService:
                                     )
                                     return sources
                                 relative = "/".join((*parts, entry.name))
+                                if UPLOAD_COPY_NAME.fullmatch(
+                                    entry.name
+                                ) or ARRIVING_DIR.fullmatch(relative):
+                                    continue  # of an upload or a job that runs
                                 if (
                                     entry.name == ".openai4s"
                                     or is_secret_path(relative)
@@ -937,13 +1024,14 @@ class ProjectHistoryService:
         workspace: Path | None = None,
         branch_id: str | None = None,
     ) -> dict:
-        pid = ""
+        pid, folder = "", None
         try:
             _identity(rootid)
             frame = self.store.get_frame(rootid)
             if frame is None or (frame.get("root_frame_id") or rootid) != rootid:
                 raise ProjectHistoryError("session not found")
             pid = str(frame.get("project_id") or "default")
+            folder = self._folder(pid)
             root = self._root(pid)
             guard = self.store.session_export_guard(rootid)
             active_branch = str(guard["active_branch_id"])
@@ -983,7 +1071,7 @@ class ProjectHistoryService:
             # is still caught; the same residual check Session packages
             # fail closed on. Resolved once per save, not per use.
             secrets = known_secret_bytes(self.store)
-            with _archive_lock(_SAVING, root), _Tree(root) as tree:
+            with self._saving(pid, folder, root) as tree:
                 manifest, objects, payloads = self._snapshot(
                     frame, workspace, tree, active_branch, secrets
                 )
@@ -999,7 +1087,7 @@ class ProjectHistoryService:
                         content_addressed=True,
                     )
                 try:
-                    with _archive_lock(_POINTERS, root):
+                    with tree.locks.pointers:
                         previous = json.loads(tree.read(session + "/index.json"))
                 except (FileNotFoundError, ValueError):
                     # Only reports "unchanged"; a changed save rewrites it.
@@ -1064,7 +1152,7 @@ class ProjectHistoryService:
                     for name, data in payloads.items():
                         tree.write(session + "/" + name, data)
                     self._check_snapshot_guard(rootid, pid, root, guard)
-                    with _archive_lock(_POINTERS, root):
+                    with tree.locks.pointers:
                         tree.write(session + "/index.json", _json(index))
                 # Otherwise nothing archived changed, and nothing is written:
                 # an unchanged session never adds a revision, so autosave
@@ -1079,17 +1167,15 @@ class ProjectHistoryService:
                 "omissions": manifest["omissions"],
                 "error": None,
             }
-            self._states[pid] = result
-            return result
+            return self._keep(pid, folder, result)
         except Exception as error:
             # A session that moved on mid-snapshot is transient: the call
             # still reports it (deletion must not proceed), but it is not
             # remembered as the project's save state.
-            transient = getattr(error, "code", "") == CHANGED_CODE
-            return {
-                **self._error(pid, error, remember=not transient),
-                "session_id": rootid,
-            }
+            result = self._error(pid, error)
+            if result["code"] != CHANGED_CODE:
+                self._keep(pid, folder, result)
+            return {**result, "session_id": rootid}
 
     def _check_snapshot_guard(
         self, rootid: str, pid: str, root: Path, guard: dict
@@ -1111,7 +1197,7 @@ class ProjectHistoryService:
     def _listed_revisions(tree: _Tree, session: str) -> dict[str, dict]:
         """Read the non-authoritative revision list; ignore malformed rows."""
         try:
-            with _archive_lock(_POINTERS, tree.root):
+            with tree.locks.pointers:
                 rows = json.loads(tree.read(session + "/revisions.json"))
         except (FileNotFoundError, ValueError):
             return {}
@@ -1141,13 +1227,13 @@ class ProjectHistoryService:
             "created_at": int(manifest["created_at"]),
             "branch_id": str(manifest.get("branch_id") or ""),
         }
-        with _archive_lock(_POINTERS, tree.root):
+        with tree.locks.pointers:
             tree.write(session + "/revisions.json", _json(list(listed.values())))
         return len(listed)
 
     def _index(self, tree: _Tree, sid: str) -> dict:
         _identity(sid)
-        with _archive_lock(_POINTERS, tree.root):
+        with tree.locks.pointers:
             raw = tree.read(f".openai4s/sessions/{sid}/index.json")
         row = json.loads(raw)
         if not isinstance(row, dict) or row.get("session_id") != sid:
@@ -1171,7 +1257,8 @@ class ProjectHistoryService:
 
     def forget_project(self, pid: str) -> None:
         """Drop a deleted project's remembered save state."""
-        self._states.pop(pid, None)
+        with self._states_lock:
+            self._states.pop(pid, None)
 
     def status(self, pid: str, *, sessions: list[dict] | None = None) -> dict:
         """Read-only status; ``sessions`` reuses rows a caller already read.
@@ -1202,7 +1289,7 @@ class ProjectHistoryService:
         except Exception as error:
             # A read failure is not a save outcome; remembering it would
             # keep reporting the error after reads recover.
-            return {"enabled": False, **self._error(pid, error, remember=False)}
+            return {"enabled": False, **self._error(pid, error)}
 
     def list_sessions(self, pid: str) -> dict:
         try:
@@ -1217,7 +1304,7 @@ class ProjectHistoryService:
                 "error": None,
             }
         except Exception as error:
-            return {**self._error(pid, error, remember=False), "sessions": []}
+            return {**self._error(pid, error), "sessions": []}
 
     def _read_revision(
         self, tree: _Tree, sid: str, revision: str | None
@@ -1321,7 +1408,7 @@ class ProjectHistoryService:
                 "error": None,
             }
         except Exception as error:
-            return self._error(pid, error, remember=False)
+            return self._error(pid, error)
 
     def read_file(self, pid: str, sid: str, revision_id: str | None, path: str) -> dict:
         try:
@@ -1361,4 +1448,4 @@ class ProjectHistoryService:
                 "error": None,
             }
         except Exception as error:
-            return self._error(pid, error, remember=False)
+            return self._error(pid, error)

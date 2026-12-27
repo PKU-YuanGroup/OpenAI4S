@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import pytest
 
-from openai4s.artifact_paths import artifact_role
+from openai4s import artifact_paths
+from openai4s.artifact_paths import artifact_role, harvest_root_name
 
 
 @pytest.mark.parametrize(
@@ -53,3 +54,40 @@ def test_other_files_stay_deliverables(filename):
 def test_a_role_the_server_recorded_still_wins():
     assert artifact_role("tmp_lit/paper.xml", "deliverable") == "deliverable"
     assert artifact_role("report.md", "process") == "process"
+
+
+@pytest.mark.parametrize(
+    "folders, called",
+    [
+        ([], "hpc"),
+        (["hpc"], "hpc"),
+        (["data", "HPC"], "HPC"),
+        (["data", "Hpc", "hpc2"], "Hpc"),
+    ],
+)
+def test_the_folder_of_remote_files_is_called_what_the_workspace_calls_it(
+    tmp_path, monkeypatch, folders, called
+):
+    """As on a Mac: ``hpc`` opens ``HPC``, and a look through the workspace finds
+    the files under that name."""
+    for name in folders:
+        (tmp_path / name).mkdir()
+
+    def opens(path):
+        return path.name.lower() in {name.lower() for name in folders}
+
+    with monkeypatch.context() as any_case:
+        any_case.setattr(artifact_paths.os.path, "lexists", opens)
+        assert harvest_root_name(tmp_path) == called
+
+
+def test_another_folder_is_not_taken_for_the_one_of_remote_files(tmp_path):
+    """Where the two names are two folders, the files go into a new one."""
+    (tmp_path / "HPC").mkdir()
+
+    name = harvest_root_name(tmp_path)
+
+    (tmp_path / "hpc").mkdir(exist_ok=True)
+    assert name in {one.name for one in tmp_path.iterdir()}
+    assert (tmp_path / name).samefile(tmp_path / "hpc")
+    assert harvest_root_name(tmp_path / "missing") == "hpc"

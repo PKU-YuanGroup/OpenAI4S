@@ -21,8 +21,12 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from openai4s.execution.dependencies import normalize_string_list
+from openai4s.execution.dependencies import (
+    normalize_string_list,
+    ran_in_own_kernel,
+)
 from openai4s.kernel.recovery import BootstrapManifest, replay_safety_error
+from openai4s.server.session_recovery import RESTART_STEP_TEXT
 
 _PYTHON_RUNTIME_SYMBOLS = frozenset(dir(builtins)) | frozenset(
     {
@@ -132,7 +136,8 @@ def build_recovery_recipe(
     dependency, Host/effect, and determinism checks all pass.  Conversely, a
     failed/manual Cell with no possible namespace effect is omitted: workspace
     and Artifact hydration restore its durable outputs without repeating the
-    external action.
+    external action.  So is a background job, whose variables were never in the
+    session's kernel, and a Cell that a restart of the app ended with its kernel.
     """
 
     manifests = _bootstrap_manifests(generation_refs)
@@ -143,6 +148,8 @@ def build_recovery_recipe(
     manual_cells = 0
 
     for index, raw_cell in enumerate(cells):
+        if ran_in_own_kernel(raw_cell) or _ended_with_its_kernel(raw_cell):
+            continue
         cell = dict(raw_cell)
         language = str(cell.get("language") or "python").strip().lower()
         reads = normalize_string_list(cell.get("variable_reads"))
@@ -251,6 +258,12 @@ def build_recovery_recipe(
             "manual_cells": manual_cells,
         },
     }
+
+
+def _ended_with_its_kernel(cell: Mapping[str, Any]) -> bool:
+    return bool(cell.get("interrupted")) and (
+        cell.get("error") in RESTART_STEP_TEXT.values()
+    )
 
 
 def _manual_reasons(

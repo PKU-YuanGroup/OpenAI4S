@@ -46,6 +46,7 @@ from openai4s.server.errors import DIAGNOSTIC_DETAIL as INTERNAL_DIAGNOSTIC_DETA
 from openai4s.server.errors import (
     INTERNAL_ERROR_MESSAGE,
     GatewayError,
+    log_turn_failure,
     public_exception,
     record_diagnostic,
 )
@@ -239,6 +240,30 @@ def test_a_deliberate_gateway_error_keeps_the_message_someone_wrote(
 # --------------------------------------------------------------------------
 # 2 + 3. the WebSocket chunk and the async job result, from one turn
 # --------------------------------------------------------------------------
+
+
+def test_a_request_that_was_cancelled_in_the_queue_is_not_a_failure(capsys):
+    """Somebody pressed Stop while a Start waited for its turn. The person who
+    had pressed Start was told "internal error", and the log had a traceback."""
+    from openai4s.execution import CoordinatorClosed, ExecutionCancelled
+    from openai4s.execution.watchdog import KernelCancellation
+
+    for kind in (ExecutionCancelled, CoordinatorClosed):
+        try:
+            raise kind("kernel stopped")
+        except kind as error:
+            body, status = public_exception(error, surface="http", request_id="req-1")
+            capsys.readouterr()
+            log_turn_failure(error, surface="web:test")
+        assert (status, body["code"]) == (409, "execution_cancelled")
+        assert "cancelled before it began" in body["error"]
+        assert body["request_id"] == "req-1"
+        logged = capsys.readouterr().err
+        assert "409 execution_cancelled" in logged and "Traceback" not in logged
+
+    # This one ends work that had begun: nothing may say that it had not.
+    body, status = public_exception(KernelCancellation("hard stop"), surface="http")
+    assert (status, body["code"]) == (500, "internal_error")
 
 
 def test_a_failed_turn_leaks_on_neither_the_socket_nor_the_job_result(

@@ -3,7 +3,7 @@ import { beginNavigation } from "./navigation";
 
 import { withBase } from "../../base-path";
 import { t } from "../../i18n";
-import { _openGen, currentId } from "../../stores/session";
+import { _openGen, _titleName, currentId } from "../../stores/session";
 import { ago as chromeAgo } from "../chrome/dom";
 import { callLane } from "./lane";
 
@@ -178,5 +178,6 @@ export function clearConversationChrome(): void {
   currentId.value = null;
   const messages = $("#messages");
   if (messages) messages.innerHTML = "";
-  setTitle(t("conv.title.default"));
+  _titleName.value = t("conv.title.default");
+  setTitle(_titleName.value);
 }

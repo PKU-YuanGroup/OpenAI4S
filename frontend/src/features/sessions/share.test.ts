@@ -6,11 +6,15 @@
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("./chrome", () => ({ hint: vi.fn() }));
+vi.mock("./chrome", () => {
+  const hint = vi.fn();
+  return { hint, dropHint: vi.fn(), hintRefusal: vi.fn((say: () => string) => hint(say(), true)) };
+});
 
 import { i18nReady, t } from "../../i18n";
 import { copyFailedText } from "../chrome/clipboard";
-import { hint } from "./chrome";
+import { queueRefusalText } from "../chrome/queue-refusal";
+import { dropHint, hint, hintRefusal } from "./chrome";
 import { shareCopy } from "./copy";
 import {
   countsText,
@@ -94,6 +98,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.mocked(hint).mockClear();
+  vi.mocked(hintRefusal).mockClear();
+  vi.mocked(dropHint).mockClear();
   body = new FakeNode("body");
   vi.stubGlobal("HTMLElement", FakeNode);
   vi.stubGlobal("document", { body, createElement: (tag: string) => new FakeNode(tag) });
@@ -270,6 +276,22 @@ describe("share dialog state (TEAM-15, TEAM-16, TEAM-17)", () => {
     await vi.waitFor(() => expect(allText(body).join("\n")).toContain(expected));
     expect(calls.some((call) => call.path.endsWith("/sessions/f/replay"))).toBe(true);
     expect(calls.some((call) => call.method === "POST")).toBe(false);
+  });
+
+  it("says why a link was not created when the session changed its branch first", async () => {
+    serve({ state: "connected", connected: true }, []);
+    const answered = globalThis.fetch;
+    const refused = { error: "server text", code: "branch_changed", status: 409 };
+    vi.stubGlobal("fetch", (input: unknown, init?: { method?: string }) =>
+      init?.method === "POST" ? Promise.resolve(new Response(JSON.stringify(refused), { status: 409 })) : answered(input as string, init));
+    await openShareDialog("f");
+    const create = body.find((node) => node.tagName === "BUTTON" && node.textContent === t("share.create"));
+    await create!.onclick!();
+    await vi.waitFor(() => expect(hint).toHaveBeenCalled());
+    expect(hint).toHaveBeenLastCalledWith(t("nb.action.failed", queueRefusalText(refused)), true);
+    // The line that the re-read after a switch leaves, and the next request takes away.
+    expect(hintRefusal).toHaveBeenCalledWith(expect.any(Function), "share");
+    expect(dropHint).toHaveBeenCalledWith("share");
   });
 
   it("shows what the snapshot publishes", async () => {

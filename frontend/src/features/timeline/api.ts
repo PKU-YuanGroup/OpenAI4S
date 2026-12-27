@@ -4,6 +4,7 @@
  */
 
 import { isReady } from "../../compat/stub";
+import type { HintKind } from "../sessions/chrome";
 import { API } from "../ws/connect";
 
 export class ApiError extends Error {
@@ -68,6 +69,26 @@ export function hint(message: string, isError?: boolean, spin?: boolean): void {
   if (!isReady(fn)) return;
   if (spin) (fn as (m: string, e?: boolean, s?: boolean) => void)(message, isError, spin);
   else (fn as (m: string, e?: boolean) => void)(message, isError);
+}
+
+/** A line that the re-read after a branch action leaves in place (`sessions/chrome.ts`). */
+export function hintThroughReread(say: () => string, of: HintKind): void {
+  laneCall("hintThroughReread", say, false, of);
+}
+
+/** Why something was refused, in such a line or a notice. */
+export function hintRefusal(say: () => string, of: HintKind): void {
+  laneCall("hintRefusal", say, of);
+}
+
+/** An action of this kind starts: what the last one said goes. */
+export function dropHint(of: HintKind): void {
+  laneCall("dropHint", of);
+}
+
+/** What such a line tells of has changed: it is said again as it is now, or goes. */
+export function keepLastingHint(): void {
+  laneCall("keepLastingHint");
 }
 
 export function laneCall(name: string, ...args: unknown[]): unknown {

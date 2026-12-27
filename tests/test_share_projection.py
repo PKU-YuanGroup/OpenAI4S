@@ -520,7 +520,7 @@ def test_revert_to_sibling_checkpoint_is_flattened(tmp_path):
         role="assistant",
         content="SIBLING ONLY answer",
     )
-    c2 = domain.create_checkpoint(root, branch_id="sib")
+    c2 = domain.branching.create_checkpoint(root, branch_id="sib")
     result = domain.revert_apply(root, target_checkpoint_id=c2["checkpoint_id"])
     assert result["ok"] is True
 

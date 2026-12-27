@@ -14,10 +14,12 @@ import {
 } from "../../stores/session";
 import { _modalMode } from "../../stores/ui";
 import { API } from "../../base-path";
-import { api, apiErrorText } from "./api";
+import { showNotice } from "../chrome/dialog";
+import { api } from "./api";
 import { binds } from "./binds";
 import { hint, reportFailure } from "./chrome";
 import { showDashboard, showWorkspace } from "./dashboard";
+import { deletionRefusalText, sendDeletion } from "./deletion";
 import { $, closeModalEl, el, openModalEl } from "./dom";
 import { iconEl } from "./icon";
 import { callLane } from "./lane";
@@ -535,8 +537,12 @@ function showProjectModalError(text: string): void {
   }
   box.textContent = text;
   box.classList.toggle("hidden", !text);
-  // The form scrolls on a short screen; bring the refusal into view.
-  if (text && typeof box.scrollIntoView === "function") box.scrollIntoView({ block: "nearest" });
+  if (!text) return;
+  // The form scrolls on a short screen. Its last row is the buttons under the
+  // refusal: bring both into view, and the refusal where only one fits.
+  const form = box.parentElement;
+  if (form) form.scrollTop = form.scrollHeight;
+  if (typeof box.scrollIntoView === "function") box.scrollIntoView({ block: "nearest" });
 }
 
 export async function submitProjectModal(): Promise<void> {
@@ -581,16 +587,37 @@ export async function submitProjectModal(): Promise<void> {
   }
 }
 
+/**
+ * A refusal is shown inside the dialog, which stays open and covers the status
+ * line. Stopping what the project still runs can take seconds, so the button
+ * takes no second click meanwhile. The person may also have left the dialog by
+ * then (Escape only hides it) or opened it for another project: that one is
+ * neither written to nor closed.
+ */
 export async function deleteProject(id: string): Promise<void> {
+  const btn = $("#pm-delete") as HTMLButtonElement | null;
+  const shown = () => editingProject.value === id && !$("#proj-modal")?.classList.contains("hidden");
+  if (btn) btn.disabled = true;
+  showProjectModalError("");
   try {
-    await api("/projects/" + id, { method: "DELETE" });
-    closeProjectModal();
+    if (!(await sendDeletion("/projects/" + id, "project", id))) return;
+    if (editingProject.value === id) closeProjectModal();
+    const gen = _openGen.value;
     await loadProjects();
-    if (project.value === id) {
+    if (project.value !== id) renderProjMenu();
+    else if (_openGen.value === gen) {
+      // Not when a session was opened meanwhile: that is where the person is now.
       project.value = null;
       showDashboard();
-    } else renderProjMenu();
+    }
   } catch (e) {
-    hint(t("toast.deleteFailed", apiErrorText(e)), true);
+    if (shown()) showProjectModalError(deletionRefusalText("project", id, e));
+    else void showNotice(deletionRefusalText("project", id, e));
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      // Browsers take the focus off a button that is disabled under it.
+      if (shown() && document.activeElement === document.body) btn.focus({ preventScroll: true });
+    }
   }
 }

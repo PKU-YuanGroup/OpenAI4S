@@ -8,18 +8,27 @@ and dispatcher without importing Gateway or SessionRunner.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
+import os
 import sys
+import unicodedata
 import urllib.parse
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 from openai4s.kernel import Kernel, KernelLease, KernelSupervisor
-from openai4s.kernel.recovery import BootstrapManifest, frozen_sidecar_bootstrap_code
+from openai4s.kernel.recovery import (
+    REPLAY_NEVER,
+    REPLAY_SAFE,
+    BootstrapManifest,
+    RecoveryStep,
+    frozen_sidecar_bootstrap_code,
+)
 from openai4s.security.sandbox import KernelReadIsolation
 from openai4s.server.recovery_control import RecoveryActionPlan, RecoveryControlService
 from openai4s.server.recovery_execution import (
@@ -46,6 +55,8 @@ class RecoveryRuntimePorts:
     control: RecoveryControlService
     cas: Any
     checkpoint: Callable[[str], Mapping[str, Any] | None]
+    #: The checkpoint taken when a Cell had finished, by the Cell's id.
+    cell_checkpoint: Callable[[str], Mapping[str, Any] | None]
     artifact_version: Callable[[str], Mapping[str, Any] | None]
     dispatcher: Callable[[], Any]
     python_runtime: Callable[[], PythonRuntimeSpec]
@@ -143,8 +154,6 @@ class SessionRecoveryRuntime:
             # the fork's own isolated workspace; Restore on that branch did
             # not, and failed with "checkpoint working directory does not
             # match this session workspace" every time.
-            import dataclasses
-
             plan = dataclasses.replace(
                 plan,
                 manifests=tuple(
@@ -152,6 +161,16 @@ class SessionRecoveryRuntime:
                     for manifest in plan.manifests
                 ),
             )
+        in_folder = self._in_folder(checkpoint or {})
+        if checkpoint:
+            plan = self._without_changed_inputs(plan, checkpoint)
+            files = {
+                name: digest
+                for name, digest in plan.recipe.artifact_hashes.items()
+                if in_folder(name, digest)
+            }
+            recipe = dataclasses.replace(plan.recipe, artifact_hashes=files)
+            plan = dataclasses.replace(plan, recipe=recipe)
         allowed_tree = checkpoint.get("workspace_tree_id") if checkpoint else None
         allowed_versions = (
             {str(value) for value in (checkpoint.get("artifact_versions") or ())}
@@ -202,6 +221,9 @@ class SessionRecoveryRuntime:
             if expected_digest and hashlib.sha256(data).hexdigest() != expected_digest:
                 raise RuntimeError(f"artifact version checksum mismatch: {version_id}")
             live = self._artifact_live_path(version)
+            name = live.relative_to(self.workspace).as_posix() if live else ""
+            if expected_digest and not in_folder(name, expected_digest):
+                return
             if (
                 live is None
                 or not live.is_file()
@@ -278,6 +300,87 @@ class SessionRecoveryRuntime:
                     "r", manual=False, reason="fresh_recovery_restart"
                 )
         return result
+
+    def _without_changed_inputs(
+        self, plan: RecoveryActionPlan, checkpoint: Mapping[str, Any]
+    ) -> RecoveryActionPlan:
+        """Do not replay a Cell when a file that it read is another one now, or gone.
+
+        The replay would read the new file, and the variable would come back
+        with a value that it never had, reported as restored.
+        """
+
+        restored: _RecordedFiles | None = None
+        by_checkpoint: dict[str, _RecordedFiles] = {}
+        steps: list[RecoveryStep] = []
+        for step in plan.recipe.steps:
+            read = step.payload.get("file_dependencies") or ()
+            if step.replay_policy == REPLAY_SAFE and read:
+                own = self.ports.cell_checkpoint(str(step.payload.get("cell_id") or ""))
+                if own is not None:
+                    key = str(own.get("checkpoint_id") or "")
+                    if key not in by_checkpoint:
+                        by_checkpoint[key] = self._recorded_files(own)
+                    if restored is None:
+                        restored = self._recorded_files(checkpoint)
+                    then = by_checkpoint[key]
+                    # A digest that was not recorded proves nothing.
+                    changed = [
+                        name
+                        for name in read
+                        if then.get(name)
+                        and restored.get(name, "") not in (None, then.get(name))
+                    ]
+                    if changed:
+                        step = dataclasses.replace(
+                            step,
+                            replay_policy=REPLAY_NEVER,
+                            payload={**step.payload, "changed_inputs": changed},
+                        )
+            steps.append(step)
+        return dataclasses.replace(
+            plan, recipe=dataclasses.replace(plan.recipe, steps=tuple(steps))
+        )
+
+    def _in_folder(self, checkpoint: Mapping[str, Any]) -> Callable[[str, str], bool]:
+        """Tells whether the checkpoint's folder has a listed file, by name and digest.
+
+        It may not. A file has one name in all branches, and a rename moves it in the
+        folder of one of them; a Cell or another program may have changed or removed it.
+        The folder is restored as the snapshot has it, and a listed file that is not in
+        there is not asked for: the branch would lose all its variables for it.
+        """
+
+        tree = self._tree(checkpoint)
+        left_out = _left_out(tree)
+        blobs = {entry["path"]: entry["blob"] for entry in tree.get("entries") or ()}
+        return lambda name, digest: blobs.get(name) == digest or left_out(name)
+
+    def _tree(self, checkpoint: Mapping[str, Any]) -> Mapping[str, Any]:
+        try:
+            return self.ports.cas.get_tree(str(checkpoint["workspace_tree_id"]))
+        except (KeyError, OSError, ValueError):
+            return {}
+
+    def _recorded_files(self, checkpoint: Mapping[str, Any]) -> _RecordedFiles:
+        """The files as a checkpoint has them."""
+
+        tree = self._tree(checkpoint)
+        left_out = _left_out(tree)
+        files: dict[str, str | None] = {
+            item["path"]: None for item in tree.get("skipped") or ()
+        }
+        # The tree leaves out what is too large; a registered file has a digest.
+        recipe = checkpoint.get("recovery_recipe") or {}
+        files.update(
+            (str(name), str(digest))
+            for name, digest in (recipe.get("artifact_hashes") or {}).items()
+            if left_out(str(name))
+        )
+        files.update(
+            (entry["path"], entry["blob"]) for entry in tree.get("entries") or ()
+        )
+        return _RecordedFiles(files, _spelling(self.workspace))
 
     def kernel_status_event(
         self, result: Mapping[str, Any], recovery_id: str
@@ -473,6 +576,67 @@ class SessionRecoveryRuntime:
             return None
         live = (self.workspace / fallback).resolve()
         return live if self.workspace in live.parents else None
+
+
+class _RecordedFiles:
+    """The digest of each file on record, by the name that a Cell used for it.
+
+    None is a file that was there and whose bytes are not on record. ``spelling``
+    is the same for two names that open one file.
+    """
+
+    def __init__(
+        self, files: Mapping[str, str | None], spelling: Callable[[str], str]
+    ) -> None:
+        self._files = files
+        self._spelling = spelling
+        self._alike: dict[str, list[str]] | None = None
+
+    def get(self, name: str, missing: str | None = None) -> str | None:
+        if name in self._files:
+            return self._files[name]
+        # The Cell's name is on record as it was written.
+        if self._alike is None:
+            self._alike = {}
+            for other in self._files:
+                self._alike.setdefault(self._spelling(other), []).append(other)
+        alike = self._alike.get(self._spelling(name), ())
+        return self._files[alike[0]] if len(alike) == 1 else missing
+
+
+def _spelling(folder: Path) -> Callable[[str], str]:
+    """What the names have in common under which this folder opens one file.
+
+    A Mac opens a file also when its name is written in another Unicode form, and on
+    most disks in another case. On Linux that is another file. Taking it for the same
+    one would replay a Cell without the file that it read.
+    """
+
+    for path in (folder, *folder.parents):
+        other = path.name.swapcase()
+        if other != path.name:
+            try:
+                if os.path.samefile(path, path.with_name(other)):
+                    return lambda name: unicodedata.normalize("NFC", name).casefold()
+            except OSError:
+                pass  # There is no such file, so the case counts.
+            break
+    if sys.platform == "darwin":
+        return lambda name: unicodedata.normalize("NFC", name)
+    return str
+
+
+def _left_out(tree: Mapping[str, Any]) -> Callable[[str], bool]:
+    """Tells of which files a snapshot does not say whether they were there.
+
+    It names what it left out: a file that was too large, or a whole folder. One that
+    cannot be read says nothing of any file.
+    """
+
+    paths = {item["path"] for item in tree.get("skipped") or ()}
+    return lambda name: not tree or any(
+        path in paths for path in (name, *map(str, PurePosixPath(name).parents))
+    )
 
 
 def _probe_python_environment(kernel: Kernel, *, origin: str) -> dict[str, Any]:

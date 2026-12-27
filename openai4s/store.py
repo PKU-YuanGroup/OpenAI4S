@@ -275,7 +275,10 @@ CREATE TABLE IF NOT EXISTS execution_log (
     inlined_script TEXT,
     -- v50: how many of the Cell's requests the kernel egress proxy refused
     -- (H-64) so a reopened card says what the live one said. NULL when none
-    egress_blocked INTEGER
+    egress_blocked INTEGER,
+    -- v53: the branch of a Cell that has no execution attempt. A background
+    -- job is recorded when it ends and has none. NULL is the first branch
+    branch_id     TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_exec_frame ON execution_log(frame_id);
 CREATE INDEX IF NOT EXISTS ix_exec_root  ON execution_log(root_frame_id);
@@ -1834,6 +1837,7 @@ class Store:
                         "network_rules_stored_form",
                         self._apply_network_rules_stored_form,
                     ),
+                    53: ("execution_log_branch", self._apply_execution_log_branch),
                 },
                 created=created,
                 scrubs=self._SCRUBBING_MIGRATIONS,
@@ -1976,6 +1980,28 @@ class Store:
         report = normalise_network_rules(conn)
         self._network_rules_report = report
         keep_network_rules_report(conn, report, now_ms=_now_ms())
+
+    def _apply_execution_log_branch(self, conn: sqlite3.Connection) -> None:
+        """Version 53: the branch of a Cell that has no execution attempt.
+
+        One nullable TEXT column. A background Cell of an earlier release was
+        on the first branch of its session, wherever the job had run. It moves to
+        the branch of the job where another record says which one that is, and
+        the checkpoints that count on its old place are corrected
+        (``storage.background_cell_branches``). Every other Cell keeps NULL and
+        stays where it is.
+        """
+        from openai4s.storage.background_cell_branches import (
+            record_background_cell_branches,
+        )
+        from openai4s.storage.migrations import _is_duplicate_column
+
+        try:
+            conn.execute("ALTER TABLE execution_log ADD COLUMN branch_id TEXT")
+        except sqlite3.OperationalError as error:
+            if not _is_duplicate_column(error):
+                raise
+        record_background_cell_branches(conn)
 
     def _say_what_network_rules_became(self) -> None:
         """One line on stderr for what migration 52 did, when it did anything.
@@ -3740,6 +3766,7 @@ class Store:
         root_frame_id: str | None = None,
         cell_index: int | None = None,
         state_revision: int | None = None,
+        next_revision: bool = False,
         kernel_id: str = "python",
         language: str = "python",
         visibility: str | None = None,
@@ -3751,6 +3778,7 @@ class Store:
         generation_id: str | None = None,
         inlined_script: dict | None = None,
         egress_blocked: int | None = None,
+        branch_id: str | None = None,
     ) -> str:
         return self._frames.log_cell(
             frame_id=frame_id,
@@ -3762,6 +3790,7 @@ class Store:
             root_frame_id=root_frame_id,
             cell_index=cell_index,
             state_revision=state_revision,
+            next_revision=next_revision,
             kernel_id=kernel_id,
             language=language,
             visibility=visibility,
@@ -3773,6 +3802,7 @@ class Store:
             generation_id=generation_id,
             inlined_script=inlined_script,
             egress_blocked=egress_blocked,
+            branch_id=branch_id,
         )
 
     def list_cells(
@@ -3959,6 +3989,7 @@ class Store:
         group_id: str,
         producing_cell_id: str,
         state_revision: int | None = None,
+        next_revision: bool = False,
         generation_id: str | None = None,
         owner_instance_id: str | None = None,
         replayed_from_cell_id: str | None = None,
@@ -3970,6 +4001,7 @@ class Store:
             group_id=group_id,
             producing_cell_id=producing_cell_id,
             state_revision=state_revision,
+            next_revision=next_revision,
             generation_id=generation_id,
             owner_instance_id=owner_instance_id,
             replayed_from_cell_id=replayed_from_cell_id,
@@ -4322,6 +4354,9 @@ class Store:
             include_state=include_state,
         )
 
+    def checkpoint_state_is_current(self, checkpoint_id: str) -> bool:
+        return self._checkpoint_states.is_current(checkpoint_id)
+
     def list_checkpoint_state_snapshots(
         self,
         root_frame_id: str,
@@ -4645,6 +4680,7 @@ class Store:
         preserve_content_type: bool = False,
         reuse_policy: str = "any",
         reuse_matching_head: bool = False,
+        branch_id: str | None = None,
     ) -> dict:
         return self._artifacts.record_cell_artifact(
             path=path,
@@ -4664,6 +4700,7 @@ class Store:
             preserve_content_type=preserve_content_type,
             reuse_policy=reuse_policy,
             reuse_matching_head=reuse_matching_head,
+            branch_id=branch_id,
         )
 
     def commit_artifact_upload(self, **fields) -> dict:
@@ -4675,6 +4712,11 @@ class Store:
         """Thin facade for exact nullable-root upload lookup."""
 
         return self._artifacts.artifact_by_scope_filename(*args, **kwargs)
+
+    def artifact_path_versioned_since(self, *args, **kwargs) -> bool:
+        """Thin facade used by durable upload-journal recovery."""
+
+        return self._artifacts.artifact_path_versioned_since(*args, **kwargs)
 
     def rollback_artifact_upload(self, **fields) -> bool:
         """Thin facade used by durable upload-journal recovery."""

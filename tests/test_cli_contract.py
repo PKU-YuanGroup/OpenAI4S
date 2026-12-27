@@ -1781,6 +1781,35 @@ def test_serve_reports_a_failed_upgrade_in_one_line_naming_the_backup(
     assert cleared == [{"only_if_owned_by": os.getpid()}]
 
 
+def test_serve_names_the_journal_of_an_upload_that_it_cannot_settle(
+    tmp_path, monkeypatch, capsys
+):
+    """It was a traceback that named no file, at each start from then on."""
+    import openai4s.config as config_module
+
+    module = _cli_module()
+    cfg = config_module.Config(data_dir=tmp_path)
+    cfg.ensure_dirs()
+    journal = tmp_path / "artifact-versions" / ".upload-v-0123456789ab.json"
+    journal.parent.mkdir(exist_ok=True)
+    journal.write_bytes(b"")
+    monkeypatch.setattr(module, "get_config", lambda **_: cfg)
+    monkeypatch.setattr(module, "_acquire_singleton", lambda *_: True)
+    cleared = []
+    monkeypatch.setattr(module, "_clear_state", lambda _cfg, **kw: cleared.append(kw))
+
+    assert module.cmd_serve(SimpleNamespace(detached=False, host=None, port=None)) == 1
+
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    errors = [line for line in err.splitlines() if line.startswith("error:")]
+    assert errors == err.rstrip().splitlines()[-1:], err
+    assert f"move its journal to another folder and start again: {journal}." in err
+    assert "v-0123456789ab.backup" in err
+    assert cleared == [{"only_if_owned_by": os.getpid()}]
+    assert journal.exists()
+
+
 def test_run_reports_a_failed_upgrade_in_one_line_naming_the_backup(
     tmp_path, monkeypatch, capsys
 ):
@@ -1971,6 +2000,33 @@ def test_detached_child_that_cannot_bind_is_reported_with_its_own_line(
     err = capsys.readouterr().err
     assert line in err
     assert "did not become ready" not in err and "private diagnostic" not in err
+
+
+def test_detached_child_with_an_unsettled_upload_is_reported_with_its_journal(
+    tmp_path, monkeypatch, capsys
+):
+    from openai4s.config import Config
+
+    module = _cli_module()
+    cfg = Config(data_dir=tmp_path)
+    cfg.ensure_dirs()
+    name = ".upload-v-0123456789ab.json"
+    line = module._unsettled_upload_message(
+        Path("/somewhere/else") / name, "private diagnostic"
+    )
+    _detached_child_that_exits(
+        module, monkeypatch, status=1, output=f"a notice\n{line}\nprivate diagnostic\n"
+    )
+
+    assert module._cmd_serve_detached(SimpleNamespace(no_open=True), cfg) == 1
+
+    err = capsys.readouterr().err
+    errors = [line for line in err.splitlines() if line.startswith("error:")]
+    assert len(errors) == 1, err
+    assert f"start again: {tmp_path / 'artifact-versions' / name}." in errors[0]
+    assert str(cfg.logs_dir / "app.out") in errors[0]
+    # Built from the name of the journal, never echoed.
+    assert "/somewhere/else" not in err and "private diagnostic" not in err
 
 
 @pytest.mark.parametrize(("status", "expected"), [(1, 1), (2, 2), (-9, 1)])

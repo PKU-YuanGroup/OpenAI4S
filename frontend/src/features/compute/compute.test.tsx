@@ -31,8 +31,9 @@ vi.mock("./index", async (original) => ({
   mountCompute,
 }));
 
-import { LANG, setLang } from "../../i18n/runtime";
+import { LANG, setLang, t } from "../../i18n/runtime";
 import { currentId } from "../../stores/session";
+import { queueRefusalText } from "../chrome/queue-refusal";
 import { handleKernelStatus } from "../notebook/kernel";
 import { turnDone } from "../send/turn";
 import { KernelCard, MonitorBody, SessionBlock } from "./ComputePanel";
@@ -450,6 +451,40 @@ describe("the panel's Stop", () => {
       await setLang("en");
       turnDone("cancelled", { type: "frame_update", status: "cancelled" });
       expect(ui.hints[2]).toEqual([inEnglish, isError]);
+    } finally {
+      currentId.value = open;
+    }
+  });
+
+  it.each(["zh", "en"] as const)("leaves the reason why a request was cancelled, when a stop in another window ends the turn it waited for (%s)", async (lang) => {
+    await setLang(lang);
+    const said: string[] = [];
+    vi.stubGlobal("hint", (text: string) => void said.push(text));
+    const line = { textContent: `Restart: ${queueRefusalText({ code: "execution_cancelled" })}` };
+    vi.stubGlobal("document", {
+      querySelector: (selector: string) => (selector === "#composer-hint" ? line : null),
+      getElementById: () => null,
+    });
+    const open = currentId.value;
+    currentId.value = "f-1";
+    // The end of the turn and "kernel stopped", in either order.
+    const rest = () => {
+      turnDone("cancelled", { type: "frame_update", status: "cancelled" });
+      handleKernelStatus({ type: "kernel_status", status: "stopped", frame_id: "f-1" });
+      turnDone("cancelled", { type: "frame_update", status: "cancelled" });
+    };
+    try {
+      rest();
+      expect([ui.hints, said]).toEqual([[], []]);
+      // The end of a later turn has the line as before, and says why when that turn failed.
+      turnDone("completed", { type: "frame_update", status: "completed" });
+      turnDone("failed", { type: "frame_update", status: "failed" });
+      expect(ui.hints).toEqual([[t("kernel.stopped"), false], [expect.stringMatching(/./), true]]);
+      ui.hints.length = 0;
+      line.textContent = "Uploaded a.csv.";
+      rest();
+      const stopped = t("kernel.stopped");
+      expect([ui.hints, said]).toEqual([[[stopped, false], [stopped, false]], [stopped]]);
     } finally {
       currentId.value = open;
     }

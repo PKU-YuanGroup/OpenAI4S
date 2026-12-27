@@ -22,6 +22,14 @@ _PROCESS_DIRS = ("project-inputs/", "inputs/", "__pycache__/", ".openai4s")
 #: made -- a fetched paper's XML, a helper CSV -- not a result. Only `temp`
 #: itself: `temp_curves/` is as likely to mean temperature.
 _SCRATCH_TOP_DIR = re.compile(r"(?:(?:scratch|tmp)(?:[_-][^/]*)?|temp)/")
+#: The two copies that an upload keeps beside a file while it replaces it: the new
+#: file, and the old one put aside (`server/artifacts.py`).
+UPLOAD_COPY_NAME = re.compile(
+    r"\.upload-(?:[0-9a-f]{32}\.part|v-[A-Za-z0-9_-]+\.backup)"
+)
+#: The folder that holds a remote job's files while they are copied from another
+#: disk, relative to the session's (`compute/manager.py`, `_publish_harvest`).
+ARRIVING_DIR = re.compile(r"hpc/\.[^/]+\.arriving")
 #: H-24: the top-level folder the after-Cell capture saves figures a Cell left
 #: open and unsaved into (`server/artifacts.py`, `_capture_snippet`). They are
 #: intermediate drawings, not deliverables: the files the Cell wrote itself
@@ -72,6 +80,22 @@ def ignored_artifact_path(path: Path) -> bool:
     ):
         return True
     return path.name.endswith((".pyc", ".pyo"))
+
+
+def harvest_root_name(workspace: Path) -> str:
+    """What the folder ``hpc``, for the files of remote jobs, is called in there.
+
+    The capture sweep names files as the directory stores them. On a
+    case-insensitive filesystem (macOS and Windows defaults) ``hpc`` also opens
+    a folder that somebody has made as ``HPC``.
+    """
+    try:
+        names = os.listdir(workspace)
+    except OSError:
+        return "hpc"
+    if "hpc" in names or not os.path.lexists(workspace / "hpc"):
+        return "hpc"
+    return next((name for name in names if name.lower() == "hpc"), "hpc")
 
 
 def require_capturable_destination(workspace: Path, target: Path) -> None:

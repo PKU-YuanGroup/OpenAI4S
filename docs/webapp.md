@@ -118,9 +118,11 @@ scripts.
   and finalization, plus a Recovery card with restore/retry/fresh-restart action
   availability and a Branch panel with checkpoint fork/activate/revert/undo
   controls. Branch activation is an explicit FIFO lifecycle mutation: it stops
-  the old runtime, atomically publishes the selected checkpoint side-state, and
+  the old runtime, keeps the branch it leaves in an internal checkpoint,
+  atomically publishes the selected checkpoint side-state, and
   reports `Active`, `Partial`, or `Failed` recovery instead of pretending that
-  arbitrary memory survived. Context, child-agent, and Sandbox containers remain separate. Permission
+  arbitrary memory survived. The files of a branch are what is in its folder,
+  so coming back finds them as they were left. Context, child-agent, and Sandbox containers remain separate. Permission
   waits still use their existing interactive prompt rather than a persisted
   Timeline card. The frontend starts
   from the latest 500 actions, can explicitly load earlier 500-action pages,
@@ -255,6 +257,8 @@ Downloads 排在最前，并默认隐藏以 `.` 开头的文件夹，勾选“�
 历史记录是持久化数据库的自动副本，强制终止进程时可能落后于最后一次写入；
 再次启动会从仍存在的数据库补存。手动“立即保存”会等待保存结果。
 删除前最后保存失败时，会保留原会话并提示重试，避免丢失未归档内容。
+从项目设置中删除项目时，对话框会说明没有删除的原因；先解除本地文件夹绑定，
+删除时就不再需要这次保存。
 
 Linked projects automatically keep local history in `<project>/.openai4s/`.
 The **Local history** menu shows actual save status, supports an explicit save,
@@ -285,7 +289,9 @@ folder in Project settings to delete without archiving (the existing history
 stays in the folder). Autosave is a secondary copy of
 the live database and may lag an abrupt process exit; startup retries from
 the retained database. A failed final save blocks deletion while keeping the
-original session available for retry.
+original session available for retry. When a project is deleted from Project
+settings, the dialog says why it was kept; a project whose folder is unlinked
+first is deleted without this save.
 
 The agent uses `project_list_dir`, `project_glob`, `project_grep`, and
 `project_read_file` with paths relative to the current session's project.
@@ -331,7 +337,7 @@ product affordances remain intentionally partial:
 |---|---|
 | Action Ledger and safe Timeline projection | Backend, redacted max-500 latest/older/newer REST windows, UI cards, and an explicit “load earlier actions” control are implemented. Completed recent history reloads from REST; there is no separate durable per-action WS backlog. |
 | Durable approval after daemon restart | Pending cards reload directly from SQLite without starting a kernel/runtime. A live decision resumes its exact blocked call; a post-restart approval never replays stored arguments, records the old action as unexecuted, and exposes an explicit “Continue and replan” control. Restart-only `once` grants are exact and expire after 15 minutes. |
-| Checkpoint / branch / revert preview | Content-addressed snapshots and public checkpoint/fork/activate/preview/apply/undo routes are implemented. Durable Cells and user messages best-effort capture exact cursor checkpoints; only records with a proven mapping advertise Fork, while old history returns 409. The UI exposes Cell Fork and, on a stored user message that carries an exact cursor checkpoint, a branch-from-this-question control while `fork_from_message` is enabled. That control posts once with `from_message_id`, leaves the new branch view-only, and does not activate it. Internal checkpoints stay collapsed. Activation restores workspace, Artifact heads, environment, capability/permission state and the checkpoint's full plan/review/memory snapshot, then rebuilds a branch-bound runtime. Legacy checkpoints without that sidecar report `Partial` and preserve live structured state. Revert/Undo project provider history, chat and Notebook from the same append-only cursors. |
+| Checkpoint / branch / revert preview | Content-addressed snapshots and public checkpoint/fork/activate/preview/apply/undo routes are implemented. Durable Cells and user messages best-effort capture exact cursor checkpoints; only records with a proven mapping advertise Fork, while old history returns 409. The UI exposes Cell Fork and, on a stored user message that carries an exact cursor checkpoint, a branch-from-this-question control while `fork_from_message` is enabled. That control posts once with `from_message_id`, leaves the new branch view-only, and does not activate it. Internal checkpoints stay collapsed. Activation first keeps the branch it leaves in one of them, and takes the files of the opened branch as they are in its folder. It restores Artifact heads, environment, capability state and the checkpoint's full plan/review/memory snapshot, then rebuilds a branch-bound runtime. The conversation's permission rules stay as they are; a revert restores the checkpoint's. A file deleted since the checkpoint is named in the answer. Legacy checkpoints without that sidecar report `Partial` and preserve live structured state. Revert/Undo project provider history, chat and Notebook from the same append-only cursors. |
 | Recovery Journal and verified recovery pipeline | Status/actions and `restore`/`retry`/`restart_fresh` mutations are implemented for the active branch. Candidate workers publish only after bootstrap, CAS/Artifact validation, replay-safety and state validation. Bootstrap v2 captures the actual worker's complete package set, locale, interpreter prefix and SDK/provenance/Host protocol versions. Skill-load diagnostics never leak into ordinary Cell output, but they share the untrusted Cell interpreter and therefore cannot authorize durable sidecar replay; observing one marks that generation unrecoverable. Arbitrary historical namespaces without a verified recipe still end Partial. |
 | Python/R `.ipynb` export | Deterministic language export/ZIP route and a stable bundle ZIP download in the Notebook header and provenance execution view are implemented. Separate Python/R single-notebook selectors remain API-only. |
 | Standalone Jupyter adapter | Optional `openai4s-python` / `openai4s-r` KernelSpecs and a lazy `ipykernel` wire bridge are available outside the daemon. They use independent namespaces and do not attach to Web-session Host RPC, artifacts, ledger, queue, or recovery. |

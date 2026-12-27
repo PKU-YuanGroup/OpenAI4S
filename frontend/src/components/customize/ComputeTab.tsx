@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { LANG, t } from "../../i18n";
 import { copyLookup } from "../../i18n/copy";
 import { api, ApiError, apiErrorText } from "../../features/customize/api";
+import { queueRefusalText } from "../../features/chrome/queue-refusal";
 import { isTeamMember } from "../../features/chrome/team-identity";
 import { closeCust, refreshCustTab } from "../../features/customize/actions";
 import { openKernelMonitor } from "../../features/compute";
@@ -727,7 +728,7 @@ export function ComputeTab() {
                   }
                   refreshCustTab("compute");
                 } catch (e) {
-                  const message = runtimeT("rt.install.failed", apiErrorText(e));
+                  const message = runtimeT("rt.install.failed", queueRefusalText(e) || apiErrorText(e));
                   if (alive()) setInstalled({ ok: false, lines: [message] });
                 }
                 setInstalling(false);

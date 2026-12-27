@@ -13,9 +13,9 @@ import { defaultModelName, models } from "../../stores/customize";
 import { _openGen, _titleName, currentId, folders, project, sessions } from "../../stores/session";
 import { exploreMode, pendingExecutionId, planMode, running } from "../../stores/stream";
 import { API, api, apiErrorText } from "./api";
-import { hint, openMenu, reportFailure, type MenuItem } from "./chrome";
-import { askConfirm, askText } from "../chrome/dialog";
-import { expectOwnDeletion, forgetOwnDeletion } from "./deleted";
+import { hint, hintRefusal, openMenu, reportFailure, type MenuItem } from "./chrome";
+import { askConfirm, askText, showNotice } from "../chrome/dialog";
+import { deletionRefusalText, sendDeletion } from "./deletion";
 import { isChildFrame } from "./frameKind";
 import { buildSkillBody, procedureSteps } from "./skill-draft";
 import { openRunLocationDialog } from "./compute";
@@ -37,10 +37,10 @@ import { latestPromptTokens } from "../send/progress";
 import { queuedFollowUpCount } from "../timeline/queue";
 import { $, clearConversationChrome, el, enableComposer, setTitle } from "./dom";
 import { callLane } from "./lane";
-import { assignFolder, invalidateFolders, loadSessions, renderSessions } from "./load";
+import { assignFolder, invalidateFolders, isDeleting, loadSessions, renderSessions } from "./load";
 import { fetchAllMessages, fetchRecentMessages } from "./messages";
 import { openShareDialog, shareNeedsSetup } from "./share";
-import { isPinned, pinsT, setPinned } from "./pins";
+import { isPinned, pinnedRows, pinsT, setPinned } from "./pins";
 import { subagentPageShown } from "./subagent";
 import {
   downloadSessionArtifacts,
@@ -59,9 +59,8 @@ import {
 import type { SessionLike } from "./paging";
 
 export async function commitTitle(): Promise<void> {
-  if (!currentId.value) return;
   const name = (($("#conv-title") as HTMLInputElement | null)?.value || "").trim();
-  if (!name || name === _titleName.value) {
+  if (!currentId.value || !name || name === _titleName.value) {
     setTitle(_titleName.value);
     return;
   }
@@ -615,6 +614,7 @@ export function sessionMenu(anchor: Element, fid: string): void {
       icon: "trash-2",
       danger: true,
       onClick: async () => {
+        if (isDeleting(fid)) return;
         if (await askConfirm(t("confirm.deleteSession"), { danger: true, okLabel: t("common.delete") }))
           void deleteSession(fid);
       },
@@ -730,33 +730,34 @@ export async function renameFrame(fid: string): Promise<void> {
 }
 
 export async function deleteSession(fid: string): Promise<void> {
-  // This tab moves on itself; its own deletion's event is not "deleted elsewhere".
-  expectOwnDeletion(fid);
+  if (isDeleting(fid)) return;
   try {
-    await api("/frames/" + fid, { method: "DELETE" });
+    if (!(await sendDeletion("/frames/" + fid, "session", fid))) return;
   } catch (e) {
-    forgetOwnDeletion(fid);
-    hint(t("toast.deleteFailed", apiErrorText(e)), true);
+    const row = (sessions.value as SessionLike[]).find((f) => f.id === fid);
+    const why = () => deletionRefusalText("session", row?.project_id || project.value, e);
+    // The status line is the open session's.
+    if (fid === currentId.value) hintRefusal(why, "deletion");
+    else void showNotice(why());
     return;
   }
-  const wasCurrent = fid === currentId.value;
-  const read = await loadSessions();
-  if (read.status !== "loaded") {
-    // A failed or superseded refresh keeps the rows it had, the deleted one
-    // among them, and that row usually sorts first. It is gone either way.
-    sessions.value = (sessions.value as SessionLike[]).filter((f) => f.id !== fid);
-    renderSessions();
-  }
-  if (wasCurrent) {
-    let ss = (sessions.value as SessionLike[]).filter((f) => f.id !== fid);
-    if (project.value) ss = ss.filter((f) => f.project_id === project.value);
-    if (ss.length && ss[0]?.id) void openConversation(ss[0].id, ss[0].project_id);
+  // Its row goes at once, also where it is pinned: a refresh takes its time, one
+  // that failed or was superseded keeps the rows it had, and none reads the pins.
+  const others = (rows: SessionLike[]) => rows.filter((f) => f.id !== fid);
+  sessions.value = others(sessions.value as SessionLike[]);
+  pinnedRows.value = others(pinnedRows.value);
+  // It is left at once as well, for the first one that is there: nothing can be sent
+  // to it any more. Not when the person has opened something else meanwhile.
+  if (fid === currentId.value) {
+    const next = (sessions.value as SessionLike[]).find((f) => !project.value || f.project_id === project.value);
+    if (next?.id) void openConversation(next.id, next.project_id);
     else {
       clearConversationChrome();
       artifacts.value = [];
       callLane("renderFilesGrid");
     }
   }
+  await loadSessions();
 }
 
 export async function duplicateSession(fid: string): Promise<void> {

@@ -12,7 +12,9 @@
 import { LANG, tOptional } from "../../i18n/runtime";
 import {
   branchDisplayName,
+  changedFilesText,
   checkpointLabel,
+  deletedFilesText,
   kernelGapText,
   kernelOutcome,
   recoveryActionWords,
@@ -23,7 +25,9 @@ import {
 import { isNoCheckpointText } from "../execution/conflict";
 import { branchT, provenanceT } from "../execution/copy";
 import { publicText } from "../scrub/scrub";
+import { artifacts, artifactsFrameGeneration, artifactsFrameId } from "../../stores/artifacts";
 import { pendingReplIdentity } from "../../stores/notebook";
+import { _openGen, currentId } from "../../stores/session";
 import { nbFindCell } from "../notebook/cells";
 import {
   invalidateKernelCache,
@@ -39,7 +43,18 @@ import {
   ACTION_TIMELINE_PAGE_SIZE,
   ACTION_TIMELINE_ROW_HEIGHT,
 } from "../../stores/timeline";
-import { api, ApiError, apiErrorText, hint, laneCall, optionalApi } from "./api";
+import {
+  api,
+  ApiError,
+  apiErrorText,
+  dropHint,
+  hint,
+  hintRefusal,
+  hintThroughReread,
+  keepLastingHint,
+  laneCall,
+  optionalApi,
+} from "./api";
 import { $, bytes, el, ghostIconBtn, iconEl, svgElement } from "./dom";
 import {
   ACTION_TIMELINE_BOTTOM_THRESHOLD,
@@ -3014,6 +3029,7 @@ async function executeRecoveryAction(actionId: string): Promise<void> {
   }
   S._recoveryActionLoading = actionId;
   delete S.workbenchErrors.recoveryAction;
+  dropHint("recovery");
   renderActionTimeline();
   try {
     await api(`/frames/${frameId}/recovery/actions/${actionId}`, {
@@ -3029,8 +3045,10 @@ async function executeRecoveryAction(actionId: string): Promise<void> {
     ]);
     if (S.currentId === frameId) hint(t("recovery.action.done"));
   } catch (error) {
-    if (S.currentId === frameId)
-      S.workbenchErrors.recoveryAction = actionErrorText(error);
+    if (S.currentId === frameId) {
+      S.workbenchErrors.recoveryAction = () => actionErrorText(error);
+      hintRefusal(() => t("recovery.action.failed", actionErrorText(error)), "recovery");
+    }
   } finally {
     if (S.currentId === frameId && S._recoveryActionLoading === actionId) {
       S._recoveryActionLoading = null;
@@ -3088,10 +3106,8 @@ function recoveryTimelineCard(state: any, actionsState: any): HTMLElement {
     list.appendChild(row);
   });
   card.appendChild(list);
-  if (S.workbenchErrors.recoveryAction)
-    card.appendChild(
-      el("div", "timeline-error", t("recovery.action.failed", S.workbenchErrors.recoveryAction)),
-    );
+  const failed = errorWords("recoveryAction");
+  if (failed) card.appendChild(silentNote("timeline-error", t("recovery.action.failed", failed)));
   (state.log || []).slice(-12).forEach((entry: any) => {
     const row = el("div", "recovery-log-row");
     row.appendChild(el("span", "timeline-pill", entry.status || "event"));
@@ -3146,12 +3162,45 @@ function disabledWorkbenchButton(
   return button;
 }
 
+/**
+ * Why a branch action failed: in the panel, and on the status line. The action
+ * may come from the sidebar with another tab in front, and when another
+ * window's switch refused it, the re-read that follows empties the panel's.
+ * `tell`: whoever started the action says it, as part of more.
+ */
+function branchActionFailed(error: unknown, tell?: (why: () => string) => void): void {
+  const why = () => actionErrorText(error);
+  S.workbenchErrors.branchAction = why;
+  if (tell) tell(why);
+  else hintRefusal(() => t("branch.actionFailed", why()), "branch");
+}
+
+/** Such an error is kept as a way to say it, so that the words follow the language; "" for none. */
+function errorWords(name: "branchAction" | "recoveryAction"): string {
+  const error = S.workbenchErrors[name];
+  return typeof error === "function" ? error() : error || "";
+}
+
+/** What the panel says and the status line as well: the line is read out, so this is not. */
+function silentNote(className: string, text: string): HTMLElement {
+  const note = el("div", className, text);
+  note.setAttribute("aria-live", "off");
+  return note;
+}
+
+/** A branch action starts: the panel shows it at work, and what the last one said goes, also from the line. */
+function startBranchAction(action: string): void {
+  S._branchActionLoading = action;
+  delete S.workbenchErrors.branchAction;
+  toldMoves.clear();
+  dropHint("branch");
+  renderActionTimeline();
+}
+
 async function createSessionCheckpoint(): Promise<void> {
   if (!S.currentId || !branchCapability("checkpoint") || S._branchActionLoading) return;
   const frameId = S.currentId;
-  S._branchActionLoading = "checkpoint";
-  delete S.workbenchErrors.branchAction;
-  renderActionTimeline();
+  startBranchAction("checkpoint");
   try {
     await api(`/frames/${frameId}/branches/checkpoints`, {
       method: "POST",
@@ -3159,8 +3208,7 @@ async function createSessionCheckpoint(): Promise<void> {
     });
     await loadWorkbenchState(frameId, true);
   } catch (error) {
-    if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = actionErrorText(error);
+    if (S.currentId === frameId) branchActionFailed(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3176,9 +3224,7 @@ async function forkSessionCheckpoint(checkpointId: string): Promise<void> {
   const requestedName = await askText(t("branch.forkName"), t("branch.forkDefault", shortRuntime(checkpointId)));
   if (requestedName === null || S.currentId !== frameId || S._branchActionLoading) return;
   const name = publicText(String(requestedName).trim(), 120);
-  S._branchActionLoading = "fork:" + checkpointId;
-  delete S.workbenchErrors.branchAction;
-  renderActionTimeline();
+  startBranchAction("fork:" + checkpointId);
   try {
     const body: Record<string, string> = { from_checkpoint_id: checkpointId };
     if (name) body.name = name;
@@ -3187,10 +3233,9 @@ async function forkSessionCheckpoint(checkpointId: string): Promise<void> {
       body: JSON.stringify(body),
     });
     await loadWorkbenchState(frameId, true);
-    if (S.currentId === frameId) hint(t("branch.forked", shortRuntime(checkpointId)));
+    if (S.currentId === frameId) hintThroughReread(() => t("branch.forked", shortRuntime(checkpointId)), "branch");
   } catch (error) {
-    if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = actionErrorText(error);
+    if (S.currentId === frameId) branchActionFailed(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3211,10 +3256,92 @@ let branchKernel: {
   restoring: boolean;
 } | null = null;
 
+/**
+ * Where the branch of the open session was put last, by a switch or a revert in
+ * this window or another one: the branch and its checkpoint, which the server's
+ * event and its answer both name.
+ */
+let branchAt = "";
+/** Those that the events have told of since this window's last request: they may be ahead of its answer. */
+const toldMoves = new Set<string>();
+
+/** The answer of this window's last switch, revert or undo, while it names files that were deleted. */
+let branchDeleted: { branchId: string; at: string; since: number; result: unknown } | null = null;
+
+/** What is said of the open branch may have changed: on the status line, and in the panel. */
+function sayBranchAgain(): void {
+  keepLastingHint();
+  scheduleActionTimelineRender();
+}
+[artifacts, artifactsFrameGeneration].forEach((list) =>
+  (list as { subscribe(changed: () => void): unknown }).subscribe(() => {
+    if (!branchDeleted) return;
+    // Once all are back the sentence is over: who deletes one of them again knows that.
+    if (!branchDeletedText(1)) branchDeleted = null;
+    sayBranchAgain();
+  }),
+);
+// It goes with the session, like the line: what is done to the branch meanwhile is not told here.
+currentId.subscribe(() => {
+  branchDeleted = null;
+});
+
+/** The server says that the branch was switched or reverted, here or in another window. */
+export function noteBranchMove(branchId: string, checkpointId: string): void {
+  branchAt = branchId + "/" + checkpointId;
+  toldMoves.add(branchAt);
+  // For good: a branch that nobody changed has the same checkpoint when it is opened again.
+  if (branchDeleted?.at !== branchAt) branchDeleted = null;
+  sayBranchAgain();
+}
+
+/** The same from the answer to this window's request, unless another window's was told of since. */
+function ownBranchMove(branchId: string, checkpointId: string, result: unknown): string {
+  const at = branchId + "/" + checkpointId;
+  if (!toldMoves.has(at)) branchAt = at;
+  branchDeleted = deletedFilesText(result, 1)
+    ? { branchId, at, since: _openGen.value, result }
+    : null;
+  return at;
+}
+
+/** How many deleted files the status line names, which is one line, and the panel. */
+const HINT_DELETED_FILES = 3;
+const PANEL_DELETED_FILES = 8;
+
+/**
+ * The sentence about them, on the line and in the panel: without a file that
+ * the session has again (only a list that was read since tells), and nothing
+ * once the branch was put elsewhere.
+ */
+function branchDeletedText(most: number): string {
+  const gone = branchDeleted;
+  if (!gone || gone.at !== branchAt) return "";
+  const read = artifactsFrameId.value === S.currentId && artifactsFrameGeneration.value > gone.since;
+  const listed = read ? (artifacts.value as any[]) : [];
+  return deletedFilesText(gone.result, most, listed.map((row) => row && row.filename));
+}
+
+function sentences(...parts: string[]): string {
+  return parts.filter(Boolean).join(LANG === "zh" ? "" : " ");
+}
+
+/**
+ * Say something about the branch as this window's own request left it. It stays
+ * through the re-read that the request itself brings on, until the branch is
+ * put elsewhere, which may have happened already.
+ */
+function sayOfBranch(at: string, say: () => string): void {
+  const now = () => (branchAt === at ? say() : "");
+  if (now()) hintThroughReread(now, "branch");
+}
+
 async function restoreActivatedBranch(): Promise<void> {
   const pending = branchKernel;
   if (!pending || pending.restoring || pending.frameId !== S.currentId) return;
   pending.restoring = true;
+  dropHint("branch");
+  const at = branchAt;
   renderActionTimeline();
   const outcome = await restoreBranchKernel(pending.frameId, pending.branchId);
   if (branchKernel !== pending) return;
@@ -3226,7 +3353,9 @@ async function restoreActivatedBranch(): Promise<void> {
       loadWorkbenchState(pending.frameId, true),
       Promise.resolve(laneCall("loadExecutionLog", pending.frameId)),
     ]);
-    hint(kernelGapText(outcome), outcome.status === "failed" && !!outcome.message);
+    if (S.currentId !== pending.frameId) return;
+    if (outcome.status === "failed" && outcome.message) hintRefusal(() => kernelGapText(outcome), "branch");
+    else sayOfBranch(at, () => kernelGapText(outcome));
   }
   renderActionTimeline();
 }
@@ -3235,36 +3364,35 @@ async function restoreActivatedBranch(): Promise<void> {
  * Switch the open session to one of its branches. True once the switch
  * happened. `confirmed`: the caller already asked this confirm (VIEW-2: a
  * fork from a question asks before the branch exists), and `name` is the
- * branch's name when the branch list does not have it yet.
+ * branch's name when the branch list does not have it yet. `refused` is given
+ * the reason when it did not happen, to say it instead of this function.
  */
 export async function activateSessionBranch(
   branchId: string,
-  options: { confirmed?: boolean; name?: string } = {},
+  options: { confirmed?: boolean; name?: string; refused?: (why: () => string) => void } = {},
 ): Promise<boolean> {
   branchId = publicText(branchId, 96);
   if (!S.currentId || !branchId || !branchCapability("activate") || S._branchActionLoading) return false;
   const target = ((S.branchState && S.branchState.branches) || []).find(
     (branch: any) => branch && branch.branch_id === branchId,
   );
-  const name =
-    publicText(options && options.name, 120) ||
-    branchDisplayName(target || { branch_id: branchId }, S.currentId);
   // M-73: the kernel stopped and its variables were gone without a word.
   const frameId = S.currentId;
-  if (!(options && options.confirmed === true) && !(await askConfirm(branchT("branch.activateConfirm", name))))
+  const name = () =>
+    publicText(options && options.name, 120) || branchDisplayName(target || { branch_id: branchId }, frameId);
+  if (!(options && options.confirmed === true) && !(await askConfirm(branchT("branch.activateConfirm", name()))))
     return false;
   if (S.currentId !== frameId || S._branchActionLoading) return false;
-  S._branchActionLoading = "activate:" + branchId;
-  delete S.workbenchErrors.branchAction;
-  renderActionTimeline();
+  startBranchAction("activate:" + branchId);
   let switched = false;
   try {
-    const result = await api(
+    const result = (await api(
       `/frames/${encodeURIComponent(frameId)}/branches/${encodeURIComponent(branchId)}/activate`,
       { method: "POST", body: "{}" },
-    );
+    )) as { checkpoint_id?: unknown } | null;
     if (S.currentId !== frameId) return false;
     switched = true;
+    const at = ownBranchMove(branchId, publicText(result && result.checkpoint_id, 96), result);
     invalidateKernelCache();
     S.cells = [];
     S.liveCells = [];
@@ -3274,10 +3402,10 @@ export async function activateSessionBranch(
     branchKernel = outcome.status === "active" ? null : { frameId, branchId, outcome, restoring: false };
     await Promise.resolve(laneCall("openConversation", frameId, S.project, { resetHistory: true }));
     // The switch happened: not an error, and no "inspect Recovery" errand.
-    if (S.currentId === frameId) hint(switchedText(name, outcome));
-  } catch (error) {
     if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = actionErrorText(error);
+      sayOfBranch(at, () => sentences(switchedText(name(), outcome), branchDeletedText(HINT_DELETED_FILES)));
+  } catch (error) {
+    if (S.currentId === frameId) branchActionFailed(error, switched ? undefined : options && options.refused);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3291,9 +3419,7 @@ export async function activateSessionBranch(
 async function previewSessionRevert(checkpointId: string): Promise<void> {
   if (!S.currentId || !branchCapability("revert_preview") || S._branchActionLoading) return;
   const frameId = S.currentId;
-  S._branchActionLoading = "preview:" + checkpointId;
-  delete S.workbenchErrors.branchAction;
-  renderActionTimeline();
+  startBranchAction("preview:" + checkpointId);
   try {
     const preview = (await api(`/frames/${frameId}/branches/revert-preview`, {
       method: "POST",
@@ -3308,8 +3434,7 @@ async function previewSessionRevert(checkpointId: string): Promise<void> {
         revert_preview: sanitizeRevertPreview(preview.preview || preview),
       };
   } catch (error) {
-    if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = actionErrorText(error);
+    if (S.currentId === frameId) branchActionFailed(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3323,9 +3448,7 @@ async function applySessionRevert(): Promise<void> {
   if (!preview || !preview.can_apply || !branchCapability("revert") || S._branchActionLoading)
     return;
   const frameId = S.currentId;
-  S._branchActionLoading = "revert";
-  delete S.workbenchErrors.branchAction;
-  renderActionTimeline();
+  startBranchAction("revert");
   try {
     const response = await api(`/frames/${frameId}/branches/revert`, {
       method: "POST",
@@ -3343,6 +3466,7 @@ async function applySessionRevert(): Promise<void> {
           }
         : null;
     if (S.currentId !== frameId) return;
+    const at = ownBranchMove(safe.branch_id || preview.branch_id, safe.revert_checkpoint_id, response);
     await Promise.resolve(laneCall("openConversation", frameId, S.project, { resetHistory: true }));
     if (
       S.currentId === frameId &&
@@ -3352,9 +3476,9 @@ async function applySessionRevert(): Promise<void> {
       S.branchUndo = undo;
       renderActionTimeline();
     }
+    if (S.currentId === frameId) sayOfBranch(at, () => branchDeletedText(HINT_DELETED_FILES));
   } catch (error) {
-    if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = actionErrorText(error);
+    if (S.currentId === frameId) branchActionFailed(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3374,11 +3498,9 @@ async function undoSessionRevert(): Promise<void> {
   )
     return;
   const frameId = S.currentId;
-  S._branchActionLoading = "undo";
-  delete S.workbenchErrors.branchAction;
-  renderActionTimeline();
+  startBranchAction("undo");
   try {
-    await api(`/frames/${frameId}/revert/undo`, {
+    const response = await api(`/frames/${frameId}/revert/undo`, {
       method: "POST",
       body: JSON.stringify({
         branch_id: undo.branch_id,
@@ -3387,11 +3509,17 @@ async function undoSessionRevert(): Promise<void> {
     });
     if (S.currentId !== frameId) return;
     S.branchUndo = null;
+    const safe = sanitizeRevertMutationResult(response),
+      at = ownBranchMove(safe.branch_id || undo.branch_id, safe.revert_checkpoint_id, response);
     await Promise.resolve(laneCall("openConversation", frameId, S.project, { resetHistory: true }));
-    if (S.currentId === frameId) hint(t("branch.undone"));
-  } catch (error) {
     if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = actionErrorText(error);
+      sayOfBranch(at, () => {
+        const undone = t("branch.undone"),
+          deleted = branchDeletedText(HINT_DELETED_FILES);
+        return deleted ? sentences(undone + (LANG === "zh" ? "。" : "."), deleted) : undone;
+      });
+  } catch (error) {
+    if (S.currentId === frameId) branchActionFailed(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3403,8 +3531,12 @@ async function undoSessionRevert(): Promise<void> {
 /** M-73: what the activation did not bring back, with the one action that can. */
 function branchKernelNotice(pending: NonNullable<typeof branchKernel>): HTMLElement {
   const box = el("div", "branch-kernel-gap");
-  box.setAttribute("role", "status");
-  box.appendChild(el("span", null, kernelGapText(pending.outcome)));
+  const gap = el("span", null, kernelGapText(pending.outcome));
+  gap.setAttribute("aria-live", "off"); // read out by the status line
+  box.appendChild(gap);
+  // Otherwise "Restart kernel and restore" is tried again and again.
+  const changed = changedFilesText(pending.outcome);
+  if (changed) box.appendChild(el("span", null, changed));
   if (pending.outcome.status !== "active") {
     const button = disabledWorkbenchButton(
       pending.restoring ? branchT("branch.restoring") : branchT("branch.restoreKernel"),
@@ -3469,14 +3601,12 @@ export function renderBranchPanel(): HTMLElement {
     );
   // R1-UIA-12: a fork refused for want of a cursor checkpoint (409 by design)
   // says why, not "failed: <the server's English>".
-  if (S.workbenchErrors.branchAction)
+  const failed = errorWords("branchAction");
+  if (failed)
     panel.appendChild(
-      el(
-        "div",
+      silentNote(
         "timeline-error",
-        isNoCheckpointText(S.workbenchErrors.branchAction)
-          ? branchT("branch.noCheckpoint")
-          : t("branch.actionFailed", S.workbenchErrors.branchAction),
+        isNoCheckpointText(failed) ? branchT("branch.noCheckpoint") : t("branch.actionFailed", failed),
       ),
     );
   if (!state || !(state.branches || []).length) {
@@ -3524,6 +3654,11 @@ export function renderBranchPanel(): HTMLElement {
       branchKernel.branchId === branch.branch_id
     )
       row.appendChild(branchKernelNotice(branchKernel));
+    const deleted =
+      branch.branch_id === state.branch_id && branchDeleted?.branchId === state.branch_id
+        ? branchDeletedText(PANEL_DELETED_FILES)
+        : "";
+    if (deleted) row.appendChild(silentNote("branch-files-gone", deleted));
     const cps = el("div", "checkpoint-list"),
       allCheckpoints = branch.checkpoints || [];
     const checkpointRow = (cp: any) => {
@@ -4929,7 +5064,10 @@ export function renderActionTimeline(): void {
         identityKey(S.branchState),
         undo ? undo.branch_id + "/" + undo.revert_checkpoint_id : "",
         S._branchActionLoading || "",
-        S.workbenchErrors.branchAction || "",
+        S._recoveryActionLoading || "",
+        errorWords("branchAction"),
+        branchDeletedText(PANEL_DELETED_FILES),
+        branchKernel ? identityKey(branchKernel.outcome) + branchKernel.restoring : "",
         onChildFrame() ? "child" : "",
       ].join("|"),
       renderBranchPanel,
@@ -4979,7 +5117,7 @@ export function renderActionTimeline(): void {
           identityKey(S.recoveryState),
           identityKey(S.recoveryActions),
           S._recoveryActionLoading || "",
-          S.workbenchErrors.recoveryAction || "",
+          errorWords("recoveryAction"),
           S.currentId || "",
           (S.branchState && S.branchState.branch_id) || "",
         ].join("|"),

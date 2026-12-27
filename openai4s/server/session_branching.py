@@ -10,7 +10,10 @@ A revert never rewrites an old checkpoint.  It first records a checkpoint of
 the current state (the undo target), applies a conflict-checked workspace
 transition, then appends a new checkpoint whose recovery cursors point at the
 selected historical state.  If external files changed after the current head,
-the operation is recorded as ``conflict`` and no bytes are modified.
+the operation is recorded as ``conflict`` and no bytes are modified.  The undo
+of a revert is not previewed, so the checkpoints that a switch between branches
+takes do not count as that head: a file changed since the revert is a conflict
+after a switch as well.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol
 
+from openai4s.kernel.recovery import BootstrapManifest
 from openai4s.storage.snapshots import WorkspaceCAS, revert_recovery_setting_key
 
 
@@ -32,6 +36,8 @@ class SnapshotRepository(Protocol):
     def fork_branch(self, **fields: Any) -> dict[str, Any]: ...
 
     def get_checkpoint(self, checkpoint_id: str) -> dict[str, Any] | None: ...
+
+    def checkpoint_state_is_current(self, checkpoint_id: str) -> bool: ...
 
     def get_checkpoint_for_source(
         self, root_frame_id: str, *, source_kind: str, source_id: str
@@ -92,10 +98,54 @@ class CheckpointRequest:
     # VIEW-2b: cursors of a boundary published just before this checkpoint,
     # from the same state read and workspace capture, as its parent.
     before_cursors: Mapping[str, int] | None = None
+    # The branch's head is the answer when it has the same to open.
+    only_if_changed: bool = False
 
 
 # The boundary just before a question's message checkpoint (VIEW-2b).
 BEFORE_SOURCE_REASON_SUFFIX = "_before"
+
+#: Why a switch takes a checkpoint: of the branch it leaves, and of the one it
+#: opened when that is not what its last checkpoint had recorded.
+BRANCH_LEFT = "branch_left"
+BRANCH_OPENED = "branch_opened"
+
+_OPENED_FROM = (
+    "workspace_tree_id",
+    "message_cursor",
+    "cell_cursor",
+    "auto_event_cursor",
+    "artifact_versions",
+    "environment_pins",
+    "permission_state",
+    "recovery_recipe",
+)
+
+
+def _opens_the_same(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Whether a branch is the same when it is opened from either checkpoint.
+
+    The action history is not asked: a switch writes itself into it. Neither is
+    which kernel it was: one that was restored is new, and is started the same.
+    Nor when a skill was turned on or off: opening a branch does it once more.
+    """
+
+    def parts(checkpoint: Mapping[str, Any]) -> list[Any]:
+        switches = [
+            {**item, "created_at": None, "updated_at": None}
+            for item in (checkpoint.get("capability_state") or {}).get("states") or []
+        ]
+        kernels = {}
+        for language, ref in (checkpoint.get("generation_refs") or {}).items():
+            try:
+                manifest = BootstrapManifest.from_record(ref["bootstrap"])
+            except (KeyError, TypeError, ValueError):
+                kernels[language] = ref
+            else:
+                kernels[language] = manifest.manifest_id
+        return [*(checkpoint.get(key) for key in _OPENED_FROM), switches, kernels]
+
+    return parts(one) == parts(other)
 
 
 class SessionBranchingService:
@@ -142,6 +192,7 @@ class SessionBranchingService:
         source_id: str | None = None,
         internal: bool = False,
         before_cursors: Mapping[str, int] | None = None,
+        only_if_changed: bool = False,
     ) -> dict[str, Any]:
         branch_id = branch_id or root_frame_id
         request = CheckpointRequest(
@@ -154,6 +205,7 @@ class SessionBranchingService:
             source_id=source_id,
             internal=internal,
             before_cursors=before_cursors,
+            only_if_changed=only_if_changed,
         )
         return self._capture_checkpoint(request)
 
@@ -344,7 +396,10 @@ class SessionBranchingService:
         *,
         branch_id: str | None,
         target_checkpoint_id: str,
+        baseline_tree_id: str | None = None,
     ) -> dict[str, Any]:
+        """What a revert would change; ``baseline_tree_id`` as for the revert."""
+
         branch_id = branch_id or root_frame_id
         branch = self._branch(root_frame_id, branch_id)
         target = self._checkpoint(root_frame_id, target_checkpoint_id)
@@ -352,7 +407,6 @@ class SessionBranchingService:
         workspace = self._workspace(root_frame_id, branch_id)
 
         target_tree = target.get("workspace_tree_id")
-        current_tree = current.get("workspace_tree_id")
         if not target_tree:
             workspace_diff: dict[str, Any] = {
                 "writes": [],
@@ -366,7 +420,7 @@ class SessionBranchingService:
             workspace_diff = self.cas.preview_restore(
                 target_tree,
                 workspace,
-                baseline_tree_id=current_tree,
+                baseline_tree_id=baseline_tree_id or current.get("workspace_tree_id"),
             )
 
         return {
@@ -400,8 +454,13 @@ class SessionBranchingService:
         *,
         branch_id: str | None,
         target_checkpoint_id: str,
+        baseline_tree_id: str | None = None,
     ) -> dict[str, Any]:
-        """Append an undo checkpoint, restore safely, then append the revert."""
+        """Append an undo checkpoint, restore safely, then append the revert.
+
+        Files that are not as in ``baseline_tree_id`` are kept or are in the
+        way; it is the tree of the branch's head unless given.
+        """
 
         branch_id = branch_id or root_frame_id
         operation_id = f"so-{uuid.uuid4().hex[:16]}"
@@ -409,6 +468,7 @@ class SessionBranchingService:
             root_frame_id,
             branch_id=branch_id,
             target_checkpoint_id=target_checkpoint_id,
+            baseline_tree_id=baseline_tree_id,
         )
         if not preview["can_apply"]:
             operation = self.repository.record_operation(
@@ -504,11 +564,12 @@ class SessionBranchingService:
             raise
         target = self._checkpoint(root_frame_id, target_checkpoint_id)
         current = self._checkpoint(root_frame_id, current_id)
+        baseline_tree_id = baseline_tree_id or current.get("workspace_tree_id")
         workspace = self._workspace(root_frame_id, branch_id)
         race_preview = self.cas.preview_restore(
             target["workspace_tree_id"],
             workspace,
-            baseline_tree_id=current.get("workspace_tree_id"),
+            baseline_tree_id=baseline_tree_id,
         )
         if race_preview.get("conflicts"):
             operation = self.repository.record_operation(
@@ -569,7 +630,7 @@ class SessionBranchingService:
                 # Compare against the branch head again inside ``restore``. New
                 # untracked files are preserved, while an edit to a managed file
                 # between preview and apply becomes a conflict.
-                baseline_tree_id=current.get("workspace_tree_id"),
+                baseline_tree_id=baseline_tree_id,
             )
             if not applied.get("applied"):
                 operation = self.repository.record_operation(
@@ -792,10 +853,18 @@ class SessionBranchingService:
         undo_id = metadata.get("undo_checkpoint_id")
         if not isinstance(undo_id, str) or not undo_id:
             raise ValueError("checkpoint is not an undoable revert")
+        # Nobody sees beforehand what an undo writes over.  What a switch
+        # recorded since is therefore not taken as the state to go back from.
+        branch_id = branch_id or root_frame_id
+        branch = self._branch(root_frame_id, branch_id)
+        before = self._checkpoint(root_frame_id, branch.get("head_checkpoint_id"))
+        while before.get("reason") in (BRANCH_LEFT, BRANCH_OPENED):
+            before = self._checkpoint(root_frame_id, before.get("parent_checkpoint_id"))
         return self.revert_and_continue(
             root_frame_id,
             branch_id=branch_id,
             target_checkpoint_id=undo_id,
+            baseline_tree_id=before.get("workspace_tree_id"),
         )
 
     def projection(self, root_frame_id: str) -> dict[str, Any]:
@@ -1300,6 +1369,19 @@ class SessionBranchingService:
                 "permission_state": state.get("permission_state") or {},
                 "recovery_recipe": recovery_recipe,
             }
+            if request.only_if_changed:
+                branch = self.repository.get_branch(request.branch_id) or {}
+                head = self.repository.get_checkpoint(
+                    str(branch.get("head_checkpoint_id") or "")
+                )
+                if (
+                    head
+                    and _opens_the_same(head, fields)
+                    and self.repository.checkpoint_state_is_current(
+                        head["checkpoint_id"]
+                    )
+                ):
+                    return head
             expected_head = request.expected_head
             existing = (
                 self.repository.get_checkpoint_for_source(

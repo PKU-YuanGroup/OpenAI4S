@@ -21,6 +21,24 @@ from typing import Any, Iterable, Mapping, Sequence
 VISIBILITIES = frozenset({"scientific", "scratch", "recovery", "system"})
 REPLAY_POLICIES = frozenset({"safe", "conditional", "never"})
 
+#: The Notebook runtime segment a background cell is shown under. It ran in a
+#: kernel of its own, so nothing it defined exists in the session's kernel.
+BACKGROUND_KERNEL_ID = "python — background"
+
+
+def ran_in_own_kernel(cell: Mapping[str, Any]) -> bool:
+    """True for the Cell of a background job.
+
+    What it read, assigned and deleted were the names of a kernel that ended with
+    it, so they say nothing about the session's kernel. The Cells of an environment
+    that is named "background" have the same label. Those ran in a generation of the
+    session's kernel, and a job has none.
+    """
+
+    return cell.get("kernel_id") == BACKGROUND_KERNEL_ID and not cell.get(
+        "generation_id"
+    )
+
 
 @dataclass(frozen=True)
 class CellDependencyMetadata:
@@ -799,7 +817,8 @@ def compute_stale_cells(cells: Sequence[Mapping[str, Any]]) -> list[dict[str, An
     Python ``wt``. A cell none of whose code ran (`_cell_never_ran`) neither
     reads nor writes, so a SyntaxError no longer counts as an unknown mutation
     of everything before it. Re-importing the module a name is already bound
-    to is not a new value version.
+    to is not a new value version. Nor does a background job share a variable
+    with any other Cell.
     """
 
     results: list[dict[str, Any]] = [
@@ -807,7 +826,8 @@ def compute_stale_cells(cells: Sequence[Mapping[str, Any]]) -> list[dict[str, An
     ]
     namespaces: dict[str, list[int]] = {}
     for position, cell in enumerate(cells):
-        namespaces.setdefault(_namespace(cell), []).append(position)
+        if not ran_in_own_kernel(cell):
+            namespaces.setdefault(_namespace(cell), []).append(position)
     for positions in namespaces.values():
         projected = _stale_in_one_namespace([cells[i] for i in positions], positions)
         for position, item in zip(positions, projected):
@@ -935,6 +955,7 @@ def _stale_in_one_namespace(
 
 
 __all__ = [
+    "BACKGROUND_KERNEL_ID",
     "CellDependencyMetadata",
     "REPLAY_POLICIES",
     "VISIBILITIES",
@@ -943,4 +964,5 @@ __all__ = [
     "default_replay_policy",
     "default_visibility",
     "normalize_string_list",
+    "ran_in_own_kernel",
 ]

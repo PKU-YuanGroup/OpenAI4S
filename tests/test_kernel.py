@@ -70,6 +70,17 @@ _COLD_START_BUDGET_S = 120
 #: The property under test: a warm kernel answers its creating request thread.
 _WARM_EXECUTE_BUDGET_S = 15
 
+#: What a Cell does while a test stops it: a minute of sleep, in short pieces.
+#:
+#: One long `time.sleep` made such a test fail now and then. CPython's C signal
+#: handler only sets a flag, and the main thread looks at it between bytecodes.
+#: A SIGINT that arrives after the last look and before the sleep's system call
+#: has started wakes nothing: the Cell sleeps to the end and only then stops,
+#: still reporting `interrupted: True`. A stop sent at the Cell's host call hit
+#: that moment 320 times in 45,074 on macOS, as often with six more threads in
+#: the worker as without them. In pieces, it costs one piece.
+_SLEEP_IN_PIECES = "import time\nfor _ in range(1200):\n    time.sleep(0.05)"
+
 
 def test_kernel_survives_the_request_thread_that_created_it(tmp_path):
     kernel = None
@@ -416,7 +427,7 @@ def test_variable_inspector_fails_busy_without_competing_frame_reader():
 
         def run():
             result["cell"] = kernel.execute(
-                "print('started')\nimport time\ntime.sleep(30)",
+                "print('started')\n" + _SLEEP_IN_PIECES,
                 on_chunk=lambda _text: started.set(),
             )
 
@@ -791,6 +802,56 @@ def test_last_expression_of_a_multiline_cell_is_echoed():
         assert k.execute("x = 5\nprint('once')")["stdout"] == "once\n"
         # Non-ASCII before the expression does not move the `;` check.
         assert k.execute("s = 'π'\nlen('π')  # π")["stdout"] == "1\n"
+
+
+def test_a_dataclass_can_be_defined_in_a_cell():
+    """dataclasses looks for the names in an annotation in the module that the class
+    says it is from. There was none, so every field raised an AttributeError. Pickle
+    finds nothing in it still: a function of a cell that it took would leave a pool of
+    processes waiting for good."""
+    code = (
+        "from dataclasses import InitVar, dataclass, field, fields\n"
+        "from typing import ClassVar, get_type_hints\n"
+        "import pickle\n"
+        "@dataclass\n"
+        "class Node:\n"
+        "    kinds: ClassVar[int] = 7\n"
+        "    slope: float\n"
+        "    n: 'int' = 3\n"
+        "    next: Node | None = None\n"
+        "    seed: InitVar[int] = 0\n"
+        "    def __post_init__(self, seed): self.n += seed\n"
+        "print([f.name for f in fields(Node)], get_type_hints(Node)['slope'])\n"
+        "Node(0.5, next=Node(1.5, seed=4))"
+    )
+    with Kernel(dispatcher=_echo_dispatcher) as k:
+        # The same after the import that a Cell may bring itself.
+        for own in ("", "from __future__ import annotations\n"):
+            r = k.execute(own + code)
+            assert r["error"] is None
+            assert r["stdout"] == (
+                "['slope', 'n', 'next'] <class 'float'>\n"
+                "Node(slope=0.5, n=3, next=Node(slope=1.5, n=7, next=None))\n"
+            )
+        refused = k.execute("pickle.dumps(Node(1.0))")["error"]
+        assert "pickle" in refused.lower() and "Node" in refused
+
+
+def test_an_annotation_of_a_cell_is_text_and_need_not_make_sense():
+    """Cells that ran in 1.0.4 are run again to restore their variables, and a Cell
+    compiles the kernel.py of a person's Skill. Both have annotations like these, which
+    raise an error where Python works them out."""
+    code = (
+        "class Clade:\n"
+        "    parent: Clade | None = None\n"
+        "def load(path, how: callable | None = None) -> pd.DataFrame: ...\n"
+        "print(load.__annotations__)\n"
+    )
+    shown = "{'how': 'callable | None', 'return': 'pd.DataFrame'}\n"
+    with Kernel(dispatcher=_echo_dispatcher) as k:
+        for cell in (code, f"exec(compile({code!r}, 'kernel.py', 'exec'), {{}})"):
+            r = k.execute(cell)
+            assert (r["error"], r["stdout"]) == (None, shown)
 
 
 def test_display_prints_each_object_and_is_not_a_listed_variable():
@@ -1623,6 +1684,8 @@ def test_sigint_interrupt_reports_interrupted_true_lineno_none():
     runner under load, blaming the interrupt path for a race in its own
     premise. A `host_call` frame can only be emitted from inside the cell's
     `host._call`, so receiving one is proof that `exec` is running user code.
+    It is no proof that the sleep after it has started, which is why that sleep
+    is in pieces: see `_SLEEP_IN_PIECES`.
     """
 
     reached_user_code = threading.Event()
@@ -1637,9 +1700,7 @@ def test_sigint_interrupt_reports_interrupted_true_lineno_none():
         result = {}
 
         def run():
-            result["r"] = k.execute(
-                "host._call('ping', [])\nimport time\ntime.sleep(30)"
-            )
+            result["r"] = k.execute("host._call('ping', [])\n" + _SLEEP_IN_PIECES)
 
         t = threading.Thread(target=run, daemon=True)
         t.start()
@@ -1661,17 +1722,26 @@ def test_sigint_interrupt_reports_interrupted_true_lineno_none():
 def test_interrupt_stops_a_cell_whose_helper_threads_could_eat_the_signal():
     """A worker with unblocked helper threads must still stop promptly.
 
-    The worker is not single-threaded in practice: the guard phase's
-    matplotlib import starts OpenBLAS's pool, and those threads inherit an
-    empty signal mask. Linux may hand a process-directed SIGINT to any of
-    them; CPython's Python-level handler runs only on the main thread, and a
-    main thread blocked in `time.sleep` is never woken by a flag another
-    thread set. Observed on a CI runner (run 32735586388, round 15): every
-    thread with SigPnd 0, the main thread parked in hrtimer_nanosleep, and
-    the cell reporting interrupted=True only at wall=30.0005 -- the stop was
-    consumed by a BLAS thread and did nothing until the sleep ran out. The
-    interrupt path now aims tgkill at the main thread, which this asserts
-    with explicitly spawned stand-ins for the BLAS pool.
+    The worker is not single-threaded in practice: it has a thread that
+    watches its manager, numpy can bring a BLAS thread pool, and a cell can
+    start threads of its own. They inherit an empty signal mask, so any of
+    them may take a process-directed SIGINT; CPython's Python-level handler
+    runs only on the main thread, and a main thread blocked in `time.sleep`
+    is never woken by a flag another thread set. That is why an unsandboxed
+    worker on Linux gets its interrupt by tgkill, aimed at the main thread.
+    This stops a cell with six threads that could take the signal instead.
+
+    So this cell keeps one long sleep. In pieces it would see the flag after
+    the current piece and stop, whichever thread had taken the signal. The
+    stop comes 0.2 s after the host call instead, when the main thread is
+    inside the sleep and past the moment `_SLEEP_IN_PIECES` describes.
+
+    That moment needs no second thread. A stop that a CI runner lost (run
+    32735586388, round 15: every thread with SigPnd 0, the main thread parked
+    in hrtimer_nanosleep, the cell reporting interrupted=True only at
+    wall=30.0005) was read here as taken by a BLAS thread, but a signal that
+    arrives just before the sleep leaves the same picture. The bubblewrap
+    smoke lost one too, in a worker with a single thread (run 39335110147).
     """
     reached = threading.Event()
 
@@ -1696,6 +1766,7 @@ def test_interrupt_stops_a_cell_whose_helper_threads_could_eat_the_signal():
         t = threading.Thread(target=run, daemon=True)
         t.start()
         assert reached.wait(60), "the cell never reached its host call"
+        time.sleep(0.2)
         k.interrupt()
         # Well under the cell's own 60s sleep: a signal eaten by a helper
         # thread leaves the sleep running and fails here, rather than being
@@ -2125,7 +2196,7 @@ def test_an_interrupt_inside_a_host_call_leaves_the_kernel_usable():
 
         k.dispatcher = dispatcher
         k.execute("marker = 'still-here'")
-        result = k.execute("host._call('ping', [])\nimport time\ntime.sleep(30)")
+        result = k.execute("host._call('ping', [])\n" + _SLEEP_IN_PIECES)
 
         assert interrupted_from_the_dispatcher.is_set(), "the host call never ran"
         assert result["interrupted"] is True, result

@@ -11,10 +11,12 @@ import { LANG, t } from "../../i18n";
 import { currentId } from "../../stores/session";
 import { _menu } from "../../stores/ui";
 import { running, ws as wsSignal } from "../../stores/stream";
+import { showNotice } from "../chrome/dialog";
 import { forgetStopLine, recentStopLine } from "../compute/monitor";
+import { waitingText } from "../messages/approval";
 import { apiErrorText } from "./api";
 import { actionFailedCopy } from "./copy";
-import { $, el } from "./dom";
+import { $, el, isMobile } from "./dom";
 import { icon, iconEl } from "./icon";
 import { effect } from "@preact/signals";
 
@@ -24,13 +26,14 @@ export function errorPrefix(lang: string = LANG): string {
   return lang === "en" ? "Error: " : "错误：";
 }
 
+/** Write the status line. With no text it is back to what the open session itself has to say (`hintState`). */
 export function hint(text?: string | null, err?: boolean, spin?: boolean): void {
+  if (!text) return hintState();
   const h = $("#composer-hint");
   if (!h) return;
   h.setAttribute("role", "status");
   h.setAttribute("aria-live", "polite");
   h.innerHTML = "";
-  if (!text) return;
   if (spin) {
     h.appendChild(iconEl("loader", 13, "spin"));
     h.appendChild(document.createTextNode(" "));
@@ -51,6 +54,145 @@ export function hint(text?: string | null, err?: boolean, spin?: boolean): void 
     close.onclick = putHintAway;
     h.appendChild(close);
   }
+}
+
+/** The line that is there now, to tell later whether it still is: every line has nodes of its own. */
+export function hintLine(): ChildNode | null {
+  return $("#composer-hint")?.firstChild ?? null;
+}
+
+/** The kinds of action whose line outlasts a re-read, and goes when the next action of the kind starts. */
+export type HintKind = "branch" | "deletion" | "export" | "kernel" | "location" | "recovery" | "share";
+
+/**
+ * The line that `hintThroughReread` wrote last, how to say it again, and the kind of action that it
+ * tells of. `node` is where it stands, or the line of `hintMeanwhile` that lies over it.
+ */
+let lasting: { node: ChildNode | null; say: () => string; err: boolean; of: HintKind | null } | null = null;
+
+/**
+ * Write a line that the next read of this conversation leaves in place. A
+ * switch of the branch makes every window read the session again, and the end
+ * of that read clears the status line: why a restart was refused, or which
+ * files a switch did not bring back, stood there for a tenth of a second.
+ * `say` is asked again then, so the words follow the language; with "" the
+ * line has had its time. Anything else that is said replaces it as usual, and
+ * the next action of the kind `of` takes it away (`dropHint`).
+ */
+export function hintThroughReread(say: () => string, err: boolean, of: HintKind | null): void {
+  hint(say(), err);
+  lasting = { node: hintLine(), say, err, of };
+}
+
+/**
+ * Say why something was refused, so that it is read: such a line, or a notice
+ * where the status line is out of sight. The start page hides it, and in a
+ * narrow window the open sidebar lies over it.
+ */
+export function hintRefusal(say: () => string, of: HintKind): void {
+  const underSidebar = isMobile() && !document.body.classList.contains("sidebar-collapsed");
+  if (underSidebar || $("#workspace")?.classList.contains("hidden")) void showNotice(say());
+  else hintThroughReread(say, true, of);
+}
+
+/** An action of this kind starts: what the last one said goes. Not a line that somebody else wrote since. */
+export function dropHint(of: HintKind): void {
+  if (lasting?.of !== of) return;
+  lasting.say = () => "";
+  keepLastingHint();
+}
+
+/**
+ * True when such a line is still there, and stays. Asked at the end of a read
+ * of the conversation, and whenever what a line tells of has changed: it is
+ * said again as it is now, and goes when there is nothing left to say.
+ */
+export function keepLastingHint(): boolean {
+  if (!lasting?.node || hintLine() !== lasting.node) return false;
+  if (lasting.node === busyLine && underWayText()) return false; // its turn comes after that
+  const text = lasting.say();
+  if (text) {
+    sayOnce(text, lasting.err);
+    lasting.node = hintLine();
+  } else hint("");
+  return !!text;
+}
+// It is a line of the session that was open.
+currentId.subscribe(() => {
+  lasting = null;
+});
+
+/** Write this, unless the line says it already: a screen reader would read it out once more. */
+function sayOnce(text: string, err = false, spin = false): void {
+  const there = [...($("#composer-hint")?.childNodes ?? [])].map((node) => node.textContent).join("");
+  if (there.trim() !== (err ? errorPrefix() + text : text)) hint(text, err, spin);
+}
+
+/** What is under way, the latest first. Each is asked for its words, and has none while they are not true. */
+const underWay: Array<() => string> = [];
+/** The line that says so, while it is there. */
+let busyLine: ChildNode | null = null;
+
+/** What is said to be under way in the open session, or "". */
+export function underWayText(): string {
+  return underWay.reduce((text, say) => text || say(), "");
+}
+
+function sayUnderWay(text: string): void {
+  const under = lasting?.node === hintLine() ? lasting : null;
+  sayOnce(text, false, true);
+  busyLine = hintLine();
+  if (under) under.node = busyLine;
+}
+
+/**
+ * Say that something is under way, until the function that this returns is
+ * called. What is said later has the line, but this comes back when that is
+ * over, when a turn ends and after a read of the conversation, in the language
+ * of the page: `say` is asked again, and gives "" while another session is
+ * open. At the end a lasting line or an error that it was said over is there
+ * again, as it is now -- or not, when that is `over` as well.
+ */
+export function hintMeanwhile(say: () => string): (over?: boolean) => void {
+  const line = hintLine();
+  const words = line?.textContent ?? "";
+  const prefix = errorPrefix();
+  if (line !== lasting?.node && words.startsWith(prefix)) {
+    const error = () => (errorPrefix() === prefix ? words.slice(prefix.length) : "");
+    lasting = { node: line, say: error, err: true, of: null };
+  }
+  underWay.unshift(say);
+  if (say()) sayUnderWay(say());
+  return (over = false) => {
+    if (underWay.includes(say)) underWay.splice(underWay.indexOf(say), 1);
+    if (!busyLine || hintLine() !== busyLine) return;
+    if (over) lasting = null;
+    if (!keepLastingHint()) hint("");
+  };
+}
+
+/**
+ * What the open session itself has to say, when nobody has anything more to
+ * say: that it waits for the person, what is under way, how a kernel stop has
+ * just ended, or that it runs. The line was left empty instead, over an open
+ * approval card for one, when a refusal was taken away.
+ */
+function hintState(): void {
+  const h = $("#composer-hint");
+  if (!h) return;
+  // What is there has had its time, but not what lies under something that is under way.
+  if (hintLine() !== busyLine) lasting = null;
+  const busy = underWayText();
+  // After a confirmed stop of this session, a turn that this page still counts
+  // as running is the stopped one, whose end is to come and says it again, or
+  // one just sent from here, and then that line is old.
+  const stop = recentStopLine();
+  const stopped = running.value && stop.frameId === currentId.value && !stop.error ? "" : stop.say();
+  if (waitingText()) sayOnce(waitingText());
+  else if (busy) sayUnderWay(busy);
+  else if (stopped) sayOnce(stopped, stop.error);
+  else if (running.value) sayOnce(t("toast.running"), false, true);
+  else h.innerHTML = "";
 }
 
 /** The reader puts the line away, so nothing repeats it. */
@@ -307,7 +449,7 @@ function disconnectCopy(): string {
   return LANG === "en" ? "Disconnected, reconnecting…" : "连接已断开，正在重连…";
 }
 
-let disconnectHintShown = false;
+let reconnected: (() => void) | null = null;
 let watchingSocket: unknown = null;
 let disconnectWatchStarted = false;
 
@@ -322,8 +464,11 @@ export function showDisconnectBanner(): void {
     b.classList.add("visible");
     b.removeAttribute("hidden");
   }
-  hint(disconnectCopy());
-  disconnectHintShown = true;
+  // Once: each retry that fails comes here too, and what was said meanwhile stays.
+  reconnected ??= hintMeanwhile(disconnectCopy);
+  // The banner is the one that announces it. The line has it too because the
+  // side panel of a narrow window covers the banner, and repeats the line.
+  $("#composer-hint")?.setAttribute("aria-live", "off");
 }
 
 export function hideDisconnectBanner(): void {
@@ -333,16 +478,8 @@ export function hideDisconnectBanner(): void {
     b.setAttribute("hidden", "");
     b.textContent = "";
   }
-  if (disconnectHintShown) {
-    // The notice took the place of how a kernel stop had just ended. After a
-    // confirmed stop of this session, a turn that this page still counts as
-    // running is the stopped one, whose end is to come and puts the line back,
-    // or one just sent from here, and then the line is old.
-    const stop = recentStopLine();
-    if (running.value && stop.frameId === currentId.value && !stop.error) hint("");
-    else hint(stop.say(), stop.error);
-    disconnectHintShown = false;
-  }
+  reconnected?.();
+  reconnected = null;
 }
 
 type SocketLike = {
@@ -350,12 +487,14 @@ type SocketLike = {
   onclose: ((ev?: unknown) => void) | null;
 };
 
-function wrapSocket(socket: SocketLike): void {
+function wrapSocket(socket: SocketLike, back?: () => void): void {
   const prevOpen = socket.onopen;
   const prevClose = socket.onclose;
   socket.onopen = (ev?: unknown) => {
+    const wasLost = !!reconnected;
     hideDisconnectBanner();
     if (prevOpen) prevOpen(ev);
+    if (wasLost) back?.();
   };
   socket.onclose = (ev?: unknown) => {
     showDisconnectBanner();
@@ -363,14 +502,17 @@ function wrapSocket(socket: SocketLike): void {
   };
 }
 
-/** Wrap F-06's socket handlers after they are assigned (ws signal fires first). */
-export function watchDisconnect(): void {
+/**
+ * Wrap F-06's socket handlers after they are assigned (ws signal fires first).
+ * `back` is called when a connection that was lost is there again.
+ */
+export function watchDisconnect(back?: () => void): void {
   if (disconnectWatchStarted) return;
   disconnectWatchStarted = true;
   effect(() => {
     const socket = wsSignal.value as SocketLike | null;
     if (!socket || socket === watchingSocket) return;
     watchingSocket = socket;
-    queueMicrotask(() => wrapSocket(socket));
+    queueMicrotask(() => wrapSocket(socket, back));
   });
 }

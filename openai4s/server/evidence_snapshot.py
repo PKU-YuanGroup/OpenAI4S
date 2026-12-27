@@ -426,10 +426,17 @@ def collect_turn_evidence(
         )
         include_artifact(candidate, version_id)
 
-    cells_raw = store.list_cells(root_frame_id, branch_id=branch_id)
-    if not isinstance(cells_raw, Sequence):
-        cells_raw = []
-    new_cells = list(cells_raw)[int(cell_count_before) :]
+    # `cell_count_before` counts the Cells of all branches. It is a place in the
+    # list of all Cells, so the ones after it are looked up in the branch by id.
+    ran_since = {
+        cell.get("producing_cell_id")
+        for cell in store.list_cells(root_frame_id)[int(cell_count_before) :]
+    }
+    new_cells = [
+        cell
+        for cell in store.list_cells(root_frame_id, branch_id=branch_id)
+        if cell.get("producing_cell_id") in ran_since
+    ]
     truncation = {"cells": len(new_cells) > 24, "tools": False}
     cells = []
     for cell in new_cells[-24:]:

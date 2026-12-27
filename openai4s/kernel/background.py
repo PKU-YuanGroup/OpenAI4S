@@ -1029,6 +1029,21 @@ class BackgroundExecutor:
                 except Exception:  # noqa: BLE001 — worker may already be gone
                     pass
 
+    def reopen(self) -> None:
+        """Take launches again, after a ``shutdown`` of what is kept after all.
+
+        A job that has not ended yet has been told to stop all the same. Without a
+        ``shutdown`` before it this does nothing.
+        """
+
+        with self._lock:
+            if not self._closed:
+                return
+            for job in self._jobs.values():
+                if job.status == "running":
+                    job.stop_requested = True
+            self._closed = False
+
     def shutdown(self, timeout_per_job: float = 5.0) -> int:
         """Interrupt then exact-kill every running background worker."""
 

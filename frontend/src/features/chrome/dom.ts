@@ -82,6 +82,7 @@ export function localClock(ms: number | null | undefined): string {
 export function hint(message: string, err?: boolean, spin?: boolean): void {
   const h = $("#composer-hint");
   if (!h) return;
+  h.setAttribute("aria-live", "polite"); // off while it only repeats the banner of a lost connection
   h.innerHTML = "";
   if (!message) return;
   if (spin) {

@@ -1587,7 +1587,7 @@ textarea:focus-visible,input:focus-visible,select:focus-visible{outline:2px soli
 .branch-current-summary{margin:1px 0 7px;color:var(--text-400);font:10.5px/1.4 var(--mono)}
 .branch-row{border-top:var(--hair);padding-top:8px;margin-top:8px}.branch-row.current{border-left:2px solid var(--accent);padding-left:7px}
 .branch-head{display:flex;align-items:center;gap:5px;min-width:0}.branch-name{font-size:11.5px;font-weight:600;color:var(--text-200);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.branch-head-id{margin-left:auto;color:var(--text-400);font:10px var(--mono)}
-.branch-kernel-gap{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:6px 0 2px;color:var(--text-300);font-size:11px;line-height:1.4}
+.branch-kernel-gap,.branch-files-gone{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:6px 0 2px;color:var(--text-300);font-size:11px;line-height:1.4;overflow-wrap:anywhere}
 .checkpoint-list{display:flex;flex-direction:column;gap:4px;margin-top:6px}.checkpoint-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:5px;font-size:10.5px}.checkpoint-id{font-family:var(--mono);color:var(--text-400)}.checkpoint-reason{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-300)}
 .checkpoint-actions{display:flex;gap:4px;justify-content:flex-end;flex-wrap:wrap}.checkpoint-row .outline-btn{font-size:10px;padding:3px 6px;height:auto}.checkpoint-row .outline-btn:disabled{opacity:.35}
 .revert-preview{margin-top:9px;padding:8px;border:var(--hair);border-radius:8px;background:var(--bg-100)}.revert-preview-title{font-size:11px;font-weight:650;color:var(--text-200)}.revert-diff{margin:5px 0;color:var(--text-400);font-size:10.5px;line-height:1.45}
@@ -2051,6 +2051,7 @@ html[data-theme="dark"] .solid-btn:disabled{background:var(--bg-300);color:var(-
 .outline-btn.small{height:30px;padding:0 10px;font-size:13px}
 .outline-btn.danger{color:var(--danger);border-color:var(--danger)}
 .outline-btn.danger:hover{background:var(--danger-bg)}
+.outline-btn.danger:disabled{color:var(--text-400);border-color:var(--border-btn);background:var(--bg)}
 .icon-ghost{border-radius:var(--radius);color:var(--text-000)}
 .icon-ghost:hover{background:var(--bg-200);color:var(--text-000)}
 .approve-btn{justify-content:center;height:36px;padding:0 16px;border-radius:var(--radius);background:var(--clay);font-size:14px;font-weight:500}
@@ -2123,11 +2124,11 @@ html[data-theme="dark"] .toggle:disabled{background:var(--bg-300)}
 .session:hover{background:var(--bg-200)}
 .session.active{background:var(--bg-300);color:var(--text-000);font-weight:500}
 .session .s-dot{display:none}
-.session.running .s-dot{display:inline-block;order:2;width:10px;height:10px;border:1.5px solid var(--text-000);border-right-color:transparent;border-radius:50%;background:transparent;animation:spin 1s linear infinite}
+.session.running .s-dot,.session.deleting .s-dot{display:inline-block;order:2;width:10px;height:10px;border:1.5px solid var(--text-000);border-right-color:transparent;border-radius:50%;background:transparent;animation:spin 1s linear infinite}
 .s-badge.run{background:transparent;color:var(--text-400);font-weight:500;animation:none}
 .s-badge.live{background:var(--success)}
 /* a turn blocked on an approval request: not a spinner, a call to act */
-.session.awaiting .s-dot{border:0;background:var(--warn);animation:none}
+.session.awaiting:not(.deleting) .s-dot{border:0;background:var(--warn);animation:none}
 .s-badge.run.approval{background:var(--warn-bg);color:var(--warn-text);font-weight:600}
 /* SCI-17 / SYNC-28: how the last turn ended, in words with an icon. */
 .s-badge.outcome{display:inline-flex;align-items:center;gap:3px;font-weight:500}
@@ -2135,6 +2136,8 @@ html[data-theme="dark"] .toggle:disabled{background:var(--bg-300)}
 .s-badge.outcome.failed,.s-badge.outcome.blocked_by_guardian{background:var(--danger-bg);color:var(--danger)}
 .s-badge.outcome.cancelled{background:var(--bg-200);color:var(--text-200)}
 .s-badge.outcome.interrupted{background:var(--warn-bg);color:var(--warn-text)}
+/* a session that is being deleted looks as busy as a running one, and says only that */
+.session.deleting .s-badge:not(.deleting){display:none}
 /* M-73: the open session's branches, under its row. */
 .session-branches{display:flex;flex-direction:column;gap:1px;margin:0 0 2px 22px}
 .session-branch{display:flex;align-items:center;gap:6px;height:28px;padding:0 8px;border:0;border-radius:var(--radius);background:transparent;color:var(--text-300);font:inherit;font-size:13px;text-align:left;cursor:pointer;white-space:nowrap;overflow:hidden}
@@ -2423,7 +2426,7 @@ html[data-theme="dark"] .nb-card:focus-within{border-color:var(--line2)}
 .nb-left,.nb-right>.nb-icon,.nb-send,.nb-model .ic{flex:none}
 .nb-right,.nb-model{min-width:0}
 .nb-model select{min-width:0;text-overflow:ellipsis}
-.composer-hint{margin-top:8px;font-size:12px;color:var(--text-400)}
+.composer-hint{margin-top:8px;font-size:12px;color:var(--text-400);overflow-wrap:anywhere}
 .composer-hint .hint-dismiss{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;min-width:24px;min-height:24px;margin-left:4px;padding:0;border:0;border-radius:4px;background:transparent;color:var(--text-400);cursor:pointer}
 .composer-hint .hint-dismiss:hover{background:var(--bg-200);color:var(--text-000)}
 .composer-refs{padding:8px 2px 0}
@@ -2891,7 +2894,7 @@ html[data-theme="dark"] #dash-theme,html[data-theme="dark"] #ws-theme{color:var(
 .activity .a-head .a-time{flex:none;color:var(--text-400);font-size:12px;font-variant-numeric:tabular-nums}
 .nb-send{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;padding:0;border:0;border-radius:999px;background:var(--clay);color:#fff;cursor:pointer}
 .nb-send:active{background:var(--clay-em)}
-.nb-card:has(#composer:placeholder-shown) .nb-send{background:var(--line);color:var(--text-400);cursor:default}
-html[data-theme="dark"] .nb-card:has(#composer:placeholder-shown) .nb-send{background:var(--bg-300)}
+.nb-card:has(#composer:placeholder-shown) .nb-send,.nb-send:disabled{background:var(--line);color:var(--text-400);cursor:default}
+html[data-theme="dark"] .nb-card:has(#composer:placeholder-shown) .nb-send,html[data-theme="dark"] .nb-send:disabled{background:var(--bg-300)}
 @media (max-width:900px){.nb-send{width:40px;height:40px;min-width:40px;min-height:40px}}
 @media (max-width:900px){body.sidebar-collapsed #sidebar{box-shadow:none}}

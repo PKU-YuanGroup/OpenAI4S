@@ -55,6 +55,34 @@ def test_shutdown_interrupts_then_kills_hung_background_workers():
         executor.launch("print('late')")
 
 
+def test_what_was_stopped_stays_stopped_when_launches_are_taken_again():
+    """A worker that is busy with a slow Host call outlives its stop. It must not go
+    on as if there had been none, for example submit a remote job."""
+    kernel = _HungKernel()
+    kernel.kill_worker = lambda: None
+    asked = []
+
+    def execute(code, origin="agent", on_chunk=None):
+        kernel.entered.set()
+        assert kernel.release.wait(20)
+        asked.append(executor.this_cell_stopped())
+        return {"stdout": "", "error": None}
+
+    kernel.execute = execute
+    executor = BackgroundExecutor(lambda: kernel, dispatcher=None)
+    first = executor.launch("slow()")["exec_id"]
+    assert kernel.entered.wait(20)
+    executor.shutdown(timeout_per_job=0.01)
+
+    executor.reopen()
+
+    assert executor.peek(first)["status"] == "running"
+    second = executor.launch("print('next')")["exec_id"]
+    kernel.release.set()
+    assert {executor.wait(each, 20)["status"] for each in (first, second)} == {"done"}
+    assert sorted(asked) == [False, True]
+
+
 def test_background_admission_lease_spans_the_worker_lifetime():
     """A returned exec id is still an active writer until its thread exits."""
 

@@ -38,6 +38,12 @@ from openai4s.security.sandbox import KernelReadIsolation
 
 _START_TIMEOUT_S = 30.0
 _INTERRUPT_TIMEOUT_S = 15.0
+#: The Python Cells here sleep for a minute in short pieces, not in one sleep.
+#: CPython does not cut a sleep short for a SIGINT that arrives just before the
+#: sleep's system call, so one long sleep could outlast ``_INTERRUPT_TIMEOUT_S``
+#: although the stop had been delivered, as in CI run 39335110147. R's
+#: ``Sys.sleep`` looks for a pending interrupt itself and needs no pieces.
+_SLEEP_IN_PIECES = "import time\nfor _ in range(1200):\n    time.sleep(0.05)"
 
 
 def _read_proc_fields(path: Path) -> dict[str, str]:
@@ -253,9 +259,7 @@ def _python_smoke(workspace: Path, isolation: KernelReadIsolation) -> dict[str, 
         result = _interrupt_and_continue(
             kernel=kernel,
             label="python",
-            long_cell=(
-                "import time\n" "print('python-started', flush=True)\n" "time.sleep(60)"
-            ),
+            long_cell="print('python-started', flush=True)\n" + _SLEEP_IN_PIECES,
             continuation="print(python_marker)",
             continuation_expected="python-still-here",
         )

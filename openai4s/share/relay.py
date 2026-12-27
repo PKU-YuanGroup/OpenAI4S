@@ -660,6 +660,10 @@ def make_relay_handler(config: RelayConfig, registry: TunnelRegistry):
 class RelayServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    #: Connections that may wait to be accepted. Every request of a visitor is
+    #: a connection of its own here, and the stdlib lets five wait. macOS resets
+    #: those that do not fit; on Linux they try again a second later.
+    request_queue_size = 128
 
     def __init__(self, address: tuple[str, int], config: RelayConfig) -> None:
         self.config = config

@@ -975,6 +975,22 @@ def replay_safety_error(
     return None
 
 
+def _all_lost(
+    issues: Iterable[Mapping[str, Any]], recipe: RecoveryRecipe
+) -> list[dict[str, Any]]:
+    """The issues of a partial result, which name every variable of the checkpoint.
+
+    Its candidate is dropped, also with the variables that did come back in it.
+    """
+
+    kept = [dict(issue) for issue in issues if issue["type"] != "missing_symbols"]
+    return kept + [
+        {"type": "missing_symbols", "language": language, "names": sorted(names)}
+        for language, names in recipe.required_symbols.items()
+        if names
+    ]
+
+
 class KernelRecoveryOrchestrator:
     """Run one recovery transaction and atomically publish only verified state."""
 
@@ -1085,21 +1101,27 @@ class KernelRecoveryOrchestrator:
                 language = str(step.payload.get("language") or manifest.language)
                 expected_code_hash = step.payload.get("code_hash")
                 observed_code_hash = _sha256(code.encode("utf-8"))
-                error = (
-                    "step is not explicitly replay-safe"
-                    if step.replay_policy != REPLAY_SAFE
-                    else (
-                        "recovery Cell source hash does not match its recipe"
-                        if expected_code_hash is not None
-                        and str(expected_code_hash) != observed_code_hash
-                        else replay_safety_error(
-                            code,
-                            language=language,
-                            declared_host_methods=step.payload.get("host_methods")
-                            or (),
-                        )
+                # Found by the caller, which knows what the files were.
+                changed_inputs = [
+                    str(name) for name in step.payload.get("changed_inputs") or ()
+                ]
+                error: str | None
+                if changed_inputs:
+                    error = "a file that this Cell read was changed or removed since: "
+                    error += ", ".join(changed_inputs)
+                elif step.replay_policy != REPLAY_SAFE:
+                    error = "step is not explicitly replay-safe"
+                elif (
+                    expected_code_hash is not None
+                    and str(expected_code_hash) != observed_code_hash
+                ):
+                    error = "recovery Cell source hash does not match its recipe"
+                else:
+                    error = replay_safety_error(
+                        code,
+                        language=language,
+                        declared_host_methods=step.payload.get("host_methods") or (),
                     )
-                )
                 if error:
                     skipped.append(step.step_id)
                     issues.append(
@@ -1107,6 +1129,7 @@ class KernelRecoveryOrchestrator:
                             "type": "non_replayable",
                             "step_id": step.step_id,
                             "reason": error,
+                            **({"files": changed_inputs} if changed_inputs else {}),
                         }
                     )
                     record(
@@ -1136,6 +1159,7 @@ class KernelRecoveryOrchestrator:
             check_cancelled()
             issues.extend(self._validate(candidate, manifest, recipe))
             if issues:
+                issues = _all_lost(issues, recipe)
                 record("validate", "partial", {"issues": issues})
                 self._shutdown(candidate)
                 return RecoveryResult(

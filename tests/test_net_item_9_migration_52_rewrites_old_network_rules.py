@@ -152,7 +152,7 @@ def test_an_old_spelling_is_stored_as_a_rule_is_stored_today(tmp_path, capsys):
 
     store = get_store(db)
     try:
-        assert store.schema_state()["version"] == SCHEMA_VERSION == 52
+        assert store.schema_state()["version"] == SCHEMA_VERSION >= 52
         assert _network_rows(store) == {
             "perm_a": ("global", "", "example.org", "allow", 10, 20),
             "perm_b": ("global", "", "blocked.example", "deny", 11, 20),
@@ -509,7 +509,7 @@ def test_an_allow_that_matched_no_host_is_not_made_one_for_every_host(tmp_path, 
     db = _at_51_with(tmp_path, rows)
     store = get_store(db)
     try:
-        assert store.schema_state()["version"] == 52
+        assert store.schema_state()["version"] == SCHEMA_VERSION
         assert {rule_id: row[2:4] for rule_id, row in _network_rows(store).items()} == {
             row[0]: (row[4], "allow") for row in rows
         }
@@ -750,7 +750,7 @@ def test_a_row_held_at_its_text_is_the_rule_a_row_given_that_text_becomes(tmp_pa
 
     store = get_store(db)
     try:
-        assert store.schema_state()["version"] == 52
+        assert store.schema_state()["version"] == SCHEMA_VERSION
         assert _network_rows(store) == {
             "perm_m": ("global", "", "[a-c]x.example", "maybe", 10, 20),
             "perm_a": ("global", "", "[A-C]x.example", "deny", 11, 20),
@@ -957,7 +957,7 @@ def test_a_set_of_colliding_rules_is_migrated_on_open(tmp_path):
         db = _at_51_with(tmp_path / str(seed), rows, _insert_at)
         store = get_store(db)
         try:
-            assert store.schema_state()["version"] == 52, seed
+            assert store.schema_state()["version"] == SCHEMA_VERSION, seed
         finally:
             store.close()
 
@@ -1202,7 +1202,7 @@ def test_an_ask_that_would_become_one_rule_with_an_older_row_answers_as_it_did(
 
     store = get_store(db)
     try:
-        assert store.schema_state()["version"] == 52
+        assert store.schema_state()["version"] == SCHEMA_VERSION
         assert set(before.values()) == {"ask"}
         assert {host: _decides(store, host, "root-x") for host in hosts} == before
         typed = next(row[4] for row in rows if row[0] == asked)
@@ -1233,7 +1233,7 @@ def test_an_ask_that_cannot_be_ranked_with_an_older_row_is_kept(tmp_path, monkey
     monkeypatch.setattr(rules, "_ask_keeps_its_rank", unrankable)
     store = get_store(db)
     try:
-        assert store.schema_state()["version"] == 52
+        assert store.schema_state()["version"] == SCHEMA_VERSION
         assert _network_rows(store)[asked][2:4] == (rows[0][4], "ask")
         assert [
             (entry["rule_id"], entry.get("reason"))
@@ -1405,7 +1405,7 @@ def test_a_failed_rewrite_leaves_the_database_at_51_with_its_copy(
     monkeypatch.undo()
     store = get_store(db)
     try:
-        assert store.schema_state()["version"] == 52
+        assert store.schema_state()["version"] == SCHEMA_VERSION
         assert _network_rows(store)["perm_a"][2] == "example.org"
     finally:
         store.close()
