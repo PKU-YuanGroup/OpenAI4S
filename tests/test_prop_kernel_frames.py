@@ -284,7 +284,7 @@ def _worker_wire(cap: int):
     with (
         mock.patch.object(sys, "_openai4s_protocol_stdout", sink, create=True),
         mock.patch.object(
-            sys, "_openai4s_protocol_lock", threading.Lock(), create=True
+            sys, "_openai4s_protocol_lock", threading.RLock(), create=True
         ),
         mock.patch.object(worker_mod, "_MAX_FRAME_BYTES", cap),
     ):

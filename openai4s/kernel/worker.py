@@ -296,9 +296,10 @@ def _setup_protocol_channels() -> None:
     sys._openai4s_protocol_ident = _fd_ident(proto_in_fd)  # type: ignore[attr-defined]
     sys._openai4s_parked_wrappers = []  # type: ignore[attr-defined]
 
-    # Shared locks, published so every SDK fragment grabs the SAME singletons.
-    sys._openai4s_protocol_lock = threading.Lock()  # type: ignore[attr-defined]
-    sys._openai4s_host_call_lock = threading.Lock()  # type: ignore[attr-defined]
+    # Shared locks, published so every SDK fragment grabs the SAME singletons. Nobody
+    # takes one twice: an RLock can say whether this thread has it (`_is_mine`).
+    sys._openai4s_protocol_lock = threading.RLock()  # type: ignore[attr-defined]
+    sys._openai4s_host_call_lock = threading.RLock()  # type: ignore[attr-defined]
 
 
 def _clear_parent_death_signal() -> None:
@@ -395,12 +396,22 @@ def _proto_in():
     return sys._openai4s_protocol_stdin  # type: ignore[attr-defined]
 
 
-def _write_lock() -> threading.Lock:
+def _write_lock() -> threading.RLock:
     return sys._openai4s_protocol_lock  # type: ignore[attr-defined]
 
 
-def _host_call_lock() -> threading.Lock:
+def _host_call_lock() -> threading.RLock:
     return sys._openai4s_host_call_lock  # type: ignore[attr-defined]
+
+
+def _is_mine(lock: threading.RLock) -> bool:
+    """Whether this thread is in the middle of what the lock is for.
+
+    Python can run something else there, in the same thread: a finalizer that the
+    garbage collector calls, or a signal handler of the Cell. If that waited for the
+    lock, it would wait for itself.
+    """
+    return lock._is_owned()  # type: ignore[attr-defined]
 
 
 # --- protocol stream identity + one-shot recovery -------------------
@@ -535,10 +546,20 @@ def _write_frame(obj: dict) -> None:
         _allow_stop(deferred)
 
 
+#: What was printed in the middle of writing a line. It goes out after the line.
+_PRINTED_MEANWHILE: list[str] = []
+
+
 def _write_line(line: str) -> None:
-    with _write_lock():
+    lock = _write_lock()
+    if _is_mine(lock):
+        _PRINTED_MEANWHILE.append(line)
+        return
+    with lock:
         out = _proto_out()
         out.write(line)
+        while _PRINTED_MEANWHILE:
+            out.write(_PRINTED_MEANWHILE.pop(0))
         out.flush()
 
 
@@ -577,7 +598,7 @@ def _peak_rss_kb() -> int:
 _HOST_CALL_SEQ = 0
 #: Held only to allocate the next sequence number: never across a write, a
 #: read or the host-call transaction, so it orders nothing else.
-_HOST_CALL_SEQ_LOCK = threading.Lock()
+_HOST_CALL_SEQ_LOCK = threading.RLock()
 #: Set while a Cell runs. The host answers calls only then, and between Cells the
 #: main loop reads the stream: with a second reader, one of them takes what is for
 #: the other, and the next Cell is never answered. So a thread that a Cell left
@@ -589,6 +610,9 @@ _CELL_RUNS = threading.Event()
 _CELL_RUNS.set()
 #: There is no next Cell: a call that waits fails, and its thread can end.
 _NO_MORE_CELLS = [False]
+#: Writes the response of a Cell beside the main loop, and the next Cell waits for it. A
+#: finalizer that runs in there must not wait for that Cell.
+_RESPONDER: list[threading.Thread | None] = [None]
 #: The answer to a call has not been read. When its Cell was stopped, it still comes,
 #: and so may the rest of a line of which a part was read.
 _ANSWER_DUE = [False]
@@ -680,6 +704,9 @@ def host_call(method: str, args: list) -> object:
     A transaction begins and ends while a Cell runs (_CELL_RUNS).
     """
     global _HOST_CALL_SEQ
+    lock = _host_call_lock()
+    if any(map(_is_mine, (lock, _write_lock(), _HOST_CALL_SEQ_LOCK))):
+        raise RuntimeError(f"host.{method}: called in the middle of another message")
     # K07: increment and read as one step, under a lock that guards nothing
     # else. Two threads of a Cell could interleave between them and send the
     # same id, and the id is all that tells a call's answer from a stale
@@ -702,30 +729,31 @@ def host_call(method: str, args: list) -> object:
             f"15MB wire cap (the host rejects oversized frames)"
         )
 
-    lock = _host_call_lock()
     while True:
         if not _CELL_RUNS.is_set():
-            if threading.current_thread() is threading.main_thread():
+            if threading.current_thread() in (threading.main_thread(), _RESPONDER[0]):
                 raise RuntimeError(f"host.{method}: no Cell is running")
             _CELL_RUNS.wait()
         # A stop must not come between taking the lock and the block that gives it
         # back (on Python 3.14 a `with` lets it in there), nor in the middle of the
         # line: the lock would stay held, or the host would read half a line.
         deferred = _defer_stop()
-        if not lock.acquire(timeout=0.1 if deferred else -1):
-            _allow_stop(deferred)  # It does end the wait for another thread's call.
-            continue
         try:
-            if _NO_MORE_CELLS[0]:
-                raise RuntimeError("host channel closed during host_call")
-            if _CELL_RUNS.is_set():
-                _write_line(payload + "\n")
-                _ANSWER_DUE[0] = True
-                _allow_stop(deferred)
-                return _read_answer(method, call_id)
+            if lock.acquire(timeout=0.1 if deferred else -1):
+                if _NO_MORE_CELLS[0]:
+                    raise RuntimeError("host channel closed during host_call")
+                if _CELL_RUNS.is_set():
+                    _write_line(payload + "\n")
+                    _ANSWER_DUE[0] = True
+                    _allow_stop(deferred)
+                    return _read_answer(method, call_id)
         finally:
-            lock.release()
-            _allow_stop(deferred)
+            # The first call here: after any other, a stop could keep it from being made.
+            try:
+                lock.release()
+            except RuntimeError:
+                pass  # It was not taken.
+            _allow_stop(deferred)  # It ends the wait for another thread's call, too.
 
 
 def _read_answer(method: str, call_id: str) -> object:
@@ -2174,7 +2202,6 @@ def main() -> None:
     kernel_mode = os.environ.get("OPENAI4S_KERNEL_MODE", "repl")
     run_cell = partial(_run_cell, kernel_mode=kernel_mode)
     _CELL_RUNS.clear()
-    writer: threading.Thread | None = None
     while True:
         raw_line = _readline_protocol()
         if not raw_line:
@@ -2207,9 +2234,9 @@ def main() -> None:
         if rtype == "shutdown":
             break
         if rtype == "execute":
-            if writer is not None:
-                writer.join()
-                writer = None
+            if _RESPONDER[0] is not None:
+                _RESPONDER[0].join()
+                _RESPONDER[0] = None
             _CELL_RUNS.set()
             resp = run_cell(
                 req.get("code", ""),
@@ -2224,10 +2251,10 @@ def main() -> None:
                 # The host reads the response only after it has written the answer
                 # that the stopped Cell no longer waits for. Two long lines would
                 # wait for each other: this loop has to go on reading.
-                writer = threading.Thread(
+                _RESPONDER[0] = threading.Thread(
                     target=_write_frame, args=(resp,), daemon=True
                 )
-                writer.start()
+                _RESPONDER[0].start()
             else:
                 _write_frame(resp)
         elif rtype == "inspect_variables":

@@ -46,7 +46,7 @@ def _sent(monkeypatch, frame):
 
     sink = _Sink()
     monkeypatch.setattr(worker, "_proto_out", lambda: sink)
-    monkeypatch.setattr(worker, "_write_lock", lambda: threading.Lock())
+    monkeypatch.setattr(worker, "_write_lock", lambda: threading.RLock())
     worker._write_frame(frame)
     assert len(sink.lines) == 1
     return json.loads(sink.lines[0])

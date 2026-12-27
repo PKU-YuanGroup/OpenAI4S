@@ -113,9 +113,11 @@ def wire(monkeypatch):
 
     sink = _FrameSink()
     monkeypatch.setattr(sys, "_openai4s_protocol_stdout", sink, raising=False)
-    monkeypatch.setattr(sys, "_openai4s_protocol_lock", threading.Lock(), raising=False)
     monkeypatch.setattr(
-        sys, "_openai4s_host_call_lock", threading.Lock(), raising=False
+        sys, "_openai4s_protocol_lock", threading.RLock(), raising=False
+    )
+    monkeypatch.setattr(
+        sys, "_openai4s_host_call_lock", threading.RLock(), raising=False
     )
     return sink
 
@@ -477,7 +479,9 @@ def _strict_utf8_wire(monkeypatch):
     raw = io.BytesIO()
     out = io.TextIOWrapper(raw, encoding="utf-8", newline="\n", line_buffering=True)
     monkeypatch.setattr(sys, "_openai4s_protocol_stdout", out, raising=False)
-    monkeypatch.setattr(sys, "_openai4s_protocol_lock", threading.Lock(), raising=False)
+    monkeypatch.setattr(
+        sys, "_openai4s_protocol_lock", threading.RLock(), raising=False
+    )
     return raw
 
 

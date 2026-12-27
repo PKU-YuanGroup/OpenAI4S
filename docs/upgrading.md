@@ -606,6 +606,10 @@ What else changes:
   variables. On Python 3.14 this could also happen when the stop came just as a call
   began. Now only the Cell ends. A stop that came just as a thread of the Cell
   printed something was lost; it ends the Cell now.
+- **A Cell with a `__del__` that prints.** Python can run it while the Cell prints
+  something else, and then the kernel hung until a stop, which cost the variables.
+  Its output now comes after the other line. If it calls `host` at such a moment, the
+  call fails with a `RuntimeError`. The same goes for a signal handler.
 - **Dataclasses in a Cell.** In a Python Cell, `@dataclass` on a class with a field
   such as `x: int` always failed with `AttributeError: 'NoneType' object has no
   attribute '__dict__'`. It works now. Annotations in a Cell are still text, as after

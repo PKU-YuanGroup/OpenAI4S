@@ -2,6 +2,7 @@
 usage accounting, and host_call RPC round-trip (dispatcher stubbed)."""
 
 import io
+import json
 import ntpath
 import os
 import signal
@@ -9,6 +10,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -1746,6 +1748,27 @@ def test_a_call_made_between_two_cells_waits_for_the_next(tmp_path, between):
             assert cell["stdout"] == "['pong']\n"
 
 
+def test_cells_are_answered_while_a_thread_calls_without_a_pause(tmp_path):
+    """The main loop took the answer to its call, or it took the next Cell."""
+
+    code = (
+        "import threading\nwrong, calls = [], [0]\n"
+        "def call():\n"
+        "    while True:\n        calls[0] += 1\n"
+        "        if host._call('echo', [calls[0]]) != calls[0]:\n"
+        "            wrong.append(calls[0])\n"
+        "threading.Thread(target=call, daemon=True).start()"
+    )
+    kernel = Kernel(dispatcher=lambda _method, args: args[0], cwd=str(tmp_path))
+    with kernel:
+        assert kernel.execute(code)["error"] is None
+        for number in range(300):
+            cell = _within(kernel, partial(kernel.execute, f"print({number})"))
+            assert cell["stdout"] == f"{number}\n"
+        cell = _within(kernel, lambda: kernel.execute("print(calls[0] > 0, wrong)"))
+        assert cell["stdout"] == "True []\n"
+
+
 def test_a_call_that_a_thread_has_begun_is_answered_before_its_cell(tmp_path):
     def slowly(method, args):
         (tmp_path / "asked").touch()
@@ -1848,6 +1871,13 @@ def test_a_stop_in_the_middle_of_a_long_line_leaves_the_kernel(tmp_path, way):
         assert cell["stdout"] == "1 on\n"
 
 
+def _own_locks(monkeypatch):
+    """What the worker sets up before its first Cell, in this process."""
+
+    for name in ("_openai4s_protocol_lock", "_openai4s_host_call_lock"):
+        monkeypatch.setattr(sys, name, threading.RLock(), raising=False)
+
+
 def _stop_state(monkeypatch):
     """The Cell of this process runs, and a stop can come."""
 
@@ -1875,6 +1905,9 @@ def test_a_stop_while_a_lock_is_taken_does_not_leave_it_held(monkeypatch, which)
         def release(self):
             self.held = False
 
+        def _is_owned(self):
+            return self.held
+
         __enter__ = acquire
 
         def __exit__(self, *_exc):
@@ -1882,8 +1915,7 @@ def test_a_stop_while_a_lock_is_taken_does_not_leave_it_held(monkeypatch, which)
 
     _stop_state(monkeypatch)
     lock = _Lock()
-    for name in ("_openai4s_protocol_lock", "_openai4s_host_call_lock"):
-        monkeypatch.setattr(sys, name, threading.Lock(), raising=False)
+    _own_locks(monkeypatch)
     if which == "number":
         monkeypatch.setattr(worker_mod, "_HOST_CALL_SEQ_LOCK", lock)
     else:
@@ -1892,6 +1924,114 @@ def test_a_stop_while_a_lock_is_taken_does_not_leave_it_held(monkeypatch, which)
     with pytest.raises(KeyboardInterrupt):
         worker_mod.host_call("ping", [])
     assert lock.held is False
+
+
+def test_a_stop_as_a_call_ends_does_not_leave_the_lock_held(monkeypatch):
+    def answer(_method, _call_id):
+        worker_mod._sigint_pending[0] = True
+        return 42
+
+    _stop_state(monkeypatch)
+    _own_locks(monkeypatch)
+    monkeypatch.setattr(worker_mod, "_proto_out", io.StringIO)
+    monkeypatch.setattr(worker_mod, "_read_answer", answer)
+    with pytest.raises(KeyboardInterrupt):
+        worker_mod.host_call("ping", [])
+    assert not worker_mod._is_mine(sys._openai4s_host_call_lock)
+
+
+@pytest.mark.parametrize("what", ["prints", "calls the host"])
+def test_what_runs_in_the_middle_of_a_line_does_not_wait_for_itself(monkeypatch, what):
+    """The garbage collector runs a finalizer at any place, also while a line is written.
+
+    In the same thread, that waited for a lock which its own thread had, for good.
+    """
+
+    lines, failed = [], []
+
+    def finalizer():
+        if what == "prints":
+            worker_mod._write_frame({"type": "stdout_chunk", "text": "closed"})
+        else:
+            with pytest.raises(RuntimeError, match="in the middle of another message"):
+                worker_mod.host_call("ping", [])
+            failed.append(True)
+
+    class _Pipe:
+        busy = False
+
+        def write(self, text):
+            assert not _Pipe.busy, "reentrant call, says io.BufferedWriter"
+            _Pipe.busy = True
+            if not lines:
+                finalizer()
+            lines.append(json.loads(text)["text"])
+            _Pipe.busy = False
+
+        def flush(self):
+            pass
+
+    _own_locks(monkeypatch)
+    monkeypatch.setattr(worker_mod, "_proto_out", _Pipe)
+    write = partial(worker_mod._write_frame, {"type": "stdout_chunk", "text": "a line"})
+    thread = threading.Thread(target=write, daemon=True)
+    thread.start()
+    thread.join(20)
+    assert not thread.is_alive()
+    if what == "prints":
+        assert lines == ["a line", "closed"]
+    else:
+        assert (lines, failed) == (["a line"], [True])
+
+
+def test_what_runs_in_the_middle_of_a_call_does_not_wait_for_itself(monkeypatch):
+    answers = []
+
+    def read():
+        with pytest.raises(RuntimeError, match="in the middle of another message"):
+            worker_mod.host_call("from a signal handler", [])
+        sent = json.loads(out.getvalue())
+        return json.dumps({"type": "host_response", "id": sent["id"], "data": 42})
+
+    out = io.StringIO()
+    _own_locks(monkeypatch)
+    monkeypatch.setattr(worker_mod, "_proto_out", lambda: out)
+    monkeypatch.setattr(worker_mod, "_readline_protocol", read)
+    call = partial(worker_mod.host_call, "ping", [])
+    thread = threading.Thread(target=lambda: answers.append(call()), daemon=True)
+    thread.start()
+    thread.join(20)
+    assert answers == [42]
+
+
+def test_two_calls_never_have_the_same_number(monkeypatch):
+    """A finalizer that calls while the number is taken would get it, too."""
+
+    _own_locks(monkeypatch)
+    with worker_mod._HOST_CALL_SEQ_LOCK:
+        with pytest.raises(RuntimeError, match="in the middle of another message"):
+            worker_mod.host_call("ping", [])
+
+
+def test_a_finalizer_does_not_keep_the_response_of_a_cell_from_going_out(monkeypatch):
+    """The response is written beside the main loop then, and the next Cell waits for it:
+    a call in there must not wait for the next Cell."""
+
+    raised = []
+
+    def call():
+        try:
+            worker_mod.host_call("ping", [])
+        except RuntimeError as error:
+            raised.append(str(error))
+
+    _own_locks(monkeypatch)
+    monkeypatch.setattr(worker_mod, "_CELL_RUNS", threading.Event())
+    thread = threading.Thread(target=call, daemon=True)
+    monkeypatch.setattr(worker_mod, "_RESPONDER", [thread])
+    thread.start()
+    thread.join(20)
+    assert raised == ["host.ping: no Cell is running"]
 
 
 def test_a_stop_is_raised_in_the_cell_and_not_in_a_thread_that_writes(monkeypatch):
@@ -1908,7 +2048,9 @@ def test_a_stop_is_raised_in_the_cell_and_not_in_a_thread_that_writes(monkeypatc
             pass
 
     _stop_state(monkeypatch)
-    monkeypatch.setattr(sys, "_openai4s_protocol_lock", threading.Lock(), raising=False)
+    monkeypatch.setattr(
+        sys, "_openai4s_protocol_lock", threading.RLock(), raising=False
+    )
     monkeypatch.setattr(worker_mod, "_proto_out", _Pipe)
 
     def write():
@@ -2384,7 +2526,7 @@ def test_a_sigint_during_a_protocol_write_still_finishes_the_frame(monkeypatch):
 
     if not hasattr(_sys, "_openai4s_protocol_lock"):
         monkeypatch.setattr(
-            _sys, "_openai4s_protocol_lock", _threading.Lock(), raising=False
+            _sys, "_openai4s_protocol_lock", _threading.RLock(), raising=False
         )
     monkeypatch.setattr(worker_mod.signal, "signal", lambda *_args: None)
 
