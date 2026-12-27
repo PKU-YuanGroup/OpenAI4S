@@ -127,7 +127,14 @@ What else changes:
   one ended at once. That session then answered nothing more, not even its own
   deletion, until the daemon was restarted. Stop now always comes back: it first
   cancels what is queued, then what is running, and a Cell that had only just
-  started is recorded as cancelled before any of its code ran.
+  started is recorded as cancelled before any of its code ran. A review that you
+  asked for ends with it; in 1.0.4, Stop and the deletion of the session waited
+  until the reviewer's model had answered. A message that you sent while another
+  branch was being opened can be cancelled and stopped, which 1.0.4 could not
+  do. A Start or a Restart that waited for that branch is refused, and you can
+  press it again; 1.0.4 started a kernel for the branch that you had left, and
+  nothing could stop it. Deleting a session in the moment in which its Cell or
+  message starts leaves no kernel behind.
 - **A session exported as Markdown.** Under each Cell stands the image that
   this Cell saved, with the version and the name the file has now. 1.0.4 used
   the file's newest version, and only under the first Cell that wrote a file of
@@ -249,7 +256,8 @@ What else changes:
   the whole turn failed. Or the background Cell was missing, and nothing said
   so. Files that the missing Cell had written were listed, but the Cell they
   came from was not there. Now both Cells are in the Notebook, with numbers in a
-  row. What 1.0.4 has left out is not added.
+  row. What 1.0.4 has left out is not added. A background Cell of a session's
+  second branch is still listed in the Notebook of the first, as in 1.0.4.
 - **A remote job whose host does not answer.** When a refresh cannot ask the
   host, because the network is down, the sign-in is refused or the machine is
   off, the page now says so, and the job carries a note until its host answers
@@ -448,6 +456,11 @@ What else changes:
   its sandbox. `hint` is no longer one fixed sentence: it says why a cancel did
   not go through, if the record does. A job of another session, or one that does
   not exist, is still 404.
+  A request that waits for its turn, such as `POST /frames/{fid}/kernel/start`
+  behind a running Cell, answers 409 `execution_cancelled` when Stop cancels it
+  there, and 409 `branch_changed` when the session has switched to another
+  branch meanwhile. 1.0.4 answered 500 to the first, and could do the second for
+  the branch that was left.
   `POST /frames/{fid}/compute/tasks/{job_id}/refresh` answers `polled: false`
   when the job's host gave no usable answer; 1.0.4 answered `true` there as
   well. In `GET /diagnostics/status`,

@@ -1735,6 +1735,33 @@ def test_a_replay_after_a_branch_switch_keeps_the_original_receipt(repl_client):
         runs.stop()
 
 
+def test_a_start_that_stop_cancelled_in_the_queue_is_not_an_internal_error(
+    repl_client,
+):
+    client = repl_client
+    _state, finish = _hold_the_head(client)
+    answer: list = []
+    start = threading.Thread(
+        target=lambda: answer.append(
+            client.call("POST", f"/frames/{client.frame_id}/kernel/start")
+        )
+    )
+    try:
+        start.start()
+        deadline = time.monotonic() + 30
+        while not client.runner.executions.snapshot(client.frame_id)["queue"]:
+            assert time.monotonic() < deadline, "the Start never queued"
+            time.sleep(0.005)
+    finally:
+        # What Stop does first: everything that waits is cancelled.
+        finish()
+    start.join(30)
+
+    [(status, body)] = answer
+    assert (status, body["code"]) == (409, "execution_cancelled"), body
+    assert "cancelled before it began" in body["error"]
+
+
 @pytest.mark.stubbed_backend
 def test_a_cell_queued_behind_a_branch_activation_is_cancelled_not_run(
     repl_client,

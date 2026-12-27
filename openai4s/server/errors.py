@@ -75,6 +75,18 @@ class NotASessionRoot(GatewayError, ValueError):
         super().__init__(404, message, "not_a_session_root")
 
 
+def _cancelled_in_the_queue(error: BaseException) -> bool:
+    """Whether a request never got its turn: its session's queue was emptied
+    by a Stop, or closed with the session.
+
+    Only the exact types. A `KernelCancellation` is an `ExecutionCancelled` too,
+    but it ends work that had begun.
+    """
+    from openai4s.execution import CoordinatorClosed, ExecutionCancelled
+
+    return type(error) in (ExecutionCancelled, CoordinatorClosed)
+
+
 def expected_refusal(error: BaseException) -> str | None:
     """One loggable line when ``error`` is an expected refusal, else None.
 
@@ -93,6 +105,8 @@ def expected_refusal(error: BaseException) -> str | None:
             code = error.error_code or error_code_for(status)
             return f"{status} {code}: {error.message}"
         return None
+    if _cancelled_in_the_queue(error):
+        return f"409 {EXECUTION_CANCELLED_CODE}: {EXECUTION_CANCELLED_MESSAGE}"
     from openai4s.llm.models import MissingCredentialError
 
     if isinstance(error, MissingCredentialError):
@@ -188,6 +202,14 @@ SECRET_STORE_UNAVAILABLE_MESSAGE = (
     "cannot be saved or read; use a system keychain, supply them through the "
     "daemon's environment (OPENAI4S_SECRET_ENV=1), or set "
     "OPENAI4S_SECRET_STORE=plaintext (see docs/security.md)"
+)
+
+
+#: What a request is told that was cancelled while it waited for its turn. The
+#: reason on the ticket is a word for the log, not a sentence for a person.
+EXECUTION_CANCELLED_CODE = "execution_cancelled"
+EXECUTION_CANCELLED_MESSAGE = (
+    "this was cancelled before it began, for example because the kernel was stopped"
 )
 
 
@@ -472,6 +494,12 @@ def public_exception(
     record_support(exc, surface=surface, request_id=request_id, code=error_code)
     if isinstance(exc, GatewayError):
         return _enriched(gateway_error_payload(exc), exc.code, request_id), exc.code
+    if _cancelled_in_the_queue(exc):
+        # What a person asked for, not a failure. As "internal error" it told
+        # whoever had pressed Start that the daemon was broken, when somebody
+        # else had pressed Stop.
+        body = {"error": EXECUTION_CANCELLED_MESSAGE, "code": EXECUTION_CANCELLED_CODE}
+        return _enriched(body, 409, request_id), 409
     record_diagnostic(exc, surface=surface, request_id=request_id)
     if _secret_store_unavailable(exc):
         # A known refusal, not an unknown failure: the broker fails closed on
@@ -523,6 +551,8 @@ def _enriched(payload: dict, status: int, request_id: str) -> dict:
 
 __all__ = [
     "ERROR_CODES",
+    "EXECUTION_CANCELLED_CODE",
+    "EXECUTION_CANCELLED_MESSAGE",
     "INTERNAL_ERROR_MESSAGE",
     "SECRET_STORE_UNAVAILABLE_MESSAGE",
     "GatewayError",
