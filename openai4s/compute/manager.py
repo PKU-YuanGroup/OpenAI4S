@@ -1293,8 +1293,8 @@ _SSH_BOOT = (
 #: bash, ksh or zsh. A refresh and a stop share it, so that they cannot disagree.
 #: `_ssh_job_vars` sets its variables in front of it. It also undoes what the account's
 #: start files may have set: `set -e` would end the script at the first file that is not
-#: there, `set -f` would hide every process, and with another `IFS` the answer of `awk`
-#: is one word.
+#: there, `set -f` would hide every process, with another `IFS` the answer of `awk` is
+#: one word, and `GREP_OPTIONS` can have GNU grep up to 3.5 colour the names of files.
 #: `look` finds the job's processes, sends them the signal it was given, if any,
 #: and fails when there are none. What is easy to break:
 #:
@@ -1668,7 +1668,8 @@ def _ssh_own_dir(workdir: str) -> str:
 def _ssh_job_vars(pgid: str, pid: str, workdir: str) -> str:
     """What the record has of a job, for the scripts above."""
     return (
-        '[ -z "${ZSH_VERSION:-}" ] || emulate -R zsh; unset IFS; set +e +f +u; '
+        '[ -z "${ZSH_VERSION:-}" ] || emulate -R zsh; '
+        "unset IFS GREP_OPTIONS; set +e +f +u; "
         f"pgid={shlex.quote(str(pgid or ''))}; pid={shlex.quote(str(pid or ''))}; "
         f"dir={workdir}; own={_ssh_own_dir(workdir)}; boot={_SSH_BOOT}; "
         f"mark={_SSH_WRAPPER_MARK}; tag={_SSH_CANCEL_TAG};"

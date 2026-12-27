@@ -206,7 +206,8 @@ The host keeps track of a job with a few files in
 itself works in `~/.openai4s-jobs/<job_id>/`. So a command that copies the whole
 directory of an earlier job into its own does not bring the exit code of that one
 along. A job from 1.0.4 or earlier has these files beside its results, as `.rc` and
-so on, and nobody can tell who wrote them.
+so on, and nobody can tell who wrote them. Nothing deletes a job's two directories on
+the host. Once the job is over and you have its files, you can.
 
 A job's row says `running` until something contacts the remote, so `cancel`
 and `close` first find out whether the job had already ended. If it had, it is

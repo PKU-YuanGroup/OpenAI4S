@@ -32,6 +32,7 @@ import shutil
 import signal
 import subprocess
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -73,6 +74,7 @@ from tests.test_compute_stop_whole_job import (
     _not_readable,
     _started,
     _started_as,
+    _started_by_1_0_4,
     _still_there,
     _stop,
     _stuck,
@@ -314,6 +316,38 @@ def test_a_job_whose_submit_got_no_answer_is_lost_like_any_other(
     assert _says_that_nobody_knows(_refresh(client, frame, job_id)[1])
     status, body = _cancel(client, frame, job_id)
     assert (status, body["task"]["status"]) == (409, states.FAILED)
+    assert body["task"]["termination_reason"] == states.REASON_NO_EXIT_CODE
+
+
+@pytest.mark.parametrize("release", ["this one", "1.0.4"])
+def test_a_stop_finds_out_that_an_unconfirmed_job_had_been_killed(
+    client, lab, later, release
+):
+    """With no refresh before it, it has to look for the numbers of the job itself.
+    Without any it would say that it had kept the job from starting."""
+    frame = client.session()
+    command = "echo half > partial.txt; sleep 600"
+    if release == "1.0.4":
+        job_id, _processes = _started_by_1_0_4(client, lab, frame, command)
+        numbers = lab.job_dir(job_id) / ".pgid"
+        client.store.update_compute_job(
+            job_id,
+            pid=None,
+            pgid=None,
+            status=states.UNKNOWN,
+            termination_reason=states.REASON_SUBMIT_INDETERMINATE,
+        )
+    else:
+        job_id = _lost(client, lab, frame, command, "breaks")
+        numbers = lab.own(job_id) / "pgid"
+    _until((lab.job_dir(job_id) / "partial.txt").exists, "the job to start")
+    wrapper, group = map(int, numbers.read_text().split()[:2])
+    os.killpg(group, signal.SIGKILL)
+    _until(lambda: not _still_there({wrapper}), "the job's processes to go")
+
+    status, body = _cancel(client, frame, job_id)
+
+    assert (status, body["task"]["status"]) == (409, states.FAILED), body
     assert body["task"]["termination_reason"] == states.REASON_NO_EXIT_CODE
 
 
@@ -756,6 +790,16 @@ def test_a_job_is_judged_by_its_own_end(client, lab, brings):
 
 
 @needs_timeout
+def test_a_deadline_is_told_whatever_is_in_the_directory(client, lab):
+    """The `.timeout` there is for an earlier release alone, and anybody can delete it."""
+    frame = client.session()
+    job_id = _submit(client, frame, "sleep 30", timeout_seconds=1)
+    _until((lab.own(job_id) / "rc").exists, "the deadline")
+    (lab.job_dir(job_id) / ".timeout").unlink()
+    assert _refresh(client, frame, job_id)[1]["status"] == states.TIMED_OUT
+
+
+@needs_timeout
 @BRINGS
 @EITHER_STOP
 def test_a_job_that_nobody_confirmed_is_found_whatever_is_in_its_directory(
@@ -1165,6 +1209,33 @@ def test_the_options_of_a_login_shell_change_no_answer(client, lab, shell, optio
     task = _refresh(client, frame, ended)[1]
     assert (task["status"], task["exit_code"]) == (states.FAILED, 5)
     assert _collected(client, frame, ended) == THREE_FILES
+
+
+#: GNU grep up to 3.5, which takes options from the environment.
+OLD_GREP = """
+import os, re, subprocess, sys
+found = subprocess.run([GREP, *sys.argv[1:]], stdout=subprocess.PIPE)
+text = found.stdout
+if "--color=always" in os.environ.get("GREP_OPTIONS", ""):
+    text = re.sub(rb"(?m)^(/[^:]*):", rb"\x1b[35m\1\x1b[m\x1b[36m:\x1b[m", text)
+sys.stdout.buffer.write(text)
+sys.exit(found.returncode)
+"""
+
+
+@pytest.mark.parametrize("lab", ["linux"], indirect=True)
+def test_what_a_start_file_tells_grep_hides_no_process(client, lab, worker):
+    """In colours, `awk` did not know the names of the files, and no stop was confirmed."""
+    grep = Path(shutil.which("grep"))
+    if grep.parent == lab.bin:  # the stand-in, which goes by its name
+        (lab.bin / "own").mkdir()
+        grep = grep.rename(lab.bin / "own/grep")
+    lab.install("grep", f"GREP = {str(grep)!r}\n{OLD_GREP}")
+    lab.login = "export GREP_OPTIONS=--color=always; "
+    frame = client.session()
+    job_id, processes = _started(client, lab, frame, worker("one"), "one")
+    assert _stop(client, frame, job_id) is True
+    assert _still_there(processes) == set()
 
 
 # --------------------------------------------------------------------------
