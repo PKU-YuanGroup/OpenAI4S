@@ -7,6 +7,7 @@
  * the frozen shell never carried (`computeT`, `ot`, `judgmentT`).
  */
 import { copyLookup, overrideLookup, type CopyTable } from "../../i18n/copy";
+import { queueRefusalText } from "../chrome/queue-refusal";
 import { toolDescription } from "../customize/permissions";
 import { publicText } from "../scrub/scrub";
 
@@ -923,6 +924,8 @@ export const timelineT = overrideLookup(TIMELINE_OVERRIDES);
  * banner puts after its localized lead-in.
  */
 export function actionErrorText(error: unknown): string {
+  const refused = queueRefusalText(error);
+  if (refused) return refused;
   const failure = (error || {}) as { code?: unknown; status?: unknown; message?: unknown };
   const code = String(failure.code || "");
   const status = Number(failure.status) || 0;

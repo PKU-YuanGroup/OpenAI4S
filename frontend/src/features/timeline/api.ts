@@ -70,6 +70,16 @@ export function hint(message: string, isError?: boolean, spin?: boolean): void {
   else (fn as (m: string, e?: boolean) => void)(message, isError);
 }
 
+/** A line that the re-read after a branch switch leaves in place (`sessions/chrome.ts`). */
+export function hintThroughReread(say: () => string): void {
+  laneCall("hintThroughReread", say);
+}
+
+/** Why something was refused, in such a line or a notice (`sessions/chrome.ts`). */
+export function hintRefusal(say: () => string): void {
+  laneCall("hintRefusal", say);
+}
+
 export function laneCall(name: string, ...args: unknown[]): unknown {
   const fn = (globalThis as Record<string, unknown>)[name];
   if (!isReady(fn)) return undefined;

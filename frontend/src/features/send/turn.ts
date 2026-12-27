@@ -20,6 +20,7 @@ import {
   stream as liveStream,
 } from "../../stores/stream";
 import { loadArtifacts } from "../artifacts/load";
+import { saysCancelled } from "../chrome/queue-refusal";
 import { recentStopLine } from "../compute/monitor";
 import { syncPendingApproval } from "../messages/approval";
 import { settleRunningCards } from "../messages/cardState";
@@ -163,9 +164,11 @@ export function turnDone(status: string, detail?: unknown): void {
   stopCarry = "";
   const shown = status === "failed" && !!st && !!st.wrap.querySelector(".msg-failure-meta");
   const failedLine = status === "failed" ? failureHint(detail, shown) : "";
-  // How a kernel stop ended outlives the turn it ended.
+  // How a kernel stop ended outlives the turn it ended. So does why it cancelled what waited for that turn.
   const stop = recentStopLine();
-  hint(failedLine || note || stop.say(), !!failedLine || (!note && stop.error));
+  if (status !== "cancelled" || note || !saysCancelled()) {
+    hint(failedLine || note || stop.say(), !!failedLine || (!note && stop.error));
+  }
   if (status === "failed" && st) restoreUnansweredQuestion(st.wrap, detail);
   // A turn that ended took its approval wait with it (an open card left over
   // is answered by `reconcilePermissionCards`); the title and row follow.

@@ -16,7 +16,14 @@ import {
   sessionOptionsMenu,
   showContextUsage,
 } from "./actions";
-import { hint, watchActivateKeys, watchCoveredHint, watchDisconnect } from "./chrome";
+import {
+  hint,
+  hintRefusal,
+  hintThroughReread,
+  watchActivateKeys,
+  watchCoveredHint,
+  watchDisconnect,
+} from "./chrome";
 import { watchImportedSession } from "./imported";
 import { watchSubagentPage } from "./subagent";
 import { watchSessionBranches } from "./branches";
@@ -65,6 +72,8 @@ export function installSessionExports(
   target.renderMessageRefChips = renderMessageRefChips;
   target.renderComposerRefChips = renderComposerRefChips;
   target.hint = hint;
+  target.hintThroughReread = hintThroughReread;
+  target.hintRefusal = hintRefusal;
   target.loadSessions = loadSessions;
   target.showDashboard = showDashboard;
   // The command palette reaches both of these through `hostFn`, and neither

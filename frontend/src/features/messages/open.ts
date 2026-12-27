@@ -95,7 +95,7 @@ import {
   renderActionTimeline,
   resetComputeTasks,
 } from "../timeline/island";
-import { hint } from "../sessions/chrome";
+import { hint, keepLastingHint } from "../sessions/chrome";
 import { refreshComputeStatus } from "../sessions/compute";
 import { showDashboard, showWorkspace } from "../sessions/dashboard";
 import {
@@ -470,9 +470,11 @@ async function loadHistory(fid: string, gen: number): Promise<HistoryLoadResult>
       // live here, whose terminal event was missed, gets the line.
       const last =
         liveAtRead && runState.value.status === "failed" ? lastTerminalFailure() : null;
-      // How a kernel stop ended is not the turn's line either, so it stays.
+      // How a kernel stop ended is not the turn's line either, so it stays. A
+      // line written to outlast this read is newer than that, when it stands.
       const stop = recentStopLine();
-      hint(last ? failureHint(last) : stop.say(), !!last || stop.error);
+      if (last) hint(failureHint(last), true);
+      else if (!keepLastingHint()) hint(stop.say(), stop.error);
       if (liveAtRead) {
         // The terminal events were missed (replay gap, watchdog): finish
         // what they would have done for the Notebook and the Files pane.

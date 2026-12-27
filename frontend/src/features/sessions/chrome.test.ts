@@ -1,9 +1,24 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+const showNotice = vi.hoisted(() => vi.fn());
+vi.mock("../chrome/dialog", () => ({ showNotice }));
 import { LANG } from "../../i18n";
 import { currentId } from "../../stores/session";
 import { running } from "../../stores/stream";
 import { forgetStopLine, recentStopLine, rememberStopLine } from "../compute/monitor";
-import { errorPrefix, hideDisconnectBanner, hint, reportFailure, showDisconnectBanner, watchCoveredHint } from "./chrome";
+import {
+  errorPrefix,
+  hideDisconnectBanner,
+  hint,
+  hintRefusal,
+  hintThroughReread,
+  keepLastingHint,
+  reportFailure,
+  showDisconnectBanner,
+  watchCoveredHint,
+} from "./chrome";
 import { actionFailedCopy } from "./copy";
 
 describe("hint error prefix", () => {
@@ -132,22 +147,23 @@ describe("reportFailure", () => {
   });
 });
 
+class El {
+  childNodes: El[] = [];
+  className = "";
+  textContent = "";
+  style: Record<string, string> = {};
+  onclick: ((event: { target: El }) => void) | null = null;
+  get firstChild(): El | null { return this.childNodes[0] ?? null; }
+  setAttribute(): void {}
+  appendChild(node: El): El { this.childNodes.push(node); return node; }
+  replaceChildren(...nodes: El[]): void { this.childNodes = nodes; }
+  cloneNode(): El { return Object.assign(new El(), { className: this.className, textContent: this.textContent }); }
+  closest(selector: string): El | null { return selector === "." + this.className ? this : null; }
+  set innerHTML(_value: string) { this.childNodes = []; }
+}
+
 describe("the status line and how a kernel stop ended", () => {
   afterEach(() => vi.unstubAllGlobals());
-
-  class El {
-    childNodes: El[] = [];
-    className = "";
-    textContent = "";
-    style: Record<string, string> = {};
-    onclick: ((event: { target: El }) => void) | null = null;
-    setAttribute(): void {}
-    appendChild(node: El): El { this.childNodes.push(node); return node; }
-    replaceChildren(...nodes: El[]): void { this.childNodes = nodes; }
-    cloneNode(): El { return Object.assign(new El(), { className: this.className, textContent: this.textContent }); }
-    closest(selector: string): El | null { return selector === "." + this.className ? this : null; }
-    set innerHTML(_value: string) { this.childNodes = []; }
-  }
 
   it("repeats the status line at the foot of the side panel, and its × puts both away", () => {
     const hosts: Record<string, El> = { "#composer-hint": new El(), "#dock-hint": new El() };
@@ -203,6 +219,110 @@ describe("the status line and how a kernel stop ended", () => {
     expect(lost()).toBe("");
     running.value = false;
     currentId.value = null;
+  });
+});
+
+describe("a line that the re-read after a branch switch leaves in place", () => {
+  let line: El;
+  const shown = () => line.childNodes.map((node) => node.textContent).join("");
+
+  beforeEach(() => {
+    line = new El();
+    vi.stubGlobal("document", { querySelector: (selector: string) => (selector === "#composer-hint" ? line : null), createElement: () => new El() });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("stands as it was at the end of the read, without being read out a second time", () => {
+    hintThroughReread(() => "The restart was refused.", true);
+    const node = line.firstChild;
+    expect(keepLastingHint()).toBe(true);
+    expect(keepLastingHint()).toBe(true);
+    expect(shown()).toBe(errorPrefix(LANG) + "The restart was refused.");
+    expect(line.firstChild).toBe(node);
+  });
+
+  it("is said again in other words, when these have changed with the language", () => {
+    let words = "Switched to branch “Second”.";
+    hintThroughReread(() => words);
+    words = "已切换到分支「Second」。";
+    expect(keepLastingHint()).toBe(true);
+    expect(shown()).toBe(words);
+    expect(keepLastingHint()).toBe(true);
+  });
+
+  it("is not kept once something else was said, the reader put it away, or its time is over", () => {
+    hintThroughReread(() => "Switched to branch “Second”.");
+    hint("Uploaded a.csv.");
+    expect(keepLastingHint()).toBe(false);
+    expect(shown()).toBe("Uploaded a.csv."); // the caller decides about that line
+
+    hintThroughReread(() => "The restart was refused.", true);
+    line.childNodes[1]!.onclick!({ target: line });
+    expect(keepLastingHint()).toBe(false);
+    expect(shown()).toBe("");
+
+    let words = "Switched to branch “Second”.";
+    hintThroughReread(() => words);
+    words = "";
+    expect(keepLastingHint()).toBe(false);
+  });
+
+  it("is what the Timeline and the Notebook write, which reach the status line through the page's globals", async () => {
+    const installed: Record<string, unknown> = {};
+    (await import("./boot")).installSessionExports(installed);
+    for (const name of ["hintThroughReread", "hintRefusal"]) vi.stubGlobal(name, installed[name]);
+    const timeline = await import("../timeline/api");
+    const kept = (await import("./chrome")).keepLastingHint;
+    timeline.hintThroughReread(() => "Switched to branch “Second”.");
+    expect([shown(), kept()]).toEqual(["Switched to branch “Second”.", true]);
+    timeline.hintRefusal(() => "The restart was refused.");
+    expect([shown(), kept()]).toEqual([errorPrefix(LANG) + "The restart was refused.", true]);
+  }, 30_000);
+});
+
+it("breaks a long file name on the status line, which made the page of a phone wider than its window", () => {
+  const css = readFileSync(
+    join(dirname(fileURLToPath(import.meta.url)), "../../../../openai4s/server/webui/style.css"),
+    "utf8",
+  );
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((rule) => rule[1]!.trim() === ".composer-hint");
+  expect(rules.map((rule) => rule[2]).join(";")).toContain("overflow-wrap:anywhere");
+});
+
+describe("why something was refused", () => {
+  const line = new El();
+  const hidden = { workspace: false, sidebar: true };
+
+  beforeEach(() => {
+    showNotice.mockClear();
+    line.innerHTML = "";
+    const holds = (name: string, yes: () => boolean) => ({ classList: { contains: (cls: string) => cls === name && yes() } });
+    const workspace = holds("hidden", () => hidden.workspace);
+    vi.stubGlobal("document", {
+      body: holds("sidebar-collapsed", () => hidden.sidebar),
+      querySelector: (selector: string) => (selector === "#composer-hint" ? line : selector === "#workspace" ? workspace : null),
+      createElement: () => new El(),
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ["on the status line of a wide window", { narrow: false, sidebar: false, start: false }, "line"],
+    ["on the status line of a narrow window whose sidebar is closed", { narrow: true, sidebar: true, start: false }, "line"],
+    ["in a notice while the open sidebar lies over a narrow window", { narrow: true, sidebar: false, start: false }, "notice"],
+    ["in a notice on the start page, which hides the status line", { narrow: false, sidebar: false, start: true }, "notice"],
+  ])("stands %s", (_where, { narrow, sidebar, start }, where) => {
+    Object.assign(hidden, { workspace: start, sidebar });
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: narrow }) });
+    hintRefusal(() => "Delete failed.");
+    if (where === "notice") {
+      expect(showNotice.mock.calls).toEqual([["Delete failed."]]);
+      expect(line.childNodes).toEqual([]);
+    } else {
+      expect(showNotice).not.toHaveBeenCalled();
+      expect(line.firstChild!.textContent).toBe(errorPrefix(LANG) + "Delete failed.");
+      expect(keepLastingHint()).toBe(true);
+    }
   });
 });
 

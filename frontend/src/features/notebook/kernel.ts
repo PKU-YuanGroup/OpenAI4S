@@ -31,6 +31,7 @@ import { activeTab, dock } from "../../stores/ui";
 import { t } from "../../i18n/runtime";
 import { copyFailedText, copyText } from "../chrome/clipboard";
 import { askConfirm } from "../chrome/dialog";
+import { queueRefusalText, saysCancelled } from "../chrome/queue-refusal";
 import { sessionBusyText } from "../chrome/session-busy";
 import {
   askToStop,
@@ -44,6 +45,7 @@ import {
 import { forkFromCell } from "../execution/branch";
 import { mintClientRequestId } from "../receipts/receipts";
 import { publicText } from "../scrub/scrub";
+import { hintRefusal } from "../timeline/api";
 import { sanitizeSecurity } from "../timeline/sanitize";
 import type { SecurityState } from "../timeline/types";
 import type { WsMessage } from "../ws/types";
@@ -64,7 +66,7 @@ import {
   rememberReplReceipt,
   replReceiptGraceLeft,
   replReceiptWithinGrace,
-  replRefusalCode,
+  replRefusalText,
   type ReplReceiptOutcome,
   type ReplReceiptRecord,
 } from "./receipt";
@@ -126,6 +128,8 @@ function hint(msg: string, err?: boolean): void {
 }
 
 function apiErrorText(e: unknown): string {
+  const refused = queueRefusalText(e);
+  if (refused) return refused;
   const err = e as { message?: string; requestId?: string } | null;
   const msg = err && err.message ? String(err.message) : String(e);
   return err && err.requestId ? `${msg} [${err.requestId}]` : msg;
@@ -498,6 +502,15 @@ async function stopKernel(sid: string): Promise<void> {
   }
 }
 
+/**
+ * Say why a request about a session's kernel failed, unless another session was
+ * opened meanwhile. When a switch of the branch refused it, this window is about
+ * to read the session again, and the line has to outlast that.
+ */
+function kernelRequestFailed(sid: string, line: string, error: unknown): void {
+  if (currentId.value === sid) hintRefusal(() => t(line, apiErrorText(error)));
+}
+
 /** app.js:9911-9918 */
 export async function kernelCtl(action: string): Promise<void> {
   const sid = currentId.value;
@@ -520,7 +533,7 @@ export async function kernelCtl(action: string): Promise<void> {
     if (action === "stop") await stopKernel(sid);
     else await notebookFetch(`/frames/${sid}/kernel/${action}`, { method: "POST" });
   } catch (e) {
-    hint(t("nb.kernel.opFailed", apiErrorText(e)), true);
+    kernelRequestFailed(sid, "nb.kernel.opFailed", e);
   } finally {
     if (kernelAction.value === ticket) kernelAction.value = null;
   }
@@ -629,7 +642,7 @@ export async function executeNotebookCode(
     if (state === "refused") {
       replNotice.value = {
         sid: frameId,
-        text: nbT("nb.receipt.refused", replRefusalCode((response || {}) as ReplReceiptRecord)),
+        text: nbT("nb.receipt.refused", replRefusalText((response || {}) as ReplReceiptRecord)),
       };
       invalidateKernelCache();
       return false;
@@ -906,7 +919,7 @@ function applyReplReceipt(watch: ReplWatch, outcome: ReplReceiptOutcome): void {
     if (here) {
       replNotice.value = {
         sid: fid,
-        text: nbT(watch.reopened ? "nb.receipt.refusedEarlier" : "nb.receipt.refused", replRefusalCode(outcome.record)),
+        text: nbT(watch.reopened ? "nb.receipt.refusedEarlier" : "nb.receipt.refused", replRefusalText(outcome.record)),
       };
     }
     invalidateKernelCache();
@@ -1116,7 +1129,7 @@ export async function nbSwitchEnv(name: string): Promise<void> {
     else if (r && r.state !== "running") hint(nbT("nb.env.selectedIdle", name));
     else hint(t("nb.kernel.envSwitched", name));
   } catch (e) {
-    hint(t("nb.kernel.envSwitchFailed", apiErrorText(e)), true);
+    kernelRequestFailed(sid, "nb.kernel.envSwitchFailed", e);
   }
   const choice = envChoice.value;
   if (choice && choice.sid === sid && choice.name === name) envChoice.value = { ...choice, posting: false };
@@ -1136,7 +1149,7 @@ export async function nbUseDefaultR(): Promise<void> {
     if (r && r.error) hint(t("nb.kernel.envSwitchFailed", r.error), true);
     else hint(nbT("nb.env.rDefaultSelected"));
   } catch (e) {
-    hint(t("nb.kernel.envSwitchFailed", apiErrorText(e)), true);
+    kernelRequestFailed(sid, "nb.kernel.envSwitchFailed", e);
   }
   invalidateKernelCache();
   if (dockIsNotebook()) nbRender();
@@ -1166,10 +1179,10 @@ export function handleKernelStatus(m: WsMessage): void {
   if (!running.value && ["started", "restarted", "active"].includes(String(m.status))) noteStart();
   if (m.status === "restarted") hint(t("kernel.restarted", m.generation || "?"));
   else if (m.status === "stopped") {
-    // The answer to the stop says more than this event, unless it was lost.
+    // The answer to the stop says more than this event, unless it was lost. So does why it cancelled a request.
     const said = recentStopLine();
     const line = said.frameId === currentId.value && !said.error ? said.say : () => t("kernel.stopped");
-    hint(line());
+    if (!saysCancelled()) hint(line());
     noteStopped(currentId.value || "", line);
   }
   else if (m.status === "started") hint(t("kernel.started"));

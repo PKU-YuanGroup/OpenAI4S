@@ -18,7 +18,7 @@ import { loadExecutionLog } from "../notebook/cells";
 import { recentStopLine, rememberStopLine } from "../compute/monitor";
 
 const paint = vi.hoisted(() => ({ empty: vi.fn(), batches: vi.fn(), pageRows: vi.fn() }));
-const chrome = vi.hoisted(() => ({ hint: vi.fn() }));
+const chrome = vi.hoisted(() => ({ hint: vi.fn(), lineStands: false }));
 const timeline = vi.hoisted(() => ({ render: vi.fn() }));
 // The last message's failure, which the real reader takes from the DOM.
 const turn = vi.hoisted(() => ({
@@ -35,6 +35,8 @@ vi.mock("../timeline/island", async (original) => ({
 vi.mock("../sessions/chrome", async (original) => ({
   ...await original<typeof import("../sessions/chrome")>(),
   hint: (...args: unknown[]) => chrome.hint(...args),
+  // What it finds on the status line is tested beside it (sessions/chrome.test.ts).
+  keepLastingHint: () => chrome.lineStands,
 }));
 vi.mock("../sessions/transcript", async (original) => ({
   ...await original<typeof import("../sessions/transcript")>(),
@@ -757,6 +759,39 @@ describe("a session whose last turn failed", () => {
     chrome.hint.mockClear();
     expect(await recoverConversation("f")).toMatchObject({ runStateLoaded: true });
     expect(chrome.hint).toHaveBeenLastCalledWith(expect.stringContaining("req-old"), true);
+  });
+});
+
+// Every window reads the session again when its branch was switched, and the end of
+// that read wiped the line that said why a restart was refused by the switch.
+describe("a line that is to outlast the read after a branch switch", () => {
+  beforeEach(async () => {
+    server(); await openConversation("f");
+    chrome.lineStands = true;
+    chrome.hint.mockClear();
+  });
+  afterEach(() => {
+    chrome.lineStands = false;
+    turn.failure = null;
+  });
+
+  it("stays, and wins over how an earlier kernel stop ended", async () => {
+    rememberStopLine("f", () => "Kernel stopped; 2 queued items were cancelled.");
+    expect(await openConversation("f", undefined, { resetHistory: true })).toMatchObject({ runStateLoaded: true });
+    expect(chrome.hint).not.toHaveBeenCalled();
+  });
+
+  it("gives way to the failure of a turn that ran here", async () => {
+    server((path) => path.endsWith("/status") ? response({ running: false, status: "failed" }) : undefined);
+    turn.failure = { request_id: "req-old", code: "", output_committed: false };
+    stream.value = { text: "unfinished" }; running.value = true;
+    await recoverConversation("f");
+    expect(chrome.hint).toHaveBeenLastCalledWith(expect.stringContaining("req-old"), true);
+  });
+
+  it("is cleared when another session is opened", async () => {
+    await openConversation("g");
+    expect(chrome.hint).toHaveBeenCalledWith("");
   });
 });
 

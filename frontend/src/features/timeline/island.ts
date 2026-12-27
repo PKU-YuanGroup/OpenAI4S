@@ -41,7 +41,16 @@ import {
   ACTION_TIMELINE_PAGE_SIZE,
   ACTION_TIMELINE_ROW_HEIGHT,
 } from "../../stores/timeline";
-import { api, ApiError, apiErrorText, hint, laneCall, optionalApi } from "./api";
+import {
+  api,
+  ApiError,
+  apiErrorText,
+  hint,
+  hintRefusal,
+  hintThroughReread,
+  laneCall,
+  optionalApi,
+} from "./api";
 import { $, bytes, el, ghostIconBtn, iconEl, svgElement } from "./dom";
 import {
   ACTION_TIMELINE_BOTTOM_THRESHOLD,
@@ -3031,8 +3040,10 @@ async function executeRecoveryAction(actionId: string): Promise<void> {
     ]);
     if (S.currentId === frameId) hint(t("recovery.action.done"));
   } catch (error) {
-    if (S.currentId === frameId)
+    if (S.currentId === frameId) {
       S.workbenchErrors.recoveryAction = actionErrorText(error);
+      hintRefusal(() => t("recovery.action.failed", actionErrorText(error)));
+    }
   } finally {
     if (S.currentId === frameId && S._recoveryActionLoading === actionId) {
       S._recoveryActionLoading = null;
@@ -3148,6 +3159,16 @@ function disabledWorkbenchButton(
   return button;
 }
 
+/**
+ * Why a branch action failed: in the panel, and on the status line. The action
+ * may come from the sidebar with another tab in front, and when another
+ * window's switch refused it, the re-read that follows empties the panel's.
+ */
+function branchActionFailed(error: unknown): void {
+  S.workbenchErrors.branchAction = actionErrorText(error);
+  hintRefusal(() => t("branch.actionFailed", actionErrorText(error)));
+}
+
 async function createSessionCheckpoint(): Promise<void> {
   if (!S.currentId || !branchCapability("checkpoint") || S._branchActionLoading) return;
   const frameId = S.currentId;
@@ -3161,8 +3182,7 @@ async function createSessionCheckpoint(): Promise<void> {
     });
     await loadWorkbenchState(frameId, true);
   } catch (error) {
-    if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = actionErrorText(error);
+    if (S.currentId === frameId) branchActionFailed(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3191,8 +3211,7 @@ async function forkSessionCheckpoint(checkpointId: string): Promise<void> {
     await loadWorkbenchState(frameId, true);
     if (S.currentId === frameId) hint(t("branch.forked", shortRuntime(checkpointId)));
   } catch (error) {
-    if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = actionErrorText(error);
+    if (S.currentId === frameId) branchActionFailed(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3220,6 +3239,22 @@ function sentences(...parts: string[]): string {
   return parts.filter(Boolean).join(LANG === "zh" ? "" : " ");
 }
 
+/** The branch that this session was last switched to, by this window or another one. */
+let switchedTo = "";
+
+export function noteBranchSwitch(branchId: string): void {
+  switchedTo = branchId;
+}
+
+/**
+ * Say something about the branch that is open now. It stays through the re-read
+ * that the switch or revert itself brings on, until the next switch.
+ */
+function sayOfBranch(say: () => string): void {
+  const branch = switchedTo;
+  hintThroughReread(() => (switchedTo === branch ? say() : ""));
+}
+
 async function restoreActivatedBranch(): Promise<void> {
   const pending = branchKernel;
   if (!pending || pending.restoring || pending.frameId !== S.currentId) return;
@@ -3235,7 +3270,9 @@ async function restoreActivatedBranch(): Promise<void> {
       loadWorkbenchState(pending.frameId, true),
       Promise.resolve(laneCall("loadExecutionLog", pending.frameId)),
     ]);
-    hint(kernelGapText(outcome), outcome.status === "failed" && !!outcome.message);
+    if (S.currentId !== pending.frameId) return;
+    if (outcome.status === "failed" && outcome.message) hintRefusal(() => kernelGapText(outcome));
+    else hint(kernelGapText(outcome));
   }
   renderActionTimeline();
 }
@@ -3274,6 +3311,7 @@ export async function activateSessionBranch(
     );
     if (S.currentId !== frameId) return false;
     switched = true;
+    noteBranchSwitch(branchId);
     invalidateKernelCache();
     S.cells = [];
     S.liveCells = [];
@@ -3281,14 +3319,13 @@ export async function activateSessionBranch(
     pendingReplIdentity.value = null;
     const outcome = kernelOutcome(result);
     branchKernel = outcome.status === "active" ? null : { frameId, branchId, outcome, restoring: false };
-    const deleted = deletedFilesText(result);
-    branchDeleted = deleted ? { frameId, branchId, result } : null;
+    const deleted = () => deletedFilesText(result);
+    branchDeleted = deleted() ? { frameId, branchId, result } : null;
     await Promise.resolve(laneCall("openConversation", frameId, S.project, { resetHistory: true }));
     // The switch happened: not an error, and no "inspect Recovery" errand.
-    if (S.currentId === frameId) hint(sentences(switchedText(name, outcome), deleted));
+    if (S.currentId === frameId) sayOfBranch(() => sentences(switchedText(name, outcome), deleted()));
   } catch (error) {
-    if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = actionErrorText(error);
+    if (S.currentId === frameId) branchActionFailed(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3319,8 +3356,7 @@ async function previewSessionRevert(checkpointId: string): Promise<void> {
         revert_preview: sanitizeRevertPreview(preview.preview || preview),
       };
   } catch (error) {
-    if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = actionErrorText(error);
+    if (S.currentId === frameId) branchActionFailed(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3363,11 +3399,10 @@ async function applySessionRevert(): Promise<void> {
       S.branchUndo = undo;
       renderActionTimeline();
     }
-    const deleted = deletedFilesText(response);
-    if (S.currentId === frameId && deleted) hint(deleted);
+    const deleted = () => deletedFilesText(response);
+    if (S.currentId === frameId && deleted()) sayOfBranch(deleted);
   } catch (error) {
-    if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = actionErrorText(error);
+    if (S.currentId === frameId) branchActionFailed(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;
@@ -3401,13 +3436,14 @@ async function undoSessionRevert(): Promise<void> {
     if (S.currentId !== frameId) return;
     S.branchUndo = null;
     await Promise.resolve(laneCall("openConversation", frameId, S.project, { resetHistory: true }));
-    const undone = t("branch.undone"),
-      deleted = deletedFilesText(response);
     if (S.currentId === frameId)
-      hint(deleted ? sentences(undone + (LANG === "zh" ? "。" : "."), deleted) : undone);
+      sayOfBranch(() => {
+        const undone = t("branch.undone"),
+          deleted = deletedFilesText(response);
+        return deleted ? sentences(undone + (LANG === "zh" ? "。" : "."), deleted) : undone;
+      });
   } catch (error) {
-    if (S.currentId === frameId)
-      S.workbenchErrors.branchAction = actionErrorText(error);
+    if (S.currentId === frameId) branchActionFailed(error);
   } finally {
     if (S.currentId === frameId) {
       S._branchActionLoading = null;

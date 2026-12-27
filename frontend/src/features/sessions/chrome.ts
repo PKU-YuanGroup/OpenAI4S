@@ -11,10 +11,11 @@ import { LANG, t } from "../../i18n";
 import { currentId } from "../../stores/session";
 import { _menu } from "../../stores/ui";
 import { running, ws as wsSignal } from "../../stores/stream";
+import { showNotice } from "../chrome/dialog";
 import { forgetStopLine, recentStopLine } from "../compute/monitor";
 import { apiErrorText } from "./api";
 import { actionFailedCopy } from "./copy";
-import { $, el } from "./dom";
+import { $, el, isMobile } from "./dom";
 import { icon, iconEl } from "./icon";
 import { effect } from "@preact/signals";
 
@@ -51,6 +52,49 @@ export function hint(text?: string | null, err?: boolean, spin?: boolean): void 
     close.onclick = putHintAway;
     h.appendChild(close);
   }
+}
+
+/** The line that is there now, to tell later whether it still is: every line has nodes of its own. */
+export function hintLine(): ChildNode | null {
+  return $("#composer-hint")?.firstChild ?? null;
+}
+
+/** The line that `hintThroughReread` wrote last, and how to say it again. */
+let lasting: { node: ChildNode | null; say: () => string; err: boolean } | null = null;
+
+/**
+ * Write a line that the next read of this conversation leaves in place. A
+ * switch of the branch makes every window read the session again, and the end
+ * of that read clears the status line: why a restart was refused, or which
+ * files a switch did not bring back, stood there for a tenth of a second.
+ * `say` is asked again then, so the words follow the language; with "" the
+ * line has had its time. Anything else that is said replaces it as usual.
+ */
+export function hintThroughReread(say: () => string, err = false): void {
+  hint(say(), err);
+  lasting = { node: hintLine(), say, err };
+}
+
+/**
+ * Say why something was refused, so that it is read: such a line, or a notice
+ * where the status line is out of sight. The start page hides it, and in a
+ * narrow window the open sidebar lies over it.
+ */
+export function hintRefusal(say: () => string): void {
+  const underSidebar = isMobile() && !document.body.classList.contains("sidebar-collapsed");
+  if (underSidebar || $("#workspace")?.classList.contains("hidden")) void showNotice(say());
+  else hintThroughReread(say, true);
+}
+
+/** The end of such a read: true when the line is still there, and stays. */
+export function keepLastingHint(): boolean {
+  if (!lasting?.node || hintLine() !== lasting.node) return false;
+  const { node, say, err } = lasting;
+  const text = say();
+  if (!text) return false;
+  // Not written again as it was: a screen reader would read it out once more.
+  if (node.textContent !== (err ? errorPrefix() + text : text)) hintThroughReread(say, err);
+  return true;
 }
 
 /** The reader puts the line away, so nothing repeats it. */

@@ -13,6 +13,7 @@ vi.mock("../chrome/dialog", () => ({
 import { setLang } from "../../i18n/runtime";
 import { currentId } from "../../stores/session";
 import { branchState, workbenchErrors } from "../../stores/timeline";
+import { queueRefusalText } from "../chrome/queue-refusal";
 import { historyT } from "../messages/copy";
 import { actionErrorText, timelineT } from "../timeline/copy";
 import { setExecutionFetch } from "./api";
@@ -23,10 +24,12 @@ import {
   checkpointLabel,
   deletedFilesText,
   forkFromCell,
+  forkFromCheckpoint,
   forkFromMessage,
   kernelGapText,
   kernelOutcome,
   missingNames,
+  postRecoveryAction,
   questionBranchName,
   recoveryActionWords,
   restoreBranchKernel,
@@ -421,6 +424,24 @@ describe("forking from a question opens the branch", () => {
     expect(composer.value).toBe("");
   });
 
+  it("says why the switch to the created branch was refused, instead of only that it exists", async () => {
+    const { activate } = setup(false);
+    vi.stubGlobal("hintRefusal", (say: () => string) => hints.push("refused: " + say()));
+    // Left there by an earlier action: not the reason for this one.
+    workbenchErrors.value = { branchAction: "an older refusal" };
+    await forkFromMessage("frame-1", "msg-9", { question: QUESTION });
+    const name = questionBranchName(QUESTION);
+    expect(hints.splice(0)).toEqual([historyT("history.forkMessage.created", name)]);
+
+    // `activateSessionBranch` leaves its reason in the branch panel.
+    activate.mockImplementation(async () => {
+      workbenchErrors.value.branchAction = "a turn is running";
+      return false;
+    });
+    await forkFromMessage("frame-1", "msg-9", { question: QUESTION });
+    expect(hints).toEqual(["refused: " + historyT("history.forkMessage.notOpened", name, "a turn is running")]);
+  });
+
   it("where the session cannot switch branches, creates the branch without asking", async () => {
     const { activate, posts } = setup();
     branchState.value = { capabilities: { activate: false, fork_from_message: true } };
@@ -592,6 +613,7 @@ describe("a fork refused for want of a checkpoint says why (R1-UIA-12)", () => {
   });
   function refuse(status: number, body: Record<string, unknown>): void {
     vi.stubGlobal("hint", (message: string, error?: boolean) => hints.push([message, error]));
+    vi.stubGlobal("hintRefusal", (say: () => string) => hints.push([say(), true]));
     vi.stubGlobal("document", { querySelectorAll: () => [], documentElement: { lang: "", setAttribute: () => {} } });
     setExecutionFetch(async () => new Response(JSON.stringify(body), { status }));
   }
@@ -625,6 +647,7 @@ describe("a fork refused for want of a checkpoint says why (R1-UIA-12)", () => {
 
 describe("a fork from a cell or a message is refused in the page's language (R1-UIA-21)", () => {
   const hints: Array<[string, unknown]> = [];
+  const lasting: string[] = [];
   afterEach(async () => {
     hints.length = 0;
     vi.unstubAllGlobals();
@@ -635,6 +658,10 @@ describe("a fork from a cell or a message is refused in the page's language (R1-
   });
   function refuse(status: number, body: Record<string, unknown>): void {
     vi.stubGlobal("hint", (message: string, error?: boolean) => hints.push([message, error]));
+    vi.stubGlobal("hintRefusal", (say: () => string) => {
+      lasting.push(say());
+      hints.push([say(), true]);
+    });
     vi.stubGlobal("document", { querySelectorAll: () => [], documentElement: { lang: "", setAttribute: () => {} } });
     setExecutionFetch(async () => new Response(JSON.stringify(body), { status }));
   }
@@ -681,5 +708,53 @@ describe("a fork from a cell or a message is refused in the page's language (R1-
     expect(forkErrorDisplay(presentForkError({ status: 400, code: "not_a_session_root", message: "a model is chosen for a session root" }))).toBe(
       "a model is chosen for a session root",
     );
+  });
+
+  it("words the two 409s of a fork that never got its turn", async () => {
+    await setLang("zh");
+    currentId.value = "frame-1";
+    for (const code of ["execution_cancelled", "branch_changed"]) {
+      for (const fork of [() => forkFromCell("frame-1", "c-7"), () => forkFromMessage("frame-1", "msg-9")]) {
+        hints.length = lasting.length = 0;
+        refuse(409, { error: "the server's sentence", code, status: 409, request_id: "r1" });
+        await fork();
+        expect(hints).toEqual([[timelineT("branch.actionFailed", queueRefusalText({ code })), true]]);
+        // After a switch this window reads the session again, which clears any other line.
+        expect(lasting).toEqual([hints[0]![0]]);
+        expect(hints[0]![0]).not.toMatch(/[A-Za-z]{3}/);
+      }
+    }
+  });
+
+  it("is not told in a session that was opened while the fork waited for its turn", async () => {
+    for (const fork of [
+      () => forkFromCell("frame-1", "c-7"),
+      () => forkFromMessage("frame-1", "msg-9"),
+      () => forkFromCheckpoint("frame-1", "cp-1"),
+    ]) {
+      const refused = { error: "the server's sentence", code: "branch_changed", status: 409 };
+      refuse(409, refused);
+      setExecutionFetch(async () => {
+        currentId.value = "frame-2";
+        return new Response(JSON.stringify(refused), { status: 409 });
+      });
+      currentId.value = "frame-1";
+      await fork();
+      expect([hints, workbenchErrors.value.branchAction]).toEqual([[], undefined]);
+    }
+  });
+
+  it("words them for a recovery action too, whose other refusals keep the server's sentence", async () => {
+    await setLang("zh");
+    refuse(409, { error: "the session switched", code: "branch_changed", status: 409 });
+    expect(await postRecoveryAction("frame-1", "retry", "br-1", false)).toEqual({
+      ok: false,
+      message: queueRefusalText({ code: "branch_changed" }),
+    });
+    refuse(409, { error: "no failed recovery to retry", code: "conflict", status: 409 });
+    expect(await postRecoveryAction("frame-1", "retry", "br-1", false)).toEqual({
+      ok: false,
+      message: "no failed recovery to retry",
+    });
   });
 });

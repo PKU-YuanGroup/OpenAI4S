@@ -5,13 +5,17 @@
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("./chrome", () => ({ hint: vi.fn() }));
+vi.mock("./chrome", () => {
+  const hint = vi.fn();
+  return { hint, hintRefusal: vi.fn((say: () => string) => hint(say(), true)) };
+});
 vi.mock("./conversation", () => ({ openConversation: vi.fn(async () => undefined) }));
 vi.mock("./load", () => ({ loadProjects: vi.fn(async () => undefined) }));
 vi.mock("./dom", () => ({ $: () => null }));
 
-import { i18nReady } from "../../i18n";
-import { hint } from "./chrome";
+import { i18nReady, t } from "../../i18n";
+import { queueRefusalText } from "../chrome/queue-refusal";
+import { hint, hintRefusal } from "./chrome";
 import { openConversation } from "./conversation";
 import { exportSessionPackage, importSessionPackage, packageT } from "./package";
 
@@ -67,6 +71,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.mocked(hint).mockClear();
+  vi.mocked(hintRefusal).mockClear();
   vi.mocked(openConversation).mockClear();
   body = new FakeNode("body");
   vi.stubGlobal("document", { body, createElement: (tag: string) => new FakeNode(tag) });
@@ -167,6 +172,13 @@ describe("session package export", () => {
     expect(created).not.toHaveBeenCalled();
     expect(vi.mocked(hint).mock.calls.at(-1)?.[1]).toBe(true);
     expect(String(vi.mocked(hint).mock.calls.at(-1)?.[0])).toContain("awaiting recovery");
+  });
+
+  it.each(["execution_cancelled", "branch_changed"])("says why an export never got its turn: %s", async (code) => {
+    serve({ "/session/export": () => new Response(JSON.stringify({ error: "server text", code }), { status: 409 }) });
+    await exportSessionPackage("f-1", "My run");
+    expect(hint).toHaveBeenLastCalledWith(t("toast.exportFailed", queueRefusalText({ code })), true);
+    expect(hintRefusal).toHaveBeenCalled(); // the line that the re-read after a switch leaves
   });
 
   // E / TEAM-13: the Notebook's clean export is named by the server; a blob

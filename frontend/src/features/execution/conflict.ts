@@ -8,6 +8,7 @@
  * 409 into success / empty / a generic "try again".
  */
 
+import { queueRefusalText } from "../chrome/queue-refusal";
 import { publicText } from "../scrub/scrub";
 import { actionErrorText } from "../timeline/copy";
 
@@ -99,8 +100,11 @@ export function shouldRetryFork(_presentation: ForkPresentation): boolean {
  * (`timeline/copy.ts` `actionErrorText`, R1-UIA-16): a fork from a Notebook
  * cell or a message refused with 404 or 5xx read "分支操作失败：checkpoint
  * not found" / "…：Internal server error", English after a Chinese lead-in.
+ * Nor is it a conflict of that kind when the fork never got its turn.
  */
 export function forkErrorDisplay(presentation: ForkPresentation): string {
+  const refused = queueRefusalText(presentation);
+  if (refused) return refused;
   if (presentation.kind === "conflict" || presentation.httpStatus === 400) return presentation.message;
   return actionErrorText({ code: presentation.code, status: presentation.httpStatus, message: presentation.message });
 }

@@ -38,6 +38,8 @@ F-20 工作台外壳：团队面、模态焦点陷阱、⌘K palette、上传 / 
 | [`modal.ts`](modal.ts) | 逐字焦点陷阱（栈 / Tab / Esc / 恢复）。初始聚焦延后一帧等内容渲染；若焦点在此之前已进入弹窗内部，则不再改动。只有按下也发生在遮罩上时，点击遮罩才会关闭。 |
 | [`palette.test.ts`](palette.test.ts) | M-03 Artifact 命中、M-47 每条结果的项目 / 会话 / 时间、stub 安全的 `isReady`、乱序 `PAL.gen`、技能目录读取失败时不缓存而是下次重试、会话打开失败被处理而不是留下未处理的 rejection、`/search` 未返回时回车作用于当前输入的查询、空查询时先列出最近的会话和本会话的文件、技能放在最后（VIEW-5）。 |
 | [`palette.ts`](palette.ts) | ⌘K palette。Artifact 命中先开会话再 exact version。每条会话和文件结果都标出所属项目、会话和时间（M-47）。查询的本地命令立即显示；回车不会作用于上一次查询的列表。没有输入时先列出侧栏里最近的会话（不含当前会话）和当前会话最新的结果文件，然后是命令，最后是技能；这些不发任何请求（VIEW-5）。 G-43/G-40：“文档”和“键盘快捷键”命令；底部有键位提示。 G-39：算力监视器、右侧面板上一个/下一个标签命令；⇧↵ 把会话或文件引用到输入框，⌘↵ / Ctrl+↵ 在新标签页打开（`pickMode`，点击时同样适用）；底部开关可把搜索限定在本项目（`PAL.scope`、`inScope`）。 |
+| [`queue-refusal.ts`](queue-refusal.ts) | `queueRefusalText`：用界面语言说明在会话里排队等待的请求为什么没有执行就被拒绝（409 `execution_cancelled`：停止内核或删除会话把它从队列里取消；409 `branch_changed`：会话切换到了另一个分支），其他错误返回 `""`。凡是可能显示这类请求错误的地方都先问它：内核操作、手动单元、分支与恢复操作（包括从单元或消息创建分支）、导出、分享、运行位置、安装软件包。`saysCancelled` 判断状态行上是不是正写着前一种原因；是的话，随后到达的回合结束和“内核已停止”都不会改写它。 |
+| [`queue-refusal.test.ts`](queue-refusal.test.ts) | 只看错误码，不管由哪种错误对象带来；中英文案；其他错误留给调用方。 |
 | [`resizer.ts`](resizer.ts) | 侧栏 / dock 列宽拖拽。键 `os-side-w` / `os-dock-w`。拖拽柄的提示是静态 `data-i18n-title` 标签，字典加载后和切换语言时随之重绘。H-94：打开文件时面板取窗口宽度的 40%，介于 680–960 px（`fitDockForArtifact`、`artifactDockWidth`），读者拖过的宽度会被记住并优先；窗口变窄时只由样式表收窄显示宽度，一时变窄不再让面板在之后一直保持窄。 |
 | [`resizer.h94.test.ts`](resizer.h94.test.ts) | H-94：打开文件时的宽度（40%，680–960 px）、记住的拖拽宽度优先，以及窗口一时变窄或首屏窄时面板不会一直变窄。 |
 | [`resizer.i18n.test.ts`](resizer.i18n.test.ts) | 列宽拖拽柄的提示不会是裸键 `resizer.drag`，并随字典加载和语言切换更新。 |

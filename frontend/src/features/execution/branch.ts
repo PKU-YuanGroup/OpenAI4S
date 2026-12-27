@@ -15,8 +15,10 @@ import { branchState, workbenchErrors } from "../../stores/timeline";
 import { isReady } from "../../compat/stub";
 import { LANG } from "../../i18n/runtime";
 import { askConfirm } from "../chrome/dialog";
+import { queueRefusalText } from "../chrome/queue-refusal";
 import { historyT } from "../messages/copy";
 import { publicText } from "../scrub/scrub";
+import { hintRefusal } from "../timeline/api";
 import { actionErrorText, timelineT } from "../timeline/copy";
 import { api, ApiError } from "./api";
 import { branchT } from "./copy";
@@ -32,6 +34,11 @@ function hint(msg: string, err?: boolean): void {
   if (isReady(fn)) (fn as (m: string, e?: boolean) => void)(msg, err);
 }
 
+/** The Timeline's branch-error banner; "" for none. A new object, so a subscriber sees it change. */
+function setBranchError(text: string): void {
+  workbenchErrors.value = { ...(workbenchErrors.value || {}), branchAction: text };
+}
+
 /**
  * Write the honest server sentence onto the Timeline branch-error banner.
  * R1-UIA-12: the 409 for a point with no cursor checkpoint is refused by
@@ -40,13 +47,9 @@ function hint(msg: string, err?: boolean): void {
  * same (`timeline/island.ts`).
  */
 export function applyForkPresentation(presentation: ForkPresentation): void {
-  // A new object, so a subscriber to workbenchErrors sees the banner change.
-  workbenchErrors.value = {
-    ...(workbenchErrors.value || {}),
-    branchAction: forkErrorDisplay(presentation),
-  };
+  setBranchError(forkErrorDisplay(presentation));
   if (presentation.noCheckpoint) hint(branchT("branch.noCheckpoint"), false);
-  else hint(timelineT("branch.actionFailed", forkErrorDisplay(presentation)), true);
+  else hintRefusal(() => timelineT("branch.actionFailed", forkErrorDisplay(presentation)));
 }
 
 export async function forkFromCell(frameId: string, cellId: string): Promise<ForkPresentation | null> {
@@ -57,7 +60,7 @@ export async function forkFromCell(frameId: string, cellId: string): Promise<For
     }),
   );
   if (attempt.ok) return null;
-  applyForkPresentation(attempt.presentation);
+  if (stillOnFrame(frameId)) applyForkPresentation(attempt.presentation);
   return attempt.presentation;
 }
 
@@ -217,12 +220,18 @@ export async function forkFromMessage(
     const created = branchLabel(attempt.result);
     if (!stillOnFrame(frameId)) return { ok: true, ...created };
     refreshAfterMessageFork();
+    // Cleared first: a reason that stands there afterwards is this switch's.
+    if (activate) setBranchError("");
     if (activate && (await activate(created.branch_id, { confirmed: true, name: created.name })) === true) {
       if (stillOnFrame(frameId)) prefillQuestion(question);
       return { ok: true, ...created, activated: true };
     }
     // Not switched (no activation here, or it was refused): the branch exists.
-    if (stillOnFrame(frameId)) hint(historyT("history.forkMessage.created", created.name));
+    if (stillOnFrame(frameId)) {
+      const why = activate ? publicText(workbenchErrors.value.branchAction, 240) : "";
+      if (why) hintRefusal(() => historyT("history.forkMessage.notOpened", created.name, why));
+      else hint(historyT("history.forkMessage.created", created.name));
+    }
     return { ok: true, ...created };
   } finally {
     messageForkInFlight.delete(key);
@@ -243,7 +252,7 @@ export async function forkFromCheckpoint(
     }),
   );
   if (attempt.ok) return null;
-  applyForkPresentation(attempt.presentation);
+  if (stillOnFrame(frameId)) applyForkPresentation(attempt.presentation);
   return attempt.presentation;
 }
 
@@ -436,6 +445,6 @@ export async function postRecoveryAction(
     return { ok: true };
   } catch (error) {
     const presented = presentForkError(error);
-    return { ok: false, message: publicText(presented.message, 240) };
+    return { ok: false, message: queueRefusalText(error) || publicText(presented.message, 240) };
   }
 }

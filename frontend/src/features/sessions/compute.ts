@@ -14,8 +14,9 @@ import { _computeLostSeen } from "../../stores/artifacts";
 import { _openGen, currentId } from "../../stores/session";
 import { computeStatus } from "../../stores/timeline";
 import { _modalMode } from "../../stores/ui";
+import { queueRefusalText } from "../chrome/queue-refusal";
 import { ApiError, api, apiErrorText } from "./api";
-import { hint } from "./chrome";
+import { hint, hintRefusal } from "./chrome";
 import { $, closeModalEl, el, openModalEl } from "./dom";
 import { iconEl } from "./icon";
 
@@ -460,7 +461,7 @@ export async function openRunLocationDialog(fid: string | null | undefined): Pro
       const ambiguous = submitOutcomeUnknown(error);
       if (ambiguous) markUnconfirmed(target, generation);
       if (ownsDialog()) {
-        hint(apiErrorText(error), true);
+        hintRefusal(() => queueRefusalText(error) || apiErrorText(error));
         if (ambiguous) showUnconfirmedNote();
         setActionsDisabled(false);
       }

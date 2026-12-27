@@ -12,9 +12,10 @@
 
 import { t } from "../../i18n";
 import { copyLookup } from "../../i18n/copy";
+import { queueRefusalText } from "../chrome/queue-refusal";
 import { publicText } from "../scrub/scrub";
 import { API, ApiError, apiErrorText } from "./api";
-import { hint } from "./chrome";
+import { hint, hintRefusal } from "./chrome";
 import { openConversation } from "./conversation";
 import { $ } from "./dom";
 import { loadProjects } from "./load";
@@ -69,7 +70,7 @@ export function byteSize(n: number): string {
 
 /** A status line that clears itself, unless something else replaced it first. */
 export function flash(text: string, err = false, ms = 8000): void {
-  if (err) hint(text, true);
+  if (err) hintRefusal(() => text);
   else hint(text);
   setTimeout(() => {
     const shown = $("#composer-hint");
@@ -239,7 +240,7 @@ export async function saveExport(
     setTimeout(() => URL.revokeObjectURL(href), 2000);
     return blob.size;
   } catch (error) {
-    flash(t("toast.exportFailed", apiErrorText(error)), true);
+    flash(t("toast.exportFailed", queueRefusalText(error) || apiErrorText(error)), true);
     return null;
   }
 }
