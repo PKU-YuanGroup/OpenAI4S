@@ -624,7 +624,8 @@ What else changes:
 - **A thread that a Cell leaves behind.** When such a thread called `host` after its
   Cell had ended, the next Cell could wait for good. Only a stop ended it, and the
   variables were gone with the kernel. Now the call waits for the next Cell and is
-  answered while that Cell runs.
+  answered while that Cell runs. It does not count as a call of that Cell, and it
+  cannot start a background Cell.
 - **Stopping a Cell that calls `host`.** When the stop came while a long request or
   answer (more than about 64 KB) was on its way, the kernel was lost with all
   variables. On Python 3.14 this could also happen when the stop came just as a call

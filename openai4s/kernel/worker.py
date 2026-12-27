@@ -701,7 +701,9 @@ def host_call(method: str, args: list) -> object:
 
     Holds _HOST_CALL_LOCK for the whole transaction (only one RPC in flight),
     _PROTOCOL_WRITE_LOCK only while writing. Bounded-discard on id-mismatch.
-    A transaction begins and ends while a Cell runs (_CELL_RUNS).
+    A transaction begins and ends while a Cell runs (_CELL_RUNS). A thread that
+    calls between two Cells waits, and the frame says that no Cell made the call:
+    the next one, which the person may run, is not to answer for it.
     """
     global _HOST_CALL_SEQ
     lock = _host_call_lock()
@@ -729,10 +731,14 @@ def host_call(method: str, args: list) -> object:
             f"15MB wire cap (the host rejects oversized frames)"
         )
 
+    waited = False
     while True:
         if not _CELL_RUNS.is_set():
             if threading.current_thread() in (threading.main_thread(), _RESPONDER[0]):
                 raise RuntimeError(f"host.{method}: no Cell is running")
+            if not waited:
+                waited = True
+                payload = payload.replace("{", '{"no_cell": true, ', 1)
             _CELL_RUNS.wait()
         # A stop must not come between taking the lock and the block that gives it
         # back (on Python 3.14 a `with` lets it in there), nor in the middle of the

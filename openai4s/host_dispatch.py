@@ -5089,9 +5089,9 @@ class HostDispatcher:
             # turn a later Stop names.
             return {
                 "error": (
-                    "this Cell is no longer being read (its run was stopped or "
-                    "its output stream ended), so no background cell was "
-                    "started for it"
+                    "the Cell that asks for it has ended or is no longer being "
+                    "read (its run was stopped or its output stream ended), so "
+                    "no background cell was started for it"
                 )
             }
         code = spec["code"] if isinstance(spec, dict) else str(spec)

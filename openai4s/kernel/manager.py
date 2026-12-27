@@ -780,6 +780,25 @@ class Kernel:
         with serve(origins.get(request_id)):
             yield
 
+    @contextmanager
+    def _serving_no_cell(self):
+        """Serve a Host call that a thread began while no Cell ran.
+
+        The worker keeps such a call until a Cell runs, since the host reads only
+        then. It is not that Cell's: one from a thread of an agent Cell would be
+        served as the person's who runs the next Cell. So it is served like what a
+        Cell still asks after its reader left, under no origin and no action
+        context. The worker says which call it is, so this keeps honest code
+        apart; a thread that calls while a Cell runs is not told from that Cell.
+        """
+        context = self._active_action_context
+        self._active_action_context = {}
+        try:
+            with self._serving_abandoned_cell(""):
+                yield
+        finally:
+            self._active_action_context = context
+
     def execute(
         self,
         code: str,
@@ -940,7 +959,10 @@ class Kernel:
                         if isinstance(refusals, list) and refusals:
                             frame["egress_refusals"] = refusals
                         return frame
-                    if ftype == "host_call":
+                    if ftype == "host_call" and frame.get("no_cell"):
+                        with self._serving_no_cell():
+                            self._service_host_call(frame)
+                    elif ftype == "host_call":
                         self._service_host_call(frame)
                     elif ftype == "stdout_chunk":
                         # A chunk belongs to the cell whose id it carries.
