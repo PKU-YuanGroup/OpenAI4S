@@ -6,8 +6,9 @@ ends, on a thread of its own, which can be at any moment of another Cell. Both u
 to take their number first and to write it down some milliseconds later. If the
 other one came in between, the execution log refused one of the two:
 
-* The Cell that a person had started ran to its end and then answered ``internal
-  error``. The Notebook went from Cell 1 to Cell 3.
+* The Cell that had been started ran to its end and then answered ``internal error``.
+  The Notebook went from Cell 1 to Cell 3. If it was the agent's Cell, the whole turn
+  failed.
 * The other way round it was the background Cell that was missing. Only the daemon's
   log said so.
 
@@ -20,6 +21,7 @@ another thread can.
 from __future__ import annotations
 
 import contextlib
+import json
 import threading
 from types import SimpleNamespace
 
@@ -237,26 +239,32 @@ def session(tmp_path, monkeypatch):
 # --- between the two old steps
 
 
-def _a_person(session):
+def _a_person(session, monkeypatch):
     session.run()
 
 
-def _a_person_in_r(session):
+def _a_person_in_r(session, monkeypatch):
     session.state.kernels.ensure("r", None, lambda: _Kernel(session.labels))
     session.runner.run_repl(session.frame_id, PROJECT, "1", language="r")
 
 
-def _the_agent(session):
-    group = session.runner.store.append_action_group(
-        root_frame_id=session.frame_id, turn_id="turn-1", kind="code"
-    )
-    session.runner._execute_and_log(
-        session.state,
-        "1",
-        "agent",
-        session.runner.hub.emitter(session.frame_id),
-        action_group_id=group["group_id"],
-    )
+def _the_agent(session, monkeypatch):
+    done = {"summary": "It is 1.", "completion_bullets": ["Ran one Cell"]}
+    call = {
+        "id": "call-1",
+        "wire_id": "call-1",
+        "name": "finalize_response",
+        "ordinal": 0,
+        "raw_arguments": json.dumps(done),
+        "arguments": done,
+        "parse_error": None,
+        "provider_meta": {},
+    }
+    replies = [{"content": "```python\n1\n```"}, {"content": "", "tool_calls": [call]}]
+    monkeypatch.setattr(gateway_mod, "chat", lambda *_, **__: replies.pop(0))
+    monkeypatch.setattr(session.runner, "_spawn_title_summary", lambda *_, **__: None)
+    turn = session.runner.run_message(session.frame_id, PROJECT, "How much is it?")
+    assert turn["status"] == "completed", turn
 
 
 @pytest.mark.parametrize("starts", [_a_person, _a_person_in_r, _the_agent])
@@ -271,7 +279,7 @@ def test_a_background_cell_ends_while_another_one_starts(session, monkeypatch, s
         return new_id()
 
     monkeypatch.setattr(session.runner.cells, "id_factory", id_factory)
-    starts(session)
+    starts(session, monkeypatch)
 
     session.check(cells=3)
 

@@ -773,10 +773,10 @@ class CellExecutionService:
     ) -> CellExecutionResult:
         action_group_id = action_group_id or request.action_group_id
         self.ports.admit(session, request)
-        # This count is for a session without a durable record. With one, the
-        # allocation sets ``cell_index`` to the number it put on record, so read
-        # it only after that: a background Cell that ends now is numbered there
-        # as well, and may have taken this number.
+        # Only a session without a durable record keeps this number. Otherwise the
+        # allocation below sets ``cell_index`` to the number that it put on record,
+        # which is another one if a background Cell has just ended. So the number
+        # is read after that.
         session.cell_index += 1
         cell_id = self.id_factory()
         # Attempt identity is durable before *any* language preparation,
