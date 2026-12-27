@@ -267,7 +267,9 @@ What else changes:
   whatever had changed in the workspace meanwhile, such as a file that a
   background Cell (`host.exec_background`) was still writing. That file got one
   more version every time, even while the job was still running. Now such a
-  request lists only files that have come back from a remote job.
+  request lists only files that have come back from a remote job. So a file that a
+  sub-agent writes in that time, or a program that a Cell has left running, is not
+  listed by the way any more: `host.save_artifact("name")` in a Cell lists it.
 - **Where a fold or a score was computed.** When a Cell has called
   `host.fold` or `host.score_mutations`, Provenance names the machine and the
   engine for the files that the Cell wrote. 1.0.4 could put this on files that
