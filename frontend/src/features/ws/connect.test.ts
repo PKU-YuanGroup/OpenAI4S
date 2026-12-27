@@ -148,6 +148,17 @@ describe("connectWS", () => {
     from("replay_begin");
     from("cell_output", 5);
     expect(taken).toHaveLength(5);
+    // Twice in a row: the answer that the first start waits for is no answer to the second.
+    startOver("fid");
+    sub("fid");
+    startOver("fid");
+    from("replay_begin");
+    from("cell_output", 6);
+    expect(taken).toHaveLength(5);
+    sub("fid");
+    from("replay_begin");
+    from("cell_output", 1);
+    expect(taken).toEqual([1, 2, 3, 4, 5, 1]);
   });
 
   it("pings every 25s while open", () => {
