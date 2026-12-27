@@ -20,13 +20,14 @@ import weakref
 from collections.abc import Container, Iterable, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from functools import lru_cache, partial
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator, Protocol
 
 from openai4s.artifact_paths import (
     AUTO_FIGURE_DIR,
     artifact_role,
+    harvest_root_name,
     ignored_artifact_path,
 )
 from openai4s.artifact_restore import (
@@ -1124,6 +1125,10 @@ class ArtifactManager:
             weakref.WeakValueDictionary()
         )
         self._baseline_lock = threading.Lock()
+        # The files that are being registered right now, where two can have found the
+        # same one: see ``_only_one_registers``.
+        self._registering: set[str] = set()
+        self._registered = threading.Condition()
         # Upload spans immutable bytes, a live workspace path, and SQLite.  A
         # per-manager lock makes the journal below an exact single-writer
         # protocol for a filename instead of allowing two HTTP workers to
@@ -3861,22 +3866,23 @@ class ArtifactManager:
         for raw in sorted(changed):
             path = Path(raw)
             try:
-                listed = self._listed_version(session, path)
-                remote = self._computed_where(session, before, raw, after[raw], own)
-                if listed is not None and (
-                    remote is None
-                    or remote == self._listed_where(listed)
-                    or not self._is_new(before, listed)
-                ):
-                    continue
-                record = self.register_file(
-                    session,
-                    path,
-                    exec_id,
-                    emit,
-                    env_snapshot_id=environment(remote) if remote else None,
-                    reuse_matching_head=remote is None,
-                )
+                with self._only_one_registers({raw}):
+                    listed = self._listed_version(session, path)
+                    remote = self._computed_where(session, before, raw, after[raw], own)
+                    if listed is not None and (
+                        remote is None
+                        or remote == self._listed_where(listed)
+                        or not self._is_new(before, listed)
+                    ):
+                        continue
+                    record = self.register_file(
+                        session,
+                        path,
+                        exec_id,
+                        emit,
+                        env_snapshot_id=environment(remote) if remote else None,
+                        reuse_matching_head=remote is None,
+                    )
             except Exception as error:  # noqa: BLE001 — one file never blocks the rest
                 record_diagnostic(error, surface="artifacts:capture:background")
                 continue
@@ -4008,6 +4014,23 @@ class ArtifactManager:
         ask = getattr(runner, question, None)
         return ask if callable(ask) and not self.trusted_delivery else None
 
+    @contextmanager
+    def _only_one_registers(self, paths: set[str]) -> Iterator[None]:
+        """Look which of these files are on the list, and add the others, in one go.
+
+        Else a background Cell that ends while a job's files are being registered can
+        find that one is not on the list yet, and add it a second time.
+        """
+        with self._registered:
+            self._registered.wait_for(lambda: self._registering.isdisjoint(paths))
+            self._registering |= paths
+        try:
+            yield
+        finally:
+            with self._registered:
+                self._registering -= paths
+                self._registered.notify_all()
+
     def _listed_version(
         self, session: ArtifactSession, path: Path
     ) -> dict[str, Any] | None:
@@ -4050,11 +4073,32 @@ class ArtifactManager:
         poll.update(self.files_in(workspace, folder))
         return poll
 
-    def left_unregistered(self, before: WorkspaceSnapshot) -> list[str]:
-        """The files that somebody else brought in since, and could not register."""
+    def left_unregistered(
+        self, before: WorkspaceSnapshot, arrived: Mapping[str, str | None]
+    ) -> list[str]:
+        """The files that somebody else brought in since, and that nobody lists now.
+
+        A refresh, a cancel and the agent's own calls say what they bring in, and
+        register it. ``None`` tells that this has failed. A Cell and a sub-agent say
+        nothing: the Cell would list the files when it ends, which can be hours from
+        now, and a sub-agent that goes on by itself never does. ``arrived`` has what
+        came in while the agent waited, with the checksums on the job's record. One
+        that has other bytes by now was written to, and is left to whoever did that.
+        """
         with self._baseline_lock:
-            collected = dict(getattr(before, "collected", {}))
-        return [path for path, identity in collected.items() if identity is None]
+            announced = dict(getattr(before, "collected", {}))
+        failed = [path for path, identity in announced.items() if identity is None]
+        return failed + [
+            path
+            for path, checksum in arrived.items()
+            if path not in announced and self._has_checksum(Path(path), checksum)
+        ]
+
+    def _has_checksum(self, path: Path, checksum: str | None) -> bool:
+        try:
+            return checksum is not None and self.checksum(path) == checksum
+        except OSError:
+            return False
 
     def files_in(self, workspace: Path, folder: str) -> WorkspaceSnapshot:
         """The identity of every file in one folder of the workspace.
@@ -4098,13 +4142,14 @@ class ArtifactManager:
         them, listed all of them as its own.
         """
         key = self._claim_workspace_key(workspace)
+        root = harvest_root_name(workspace)
         arriving: WorkspaceSnapshot = {}
         for parent, _folders, names in os.walk(staging):
             inside = os.path.relpath(parent, staging)
             for file in names:
                 identity = self._live_fingerprint(Path(parent, file))
                 if identity is not None:
-                    there = os.path.normpath(os.path.join("hpc", name, inside, file))
+                    there = os.path.normpath(os.path.join(root, name, inside, file))
                     arriving[str(workspace / there)] = identity
         with self._baseline_lock:
             for run in self._open_baselines.values():
@@ -5031,6 +5076,9 @@ class ArtifactManager:
         they arrived, they are registered without it before this raises. The runs
         that have ended meanwhile did not list them, so nobody else would.
 
+        A file that the list has already, with the bytes that it has now, gets no other
+        version. Only a receipt has something to add to it.
+
         Nothing is registered for a session that was deleted while they were on their
         way. They would be on its project's list without a session to belong to. They
         are deleted as well, because nothing else would ever do it. If it is deleted
@@ -5050,29 +5098,50 @@ class ArtifactManager:
             # Most polls find that the job is still running. Finding nothing in a
             # large workspace takes as long as finding something.
             return CaptureResult([], [], [])
-        register = partial(
-            self.capture,
-            session,
-            session.cell_index,
-            None,
-            {},
-            emit,
-            language="native",
-            only=collected,
-        )
+
+        def register(receipts: Mapping[str, Mapping[str, Any]]) -> CaptureResult:
+            return self.capture(
+                session,
+                session.cell_index,
+                None,
+                {},
+                emit,
+                language="native",
+                only=self._unlisted(session, collected, receipts),
+                artifact_receipts=receipts,
+            )
+
         try:
-            with self._kept_from_runs(session.workspace, collected):
+            with (
+                self._only_one_registers(collected),
+                self._kept_from_runs(session.workspace, collected),
+            ):
                 try:
-                    return register(artifact_receipts=artifact_receipts)
+                    return register(artifact_receipts or {})
                 except ArtifactOperationError as error:
                     if not artifact_receipts:
                         raise
                     unproven = error
-                    register()
+                    register({})
         finally:
             if self.store.get_frame(session.root_frame_id) is None:
                 self._unregister_deleted(session.root_frame_id)
         raise unproven
+
+    def _unlisted(
+        self, session: ArtifactSession, paths: set[str], receipts: Container[str]
+    ) -> set[str]:
+        """The ones that the list does not have, or that a receipt says more about."""
+
+        def listed(path: str) -> bool:
+            if os.path.relpath(path, session.workspace) in receipts:
+                return False
+            try:
+                return self._listed_version(session, Path(path)) is not None
+            except OSError:  # it is gone
+                return False
+
+        return {path for path in paths if not listed(path)}
 
     def _unregister_deleted(self, root_frame_id: str) -> None:
         """Take what was registered for a session that is gone off the list, with the

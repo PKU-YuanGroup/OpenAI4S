@@ -3867,10 +3867,10 @@ class SessionRunner:
             raise GatewayError(
                 503, "remote compute is not available here", "no_provider"
             ) from error
-        from openai4s.compute.manager import harvest_dir_name
+        from openai4s.compute.manager import harvest_folder
 
         emit = self.hub.emitter(root_frame_id)
-        folder = f"hpc/{harvest_dir_name(job_id)}"
+        folder = harvest_folder(workspace, job_id)
         before = self.artifacts.files_in(workspace, folder)
         self.artifacts.protect_latest(st)
         outcome: dict[str, Any] | None = None
@@ -4221,17 +4221,17 @@ class SessionRunner:
         """For the agent's own poll of a job, which `arguments` names.
 
         Yields what tells, by the answer to the poll, which files to register: what
-        it brought in, as `refresh_compute_task` does for a person, and what a refresh
-        or a cancel brought in meanwhile and could not register.
+        it brought in, as `refresh_compute_task` does for a person, and what somebody
+        else brought in meanwhile that is not taken care of.
 
         Nobody else can collect the job until this is over. So its files are on the
         list before anybody that waits for the same job is answered, and takes them
         for its own.
         """
-        from openai4s.compute.manager import harvest_dir_name
+        from openai4s.compute.manager import harvest_folder
 
         job_id = arguments.get("job_id") if isinstance(arguments, Mapping) else None
-        folder = f"hpc/{harvest_dir_name(str(job_id or ''))}"
+        folder = harvest_folder(workspace, str(job_id or ""))
         before = self.artifacts.watch(workspace, folder)
         # The manager has collected other jobs before, so it cannot say this.
         published = False
@@ -4243,14 +4243,15 @@ class SessionRunner:
 
         def collected(answer: Any) -> list[str]:
             failed = not isinstance(answer, Mapping) or "error" in answer
+            outcome = None if failed else answer
+            after = self.artifacts.files_in(workspace, folder)
             return [
                 *compute_tasks.collected_files(
-                    before,
-                    self.artifacts.files_in(workspace, folder),
-                    None if failed else answer,
-                    published=published,
+                    before, after, outcome, published=published
                 ),
-                *self.artifacts.left_unregistered(before),
+                *self.artifacts.left_unregistered(
+                    before, compute_tasks.files_of_another_poll(before, after, outcome)
+                ),
             ]
 
         with hold_collected_jobs(), announce_collected_jobs(announce):
