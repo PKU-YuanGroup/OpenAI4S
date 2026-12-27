@@ -5423,18 +5423,12 @@ def record_background_cell(
     The cell's id is the job id, which is also the producer its captured
     Artifact versions name, so "produced by" resolves and a session package
     carries the code that made its files. Source and output are the job's;
-    it is never replayed. The revision is the session's next one, taken from
-    the in-memory cursor foreground cells advance, so a cell started after
-    this one cannot reuse it.
+    it is never replayed. This runs on the job's own thread, at any moment of
+    another cell, so the store numbers the cell where it writes it. A number
+    read here first could be taken by a cell that starts before the write.
     """
 
     root = session.root_frame_id
-    latest = int(store.latest_state_revision(root) or 0)
-    current = getattr(session, "cell_index", None)
-    current = current if isinstance(current, int) else 0
-    revision = (current if current > latest else latest) + 1
-    if hasattr(session, "cell_index"):
-        setattr(session, "cell_index", revision)
     written = [
         str(record.get("filename"))
         for record in records or ()
@@ -5456,9 +5450,7 @@ def record_background_cell(
         code=code,
         result=result,
         origin=origin,
-        cell_seq=revision,
-        cell_index=revision,
-        state_revision=revision,
+        next_revision=True,
         kernel_id=BACKGROUND_KERNEL_ID,
         language="python",
         replay_policy="never",
@@ -5466,6 +5458,7 @@ def record_background_cell(
     )
     if emit is None:
         return
+    revision = (store.cell_detail(exec_id) or {}).get("state_revision")
     status = (
         "interrupted"
         if result["interrupted"]

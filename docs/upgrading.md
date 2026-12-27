@@ -235,6 +235,13 @@ What else changes:
   it itself, or wrote it through `host`. What a thread, a compiled library or
   another program wrote names none, and neither does a file that two Cells wrote
   at the same time. What 1.0.4 already recorded is not corrected.
+- **A background Cell that ends while another Cell starts.** When a background
+  Cell (`host.exec_background`) ended at the very moment another Cell started,
+  1.0.4 left one of the two out of the Notebook. Either the other Cell answered
+  `internal error` although it had run to its end, or the background Cell was
+  missing and nothing said so. Files that the missing Cell had written were
+  listed, but the Cell they came from was not there. Now both Cells are in the
+  Notebook, with numbers in a row. What 1.0.4 has left out is not added.
 - **A remote job whose host does not answer.** When a refresh cannot ask the
   host, because the network is down, the sign-in is refused or the machine is
   off, the page now says so, and the job carries a note until its host answers

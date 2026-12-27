@@ -2375,6 +2375,8 @@ class SessionState:
         # H-50: the memory section at the end of the system prompt, exactly
         # as placed, so a turn can tell whether it changed.
         self.memory_section = ""
+        # The number of the Cell this session runs, or ran last, outside the
+        # background. The store gives it when it puts the Cell on record.
         self.cell_index = 0
         self.booted = False
         self.turn_lock = threading.Lock()
@@ -6606,10 +6608,8 @@ class SessionRunner:
                     clock_ms=lambda: int(self._clock() * 1000),
                     trusted_capture_enabled=self.stage1_trusted_delivery,
                 )
-                # A direct REPL Cell allocates its attempt before lazy language
-                # preparation calls ``_seed_messages``.  Seed the durable
-                # cursor at SessionState creation so a daemon reopen can never
-                # reserve revision 1 over an existing session history.
+                # Where the session left off, until its next Cell runs. The store
+                # numbers that one from the record, not from this copy.
                 st.cell_index = self.store.latest_state_revision(root_frame_id)
                 self._sessions[root_frame_id] = st
             return st
@@ -6920,13 +6920,6 @@ class SessionRunner:
                 branch_id=st.branch_id,
             ),
         ]
-        # Re-seed from the durable transaction cursor, not row count.  Failed
-        # attempts can reserve a revision before an execution-log row exists,
-        # and that ordinal must never be reused after daemon reopen.
-        st.cell_index = max(
-            st.cell_index,
-            self.store.latest_state_revision(st.root_frame_id),
-        )
 
     def _skills_for(self, st: SessionState):
         """Return the exact project/session-scoped loader used by Host RPC.
@@ -9031,7 +9024,7 @@ class SessionRunner:
                 else (persisted or {}).get("ended_reason")
             ),
             "turn_running": self.is_running(root_frame_id),
-            "cell_count": (st.cell_index if st else 0),
+            "cell_count": self.store.latest_state_revision(root_frame_id) if st else 0,
             "manual_stop": bool(supervisor_status and supervisor_status["manual_stop"]),
             "env": self._env_summary(st),
             "repl_enabled": official_notebook_enabled(self.cfg, self.store),
@@ -14677,12 +14670,13 @@ class SessionRunner:
         attempt = self.store.allocate_execution_attempt(
             group_id=group_id,
             producing_cell_id=cell_id,
-            state_revision=st.cell_index,
+            next_revision=True,
             generation_id=(
                 status.get("generation_id") if status.get("alive") else None
             ),
             owner_instance_id=self._owner_instance_id,
         )
+        st.cell_index = attempt["state_revision"]
         # P0-2 (D1): a receipted manual Cell's exact evidence that it ran, and
         # where the execution log has it. Best-effort; never fails the Cell.
         # By the ticket, not its execution id: only the receipt's own ticket
