@@ -1778,8 +1778,11 @@ class ArtifactManager:
             raise ValueError("invalid previous upload timestamp")
         previous_filename = payload.get("previous_filename")
         previous_content_type = payload.get("previous_content_type")
-        if previous_version_id is None:
-            if previous_filename is not None or previous_content_type is not None:
+        if previous_filename is None:
+            # The upload made a new Artifact. One that existed always has a name,
+            # but not always a version: on another branch, or after a revert, its
+            # row is there without a current one.
+            if previous_version_id is not None or previous_content_type is not None:
                 raise ValueError("invalid previous upload metadata")
         elif (
             not isinstance(previous_filename, str)
@@ -2046,13 +2049,17 @@ class ArtifactManager:
         else:
             artifact = self.store.get_artifact(payload["artifact_id"])
             previous_version_id = payload.get("previous_version_id")
-            if previous_version_id is None:
+            if payload.get("previous_filename") is None:
                 if artifact is not None:
                     raise RuntimeError(
                         "upload journal does not match the current Artifact"
                     )
             else:
-                previous = self.store.version_meta(previous_version_id)
+                previous = (
+                    self.store.version_meta(previous_version_id)
+                    if previous_version_id is not None
+                    else {"artifact_id": payload["artifact_id"]}
+                )
                 if (
                     not isinstance(artifact, dict)
                     or artifact.get("latest_version_id") != previous_version_id
@@ -2076,6 +2083,16 @@ class ArtifactManager:
         payload = self._validated_upload_journal(
             journal, self._read_upload_journal(journal)
         )
+        if self.store.version_meta(payload["version_id"]) is None and not any(
+            self._upload_path_exists(payload[key])
+            for key in ("staged", "pending", "final", "backup")
+        ):
+            # The snapshot is published first and removed last, so without it the
+            # live file was never touched, or is as it was. Whatever has that name
+            # by now belongs to somebody else, and its folder may be gone.
+            journal.unlink(missing_ok=True)
+            self._fsync_directory(journal.parent)
+            return
         with self._open_journal_upload_parent(payload) as live_parent:
             meta = self.store.version_meta(payload["version_id"])
             artifact = self.store.get_artifact(payload["artifact_id"])
@@ -3298,9 +3315,12 @@ class ArtifactManager:
                 f"{stored_filename!r} already exists in this session; "
                 "materialising would create a duplicate Artifact"
             )
-        if if_exists == "error" and (existing is not None or target_exists):
+        if if_exists == "error" and (
+            target_exists or (existing or {}).get("latest_version_id") is not None
+        ):
             # UP-3: the person decides between a new version and a second
-            # file; nothing has been staged yet, so the refusal is free.
+            # file; nothing has been staged yet, so the refusal is free. A name
+            # without a current version is not listed here, so nothing is asked.
             raise ArtifactOperationError(
                 409,
                 f"a file named {stored_filename!r} already exists in this session",
@@ -3470,7 +3490,13 @@ class ArtifactManager:
                 "checksum": hashlib.sha256(raw).hexdigest(),
             }
             self._write_upload_journal(journal, raw_payload)
-            journal_payload = self._validated_upload_journal(journal, raw_payload)
+            try:
+                journal_payload = self._validated_upload_journal(journal, raw_payload)
+            except BaseException:
+                # Nothing is published yet, and the daemon does not start with a
+                # journal that it cannot verify.
+                journal.unlink(missing_ok=True)
+                raise
             if (
                 journal_payload["target_parent_dev"],
                 journal_payload["target_parent_ino"],

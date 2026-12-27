@@ -1122,7 +1122,11 @@ class ArtifactRepository:
         previous_filename: str | None,
         previous_content_type: str | None,
     ) -> bool:
-        """Remove exactly one incomplete upload during startup recovery."""
+        """Remove exactly one incomplete upload during startup recovery.
+
+        Without a ``previous_filename`` the upload made the Artifact. With one but
+        no ``previous_version_id`` the Artifact had no current version before.
+        """
 
         with self._lock:
             try:
@@ -1159,7 +1163,7 @@ class ArtifactRepository:
                     "DELETE FROM artifact_versions WHERE version_id=?",
                     (version_id,),
                 )
-                if previous_version_id is None:
+                if previous_version_id is None and previous_filename is None:
                     self._connection.execute(
                         "DELETE FROM artifacts WHERE artifact_id=?", (artifact_id,)
                     )
@@ -1171,7 +1175,7 @@ class ArtifactRepository:
                         "AND artifact_id=?",
                         (previous_version_id, artifact_id),
                     ).fetchone()
-                    if previous is None:
+                    if previous is None and previous_version_id is not None:
                         raise RuntimeError("previous upload head is unavailable")
                     self._connection.execute(
                         "UPDATE artifacts SET filename=?,content_type=?,"

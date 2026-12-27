@@ -23,6 +23,7 @@ import base64
 import copy
 import hashlib
 import json
+import shutil
 import threading
 from pathlib import Path
 
@@ -1008,28 +1009,34 @@ def test_upload_head_cas_preserves_a_concurrent_writer(runner, monkeypatch, exis
     assert not list(runner.artifacts.versions_dir().glob(".upload-*.json"))
 
 
-@pytest.mark.parametrize("existing", [False, True], ids=["first", "new-version"])
-@pytest.mark.parametrize(
-    "crash_point", ["prepared", "snapshot-published", "live-published"]
-)
-def test_startup_recovers_every_durable_upload_journal_stage(
-    runner, existing, crash_point
-):
-    """A process death before SQLite commit restores the exact prior truth."""
+def _records(runner, frame_id, prior) -> list:
+    """What the session lists, and the row and the versions behind the name."""
+    records = [runner.store.list_artifacts({"root_frame_id": frame_id})]
+    if prior is not None:
+        records.append(runner.store.get_artifact(prior["artifact_id"]))
+        records.append(runner.store.list_versions(prior["artifact_id"]))
+    return copy.deepcopy(records)
 
-    runner.store.create_project(name="Science", project_id="proj_science")
-    frame_id = runner.store.new_frame(
-        kind="turn", project_id="proj_science", status="ready"
-    )
-    prior = None
-    if existing:
-        saved = runner.artifacts.upload(_payload(frame_id, b"old bytes\n"))
-        prior = runner.store.get_artifact(saved["artifact_id"])
+
+def _name_in_use(runner, frame_id, existing) -> dict | None:
+    """What the name of the upload stands for before it: nothing, an Artifact, or
+    one without a current version, as a revert or another branch leaves it."""
+    if existing == "first":
+        return None
+    saved = runner.artifacts.upload(_payload(frame_id, b"old bytes\n"))
+    if existing == "no-version":
+        runner.store._conn.execute(
+            "UPDATE artifacts SET latest_version_id=NULL WHERE artifact_id=?",
+            (saved["artifact_id"],),
+        )
+        runner.store._conn.commit()
+        (runner.workspace_for(frame_id) / "table.tsv").unlink()
+    return runner.store.get_artifact(saved["artifact_id"])
+
+
+def _prepared_upload(runner, frame_id, prior, new_bytes) -> dict:
+    """The files and the journal of an upload that has published nothing yet."""
     target = runner.workspace_for(frame_id) / "table.tsv"
-    before = copy.deepcopy(runner.store.list_artifacts({"root_frame_id": frame_id}))
-    before_live = target.read_bytes() if target.exists() else None
-    before_snapshots = set(runner.artifacts.versions_dir().iterdir())
-
     version_id = "v-crashprepared"
     artifact_id = prior["artifact_id"] if prior else "a-crashprepared"
     staged = target.with_name(f"{target.name}.deadbeef.part")
@@ -1037,7 +1044,6 @@ def test_startup_recovers_every_durable_upload_journal_stage(
     final = runner.artifacts.versions_dir() / f"{version_id}__{target.name}"
     backup = target.with_name(f".{target.name}.upload-{version_id}.backup")
     journal = runner.artifacts.versions_dir() / f".upload-{version_id}.json"
-    new_bytes = b"crash bytes\n"
     runner.artifacts._write_durable_upload_file(staged, new_bytes)
     runner.artifacts._write_durable_upload_file(pending, new_bytes)
     parent = target.parent.stat()
@@ -1066,24 +1072,103 @@ def test_startup_recovers_every_durable_upload_journal_stage(
         "checksum": hashlib.sha256(new_bytes).hexdigest(),
     }
     runner.artifacts._write_upload_journal(journal, payload)
+    return {**payload, "journal": str(journal)}
+
+
+EXISTING = ["first", "new-version", "no-version"]
+
+
+@pytest.mark.parametrize("existing", EXISTING)
+@pytest.mark.parametrize(
+    "crash_point", ["prepared", "snapshot-published", "live-published"]
+)
+def test_startup_recovers_every_durable_upload_journal_stage(
+    runner, existing, crash_point
+):
+    """A process death before SQLite commit restores the exact prior truth."""
+
+    runner.store.create_project(name="Science", project_id="proj_science")
+    frame_id = runner.store.new_frame(
+        kind="turn", project_id="proj_science", status="ready"
+    )
+    prior = _name_in_use(runner, frame_id, existing)
+    target = runner.workspace_for(frame_id) / "table.tsv"
+    before = _records(runner, frame_id, prior)
+    before_live = target.read_bytes() if target.exists() else None
+    before_snapshots = set(runner.artifacts.versions_dir().iterdir())
+
+    upload = _prepared_upload(runner, frame_id, prior, b"crash bytes\n")
+    journal = Path(upload["journal"])
     if crash_point in {"snapshot-published", "live-published"}:
-        artifacts_mod.os.replace(pending, final)
+        artifacts_mod.os.replace(upload["pending"], upload["final"])
     if crash_point == "live-published":
-        if payload["had_live"]:
-            artifacts_mod.os.replace(target, backup)
-        artifacts_mod.os.replace(staged, target)
+        if upload["had_live"]:
+            artifacts_mod.os.replace(target, upload["backup"])
+        artifacts_mod.os.replace(upload["staged"], target)
 
     _reopen_artifacts(runner)
-    assert runner.store.list_artifacts({"root_frame_id": frame_id}) == before
+    assert _records(runner, frame_id, prior) == before
     assert (target.read_bytes() if target.exists() else None) == before_live
     assert set(runner.artifacts.versions_dir().iterdir()) == before_snapshots
     assert not journal.exists()
     # Recovery is idempotent after it consumes the journal.
     _reopen_artifacts(runner)
-    assert runner.store.list_artifacts({"root_frame_id": frame_id}) == before
+    assert _records(runner, frame_id, prior) == before
 
 
-@pytest.mark.parametrize("existing", [False, True], ids=["first", "new-version"])
+@pytest.mark.parametrize(
+    "since", ["nothing", "its version is back", "a new file", "its folder is gone"]
+)
+def test_a_refused_upload_does_not_keep_the_daemon_from_starting(runner, since):
+    """Up to 1.0.4 an upload of a name without a current version wrote its journal,
+    and refused it only then. Nothing was published, and no start succeeded any more,
+    whatever had become of the session since."""
+
+    frame_id = runner.store.new_frame(kind="turn", project_id="default", status="ready")
+    prior = _name_in_use(runner, frame_id, "no-version")
+    upload = _prepared_upload(runner, frame_id, prior, b"refused bytes\n")
+    for path in (upload["staged"], upload["pending"]):
+        Path(path).unlink()
+    target = Path(upload["target"])
+    if since == "its version is back":
+        version = runner.store.list_versions(prior["artifact_id"])[0]["version_id"]
+        runner.store._conn.execute(
+            "UPDATE artifacts SET latest_version_id=?,updated_at=updated_at+1 "
+            "WHERE artifact_id=?",
+            (version, prior["artifact_id"]),
+        )
+        runner.store._conn.commit()
+    elif since == "a new file":
+        target.write_bytes(b"of a Cell\n")
+    elif since == "its folder is gone":
+        shutil.rmtree(target.parent)
+    before = _records(runner, frame_id, prior)
+
+    _reopen_artifacts(runner)
+
+    assert not Path(upload["journal"]).exists()
+    assert _records(runner, frame_id, prior) == before
+    assert target.exists() is (since == "a new file")
+    if since == "a new file":
+        assert target.read_bytes() == b"of a Cell\n"
+
+
+def test_a_journal_that_is_refused_is_not_left_behind(runner, monkeypatch):
+    frame_id = runner.store.new_frame(kind="turn", project_id="default", status="ready")
+
+    def refuse(_journal, _payload):
+        raise ValueError("invalid upload journal identity")
+
+    monkeypatch.setattr(runner.artifacts, "_validated_upload_journal", refuse)
+    with pytest.raises(ArtifactOperationError):
+        runner.artifacts.upload(_payload(frame_id, b"new bytes\n"))
+    monkeypatch.undo()
+
+    assert not list(runner.artifacts.versions_dir().iterdir())
+    _reopen_artifacts(runner)
+
+
+@pytest.mark.parametrize("existing", EXISTING)
 def test_startup_finishes_committed_upload_journal_cleanup(
     runner, monkeypatch, existing
 ):
@@ -1093,8 +1178,7 @@ def test_startup_finishes_committed_upload_journal_cleanup(
     frame_id = runner.store.new_frame(
         kind="turn", project_id="proj_science", status="ready"
     )
-    if existing:
-        runner.artifacts.upload(_payload(frame_id, b"old bytes\n"))
+    _name_in_use(runner, frame_id, existing)
     real_unlink = Path.unlink
 
     def leave_journal(self, *args, **kwargs):
@@ -1119,10 +1203,15 @@ def test_startup_finishes_committed_upload_journal_cleanup(
     assert runner.store.get_artifact(saved["artifact_id"]) == committed
 
 
-def test_recovery_rolls_back_same_byte_final_snapshot_inode_swap(runner, monkeypatch):
+@pytest.mark.parametrize("existing", ["first", "no-version"])
+def test_recovery_rolls_back_same_byte_final_snapshot_inode_swap(
+    runner, monkeypatch, existing
+):
     """Journal identity binds committed immutable bytes, not only their hash."""
 
     frame_id = runner.store.new_frame(kind="turn", project_id="default", status="ready")
+    prior = _name_in_use(runner, frame_id, existing)
+    before = _records(runner, frame_id, prior)
     real_unlink = Path.unlink
 
     def leave_journal(self, *args, **kwargs):
@@ -1141,7 +1230,8 @@ def test_recovery_rolls_back_same_byte_final_snapshot_inode_swap(runner, monkeyp
     artifacts_mod.os.replace(replacement, final)
 
     _reopen_artifacts(runner)
-    assert runner.store.get_artifact(saved["artifact_id"]) is None
+    assert runner.store.get_artifact(saved["artifact_id"]) == prior
+    assert _records(runner, frame_id, prior) == before
     assert not (runner.workspace_for(frame_id) / "table.tsv").exists()
     assert not journal.exists()
 

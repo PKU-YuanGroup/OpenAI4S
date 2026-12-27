@@ -110,12 +110,17 @@ class _Daemon:
         return answer
 
     # what a person does -------------------------------------------------------
-    def upload(self, name, text):
+    def upload(self, name, text, **more):
         content = base64.b64encode(text.encode("utf-8")).decode("ascii")
         self.ok(
             "POST",
             "/uploads",
-            {"frame_id": self.frame_id, "filename": name, "content_base64": content},
+            {
+                "frame_id": self.frame_id,
+                "filename": name,
+                "content_base64": content,
+                **more,
+            },
         )
 
     def checkpoint(self):
@@ -230,6 +235,67 @@ def test_files_registered_after_the_last_checkpoint_are_listed_again(two_branche
 
 
 # 2. what was changed on the page ----------------------------------------------
+# a name that belongs to another branch, or was taken back ----------------------
+def _uploaded_on_the_other_branch(daemon):
+    branch = daemon.fork()
+    daemon.upload("late.txt", "of the first\n")
+    return branch
+
+
+def _taken_back_by_a_revert(daemon):
+    target = daemon.checkpoint()
+    branch = daemon.fork(target)
+    daemon.upload("late.txt", "of the first\n")
+    daemon.checkpoint()  # so that the revert takes the file away
+    _revert(daemon, target)
+    return branch
+
+
+def _collected_after_the_switch(daemon):
+    branch = daemon.fork()
+    left = daemon.runner._state(daemon.frame_id, PROJECT)
+    assert daemon.open(branch)[0] == 200
+    _collect(daemon, left, "late.txt", "of the first\n")
+    return branch
+
+
+@pytest.mark.parametrize(
+    "way",
+    [
+        _uploaded_on_the_other_branch,
+        _taken_back_by_a_revert,
+        _collected_after_the_switch,
+    ],
+    ids=lambda f: f.__name__.strip("_"),
+)
+def test_a_name_that_is_not_listed_here_can_be_uploaded(tmp_path, way):
+    """The upload answered 500, and OpenAI4S did not start again after it."""
+
+    daemon = _Daemon(tmp_path)
+    try:
+        daemon.upload("mine.txt", "one\n")
+        here, there = way(daemon), daemon.frame_id
+        elsewhere = {"mine.txt": "one\n", "late.txt": "of the first\n"}
+        if way is _taken_back_by_a_revert:
+            here, there, elsewhere = there, here, {"mine.txt": "one\n"}
+        else:
+            daemon.open(here)
+        assert daemon.listed() == {"mine.txt": "one\n"}
+
+        # Nothing of that name is to be seen here, so the page need not ask.
+        daemon.upload("late.txt", "of the second\n", if_exists="error")
+        listed = {"mine.txt": "one\n", "late.txt": "of the second\n"}
+        assert daemon.listed() == listed
+
+        assert daemon.open(there)[0] == 200
+        assert daemon.listed() == elsewhere
+        assert daemon.open(here)[0] == 200
+        assert daemon.listed() == listed
+    finally:
+        daemon.close()
+    _Daemon(tmp_path).close()
+
+
 def _edit(daemon):
     daemon.ok(
         "POST",
