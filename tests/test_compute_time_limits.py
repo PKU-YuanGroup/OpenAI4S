@@ -575,6 +575,39 @@ def test_what_nobody_has_collected_is_not_destroyed_for_another_job(
     assert cloud.ops == ["terminate"] * ended + ["create", "submit"]
 
 
+@pytest.mark.parametrize("last", [0, 1, 2], ids=["the oldest", "between", "the newest"])
+def test_one_job_that_nobody_has_collected_is_enough_to_keep_a_sandbox(
+    agent, cloud, last
+):
+    """Several jobs can be in there, each in a directory of its own. The refusal names
+    all that are in the way, and it is over when the last of them was collected."""
+    jobs = [_submit(agent)["job_id"] for _ in range(3)]
+    for job_id in jobs:
+        cloud.finish(0, job_id, answer_txt=f"from {job_id}")
+    _near_its_end(agent, 10)
+
+    def in_the_way() -> list[str]:
+        with pytest.raises(ComputeError) as refused:
+            _submit(agent)
+        assert refused.value.error_kind == "reuse_window_exhausted"
+        assert cloud.running == ["sbx-1"]
+        return [job_id for job_id in jobs if job_id in str(refused.value)]
+
+    def collect(job_id) -> None:
+        assert agent.result({"job_id": job_id})["status"] == states.SUCCEEDED
+        answer = agent._hpc_root / job_id / "answer.txt"
+        assert answer.read_text() == f"from {job_id}"
+
+    assert in_the_way() == jobs
+    for job_id in jobs:
+        if job_id != jobs[last]:
+            collect(job_id)
+    assert in_the_way() == [jobs[last]]
+    collect(jobs[last])
+    assert _submit(agent)["status"] == states.RUNNING
+    assert cloud.running == ["sbx-2"]
+
+
 def test_a_job_that_nobody_collected_in_time_is_in_nobodys_way(agent, cloud):
     """The agent comes back when the lifetime is over. What that job left went with
     its sandbox, so the refusal above would protect nothing. To follow its advice did
