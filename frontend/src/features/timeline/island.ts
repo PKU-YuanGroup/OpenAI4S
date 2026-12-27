@@ -12,7 +12,9 @@
 import { LANG, tOptional } from "../../i18n/runtime";
 import {
   branchDisplayName,
+  changedFilesText,
   checkpointLabel,
+  deletedFilesText,
   kernelGapText,
   kernelOutcome,
   recoveryActionWords,
@@ -3211,6 +3213,13 @@ let branchKernel: {
   restoring: boolean;
 } | null = null;
 
+/** The last activation's answer, while it names files that were deleted. */
+let branchDeleted: { frameId: string; branchId: string; result: unknown } | null = null;
+
+function sentences(...parts: string[]): string {
+  return parts.filter(Boolean).join(LANG === "zh" ? "" : " ");
+}
+
 async function restoreActivatedBranch(): Promise<void> {
   const pending = branchKernel;
   if (!pending || pending.restoring || pending.frameId !== S.currentId) return;
@@ -3272,9 +3281,11 @@ export async function activateSessionBranch(
     pendingReplIdentity.value = null;
     const outcome = kernelOutcome(result);
     branchKernel = outcome.status === "active" ? null : { frameId, branchId, outcome, restoring: false };
+    const deleted = deletedFilesText(result);
+    branchDeleted = deleted ? { frameId, branchId, result } : null;
     await Promise.resolve(laneCall("openConversation", frameId, S.project, { resetHistory: true }));
     // The switch happened: not an error, and no "inspect Recovery" errand.
-    if (S.currentId === frameId) hint(switchedText(name, outcome));
+    if (S.currentId === frameId) hint(sentences(switchedText(name, outcome), deleted));
   } catch (error) {
     if (S.currentId === frameId)
       S.workbenchErrors.branchAction = actionErrorText(error);
@@ -3352,6 +3363,8 @@ async function applySessionRevert(): Promise<void> {
       S.branchUndo = undo;
       renderActionTimeline();
     }
+    const deleted = deletedFilesText(response);
+    if (S.currentId === frameId && deleted) hint(deleted);
   } catch (error) {
     if (S.currentId === frameId)
       S.workbenchErrors.branchAction = actionErrorText(error);
@@ -3378,7 +3391,7 @@ async function undoSessionRevert(): Promise<void> {
   delete S.workbenchErrors.branchAction;
   renderActionTimeline();
   try {
-    await api(`/frames/${frameId}/revert/undo`, {
+    const response = await api(`/frames/${frameId}/revert/undo`, {
       method: "POST",
       body: JSON.stringify({
         branch_id: undo.branch_id,
@@ -3388,7 +3401,10 @@ async function undoSessionRevert(): Promise<void> {
     if (S.currentId !== frameId) return;
     S.branchUndo = null;
     await Promise.resolve(laneCall("openConversation", frameId, S.project, { resetHistory: true }));
-    if (S.currentId === frameId) hint(t("branch.undone"));
+    const undone = t("branch.undone"),
+      deleted = deletedFilesText(response);
+    if (S.currentId === frameId)
+      hint(deleted ? sentences(undone + (LANG === "zh" ? "。" : "."), deleted) : undone);
   } catch (error) {
     if (S.currentId === frameId)
       S.workbenchErrors.branchAction = actionErrorText(error);
@@ -3405,6 +3421,9 @@ function branchKernelNotice(pending: NonNullable<typeof branchKernel>): HTMLElem
   const box = el("div", "branch-kernel-gap");
   box.setAttribute("role", "status");
   box.appendChild(el("span", null, kernelGapText(pending.outcome)));
+  // Otherwise "Restart kernel and restore" is tried again and again.
+  const changed = changedFilesText(pending.outcome);
+  if (changed) box.appendChild(el("span", null, changed));
   if (pending.outcome.status !== "active") {
     const button = disabledWorkbenchButton(
       pending.restoring ? branchT("branch.restoring") : branchT("branch.restoreKernel"),
@@ -3524,6 +3543,16 @@ export function renderBranchPanel(): HTMLElement {
       branchKernel.branchId === branch.branch_id
     )
       row.appendChild(branchKernelNotice(branchKernel));
+    if (
+      branchDeleted &&
+      branch.branch_id === state.branch_id &&
+      branchDeleted.frameId === S.currentId &&
+      branchDeleted.branchId === branch.branch_id
+    ) {
+      const gone = el("div", "branch-files-gone", deletedFilesText(branchDeleted.result));
+      gone.setAttribute("role", "status");
+      row.appendChild(gone);
+    }
     const cps = el("div", "checkpoint-list"),
       allCheckpoints = branch.checkpoints || [];
     const checkpointRow = (cp: any) => {

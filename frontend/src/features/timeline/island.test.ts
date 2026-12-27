@@ -49,6 +49,7 @@ import {
   sanitizeBranches,
   sanitizeContext,
   sanitizeRecoveryActions,
+  sanitizeRevertPreview,
   sanitizeSecurity,
 } from "./sanitize";
 import { branchT, provenanceT } from "../execution/copy";
@@ -1881,6 +1882,85 @@ describe("switching to another branch", () => {
     });
     expect(renderBranchPanel().querySelector(".branch-kernel-gap")!.textContent).toBe(branchT("branch.restored"));
     expect(button(branchT("branch.restoreKernel"))).toBeNull();
+  });
+
+  it("names a deleted file that the branch had, in the hint and beside the branch", async () => {
+    const { hints } = onRootBranch(true);
+    stubApi((path, method) =>
+      method === "POST" && path.endsWith("/activate")
+        ? {
+            ok: true,
+            status: "active",
+            current_branch_id: "br-fork1234567890",
+            dimensions: {
+              artifacts: { applied: true, missing: ["mine.txt"], missing_count: 1 },
+              namespace: { applied: true, status: "active", issues: [] },
+            },
+          }
+        : undefined,
+    );
+    button(t("branch.activate"))!.click();
+    await flush();
+    await flush();
+    const gone = branchT("branch.deletedFiles", "mine.txt");
+    expect(hints.at(-1)).toEqual([branchT("branch.switched", "Fit the Cox model") + " " + gone, undefined]);
+
+    S.branchState = sanitizeBranches(projection("br-fork1234567890"));
+    const panel = renderBranchPanel();
+    expect(panel.querySelector(".branch-files-gone")!.textContent).toBe(gone);
+    // The kernel lost nothing, so there is nothing to restore.
+    expect(panel.querySelector(".branch-kernel-gap")).toBeNull();
+
+    // Another branch did not lose it.
+    S.branchState = sanitizeBranches(projection("frame-b"));
+    expect(renderBranchPanel().querySelector(".branch-files-gone")).toBeNull();
+  });
+
+  it("names a deleted file that a revert, or its undo, could not bring back", async () => {
+    const { hints } = onRootBranch(true);
+    S.branchState = {
+      ...sanitizeBranches({ ...projection("frame-b"), capabilities: { revert: { enabled: true } } }),
+      revert_preview: sanitizeRevertPreview({ branch_id: "frame-b", target_checkpoint_id: "cp-old", can_apply: true }),
+    };
+    stubApi((_path, method) =>
+      method === "POST"
+        ? {
+            ok: true,
+            checkpoint: { branch_id: "frame-b", checkpoint_id: "cp-reverted" },
+            projection: { artifacts: { applied: true, missing: ["mine.txt"], missing_count: 1 } },
+          }
+        : undefined,
+    );
+    const gone = branchT("branch.deletedFiles", "mine.txt");
+    button(t("branch.revert"))!.click();
+    await flush();
+    await flush();
+    expect(hints.at(-1)).toEqual([gone, undefined]);
+
+    button(t("branch.undo"))!.click();
+    await flush();
+    await flush();
+    expect(hints.at(-1)).toEqual([t("branch.undone") + ". " + gone, undefined]);
+  });
+
+  it("says that a cell was not replayed because a file it had read was changed", async () => {
+    onRootBranch(true);
+    const issues = [
+      { type: "non_replayable", files: ["a.csv"] },
+      { type: "missing_symbols", names: ["total"] },
+    ];
+    stubApi((path, method) =>
+      method === "POST" && path.endsWith("/activate")
+        ? { ...partial, dimensions: { namespace: { applied: false, status: "partial", issues } } }
+        : undefined,
+    );
+    button(t("branch.activate"))!.click();
+    await flush();
+    await flush();
+    S.branchState = sanitizeBranches(projection("br-fork1234567890"));
+    const notice = renderBranchPanel().querySelector(".branch-kernel-gap")!;
+    expect(notice.textContent).toContain(branchT("branch.kernelGap", "total"));
+    expect(notice.textContent).toContain(branchT("branch.kernelGapChanged", "a.csv"));
   });
 
   it("does not ask twice for a branch its caller already confirmed, and says whether it switched (VIEW-2)", async () => {
