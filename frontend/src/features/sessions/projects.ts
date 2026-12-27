@@ -535,8 +535,12 @@ function showProjectModalError(text: string): void {
   }
   box.textContent = text;
   box.classList.toggle("hidden", !text);
-  // The form scrolls on a short screen; bring the refusal into view.
-  if (text && typeof box.scrollIntoView === "function") box.scrollIntoView({ block: "nearest" });
+  if (!text) return;
+  // The form scrolls on a short screen. Its last row is the buttons under the
+  // refusal: bring both into view, and the refusal where only one fits.
+  const form = box.parentElement;
+  if (form) form.scrollTop = form.scrollHeight;
+  if (typeof box.scrollIntoView === "function") box.scrollIntoView({ block: "nearest" });
 }
 
 export async function submitProjectModal(): Promise<void> {
@@ -581,16 +585,48 @@ export async function submitProjectModal(): Promise<void> {
   }
 }
 
+/**
+ * Before it deletes a linked project, the server saves the local history into
+ * the folder once more, and keeps the project when it cannot. Unlinking the
+ * folder drops that save. A project with no folder can get the same refusal,
+ * while another project's folder does not answer: it has nothing to unlink.
+ */
+function deletionRefusalText(id: string, error: unknown): string {
+  const detail = apiErrorText(error);
+  const unsaved = (error as { code?: unknown } | null)?.code === "project_history_save_failed";
+  const linked = (projects.value as ProjectLike[]).some((p) => (p.project_id || p.id) === id && p.folder_path);
+  return t("toast.deleteFailed", unsaved && linked ? projectFilesCopy("deleteHistoryUnsaved", detail) : detail);
+}
+
+/**
+ * A refusal is shown inside the dialog, which stays open and covers the status
+ * line. Stopping what the project still runs can take seconds, so the button
+ * takes no second click meanwhile. The person may also have left the dialog by
+ * then (Escape only hides it) or opened it for another project: that one is
+ * neither written to nor closed.
+ */
 export async function deleteProject(id: string): Promise<void> {
+  const btn = $("#pm-delete") as HTMLButtonElement | null;
+  const shown = () => editingProject.value === id && !$("#proj-modal")?.classList.contains("hidden");
+  if (btn) btn.disabled = true;
+  showProjectModalError("");
   try {
     await api("/projects/" + id, { method: "DELETE" });
-    closeProjectModal();
+    if (editingProject.value === id) closeProjectModal();
     await loadProjects();
     if (project.value === id) {
       project.value = null;
       showDashboard();
     } else renderProjMenu();
   } catch (e) {
-    hint(t("toast.deleteFailed", apiErrorText(e)), true);
+    const text = deletionRefusalText(id, e);
+    if (shown()) showProjectModalError(text);
+    else hint(text, true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      // Browsers take the focus off a button that is disabled under it.
+      if (shown() && document.activeElement === document.body) btn.focus({ preventScroll: true });
+    }
   }
 }

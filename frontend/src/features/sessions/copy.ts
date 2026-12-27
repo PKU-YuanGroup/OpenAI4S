@@ -45,6 +45,7 @@ export const projectFilesCopy = copyLookup({
     overlapsData: "A project folder cannot contain, or be inside, the OpenAI4S data folder.",
     localOnly: "Project folders are available only when OpenAI4S runs on this computer for one user.",
     accessDenied: "OpenAI4S cannot read this folder. On macOS, allow the app or terminal that runs OpenAI4S in System Settings → Privacy & Security → Files and Folders.",
+    deleteHistoryUnsaved: "the local history could not be saved to the project folder. To delete the project without this last save, first remove the path from the “Project folder” field in Project settings and press Save. The files in the folder are kept. Details: {0}",
   },
   zh: {
     folder: "项目文件夹（可选）",
@@ -88,6 +89,7 @@ export const projectFilesCopy = copyLookup({
     overlapsData: "项目文件夹不能包含 OpenAI4S 数据目录，也不能位于其中。",
     localOnly: "项目文件夹仅在 OpenAI4S 以本机单用户方式运行时可用。",
     accessDenied: "OpenAI4S 无法读取这个文件夹。在 macOS 上，请在「系统设置 → 隐私与安全性 → 文件与文件夹」中允许运行 OpenAI4S 的应用或终端访问它。",
+    deleteHistoryUnsaved: "本地历史没能存进项目文件夹。不需要再存的话，请先在项目设置中删掉「项目文件夹」一栏里的路径并点「保存」，再删除项目；文件夹里的文件都会保留。详情：{0}",
   },
 });
 

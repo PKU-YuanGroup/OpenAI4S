@@ -115,6 +115,13 @@ What else changes:
   Restoring, renaming, deleting, uploading and importing files give this reason in
   the interface's language, and a refused restore gives it in the version history,
   which used to cover it.
+- **Deleting a project from its settings.** Before it deletes a project that has a
+  project folder, the server saves the local history into that folder, and keeps
+  the project when it cannot, for example because the folder was moved. Project
+  settings now gives this reason in the interface's language, with the way to
+  delete the project all the same: remove the path of the project folder, press
+  Save, then delete. The files in the folder are kept. In 1.0.4 the dialog covered
+  the reason, so Delete seemed to do nothing.
 - **Stopping a kernel.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says

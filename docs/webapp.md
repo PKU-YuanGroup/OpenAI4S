@@ -255,6 +255,8 @@ Downloads 排在最前，并默认隐藏以 `.` 开头的文件夹，勾选“�
 历史记录是持久化数据库的自动副本，强制终止进程时可能落后于最后一次写入；
 再次启动会从仍存在的数据库补存。手动“立即保存”会等待保存结果。
 删除前最后保存失败时，会保留原会话并提示重试，避免丢失未归档内容。
+从项目设置中删除项目时，对话框会说明没有删除的原因；先解除本地文件夹绑定，
+删除时就不再需要这次保存。
 
 Linked projects automatically keep local history in `<project>/.openai4s/`.
 The **Local history** menu shows actual save status, supports an explicit save,
@@ -285,7 +287,9 @@ folder in Project settings to delete without archiving (the existing history
 stays in the folder). Autosave is a secondary copy of
 the live database and may lag an abrupt process exit; startup retries from
 the retained database. A failed final save blocks deletion while keeping the
-original session available for retry.
+original session available for retry. When a project is deleted from Project
+settings, the dialog says why it was kept; a project whose folder is unlinked
+first is deleted without this save.
 
 The agent uses `project_list_dir`, `project_glob`, `project_grep`, and
 `project_read_file` with paths relative to the current session's project.
