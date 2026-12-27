@@ -113,15 +113,16 @@ Four changes can need an edit in your own scripts:
   job may still be running there, on whichever branch, `DELETE /frames/{id}`,
   `DELETE /frames/{id}/branches/{branch_id}` and `DELETE /projects/{id}` now
   answer `409 remote_jobs_running` and delete nothing. The answer says how many
-  jobs there are and where. A script that means to leave them sends the request
-  again with `?leave_remote_jobs=1`. The page asks a second time instead, and
-  says how to stop them. The old `app.js` UI (`OPENAI4S_WEBUI=legacy`) does
-  neither. It only shows the refusal: to stop a job, or to delete all the same,
-  open the default workbench. Jobs that 1.0.4 left behind in this way are still
-  not listed. If you deleted something while its jobs were running, look for them
-  on the host, or in the provider's own console. A Cell or a sub-agent that has
-  been stopped, by you or by a deletion, can submit no more jobs; 1.0.4 sent one
-  that came after the interrupt.
+  jobs there are and where. If the record of jobs cannot be read, they answer
+  `503 compute_record_unavailable` and delete nothing either. A script that means
+  to leave the jobs sends the request again with `?leave_remote_jobs=1`. The page
+  asks a second time instead, and says how to stop them. The old `app.js` UI
+  (`OPENAI4S_WEBUI=legacy`) does neither. It only shows the refusal: to stop a
+  job, or to delete all the same, open the default workbench. Jobs that 1.0.4
+  left behind in this way are still not listed. If you deleted something while
+  its jobs were running, look for them on the host, or in the provider's own
+  console. A Cell or a sub-agent that has been stopped, by you or by a deletion,
+  can submit no more jobs; 1.0.4 sent one that came after the interrupt.
 
 What else changes:
 
@@ -398,7 +399,7 @@ What else changes:
   the reason, so Delete seemed to do nothing. While the folder of one project did
   not answer, for example on a network drive, 1.0.4 also refused to delete any
   other session or project. One without a project folder is now deleted at once.
-- **Stopping a kernel.** The question before it, in the Notebook and in the
+- **What a stop cancels.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
   that the stop is not confirmed and does not send it again.
@@ -465,12 +466,20 @@ What else changes:
   page names the files that were deleted. A deletion or a new name still goes for
   all branches of the session. A remote job's files that arrive after you have left
   its branch are listed when you open that branch again. A file that 1.0.4 had
-  already dropped from the list does not come back by itself: it is still in the
+  already dropped from the list may not come back by itself: it is still in the
   branch's folder, and `host.save_artifact("name")` in a Cell lists it again.
   Variables are restored by running Cells again, as before, but no longer a Cell
   that read a file which was changed, renamed or deleted since: the variable could
   come back with a value that it had never had, and was reported as restored. The
   page names these files as well.
+- **Uploading a file whose name another branch has.** In 1.0.4 and earlier, the
+  upload failed (`upload commit failed`) when another branch of the session had
+  got a file of that name after the two had parted. So did uploading a file again
+  after a revert had taken it back. From then on OpenAI4S did not start any more
+  and said `artifact upload recovery could not be verified`. Such an upload now
+  goes through, and the other branch keeps its own file. If your OpenAI4S does
+  not start for this reason, it starts after the upgrade, and you have nothing
+  else to do. The file of the failed upload was not kept: upload it again.
 - **What an API client sees change.**
   `POST /frames/{fid}/compute/tasks/{job_id}/cancel` answers 409
   `already_terminal`, with how the job ended in `task`, for a job of this
