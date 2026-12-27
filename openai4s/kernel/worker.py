@@ -44,6 +44,7 @@ import sys
 import threading
 import time
 import traceback
+import types
 from functools import partial
 
 # A remote source-checkout worker is launched by its absolute script path with
@@ -724,6 +725,23 @@ def host_call(method: str, args: list) -> object:
 # --- cell bookkeeping ------------------------------------------------------
 
 _NS: dict = {"__name__": "__openai4s__", "__builtins__": __builtins__}
+
+
+class _CellModule(types.ModuleType):
+    """The module that the classes of the cells say they are from.
+
+    dataclasses and typing read its `__dict__` to find the names in an annotation
+    that is text. It has no attributes, though: no other process has this module, so
+    pickle must refuse at once what a cell defines, and cloudpickle has to send it
+    whole. With attributes, a pool of processes would wait forever for a function.
+    """
+
+    @property
+    def __dict__(self):
+        return _NS
+
+
+sys.modules["__openai4s__"] = _CellModule("__openai4s__")
 _CELL_SEQ = 0
 _LIVE_TAGS: list[str] = []
 _SKILL_LOAD_EVENT_STATE: list[object] = [None, 0]

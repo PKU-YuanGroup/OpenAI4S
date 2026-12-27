@@ -825,6 +825,37 @@ def test_a_dataclass_can_be_defined_in_a_cell():
         assert k.execute(own + "g.__annotations__")["stdout"] == "{'x': 'int'}\n"
 
 
+def test_annotations_that_are_text_name_what_the_cells_have():
+    """In quotes, or after the cell's own `from __future__ import annotations`.
+    dataclasses looks for the names in the module that the class says it is from,
+    and there was none. Pickle finds nothing in it still: a function of a cell that
+    it took would leave a pool of processes waiting for good."""
+    text = (
+        "from dataclasses import dataclass, fields\n"
+        "from typing import ClassVar, get_type_hints\n"
+        "import pickle\n"
+        "@dataclass\n"
+        "class {0}:\n"
+        "    kinds: 'ClassVar[int]' = 7\n"
+        "    value: 'int' = 0\n"
+        "    next: '{0} | None' = None\n"
+        "print({0}(1, {0}(2)), len(fields({0})), get_type_hints({0})['value'])\n"
+    )
+    with Kernel(dispatcher=_echo_dispatcher) as k:
+        for name, code in (
+            ("Node", text),
+            ("Leaf", "from __future__ import annotations\n" + text.replace("'", "")),
+        ):
+            code = code.replace("[value]", "['value']").format(name)
+            shown = (
+                f"{name}(value=1, next={name}(value=2, next=None)) 2 <class 'int'>\n"
+            )
+            result = k.execute(code)
+            assert (result["error"], result["stdout"]) == (None, shown)
+            refused = k.execute(f"pickle.dumps({name}(1))")["error"]
+            assert "pickle" in refused.lower() and name in refused
+
+
 def test_display_prints_each_object_and_is_not_a_listed_variable():
     with Kernel(dispatcher=_echo_dispatcher) as k:
         assert k.execute("display(1, 'x')")["stdout"] == "1\n'x'\n"
