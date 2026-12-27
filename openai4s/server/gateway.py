@@ -3857,10 +3857,10 @@ class SessionRunner:
         The manager does **not** register artifacts -- this docstring used to say
         it did, so a person clicking Refresh got the bytes published into
         `hpc/<job_id>/` and no Artifact version, no Timeline entry and no lineage.
-        The files are registered here, and only those that this call collected, or
-        that a Cell or a sub-agent did while it waited: a Cell may be writing others
-        meanwhile. A call that fails halfway does not say which it had, so the job's
-        folder is read before it as well.
+        The files are registered here: those that this call collected, and those that
+        somebody else did while it waited and does not list soon. No others are, as a
+        Cell may be writing them. A call that fails halfway does not say which it had,
+        so the job's folder is read before it as well.
 
         The manager is built with this session's workspace, so its owner scope
         is the same one the listing reads. A job id belonging to another
@@ -4013,8 +4013,10 @@ class SessionRunner:
                         artifact_receipts=receipts,
                     )
                 except Exception as error:  # noqa: BLE001
-                    # Capture must not convert a successful harvest into an error;
-                    # the files remain on disk and the next capture will see them.
+                    # Capture must not convert a successful harvest into an error.
+                    # The files are on disk. A Cell that was running when they came, or
+                    # a poll that waited for the job, lists them; if there was none,
+                    # they are not listed.
                     record_diagnostic(
                         error,
                         surface="compute:refresh_capture",

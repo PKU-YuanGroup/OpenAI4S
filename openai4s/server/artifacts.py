@@ -18,7 +18,7 @@ import time
 import uuid
 import weakref
 from collections.abc import Container, Iterable, Mapping
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -368,24 +368,32 @@ class _Baseline(dict[str, WorkspaceFileState]):
 
     ``evidence`` is what is known of this run. Once it is ``over``, ``lists`` has the
     files that it puts on the list, and ``wrote`` the ones that it surely wrote.
+
+    A ``background`` run can go on for hours. ``looking`` is held while any run looks
+    through the workspace, when it begins and when it is over: until it has done so,
+    nobody can tell which files it is going to list.
     """
 
     __slots__ = (
         "__weakref__",
         "alone",
+        "background",
         "collected",
         "evidence",
         "left",
         "lists",
+        "looking",
         "over",
         "started",
         "workspace",
         "wrote",
     )
 
-    def __init__(self, workspace: str) -> None:
+    def __init__(self, workspace: str, *, background: bool = False) -> None:
         super().__init__()
         self.workspace = workspace
+        self.background = background
+        self.looking = threading.Lock()
         self.collected: dict[str, WorkspaceFileState | None] = {}
         self.started = time.time()
         self.alone = True
@@ -2286,6 +2294,37 @@ class ArtifactManager:
         target = Path(os.path.abspath(target))
         return target if target.parent == root else None
 
+    def _attach_drawn(
+        self,
+        session: ArtifactSession,
+        relative: str,
+        metadata: dict,
+        *,
+        figure: bool = False,
+    ) -> None:
+        """Keep what a kernel has staged for a figure with this version of it.
+
+        That belongs to what the kernel drew itself, and not to the bytes that a remote
+        job left under the same name. ``figure``: the kernel captured it by itself.
+        """
+        version_id = metadata.get("version_id")
+        if not version_id:
+            return
+        # H-21: a raster image the Cell saved itself has a twin
+        # when its savefig staged one (`stage_vector_twin`).
+        if figure or relative.lower().endswith(_RASTER_TWIN_SUFFIXES):
+            twin = self.attach_vector_twin(str(version_id), session.workspace, relative)
+            if twin is not None:
+                metadata["vector_twin"] = twin
+        # H-90: a PDF figure the Cell saved has a first-page PNG
+        # when its savefig staged one (`stage_page_preview`).
+        if relative.lower().endswith(".pdf"):
+            preview = self.attach_page_preview(
+                str(version_id), session.workspace, relative
+            )
+            if preview is not None:
+                metadata["page_preview"] = True
+
     def attach_page_preview(
         self, version_id: str, workspace: Path, relative: str
     ) -> dict | None:
@@ -3882,9 +3921,7 @@ class ArtifactManager:
         and people do. So a file names a machine only if it is known who wrote it.
         ``kernel`` tells which one the job ran in.
         """
-        after = self._file_identities(session.workspace)
-        changed = self._changed_since(before, after)
-        self._settle_run(session, before, after, changed)
+        after, changed = self._look_what_changed(session, before)
         own: _Remote = []
         if isinstance(before, _Baseline) and before.wrote:
             own = before.remote
@@ -3906,7 +3943,7 @@ class ArtifactManager:
         for raw in sorted(changed):
             path = Path(raw)
             try:
-                with self._only_one_registers({raw}):
+                with self._only_one_registers(raw):
                     listed = self._listed_version(session, path)
                     remote = self._computed_where(session, before, raw, after[raw], own)
                     if listed is not None and (
@@ -3930,16 +3967,21 @@ class ArtifactManager:
                 records.append(record)
         return records
 
-    def snapshot(self, workspace: Path) -> WorkspaceSnapshot:
+    def snapshot(
+        self, workspace: Path, *, background: bool = False
+    ) -> WorkspaceSnapshot:
         """Take stock of the workspace before a run, which others get to know of."""
-        baseline = _Baseline(self._claim_workspace_key(workspace))
-        with self._baseline_lock:
-            for run in self._open_baselines.values():
-                if run.workspace == baseline.workspace and not run.over:
-                    run.alone = baseline.alone = False
-            # Before the walk: files can arrive in a part that it has passed.
-            self._open_baselines[id(baseline)] = baseline
-        baseline.update(self._file_identities(workspace))
+        baseline = _Baseline(
+            self._claim_workspace_key(workspace), background=background
+        )
+        with baseline.looking:
+            with self._baseline_lock:
+                for run in self._open_baselines.values():
+                    if run.workspace == baseline.workspace and not run.over:
+                        run.alone = baseline.alone = False
+                # Before the walk: files can arrive in a part that it has passed.
+                self._open_baselines[id(baseline)] = baseline
+            baseline.update(self._file_identities(workspace))
         return baseline
 
     def _file_identities(self, workspace: Path) -> WorkspaceSnapshot:
@@ -3968,6 +4010,19 @@ class ArtifactManager:
             if fingerprint is not None:
                 result[str(path)] = fingerprint
         return result
+
+    def _look_what_changed(
+        self,
+        session: ArtifactSession,
+        before: WorkspaceSnapshot,
+        produced: Iterable[str] = (),
+    ) -> tuple[WorkspaceSnapshot, list[str]]:
+        """What the workspace is after a run, and which files that has changed."""
+        with before.looking if isinstance(before, _Baseline) else nullcontext():
+            after = self._file_identities(session.workspace)
+            changed = self._changed_since(before, after)
+            self._settle_run(session, before, after, changed, produced)
+        return after, changed
 
     def _settle_run(
         self,
@@ -4056,28 +4111,26 @@ class ArtifactManager:
         return ask if callable(ask) and not self.trusted_delivery else None
 
     @contextmanager
-    def _only_one_registers(self, paths: set[str]) -> Iterator[None]:
-        """Look which of these files are on the list, and add the others, in one go.
+    def _only_one_registers(self, path: str) -> Iterator[None]:
+        """Look whether this file is on the list, and add it if not, in one go.
 
-        Else a background Cell that ends while a job's files are being registered can
+        Else a background Cell that ends while somebody lists a job's files for it can
         find that one is not on the list yet, and add it a second time.
         """
         with self._registered:
-            self._registered.wait_for(lambda: self._registering.isdisjoint(paths))
-            self._registering |= paths
+            self._registered.wait_for(lambda: path not in self._registering)
+            self._registering.add(path)
         try:
             yield
         finally:
             with self._registered:
-                self._registering -= paths
+                self._registering.remove(path)
                 self._registered.notify_all()
 
-    def _listed_version(
-        self, session: ArtifactSession, path: Path, checksum: str | None = None
+    def _current_version(
+        self, session: ArtifactSession, path: Path
     ) -> dict[str, Any] | None:
-        """The current version of a file, if the file still has its bytes.
-
-        With a ``checksum``, if the version has the bytes that this one is of.
+        """The version of a file that is on the list.
 
         Versions are current for the branch that is open. If it is not the one of
         ``session``, nothing is known about that one, and None is the answer.
@@ -4087,8 +4140,6 @@ class ArtifactManager:
         )
         version_id = artifact.get("latest_version_id") if artifact else None
         head = self.store.version_meta(version_id) if version_id else None
-        if not head or head.get("checksum") != (checksum or self.checksum(path)):
-            return None
         # Asked last. If somebody switches meanwhile, the file gets a version too
         # many, and not one too few.
         branch_id = getattr(session, "branch_id", None)
@@ -4097,6 +4148,13 @@ class ArtifactManager:
         ):
             return None
         return head
+
+    def _listed_version(
+        self, session: ArtifactSession, path: Path
+    ) -> dict[str, Any] | None:
+        """The current version of a file, if the file still has its bytes."""
+        head = self._current_version(session, path)
+        return head if head and head.get("checksum") == self.checksum(path) else None
 
     def _listed_where(self, version: Mapping[str, Any]) -> _Remote:
         """Where a version says that it was computed."""
@@ -4129,30 +4187,6 @@ class ArtifactManager:
         poll.update(self.files_in(workspace, folder))
         return poll
 
-    def left_unregistered(
-        self, before: WorkspaceSnapshot, arrived: Mapping[str, str | None]
-    ) -> dict[str, str | None]:
-        """The files that somebody else brought in since, and that nobody lists now.
-
-        A refresh, a cancel and the agent's own calls say what they bring in, and
-        register it. ``None`` tells that this has failed. A Cell and a sub-agent say
-        nothing: the Cell would list the files when it ends, which can be hours from
-        now, and a sub-agent that goes on by itself never does. ``arrived`` has what
-        came in while the agent waited, with the checksums on the job's record. One
-        that has none there could not be read.
-
-        What has failed can be files of another job. Nothing tells what that has left
-        in them, and an empty checksum says so: it is not the one of any bytes.
-        """
-        with self._baseline_lock:
-            announced = dict(getattr(before, "collected", {}))
-        failed = [path for path, identity in announced.items() if identity is None]
-        return {path: arrived.get(path) or "" for path in failed} | {
-            path: checksum
-            for path, checksum in arrived.items()
-            if path not in announced and checksum is not None
-        }
-
     def brought_in(
         self,
         workspace: Path,
@@ -4164,35 +4198,55 @@ class ArtifactManager:
     ) -> dict[str, str | None]:
         """The files to register after a poll of a job, which began with ``watch``.
 
-        Its own, and what somebody else brought in while it waited and does not
-        register now, with the checksum that it came with.
+        Its own, with ``None``, and what somebody else brought in while it waited, with
+        the checksum that the job's record has. A file without one there could not be
+        read. A refresh, a cancel and the agent's own calls say what they bring in, and
+        register it, so that is left out. ``None`` tells the poll that this has failed.
+        Those can be files of another job. Nothing tells what that has left in them, and
+        an empty checksum says so: it is not the one of any bytes.
         """
         after = self.files_in(workspace, folder)
-        mine = compute_tasks.collected_files(
-            before, after, outcome, published=published
-        )
+        own = compute_tasks.collected_files(before, after, outcome, published=published)
         others = compute_tasks.files_of_another_poll(before, after, outcome)
-        return {**dict.fromkeys(mine), **self.left_unregistered(before, others)}
+        with self._baseline_lock:
+            announced = dict(getattr(before, "collected", {}))
+        failed = [path for path, identity in announced.items() if identity is None]
+        return (
+            dict.fromkeys(failed, "")
+            | {
+                path: checksum
+                for path, checksum in others.items()
+                if checksum is not None and announced.get(path) != after[path]
+            }
+            | dict.fromkeys(own)
+        )
 
-    def _a_run_will_list(
-        self, workspace: Path, path: str, identity: WorkspaceFileState
-    ) -> bool:
-        """Whether a run puts this file on the list when it ends.
+    def _a_run_lists(self, workspace: Path, path: str, *, soon: bool) -> bool:
+        """Whether a run puts this file, as it is now, on the list by itself.
 
-        ``identity`` is what the file is now. The rule is that of ``_changed_since``,
-        for a single file.
+        The rule is that of ``_changed_since``, for a single file. ``soon``: a
+        background run that is not over does not count.
         """
         key = self._claim_workspace_key(workspace)
         with self._baseline_lock:
-            return any(
-                (
-                    path in run.lists
-                    if run.over
-                    else identity not in (run.get(path), run.collected.get(path))
-                )
-                for run in self._open_baselines.values()
-                if run.workspace == key
-            )
+            runs = [
+                run for run in self._open_baselines.values() if run.workspace == key
+            ]
+        for run in runs:
+            with run.looking:
+                # Not any sooner: it can have changed before the run came to it.
+                identity = self._live_fingerprint(Path(path))
+                with self._baseline_lock:
+                    if run.over:
+                        lists = path in run.lists
+                    elif soon and run.background:
+                        lists = False
+                    else:
+                        known = (run.get(path), run.collected.get(path))
+                        lists = identity not in known
+            if lists:
+                return True
+        return False
 
     def files_in(self, workspace: Path, folder: str) -> WorkspaceSnapshot:
         """The identity of every file in one folder of the workspace.
@@ -4213,24 +4267,19 @@ class ArtifactManager:
         return found
 
     def _changed_since(
-        self,
-        before: WorkspaceSnapshot,
-        after: WorkspaceSnapshot,
-        promised: Container[str] = (),
+        self, before: WorkspaceSnapshot, after: WorkspaceSnapshot
     ) -> list[str]:
         """What a run changed, by the workspace before and after it.
 
         A remote job's files that somebody else brought in meanwhile are theirs
-        to register, for as long as the run does not write to them. ``promised`` has
-        the files that the run brought in itself, and has a receipt for each.
+        to register, for as long as the run does not write to them.
         """
         with self._baseline_lock:
             collected = dict(getattr(before, "collected", {}))
         return [
             path
             for path, identity in after.items()
-            if identity != before.get(path)
-            and (path in promised or identity != collected.get(path))
+            if identity not in (before.get(path), collected.get(path))
         ]
 
     def expect_collected(self, workspace: Path, staging: Path, name: str) -> None:
@@ -4240,7 +4289,6 @@ class ArtifactManager:
         run that ended after they had arrived, and before anybody could register
         them, listed all of them as its own.
         """
-        key = self._claim_workspace_key(workspace)
         root = harvest_root_name(workspace)
         arriving: WorkspaceSnapshot = {}
         for parent, _folders, names in os.walk(staging):
@@ -4250,34 +4298,42 @@ class ArtifactManager:
                 if identity is not None:
                     there = os.path.normpath(os.path.join(root, name, inside, file))
                     arriving[str(workspace / there)] = identity
+        self._tell_runs(workspace, arriving)
+
+    def _tell_runs(
+        self, workspace: Path, collected: Mapping[str, WorkspaceFileState | None]
+    ) -> None:
+        """Tell the runs under way of a job's files that somebody registers."""
+        key = self._claim_workspace_key(workspace)
         with self._baseline_lock:
             for run in self._open_baselines.values():
                 if run.workspace == key:
-                    run.collected.update(arriving)
+                    run.collected.update(collected)
 
     @contextmanager
     def _kept_from_runs(
-        self, workspace: Path, collected: WorkspaceSnapshot
+        self, session: ArtifactSession, paths: Iterable[str]
     ) -> Iterator[None]:
         """Keep the runs under way from registering these files as their own.
 
         They are told first, since registering a large file takes seconds and a
         run can end in them. They are told as well when registering fails: such a
-        run is then the last one that can put the files on the list.
+        run is then the last one that can put the files on the list. Those that are
+        there by then are not left to it, but it may list one twice if it ends at once.
         """
-        key = self._claim_workspace_key(workspace)
-        with self._baseline_lock:
-            runs = [
-                run for run in self._open_baselines.values() if run.workspace == key
-            ]
-            for run in runs:
-                run.collected.update(collected)
+        collected = {
+            path: identity
+            for path in paths
+            if (identity := self._live_fingerprint(Path(path))) is not None
+        }
+        self._tell_runs(session.workspace, collected)
         try:
             yield
         except BaseException:
-            with self._baseline_lock:
-                for run in runs:
-                    run.collected.update(dict.fromkeys(collected))
+            self._tell_runs(session.workspace, dict.fromkeys(collected))
+            for path in self._unlisted(session, collected):
+                del collected[path]
+            self._tell_runs(session.workspace, collected)
             raise
 
     @staticmethod
@@ -4485,6 +4541,26 @@ class ArtifactManager:
         if claim.failed:
             raise ArtifactOperationError(500, "delegated artifact capture failed")
         return True
+
+    def _without_delegated_claims(
+        self, paths: list[Path], workspace: Path, *, consume_success: bool
+    ) -> list[Path]:
+        """The ones that no sub-agent has registered itself. Raises if one has failed."""
+
+        workspace_key = self._claim_workspace_key(workspace)
+        with self._delegated_claim_lock:
+            claim_overflow = workspace_key in self._delegated_claim_overflow
+        if paths and claim_overflow:
+            raise ArtifactOperationError(
+                500, "delegated artifact claim capacity exceeded"
+            )
+        return [
+            path
+            for path in paths
+            if not self._matches_delegated_claim(
+                path, workspace=workspace, consume_success=consume_success
+            )
+        ]
 
     def delegated_cell_hooks(
         self,
@@ -4885,13 +4961,9 @@ class ArtifactManager:
         cell_failed: bool = False,
         producer_for_path: Callable[[Path], str | None] | None = None,
         only: Container[str] | None = None,
-        came_with: Mapping[str, str] | None = None,
     ) -> CaptureResult:
-        """Register the files a Cell changed, or ``only`` the ones named.
-
-        ``came_with`` has the checksums that files of a remote job came with, by path.
-        They are the ones that somebody else brought in, and each is looked at once
-        more when it is registered (see :meth:`_take`).
+        """Register the files a Cell changed, or ``only`` the ones named, which a remote
+        job left there.
 
         ``producer_for_path`` (H-76) names, per changed file, a delegated
         child frame whose own kernel wrote it; that file is registered under
@@ -4902,7 +4974,6 @@ class ArtifactManager:
         :func:`keep_run_evidence`), and only its own files say so.
         ``drain_remote_provenance`` gives what no run asked for.
         """
-        came_with = came_with or {}
         receipt_map = (
             artifact_receipt_map(artifact_receipts.values())
             if artifact_receipts
@@ -4933,32 +5004,14 @@ class ArtifactManager:
                         )
             except Exception:  # noqa: BLE001 — capture is best-effort
                 figures = []
-        after = self._file_identities(session.workspace)
-        run = before if isinstance(before, _Baseline) else None
-        jobs = session.workspace / harvest_root_name(session.workspace)
-        promised = {str(session.workspace / name) for name in receipt_map}
-        changed_paths = self._changed_since(before, after, promised)
-        self._settle_run(
-            session, before, after, changed_paths, (*figures, *receipt_map)
+        after, changed_paths = self._look_what_changed(
+            session, before, (*figures, *receipt_map)
         )
         changed = [Path(path) for path in changed_paths if only is None or path in only]
         if honor_delegated_claims:
-            workspace_key = self._claim_workspace_key(session.workspace)
-            with self._delegated_claim_lock:
-                claim_overflow = workspace_key in self._delegated_claim_overflow
-            if changed and claim_overflow:
-                raise ArtifactOperationError(
-                    500, "delegated artifact claim capacity exceeded"
-                )
-            changed = [
-                path
-                for path in changed
-                if not self._matches_delegated_claim(
-                    path,
-                    workspace=session.workspace,
-                    consume_success=producer_frame_id is None,
-                )
-            ]
+            changed = self._without_delegated_claims(
+                changed, session.workspace, consume_success=producer_frame_id is None
+            )
         changed_by_filename = {
             str(path.relative_to(session.workspace)): path for path in changed
         }
@@ -5103,69 +5156,29 @@ class ArtifactManager:
                     env_snapshot_id = environment(child, "python", remote or [])
                 else:
                     env_snapshot_id = environment(root, language, remote or unasked)
-                of_a_job = run is not None and path.is_relative_to(jobs)
-                with self._only_one_registers({raw} if of_a_job else set()):
-                    # Somebody who waited for the same remote job may have listed the
-                    # file since. They do not know where it is from, but a receipt does.
-                    listed = (
-                        run is not None
-                        and raw in run.collected
-                        and run.collected[raw] in (None, after[raw])
-                        and not self._unlisted(session, {raw}, ())
-                    )
-                    if listed and not receipt:
-                        continue
-                    came_as = came_with.get(raw)
-                    if came_as is not None:
-                        due, frozen = self._take(session, path, came_as)
-                        if not due:
-                            continue
-                    metadata = self.register_file(
-                        session,
-                        path,
-                        cell_id,
-                        emit,
-                        env_snapshot_id=env_snapshot_id,
-                        producer_frame_id=producer,
-                        source=receipt.get("source"),
-                        input_version_ids=receipt_lineage.get(relative),
-                        expected_checksum=(
-                            str(receipt["checksum"])
-                            if receipt.get("checksum")
-                            else None
-                        ),
-                        frozen_snapshot=frozen,
-                        reuse_matching_head=not listed,
-                    )
+                metadata = self.register_file(
+                    session,
+                    path,
+                    cell_id,
+                    emit,
+                    env_snapshot_id=env_snapshot_id,
+                    producer_frame_id=producer,
+                    source=receipt.get("source"),
+                    input_version_ids=receipt_lineage.get(relative),
+                    expected_checksum=(
+                        str(receipt["checksum"]) if receipt.get("checksum") else None
+                    ),
+                    frozen_snapshot=frozen,
+                )
                 if metadata is not None:
                     check = checks_by_file.get(relative)
                     if check is not None:
                         # G-99: shown on the figure's thumbnail in the card.
                         metadata["figure_check"] = check
-                    # What a kernel has staged under this name belongs to what it drew
-                    # itself, and not to the bytes that a remote job left.
-                    drawn_here = metadata.get("version_id") and (
-                        came_as is None or metadata.get("checksum") != came_as
-                    )
-                    # H-21: a raster image the Cell saved itself has a twin
-                    # when its savefig staged one (`stage_vector_twin`).
-                    if drawn_here and (
-                        relative in figure_set
-                        or relative.lower().endswith(_RASTER_TWIN_SUFFIXES)
-                    ):
-                        twin = self.attach_vector_twin(
-                            str(metadata["version_id"]), session.workspace, relative
+                    if only is None:
+                        self._attach_drawn(
+                            session, relative, metadata, figure=relative in figure_set
                         )
-                        if twin is not None:
-                            metadata["vector_twin"] = twin
-                    # H-90: a PDF figure the Cell saved has a first-page PNG
-                    # when its savefig staged one (`stage_page_preview`).
-                    if drawn_here and relative.lower().endswith(".pdf"):
-                        preview = self.attach_page_preview(
-                            str(metadata["version_id"]), session.workspace, relative
-                        )
-                        if preview is not None:
-                            metadata["page_preview"] = True
                     artifacts.append(metadata)
                 if relative not in figure_set:
                     files_written.append(relative)
@@ -5190,7 +5203,7 @@ class ArtifactManager:
         *,
         artifact_receipts: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> CaptureResult:
-        """Register exactly ``paths``, which a remote job left in the workspace.
+        """Register ``paths``, which a remote job left in the workspace, and no others.
 
         :meth:`capture` takes whatever changed since a snapshot. A refresh, a
         cancel or the agent's own poll cannot go by that, because a Cell may have
@@ -5209,9 +5222,8 @@ class ArtifactManager:
         A file that the list has already, with the bytes that it has now, gets no other
         version. Only a receipt has something to add to it.
 
-        For what somebody else brought in, ``paths`` has the checksum that each file
-        came with. A Cell may be writing to them by now. What it has changed is left to
-        it (see :meth:`_not_left_to_a_run` and :meth:`_take`).
+        What somebody else brought in comes with a checksum in ``paths``, and is dealt
+        with one file at a time (see :meth:`_list_for_others`).
 
         Nothing is registered for a session that was deleted while they were on their
         way. They would be on its project's list without a session to belong to. They
@@ -5229,10 +5241,8 @@ class ArtifactManager:
             str(session.workspace / os.path.relpath(os.path.realpath(path), home)): was
             for path, was in came.items()
         }
-        if not (collected or artifact_receipts):
-            # Most polls find that the job is still running. Finding nothing in a
-            # large workspace takes as long as finding something.
-            return CaptureResult([], [], [])
+        own = [path for path, was in collected.items() if was is None]
+        others = {path: was for path, was in collected.items() if was is not None}
 
         def register(receipts: Mapping[str, Mapping[str, Any]]) -> CaptureResult:
             return self.capture(
@@ -5242,111 +5252,174 @@ class ArtifactManager:
                 {},
                 emit,
                 language="native",
-                only=self._unlisted(session, mine, receipts),
+                only=self._unlisted(session, own, receipts),
                 artifact_receipts=receipts,
-                came_with={p: was for p, was in collected.items() if was is not None},
             )
 
+        listed = CaptureResult([], [], [])
+        unproven: ArtifactOperationError | None = None
         try:
-            with self._only_one_registers(set(collected)):
-                mine = self._not_left_to_a_run(session, collected)
-                with self._kept_from_runs(session.workspace, mine):
+            # Most polls find that the job is still running. Finding nothing in a
+            # large workspace takes as long as finding something.
+            if own or artifact_receipts:
+                with self._kept_from_runs(session, own):
                     try:
-                        return register(artifact_receipts or {})
+                        listed = register(artifact_receipts or {})
                     except ArtifactOperationError as error:
                         if not artifact_receipts:
                             raise
                         unproven = error
                         register({})
+            if others:
+                self._list_for_others(session, others, emit, listed)
         finally:
             if self.store.get_frame(session.root_frame_id) is None:
                 self._unregister_deleted(session.root_frame_id)
-        raise unproven
+        if unproven is not None:
+            raise unproven
+        return listed
 
-    def _not_left_to_a_run(
-        self, session: ArtifactSession, collected: Mapping[str, str | None]
-    ) -> WorkspaceSnapshot:
-        """The files to register after a poll, and what each of them is now.
+    def _list_for_others(
+        self,
+        session: ArtifactSession,
+        came: Mapping[str, str],
+        emit: EventSink,
+        listed: CaptureResult,
+    ) -> None:
+        """Register what others brought in for a remote job, unless a run does it soon.
 
-        ``collected`` has a checksum for each one that somebody else brought in. If it
-        has other bytes by now, and the run that wrote them will list it, that run is
-        not told that somebody takes care of it.
+        ``came`` has the checksum that each file came with. A foreground Cell lists what
+        has arrived while it ran, as its own work, so that is left to it. But one in the
+        background can go on for hours, and nobody lists what a sub-agent leaves that
+        goes on by itself. Whoever waited for the job is told that it is over, so these
+        files are listed now.
+
+        The runs under way are not told. One that ends later finds that the list has the
+        file. If it were told beforehand, and this failed, nobody would list the file.
         """
-        mine: WorkspaceSnapshot = {}
-        for path, came_as in collected.items():
-            # What a run writes to it after this is its own work.
-            identity = self._live_fingerprint(Path(path))
-            if identity is None:
-                continue
-            if came_as is not None and self._a_run_will_list(
-                session.workspace, path, identity
-            ):
-                try:
-                    if self.checksum(Path(path)) != came_as:
-                        continue
-                except OSError:  # it is gone, or cannot be read
-                    continue
-            mine[path] = identity
-        return mine
+        environments: dict[str, str | None] = {}
 
-    def _take(
-        self, session: ArtifactSession, path: Path, came_as: str
-    ) -> tuple[bool, FrozenCaptureSnapshot | None]:
-        """Whether to register a file that somebody else brought in, and its bytes.
+        def environment(remote: _Remote) -> str | None:
+            key = json.dumps(remote, default=str)
+            if key not in environments:
+                environments[key] = self.capture_environment(
+                    lambda: remote,
+                    root_frame_id=session.root_frame_id,
+                    language="native",
+                )
+            return environments[key]
 
-        Registering many files takes seconds, and a Cell may write to one meanwhile. So
-        the bytes are taken right before, and compared with the checksum that the file
-        came with. If they are the job's, they are registered, whatever is written to
-        the file afterwards. If not, the file is left to the run that will list it, and
-        registered as it is when there is none.
+        there = self._file_identities(session.workspace).keys() & came.keys()
+        for path in self._without_delegated_claims(
+            [Path(raw) for raw in sorted(self._unlisted(session, there))],
+            session.workspace,
+            consume_success=False,
+        ):
+            with self._only_one_registers(str(path)):
+                version = self._list_for_another(
+                    session, path, came[str(path)], emit, environment
+                )
+            if version is not None:
+                listed.artifacts.append(version)
+                listed.files_written.append(str(path.relative_to(session.workspace)))
 
-        Somebody may have listed these bytes by now. And as long as somebody goes on
-        writing to the file, it has nothing that could be registered.
+    def _list_for_another(
+        self,
+        session: ArtifactSession,
+        path: Path,
+        came_as: str,
+        emit: EventSink,
+        environment: Callable[[_Remote], str | None],
+    ) -> dict | None:
+        """Register one file that somebody else brought in, unless a run lists it.
+
+        A Cell may be writing to it at the same time. So a copy is made, and compared
+        with the checksum that the file came with. If it has the bytes that the job left,
+        these are registered, whatever is written to the file after that. If not, the
+        file is left to the run that will list it. It is registered as it is when there
+        is none, or when that is surely how a sub-agent has left it.
         """
-        name = str(path.relative_to(session.workspace))
+        raw, relative = str(path), str(path.relative_to(session.workspace))
+        before = self._current_version(session, path)
+        frozen: FrozenCaptureSnapshot | None = None
         for _attempt in range(3):
-            there = self._live_fingerprint(path)
-            if there is None:
-                return False, None
+            if self._a_run_lists(session.workspace, raw, soon=True):
+                return None
+            identity = self._live_fingerprint(path)
+            if identity is None:
+                return None
             try:
-                frozen = self.freeze_capture_snapshot(name, path)
+                frozen = self.freeze_capture_snapshot(relative, path)
                 break
             except OSError:
-                if there == self._live_fingerprint(path):
+                if identity == self._live_fingerprint(path):
                     # Nobody writes to it. It cannot be read, or there is no room for a
                     # copy, which is dealt with where any file is registered.
-                    return True, None
+                    break
         else:
-            return False, None
-        due = False
+            # It changed in the middle of each copy, so there is nothing to register.
+            return None
         try:
-            if frozen.checksum != came_as:
-                # What it is now, because it may have changed right before the copy.
+            try:
+                checksum = frozen.checksum if frozen else self.checksum(path)
+            except OSError:
+                checksum = None
+            remote: _Remote | None = None
+            if checksum != came_as:
+                remote = self._remote_of_sub_agent(session, path)
                 now = self._live_fingerprint(path)
-                if now is None or self._a_run_will_list(
-                    session.workspace, str(path), now
+                if now != identity:
+                    remote = None  # it is not said of the bytes that were copied
+                if now is None or (
+                    remote is None
+                    and self._a_run_lists(session.workspace, raw, soon=False)
                 ):
-                    return False, None
-            due = self._listed_version(session, path, frozen.checksum) is None
-            return due, frozen if due else None
+                    return None
+            env_snapshot_id = environment(remote or [])
+            # Asked last: somebody may have listed the file meanwhile, or saved a newer
+            # one, and the older bytes do not belong on top of that.
+            head = self._current_version(session, path)
+            if head is not None and (
+                head["checksum"] == checksum
+                or head["version_id"] != (before or {}).get("version_id")
+            ):
+                return None
+            # register_file cleans the copy up from here on.
+            taken, frozen = frozen, None
+            version = self.register_file(
+                session,
+                path,
+                None,
+                emit,
+                env_snapshot_id=env_snapshot_id,
+                frozen_snapshot=taken,
+            )
         finally:
-            if not due:
+            if frozen is not None:
                 frozen.path.unlink(missing_ok=True)
+        if version is not None and checksum != came_as:
+            self._attach_drawn(session, relative, version)
+        return version
 
     def _unlisted(
-        self, session: ArtifactSession, paths: Iterable[str], receipts: Container[str]
+        self,
+        session: ArtifactSession,
+        paths: Iterable[str],
+        receipts: Container[str] = (),
     ) -> set[str]:
         """The ones that the list does not have, or that a receipt says more about."""
-
-        def listed(path: str) -> bool:
+        unlisted = set(paths)
+        for path in sorted(unlisted):
             if os.path.relpath(path, session.workspace) in receipts:
-                return False
+                continue
             try:
-                return self._listed_version(session, Path(path)) is not None
-            except OSError:  # it is gone
-                return False
-
-        return {path for path in paths if not listed(path)}
+                if self._listed_version(session, Path(path)) is not None:
+                    unlisted.remove(path)
+            except OSError:  # it is gone, or it cannot be read
+                continue
+            except Exception:  # noqa: BLE001 — the list cannot be read, says one file
+                break
+        return unlisted
 
     def _unregister_deleted(self, root_frame_id: str) -> None:
         """Take what was registered for a session that is gone off the list, with the
@@ -5667,7 +5740,9 @@ class BackgroundCaptureLifetime:
     def __enter__(self) -> Any:
         entered = self._lease.__enter__()
         try:
-            self._before = self._manager.snapshot(self._session.workspace)
+            self._before = self._manager.snapshot(
+                self._session.workspace, background=True
+            )
         except Exception as error:  # noqa: BLE001 — no baseline, no capture
             record_diagnostic(error, surface="artifacts:capture:background")
             self._before = None

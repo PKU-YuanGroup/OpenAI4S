@@ -260,15 +260,16 @@ What else changes:
   files that have come back from the job. 1.0.4 listed whatever had changed in the
   workspace meanwhile, such as a file that a Cell was still writing. And when
   a Cell that was running at the time ended, 1.0.4 listed the job's files
-  again, as that Cell's own. Now a Cell lists them only if it wrote to them
-  itself. Files that a cancel brings back are treated in the same way.
+  again, as that Cell's own. Now a Cell does not list what a refresh has brought
+  back, unless it wrote to it itself. Files that a cancel brings back are treated
+  in the same way.
 - **The agent asking after a remote job.** The agent asks for a job's result
   again and again until the job is over. In 1.0.4 each of these requests listed
   whatever had changed in the workspace meanwhile, such as a file that a
   background Cell (`host.exec_background`) was still writing. That file got one
   more version every time, even while the job was still running. Now such a
   request lists only files that have come back from a remote job. So a file that a
-  sub-agent writes in that time, or a program that a Cell has left running, is not
+  sub-agent, or a program that a Cell has left running, writes in that time is not
   listed by the way any more: `host.save_artifact("name")` in a Cell lists it.
 - **Where a fold or a score was computed.** When a Cell has called
   `host.fold` or `host.score_mutations`, Provenance names the machine and the
