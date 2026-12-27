@@ -69,7 +69,7 @@ def _agent(client, frame):
     return state
 
 
-def _poll(client, state, job_id) -> tuple[str, bool]:
+def _poll(client, state, job_id, emit=_nothing) -> tuple[str, bool]:
     """As a turn does it, which hands on the call that the model made."""
     arguments = {"provider": "ssh:lab", "job_id": job_id}
     call = NativeToolCall(
@@ -82,13 +82,37 @@ def _poll(client, state, job_id) -> tuple[str, bool]:
     )
     asked = {"name": call.name, "arguments": call.arguments}
     return client.runner._invoke_control_with_artifacts(
-        state, call, _nothing, lambda: execute_tool_call(state.dispatcher, asked)
+        state, call, emit, lambda: execute_tool_call(state.dispatcher, asked)
     )
 
 
 def _of(path: Path) -> str:
     """The name on the list of a file in a job's folder."""
     return str(Path(*path.parts[-3:]))
+
+
+def _another_branch(client, frame) -> str:
+    base = f"/frames/{frame}/branches"
+    status, made = client.post(f"{base}/checkpoints", {"reason": "before"})
+    assert status in (200, 201), made
+    fork = {"from_checkpoint_id": made["checkpoint_id"], "name": "other"}
+    status, forked = client.post(f"{base}/fork", fork)
+    assert status in (200, 201), forked
+    return forked["branch_id"]
+
+
+def _open(client, frame, branch):
+    """The person switches, and the agent goes on there."""
+    status, body = client.post(f"/frames/{frame}/branches/{branch}/activate")
+    assert status == 200, body
+    return _agent(client, frame)
+
+
+def _listed(client, frame) -> list[str]:
+    """What the page shows for the branch that is open."""
+    status, rows = client.get(f"/frames/{frame}/artifacts")
+    assert status == 200, rows
+    return sorted(row["filename"] for row in rows)
 
 
 @EVERY_FLAG
@@ -180,6 +204,11 @@ def test_a_file_that_a_background_cell_is_writing_gets_one_version(client, lab):
     assert _history(client, frame, "draft.txt")[0]["producing_cell_id"]
     of_the_job = _history(client, frame, f"hpc/{job_id}/answer.txt")[0]
     assert of_the_job["producing_cell_id"] is None
+    # The Notebook has it under a number of its own. The polls took none.
+    [logged] = client.store.list_cells(frame)
+    assert logged["producing_cell_id"] == launched["exec_id"]
+    assert (logged["state_revision"], logged["files_written"]) == (1, ["draft.txt"])
+    assert state.cell_index == 0
 
 
 def _it_is_refused_in_the_end(client, monkeypatch) -> list[str]:
@@ -317,6 +346,50 @@ def test_a_background_cell_that_ends_before_they_are_registered_leaves_them_alon
 
     assert took == [[]]
     assert _registered(client, frame) == _results_of(job_id)
+
+
+def test_a_job_of_another_branch_is_left_to_that_branch(client, lab):
+    """The conversation that both have names the job. But its files belong in the
+    folder of the branch that sent it, and on the list of that one only."""
+    frame = client.session()
+    _agent(client, frame)
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
+    branch = _another_branch(client, frame)
+
+    state = _open(client, frame, branch)
+    observation, _ok = _poll(client, state, job_id)
+    assert "no such job" in observation
+    assert client.store.get_compute_job(job_id)["status"] == states.RUNNING
+    assert _collected(client, frame, job_id) == []
+    assert (_registered(client, frame), _listed(client, frame)) == ({}, [])
+
+    state = _open(client, frame, frame)
+    assert _poll(client, state, job_id)[1] is True
+    assert _listed(client, frame) == sorted(_results_of(job_id))
+    _open(client, frame, branch)
+    assert _listed(client, frame) == []
+
+
+def test_files_that_arrive_when_their_branch_was_left_wait_for_it(client, lab):
+    """A switch waits until the turn that asks is over. Should a poll outlast its
+    branch all the same, what a refresh and a cancel do in that case holds for it."""
+    frame = client.session()
+    left = _agent(client, frame)
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
+    _open(client, frame, _another_branch(client, frame))
+    events: list[dict] = []
+
+    _poll(client, left, job_id, events.append)
+
+    assert client.store.get_compute_job(job_id)["status"] == states.SUCCEEDED
+    assert _collected(client, frame, job_id) == [], "in the folder of the open branch"
+    assert (left.workspace / "hpc" / job_id / "answer.txt").read_text() == "42\n"
+    assert _registered(client, frame) == _results_of(job_id)
+    assert _listed(client, frame) == []
+    assert [event for event in events if event["type"] == "artifact_created"] == []
+
+    _open(client, frame, frame)
+    assert _listed(client, frame) == sorted(_results_of(job_id))
 
 
 @DEFAULT

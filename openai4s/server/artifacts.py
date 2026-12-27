@@ -4079,8 +4079,8 @@ class ArtifactManager:
     ) -> list[str]:
         """What a run changed, by the workspace before and after it.
 
-        A remote job's files that a refresh or a cancel brought in meanwhile are
-        theirs to register, for as long as the run does not write to them.
+        A remote job's files that somebody else brought in meanwhile are theirs
+        to register, for as long as the run does not write to them.
         """
         with self._baseline_lock:
             collected = dict(getattr(before, "collected", {}))
