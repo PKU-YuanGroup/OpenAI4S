@@ -18,6 +18,7 @@ import json
 import shutil
 import threading
 import time
+import unicodedata
 from urllib.parse import quote
 
 import pytest
@@ -25,7 +26,7 @@ import pytest
 from openai4s.config import Config, LLMConfig
 from openai4s.server import gateway as gateway_mod
 from openai4s.server import local_auth
-from openai4s.server.recovery_runtime import _left_out
+from openai4s.server.recovery_runtime import _left_out, _RecordedFiles
 from openai4s.server.session_domain import SessionDomainService
 from openai4s.storage.snapshots import WorkspaceCAS, revert_recovery_setting_key
 from tests._ports import bound_gateway_server
@@ -234,7 +235,6 @@ def test_files_registered_after_the_last_checkpoint_are_listed_again(two_branche
     assert daemon.listed() == left
 
 
-# 2. what was changed on the page ----------------------------------------------
 # a name that belongs to another branch, or was taken back ----------------------
 def _uploaded_on_the_other_branch(daemon):
     branch = daemon.fork()
@@ -296,6 +296,7 @@ def test_a_name_that_is_not_listed_here_can_be_uploaded(tmp_path, way):
     _Daemon(tmp_path).close()
 
 
+# 2. what was changed on the page ----------------------------------------------
 def _edit(daemon):
     daemon.ok(
         "POST",
@@ -978,6 +979,58 @@ def test_nor_is_one_read_from_a_file_that_no_snapshot_holds(daemon, monkeypatch)
     namespace, total = there_and_back()
     assert total == "not there"
     assert [issue.get("files") for issue in namespace["issues"]][0] == ["big.csv"]
+
+
+COMPOSED = unicodedata.normalize("NFC", "r\u00e9sum\u00e9.csv")
+DECOMPOSED = unicodedata.normalize("NFD", COMPOSED)
+
+
+def test_nor_is_one_read_under_another_spelling_of_the_name(daemon):
+    """A Mac opens a file also in another case or Unicode form of its name."""
+
+    pytest.importorskip("pandas")
+    names = {"Data.csv": "data.csv", COMPOSED: DECOMPOSED}
+    for name in names:
+        daemon.upload(name, "v\n1\n2\n3\n")
+    if not all((daemon.workspace() / used).exists() for used in names.values()):
+        pytest.skip("this file system tells the two spellings apart")
+    daemon.cell(
+        "import pandas as pd\n"
+        f"total = sum(int(pd.read_csv(name)['v'].sum()) for name in {[*names.values()]!r})\n"
+    )
+    branch = daemon.fork()
+    for name in names:
+        (daemon.workspace() / name).write_text("v\n10\n20\n30\n", encoding="utf-8")
+
+    assert daemon.open(branch)[0] == 200
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    assert _namespace(body) == ("partial", False), body
+    files = [issue.get("files") for issue in body["dimensions"]["namespace"]["issues"]]
+    assert sorted(names.values()) in [sorted(listed or ()) for listed in files], body
+    after = daemon.cell("print(globals().get('total', 'not there'))")
+    assert after["stdout"].strip() == "not there"
+
+
+def test_a_file_is_found_under_the_spelling_that_a_cell_used():
+    files = _RecordedFiles(
+        {
+            "Data.csv": "one",
+            f"in/{COMPOSED}": "two",
+            "Big.csv": None,
+            "a": "3",
+            "A": "4",
+        }
+    )
+
+    assert files.get("Data.csv") == files.get("DATA.csv") == "one"
+    assert files.get(f"in/{DECOMPOSED}") == "two"
+    assert files.get("big.csv", "gone") is None
+    assert files.get("other.csv", "gone") == "gone"
+    # Two files that differ in nothing else: each has its own name.
+    assert (files.get("a"), files.get("A")) == ("3", "4")
+    twins = _RecordedFiles({"Twin.csv": "one", "twin.csv": "two"})
+    assert twins.get("TWIN.csv", "gone") == "gone"
 
 
 def test_what_a_snapshot_left_out_is_not_taken_to_be_gone(tmp_path):

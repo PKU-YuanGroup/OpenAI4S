@@ -12,6 +12,7 @@ import dataclasses
 import hashlib
 import json
 import sys
+import unicodedata
 import urllib.parse
 import uuid
 from collections.abc import Mapping
@@ -308,8 +309,8 @@ class SessionRecoveryRuntime:
         with a value that it never had, reported as restored.
         """
 
-        restored: dict[str, str | None] | None = None
-        by_checkpoint: dict[str, dict[str, str | None]] = {}
+        restored: _RecordedFiles | None = None
+        by_checkpoint: dict[str, _RecordedFiles] = {}
         steps: list[RecoveryStep] = []
         for step in plan.recipe.steps:
             read = step.payload.get("file_dependencies") or ()
@@ -327,7 +328,7 @@ class SessionRecoveryRuntime:
                         name
                         for name in read
                         if then.get(name)
-                        and restored.get(name, "") not in (None, then[name])
+                        and restored.get(name, "") not in (None, then.get(name))
                     ]
                     if changed:
                         step = dataclasses.replace(
@@ -360,11 +361,8 @@ class SessionRecoveryRuntime:
         except (KeyError, OSError, ValueError):
             return {}
 
-    def _recorded_files(self, checkpoint: Mapping[str, Any]) -> dict[str, str | None]:
-        """The digest of each file as a checkpoint has it, by its path.
-
-        None is a file that was there and whose bytes are not on record.
-        """
+    def _recorded_files(self, checkpoint: Mapping[str, Any]) -> _RecordedFiles:
+        """The files as a checkpoint has them."""
 
         tree = self._tree(checkpoint)
         left_out = _left_out(tree)
@@ -381,7 +379,7 @@ class SessionRecoveryRuntime:
         files.update(
             (entry["path"], entry["blob"]) for entry in tree.get("entries") or ()
         )
-        return files
+        return _RecordedFiles(files)
 
     def kernel_status_event(
         self, result: Mapping[str, Any], recovery_id: str
@@ -577,6 +575,33 @@ class SessionRecoveryRuntime:
             return None
         live = (self.workspace / fallback).resolve()
         return live if self.workspace in live.parents else None
+
+
+class _RecordedFiles:
+    """The digest of each file on record, by the name that a Cell used for it.
+
+    None is a file that was there and whose bytes are not on record.
+    """
+
+    def __init__(self, files: Mapping[str, str | None]) -> None:
+        self._files = files
+        self._alike: dict[str, list[str]] | None = None
+
+    def get(self, name: str, missing: str | None = None) -> str | None:
+        if name in self._files:
+            return self._files[name]
+        # A Mac opens a file also when its name is written in another case or
+        # Unicode form. The Cell's name is on record as it was written.
+        if self._alike is None:
+            self._alike = {}
+            for other in self._files:
+                self._alike.setdefault(_same_name(other), []).append(other)
+        alike = self._alike.get(_same_name(name), ())
+        return self._files[alike[0]] if len(alike) == 1 else missing
+
+
+def _same_name(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
 
 
 def _left_out(tree: Mapping[str, Any]) -> Callable[[str], bool]:
