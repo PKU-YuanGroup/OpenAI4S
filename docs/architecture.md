@@ -893,7 +893,12 @@ shares the durable Cell ordinal, while naming it separately in storage and on
 the wire so a display index is not confused with a recoverable object snapshot.
 The revision is persisted on the execution attempt before language preparation;
 successful, refused, interrupted, unavailable-runtime, and worker-failure rows
-retain the same revision in the execution log. Live
+retain the same revision in the execution log. A background Cell has no attempt.
+It gets its revision when it ends, on the job's own thread, together with its
+row in the execution log. In both cases the Store takes the next revision in the
+step that writes it down (`next_revision=True`). A caller that read the cursor
+first and wrote the number afterwards would share it with a Cell that started or
+ended in between, and the log would then refuse one of the two. Live
 `notebook_cell_start`/`notebook_cell_finished` events and reopened Notebook
 entries carry that revision plus the exact worker `generation_id`. Reopened
 generation identity is joined from the immutable execution-attempt association,
