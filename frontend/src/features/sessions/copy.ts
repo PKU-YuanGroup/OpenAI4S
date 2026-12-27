@@ -438,6 +438,61 @@ export const branchDeleteCopy = copyLookup({
 });
 
 /**
+ * The second question of a deletion, asked when remote jobs may still run in what is
+ * to be deleted (`deletion.ts`). Its buttons name what they do: "Cancel" is what one
+ * presses to stop a job.
+ */
+export const jobsLeftCopy = copyLookup({
+  en: {
+    "jobsLeft.one": "1 remote job may still be running",
+    "jobsLeft.many": "{0} remote jobs may still be running",
+    "jobsLeft.unread": "Remote jobs may still be running: their record could not be read",
+    "jobsLeft.goesOn.session":
+      "Deleting the session does not stop a remote job: it goes on running, and a rented sandbox goes on billing. After the deletion the app no longer lists the job, and you can no longer cancel it or collect its files here.",
+    "jobsLeft.goesOn.branch":
+      "Deleting the branch does not stop a remote job: it goes on running, and a rented sandbox goes on billing. After the deletion the app no longer lists the job, and you can no longer cancel it or collect its files here.",
+    "jobsLeft.goesOn.project":
+      "Deleting the project does not stop a remote job: it goes on running, and a rented sandbox goes on billing. After the deletion the app no longer lists the job, and you can no longer cancel it or collect its files here.",
+    "jobsLeft.line": "• {0}: {1} ({2})",
+    "jobsLeft.branch": "Branch “{0}”",
+    "jobsLeft.session": "Session “{0}”",
+    "jobsLeft.sessionBranch": "Session “{0}”, branch “{1}”",
+    "jobsLeft.unlisted": "• Not listed here: {0}",
+    "jobsLeft.stop.session": "To stop a job, keep the session, open the branch it is on, and cancel it under {0}.",
+    "jobsLeft.stop.branch": "To stop a job, keep the branch, switch to it, and cancel the job under {0}.",
+    "jobsLeft.stop.project":
+      "To stop a job, keep the project, open the session and the branch it is on, and cancel it under {0}.",
+    "jobsLeft.keep.session": "Keep session",
+    "jobsLeft.keep.branch": "Keep branch",
+    "jobsLeft.keep.project": "Keep project",
+    "jobsLeft.delete": "Delete anyway",
+  },
+  zh: {
+    "jobsLeft.one": "还有 1 个远程任务可能在运行",
+    "jobsLeft.many": "还有 {0} 个远程任务可能在运行",
+    "jobsLeft.unread": "可能还有远程任务在运行：没能读出任务记录",
+    "jobsLeft.goesOn.session":
+      "删除会话不会停止远程任务：任务会继续运行，租用的沙箱会继续计费。删除之后，应用里不再列出这些任务，也无法再取消它们或收回文件。",
+    "jobsLeft.goesOn.branch":
+      "删除分支不会停止远程任务：任务会继续运行，租用的沙箱会继续计费。删除之后，应用里不再列出这些任务，也无法再取消它们或收回文件。",
+    "jobsLeft.goesOn.project":
+      "删除项目不会停止远程任务：任务会继续运行，租用的沙箱会继续计费。删除之后，应用里不再列出这些任务，也无法再取消它们或收回文件。",
+    "jobsLeft.line": "• {0}：{1} 个（{2}）",
+    "jobsLeft.branch": "分支「{0}」",
+    "jobsLeft.session": "会话「{0}」",
+    "jobsLeft.sessionBranch": "会话「{0}」的分支「{1}」",
+    "jobsLeft.unlisted": "• 这里没有列出的：{0} 个",
+    "jobsLeft.stop.session": "要停止某个任务，请先保留会话，打开它所在的分支，在「{0}」里取消它。",
+    "jobsLeft.stop.branch": "要停止某个任务，请先保留分支，切换到这个分支，在「{0}」里取消它。",
+    "jobsLeft.stop.project": "要停止某个任务，请先保留项目，打开它所在的会话和分支，在「{0}」里取消它。",
+    "jobsLeft.keep.session": "保留会话",
+    "jobsLeft.keep.branch": "保留分支",
+    "jobsLeft.keep.project": "保留项目",
+    "jobsLeft.delete": "仍然删除",
+  },
+});
+
+/**
  * SCI-17 / SYNC-28: how a session's last turn ended, when it did not simply
  * finish -- as words and an icon, never a colour alone. `null` for a finished,
  * running or new session. Shared by the sidebar row and the home list.

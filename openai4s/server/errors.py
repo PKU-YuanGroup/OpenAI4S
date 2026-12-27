@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import sys
 import traceback
+from collections.abc import Mapping
 from typing import Any
 
 from openai4s.observability import (
@@ -53,13 +54,22 @@ class GatewayError(Exception):
     """An HTTP failure with a status, a human message, and an optional stable
     machine code. ``error_code`` overrides the status-derived default when a
     single status covers genuinely different failures a client must tell
-    apart."""
+    apart. ``details`` are further fields of the body, for a client that has to
+    say in its own words what the message says in English."""
 
-    def __init__(self, code: int, message: str, error_code: str | None = None):
+    def __init__(
+        self,
+        code: int,
+        message: str,
+        error_code: str | None = None,
+        *,
+        details: Mapping[str, Any] | None = None,
+    ):
         super().__init__(message)
         self.code = code
         self.message = message
         self.error_code = error_code
+        self.details = dict(details or {})
 
 
 class NotASessionRoot(GatewayError, ValueError):
@@ -122,7 +132,7 @@ def gateway_error_payload(error: GatewayError) -> dict:
     conversion exactly: a second copy of this two-line shape is how a captured
     error contract comes to describe a body the server does not send.
     """
-    payload = {"error": error.message}
+    payload = {**error.details, "error": error.message}
     if error.error_code:
         payload["code"] = error.error_code
     return payload

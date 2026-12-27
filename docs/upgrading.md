@@ -73,7 +73,7 @@ job that was submitted after it was made, while its sandbox goes on billing. And
 if 1.0.4 opens the upgraded database, it lists these jobs but does not find their
 results: it calls them running until you cancel them.
 
-Three changes can need an edit in your own scripts:
+Four changes can need an edit in your own scripts:
 
 - **An empty list of child agents.** `host.collect([])` returns an empty
   result at once. In 1.0.4 an empty list meant every direct child, and without
@@ -107,6 +107,21 @@ Three changes can need an edit in your own scripts:
   For the same reason a declared lifetime has to be at least eleven minutes now,
   or ten and the job's `timeout_seconds` if that is less than a minute. A shorter
   one is refused.
+- **Deleting a session, a branch or a project that still has remote jobs.**
+  1.0.4 deleted it without a word. Its jobs went on, a rented sandbox went on
+  billing, and nothing in the app could list or cancel them any more. While a
+  job may still be running there, on whichever branch, `DELETE /frames/{id}`,
+  `DELETE /frames/{id}/branches/{branch_id}` and `DELETE /projects/{id}` now
+  answer `409 remote_jobs_running` and delete nothing. The answer says how many
+  jobs there are and where. A script that means to leave them sends the request
+  again with `?leave_remote_jobs=1`. The page asks a second time instead, and
+  says how to stop them. The old `app.js` UI (`OPENAI4S_WEBUI=legacy`) does
+  neither. It only shows the refusal: to stop a job, or to delete all the same,
+  open the default workbench. Jobs that 1.0.4 left behind in this way are still
+  not listed. If you deleted something while its jobs were running, look for them
+  on the host, or in the provider's own console. A Cell or a sub-agent that has
+  been stopped, by you or by a deletion, can submit no more jobs; 1.0.4 sent one
+  that came after the interrupt.
 
 What else changes:
 

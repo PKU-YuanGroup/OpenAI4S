@@ -238,10 +238,10 @@ def test_project_delete_blocks_new_session_and_runtime_admission(tmp_path):
     release = threading.Event()
     real_delete = runner.deletions.delete_project
 
-    def blocked_delete(project_id):
+    def blocked_delete(project_id, **options):
         entered.set()
         assert release.wait(2)
-        return real_delete(project_id)
+        return real_delete(project_id, **options)
 
     runner.deletions.delete_project = blocked_delete
     with ThreadPoolExecutor(max_workers=1) as pool:

@@ -269,6 +269,61 @@ def test_close_session_wakes_waiters_signals_owner_and_rejects_new_work():
     assert coordinator.snapshot("s")["owner"] is None
 
 
+def test_a_closed_session_takes_work_again_when_it_is_reopened():
+    """A deletion closes the session and may then keep it."""
+    coordinator = SessionExecutionCoordinator(id_factory=_ids())
+    active = coordinator.submit("s", owner="agent", owner_id="active")
+    waiting = coordinator.submit("s", owner="user_repl", owner_id="waiting")
+    coordinator.close_session("s", reason="frame deleted")
+
+    assert coordinator.reopen_session("s") is True
+    after = coordinator.submit("s", owner="user_repl", owner_id="after")
+
+    # What the close cancelled stays cancelled. Its owner has not released yet, so
+    # the new work waits for it.
+    assert waiting.state is TicketState.CANCELLED and active.cancellation.is_set()
+    assert after.state is TicketState.QUEUED
+    coordinator.complete(active)
+    assert active.state is TicketState.CANCELLED
+    assert after.state is TicketState.RUNNING
+    coordinator.complete(after)
+    snapshot = coordinator.snapshot("s")
+    assert (snapshot["closed"], snapshot["close_reason"]) == (False, None)
+    with pytest.raises(ValueError, match="already exists"):
+        coordinator.submit("s", owner="agent", execution_id=active.execution_id)
+
+
+def test_reopening_does_nothing_to_a_session_that_is_not_closed():
+    events: list[dict] = []
+    coordinator = SessionExecutionCoordinator(
+        event_sink=events.append, id_factory=_ids()
+    )
+    active = coordinator.submit("s", owner="agent", owner_id="active")
+    waiting = coordinator.submit("s", owner="agent", owner_id="waiting")
+    events.clear()
+
+    assert coordinator.reopen_session("s") is False
+    assert coordinator.reopen_session("never seen") is False
+    assert events == []
+    assert not active.cancellation.is_set()
+    assert waiting.state is TicketState.QUEUED
+
+    # A cleanup drops the queue when its owner has released, unless it is reopened.
+    coordinator.cleanup_session("s")
+    assert coordinator.reopen_session("s") is True
+    assert (events[-1]["type"], events[-1]["closed"]) == (
+        "execution_queue_changed",
+        False,
+    )
+    coordinator.complete(active)
+    assert "s" in coordinator.snapshots()
+
+    coordinator.close(reason="daemon shutdown")
+    assert coordinator.reopen_session("s") is False
+    with pytest.raises(CoordinatorClosed, match="daemon shutdown"):
+        coordinator.submit("s", owner="system")
+
+
 def test_cleanup_removes_idle_state_and_global_close_wakes_all_sessions():
     coordinator = SessionExecutionCoordinator(id_factory=_ids())
     active = coordinator.submit("busy", owner="agent", owner_id="one")

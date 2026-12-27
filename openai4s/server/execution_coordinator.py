@@ -534,6 +534,9 @@ class WebExecutionCoordinator:
             self._signal_binding(str(active["execution_id"]))
         return changed
 
+    def reopen_session(self, session_id: str) -> bool:
+        return self._coordinator.reopen_session(session_id)
+
     def close(self, *, reason: str = "daemon shutdown") -> None:
         active_ids = [
             snapshot["owner"]["execution_id"]
