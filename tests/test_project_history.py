@@ -637,6 +637,72 @@ def test_a_folder_that_opens_after_its_project_left_it_is_not_written_to(
     assert pid not in service._states
 
 
+class Watched:
+    """A lock that says when somebody has to wait for it."""
+
+    def __init__(self, waited):
+        self.lock, self.waited = threading.RLock(), waited
+
+    def __enter__(self):
+        if not self.lock.acquire(blocking=False):
+            self.waited.set()
+            self.lock.acquire()
+
+    def __exit__(self, *_error):
+        self.lock.release()
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_projects_that_share_a_folder_save_one_after_the_other(
+    tmp_path, monkeypatch, replaced
+):
+    """Two ways to write one path are two folders to everything but the disk."""
+    source, cfg, store, pid, sid, workspace, service = _setup(tmp_path)
+    folder = source.resolve()
+    other = folder.with_name("PROJECT")
+    if not other.exists():  # As on a Mac. Two slashes are the same everywhere.
+        other = Path("/" + str(folder))
+    second = store.create_project(name="Second", folder_path=str(other))["project_id"]
+    session = store.new_frame(project_id=second, kind="turn", name="Another one")
+    monkeypatch.setattr(service, "_root", {pid: folder, second: other}.get)
+
+    met, writers, saves = threading.Event(), [], []
+    beside = threading.Thread(
+        target=lambda: saves.append(service.sync_session(session))
+    )
+    locks, write = history._Locks.__init__, history._Tree.write
+
+    def watch(self):
+        locks(self)
+        self.saving = Watched(met)
+
+    def record(tree, path, data, **kwargs):
+        me = threading.current_thread()
+        if me is beside:
+            met.set()
+        elif not writers:
+            # The other save has to wait now, or it writes beside this one.
+            beside.start()
+            assert met.wait(60)
+            if replaced:
+                folder.rename(tmp_path / "before")
+                folder.mkdir()
+        writers.append(me)
+        return write(tree, path, data, **kwargs)
+
+    monkeypatch.setattr(history._Locks, "__init__", watch)
+    monkeypatch.setattr(history._Tree, "write", record)
+    first = service.sync_session(sid)
+    beside.join(60)
+    assert [save["state"] for save in (first, *saves)] == ["saved", "saved"], saves
+    turn = writers.index(beside)
+    assert turn and set(writers[turn:]) == {beside}
+    # Into the directory that has the name now.
+    assert (folder / ".openai4s/sessions" / session / "index.json").is_file()
+    info = folder.stat()
+    assert (info.st_dev, info.st_ino) not in history._LOCKS
+
+
 def test_a_save_that_outlives_its_project_keeps_the_settings_it_had(
     tmp_path, monkeypatch
 ):

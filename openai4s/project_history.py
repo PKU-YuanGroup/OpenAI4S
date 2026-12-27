@@ -18,10 +18,11 @@ import stat
 import threading
 import time
 import uuid
+import weakref
 import zlib
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Iterator
 
 from openai4s.artifact_restore import trusted_snapshot_roots
 from openai4s.host.files import is_secret_path
@@ -55,12 +56,24 @@ _CHUNK_SPLIT = 8
 _CHUNK_RECORDS = 2 * _CHUNK_SPLIT
 _ID = re.compile(r"[A-Za-z0-9_-]{1,160}\Z")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
-#: Per-archive locks, keyed by the project folder. Saves of one archive run
-#: one at a time; readers never wait for a save, only for the replacement of
-#: the two pointer files they read (``index.json``, ``revisions.json``).
+
+
+class _Locks:
+    """Saves of one archive run one at a time; readers never wait for a save,
+    only for the replacement of the two pointer files they read
+    (``index.json``, ``revisions.json``)."""
+
+    def __init__(self) -> None:
+        self.saving, self.pointers = threading.RLock(), threading.RLock()
+
+
 _GUARD = threading.Lock()
-_SAVING: dict[str, threading.RLock] = {}
-_POINTERS: dict[str, threading.RLock] = {}
+#: By the project folder itself, not by its path: "Research" and "research" can
+#: be one directory, and a path can name another one later. An entry lasts as
+#: long as a tree of that directory, which holds it.
+_LOCKS: weakref.WeakValueDictionary[tuple[int, int], _Locks] = (
+    weakref.WeakValueDictionary()
+)
 #: Error code for a reached archive limit. Retrying cannot clear it, so the
 #: deletion refusal names the way out instead of only "retry".
 LIMIT_CODE = "project_history_limit"
@@ -114,11 +127,6 @@ def _json(value: Any) -> bytes:
 
 def _hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
-
-
-def _archive_lock(table: dict[str, threading.RLock], root: Path) -> threading.RLock:
-    with _GUARD:
-        return table.setdefault(str(root), threading.RLock())
 
 
 def _chunks(lines: list[bytes]) -> list[bytes]:
@@ -214,10 +222,13 @@ class _Tree:
                 child = os.open(part, _flags(True), dir_fd=descriptor)
                 os.close(descriptor)
                 descriptor = child
+            info = os.fstat(descriptor)
         except BaseException:
             os.close(descriptor)
             raise
         self.fd = descriptor
+        with _GUARD:
+            self.locks = _LOCKS.setdefault((info.st_dev, info.st_ino), _Locks())
         # Measured by the first write that would grow the archive, then kept
         # current by every write; a save that adds nothing never walks it.
         self.used_bytes: int | None = None
@@ -490,6 +501,19 @@ class ProjectHistoryService:
                 CHANGED_CODE,
             )
 
+    @contextmanager
+    def _saving(self, pid: str, folder: str, root: Path) -> Iterator[_Tree]:
+        """Open the folder of a project to save to it, after the saves that run there."""
+        for last in (False, True):
+            with _Tree(root) as tree, tree.locks.saving:
+                # While this one waited, the path can have come to name another
+                # directory. After one more wait it is saved to in any case: it can
+                # be replaced during the save as well.
+                if last or os.path.samestat(os.fstat(tree.fd), os.stat(root)):
+                    self._check_folder(pid, folder)
+                    yield tree
+                    return
+
     def _keep(self, pid: str, folder: str | None, result: dict) -> dict:
         """Remember what became of a save, unless its project left the folder."""
         with self._states_lock, suppress(Exception):
@@ -567,9 +591,7 @@ class ProjectHistoryService:
         folder = None
         try:
             folder = self._folder(pid)
-            root = self._root(pid)
-            with _archive_lock(_SAVING, root), _Tree(root) as tree:
-                self._check_folder(pid, folder)
+            with self._saving(pid, folder, self._root(pid)) as tree:
                 self._write_settings(tree, self._settings(pid))
             if include_sessions:
                 sessions = self.store.project_session_ids(pid)
@@ -1013,8 +1035,7 @@ class ProjectHistoryService:
             # is still caught; the same residual check Session packages
             # fail closed on. Resolved once per save, not per use.
             secrets = known_secret_bytes(self.store)
-            with _archive_lock(_SAVING, root), _Tree(root) as tree:
-                self._check_folder(pid, folder)
+            with self._saving(pid, folder, root) as tree:
                 manifest, objects, payloads = self._snapshot(
                     frame, workspace, tree, active_branch, secrets
                 )
@@ -1030,7 +1051,7 @@ class ProjectHistoryService:
                         content_addressed=True,
                     )
                 try:
-                    with _archive_lock(_POINTERS, root):
+                    with tree.locks.pointers:
                         previous = json.loads(tree.read(session + "/index.json"))
                 except (FileNotFoundError, ValueError):
                     # Only reports "unchanged"; a changed save rewrites it.
@@ -1095,7 +1116,7 @@ class ProjectHistoryService:
                     for name, data in payloads.items():
                         tree.write(session + "/" + name, data)
                     self._check_snapshot_guard(rootid, pid, root, guard)
-                    with _archive_lock(_POINTERS, root):
+                    with tree.locks.pointers:
                         tree.write(session + "/index.json", _json(index))
                 # Otherwise nothing archived changed, and nothing is written:
                 # an unchanged session never adds a revision, so autosave
@@ -1140,7 +1161,7 @@ class ProjectHistoryService:
     def _listed_revisions(tree: _Tree, session: str) -> dict[str, dict]:
         """Read the non-authoritative revision list; ignore malformed rows."""
         try:
-            with _archive_lock(_POINTERS, tree.root):
+            with tree.locks.pointers:
                 rows = json.loads(tree.read(session + "/revisions.json"))
         except (FileNotFoundError, ValueError):
             return {}
@@ -1170,13 +1191,13 @@ class ProjectHistoryService:
             "created_at": int(manifest["created_at"]),
             "branch_id": str(manifest.get("branch_id") or ""),
         }
-        with _archive_lock(_POINTERS, tree.root):
+        with tree.locks.pointers:
             tree.write(session + "/revisions.json", _json(list(listed.values())))
         return len(listed)
 
     def _index(self, tree: _Tree, sid: str) -> dict:
         _identity(sid)
-        with _archive_lock(_POINTERS, tree.root):
+        with tree.locks.pointers:
             raw = tree.read(f".openai4s/sessions/{sid}/index.json")
         row = json.loads(raw)
         if not isinstance(row, dict) or row.get("session_id") != sid:
