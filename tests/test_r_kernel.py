@@ -234,7 +234,8 @@ def test_interrupt_reaches_r_even_when_the_spawning_process_ignores_sigint(
 
     The interrupt is armed by the cell's first drained chunk, not a delay —
     the same pattern as the real-R interrupt tests — so the signal cannot land
-    before the fake has entered its interruptible sleep.
+    before the fake is inside the branch that catches it. It can still land just
+    before the sleep begins, which is why the fake sleeps in short pieces.
     """
     old = signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:

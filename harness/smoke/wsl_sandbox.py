@@ -14,7 +14,10 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from harness.smoke.linux_bwrap_interrupt import _interrupt_and_continue
+from harness.smoke.linux_bwrap_interrupt import (
+    _SLEEP_IN_PIECES,
+    _interrupt_and_continue,
+)
 from harness.smoke.sandbox_boundary import run_boundary_smoke
 from openai4s.kernel import Kernel
 from openai4s.kernel.preinstall import run_confined_probe
@@ -139,7 +142,7 @@ print(json.dumps(checks))
             interrupt = _interrupt_and_continue(
                 kernel=kernel,
                 label="wsl",
-                long_cell="import time\nprint('wsl-started', flush=True)\ntime.sleep(60)",
+                long_cell="print('wsl-started', flush=True)\n" + _SLEEP_IN_PIECES,
                 continuation="print(marker + 1)",
                 continuation_expected="42",
             )
