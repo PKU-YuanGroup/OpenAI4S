@@ -831,6 +831,10 @@ class SessionDomainService:
         branch was running.
         """
 
+        # The listed files are those of the open branch, and this one is no
+        # longer open when an earlier request in the queue has left it.
+        if self.store.active_session_branch(root_frame_id) != branch_id:
+            return None
         return self._keep_branch(root_frame_id, branch_id, reason=BRANCH_LEFT)
 
     def _keep_branch(

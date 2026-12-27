@@ -467,6 +467,25 @@ def test_an_undo_spares_what_it_spares_without_a_switch(tmp_path, change):
     assert undone(tmp_path / "switched", switch=True) == stayed
 
 
+def _ask_while_busy(daemon, *asked):
+    """Each of ``asked`` waits in the queue, in this order, and then runs."""
+
+    state = daemon.runner._state(daemon.frame_id, PROJECT)
+    queue = daemon.runner.executions
+    threads = [threading.Thread(target=request) for request in asked]
+    with daemon.runner._session_execution(
+        state, owner="lifecycle", owner_id="busy", reason="something else"
+    ):
+        for number, thread in enumerate(threads, start=1):
+            thread.start()
+            deadline = time.monotonic() + 20
+            while queue.snapshot(daemon.frame_id)["queued_count"] < number:
+                assert time.monotonic() < deadline, "the request never queued"
+                time.sleep(0.01)
+    for thread in threads:
+        thread.join(timeout=30)
+
+
 def test_a_switch_does_not_go_on_after_a_revert_that_failed_half_way(
     two_branches, monkeypatch
 ):
@@ -476,7 +495,6 @@ def test_a_switch_does_not_go_on_after_a_revert_that_failed_half_way(
     target = daemon.checkpoint()
     expected = _edit(daemon)
     daemon.checkpoint()
-    state = daemon.runner._state(daemon.frame_id, PROJECT)
     answers = {}
 
     def revert():
@@ -491,21 +509,9 @@ def test_a_switch_does_not_go_on_after_a_revert_that_failed_half_way(
     def full_disk(*_args, **_kwargs):
         raise OSError(28, "No space left on device")
 
-    asked = [threading.Thread(target=revert), threading.Thread(target=switch)]
     with monkeypatch.context() as patch:
         patch.setattr(daemon.runner.session_domain.cas, "restore", full_disk)
-        with daemon.runner._session_execution(
-            state, owner="lifecycle", owner_id="busy", reason="something else"
-        ):
-            for number, thread in enumerate(asked, start=1):
-                thread.start()
-                deadline = time.monotonic() + 20
-                queue = daemon.runner.executions
-                while queue.snapshot(daemon.frame_id)["queued_count"] < number:
-                    assert time.monotonic() < deadline, answers
-                    time.sleep(0.01)
-        for thread in asked:
-            thread.join(timeout=30)
+        _ask_while_busy(daemon, revert, switch)
     assert isinstance(answers["revert"], RuntimeError), answers
     assert answers["switch"][0] == 423, answers
 
@@ -514,6 +520,31 @@ def test_a_switch_does_not_go_on_after_a_revert_that_failed_half_way(
         code, body = daemon.open(opened)
         assert code == 200, body
     assert daemon.listed() == daemon.on_disk() == expected
+
+
+@pytest.mark.parametrize("other", ["the same branch", "another branch"])
+def test_two_switches_at_once_leave_the_branch_as_it_was(two_branches, other):
+    """Two windows, or two clicks: the second one finds the branch left."""
+
+    daemon, branch = two_branches
+    second = branch if other == "the same branch" else daemon.fork()
+    daemon.upload("late.txt", "uploaded\n")
+    left = daemon.listed()
+    answers = {}
+
+    def switch(name, branch_id):
+        answers[name] = daemon.open(branch_id)
+
+    _ask_while_busy(
+        daemon, lambda: switch("first", branch), lambda: switch("second", second)
+    )
+    assert answers["first"][0] == 200, answers
+    assert answers["second"][0] != 200, answers
+    assert daemon.store.active_session_branch(daemon.frame_id) == branch
+
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    assert daemon.listed() == daemon.on_disk() == left
 
 
 # what a switch cannot be stopped by -------------------------------------------
