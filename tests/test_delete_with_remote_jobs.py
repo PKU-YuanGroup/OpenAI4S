@@ -702,7 +702,9 @@ def test_what_a_stopped_background_cell_had_asked_is_withdrawn(client, monkeypat
     assert [approval["state"] for approval in body["approvals"]] == ["cancelled"]
 
 
-def test_a_background_cell_that_an_interrupted_cell_starts_ends_with_it(client):
+def test_a_background_cell_that_an_interrupted_cell_starts_ends_with_it(
+    client, monkeypatch
+):
     """It is the first one of its session, so there was none to stop until then. It ran
     on without a session, and could submit jobs that nobody would have been told of."""
     frame = client.session()
@@ -714,25 +716,36 @@ def test_a_background_cell_that_an_interrupted_cell_starts_ends_with_it(client):
         decision="allow",
     )
     state = client.runner._state(frame, client.project_id)
-    began = client.runner.workspace_for(frame) / "began"
+    workspace = client.runner.workspace_for(frame)
+    stop_background = client.runner._interrupt_background
+
+    def stops_what_there_is(st):
+        stopped = stop_background(st)
+        (workspace / "there was none").touch()
+        return stopped
+
+    # If the Cell were faster than that, its background Cell would be refused.
+    monkeypatch.setattr(client.runner, "_interrupt_background", stops_what_there_is)
     cell = client.runner.submit_repl(
         frame,
         client.project_id,
-        "import time\n"
+        "import os, time\n"
         "try:\n"
         "    open('began', 'w').close()\n"
         "    time.sleep(60)\n"
         "except KeyboardInterrupt:\n"
+        "    while not os.path.exists('there was none'):\n"
+        "        time.sleep(0.01)\n"
         "    host.exec_background('import time; time.sleep(60)')\n"
         "    print('started one')\n",
     )
-    while not began.exists():
+    while not (workspace / "began").exists():
         assert not cell.done.wait(0.05), (cell.result, cell.error)
 
     assert _delete(client, f"/frames/{frame}")[0] == 200
 
     assert cell.done.wait(60)
-    assert "started one" in cell.result["cell"]["stdout"]
+    assert "started one" in cell.result["cell"]["stdout"], cell.result["cell"]
     background = state.dispatcher._bg_executor
     assert [job["status"] for job in background.list_jobs()] == ["interrupted"]
 
