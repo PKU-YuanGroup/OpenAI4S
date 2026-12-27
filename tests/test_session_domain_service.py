@@ -1071,7 +1071,9 @@ class _Kernels:
 
     def left_with(self, branch=None):
         """The environment that a branch would be opened with again."""
-        checkpoint = self.service.create_checkpoint(self.root, branch_id=branch)
+        checkpoint = self.service.branching.create_checkpoint(
+            self.root, branch_id=branch or self.root
+        )
         ref = checkpoint["generation_refs"]["python"]
         return ref["environment"]["environment_name"]
 

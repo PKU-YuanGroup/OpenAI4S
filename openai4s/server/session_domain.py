@@ -341,6 +341,24 @@ class SessionDomainService:
             ),
         }
 
+    def _open_branch(self, root_frame_id: str, branch_id: str | None) -> str:
+        """The open branch, which has to be the one that the caller means.
+
+        A page names the branch that it shows, and another window may have opened
+        a different one since. The files, comments and settings that are in place
+        are then not those of the branch it names: a checkpoint of that branch
+        would put them where its own were.
+        """
+
+        current = self.store.active_session_branch(root_frame_id)
+        if branch_id and branch_id != current:
+            raise GatewayError(
+                409,
+                "another branch of the session is open; nothing was done",
+                "branch_changed",
+            )
+        return current
+
     def create_checkpoint(
         self,
         root_frame_id: str,
@@ -352,7 +370,7 @@ class SessionDomainService:
     ) -> dict:
         return self.branching.create_checkpoint(
             root_frame_id,
-            branch_id=(branch_id or self.store.active_session_branch(root_frame_id)),
+            branch_id=self._open_branch(root_frame_id, branch_id),
             reason=reason,
             expected_head=expected_head,
             metadata=metadata,
@@ -891,9 +909,7 @@ class SessionDomainService:
         target_checkpoint_id: str,
         branch_id: str | None = None,
     ) -> dict[str, Any]:
-        selected = branch_id or self.store.active_session_branch(root_frame_id)
-        if selected != self.store.active_session_branch(root_frame_id):
-            raise ValueError("revert requires the current active branch")
+        selected = self._open_branch(root_frame_id, branch_id)
         result = self.branching.revert_and_continue(
             root_frame_id,
             branch_id=selected,
@@ -908,9 +924,7 @@ class SessionDomainService:
         revert_checkpoint_id: str,
         branch_id: str | None = None,
     ) -> dict[str, Any]:
-        selected = branch_id or self.store.active_session_branch(root_frame_id)
-        if selected != self.store.active_session_branch(root_frame_id):
-            raise ValueError("undo requires the current active branch")
+        selected = self._open_branch(root_frame_id, branch_id)
         result = self.branching.undo_revert(
             root_frame_id,
             branch_id=selected,

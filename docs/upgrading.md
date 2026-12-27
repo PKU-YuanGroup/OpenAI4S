@@ -594,9 +594,12 @@ What else changes:
   not exist, is still 404.
   A request that waits for its turn, such as `POST /frames/{fid}/kernel/start`
   behind a running Cell, answers 409 `execution_cancelled` when Stop cancels it
-  there, and 409 `branch_changed` when the session has switched to another
-  branch meanwhile. 1.0.4 answered 500 to the first, and could do the second for
-  the branch that was left.
+  there, and 409 `branch_changed` when the session has switched to another branch
+  meanwhile. 1.0.4 answered 500 to the first, and could do the second for the
+  branch that was left. A checkpoint, a revert or its undo with the `branch_id` of
+  a branch that is not open answers 409 `branch_changed` too. 1.0.4 answered 500 to
+  the last two, and to the first it saved the files and comments of the open branch
+  as those of the named one.
   `POST /frames/{fid}/compute/tasks/{job_id}/refresh` answers `polled: false`
   when the job's host gave no usable answer; 1.0.4 answered `true` there as
   well. In `GET /diagnostics/status`,
