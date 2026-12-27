@@ -3704,7 +3704,13 @@ class ComputeManager:
             # value can never stand in for it.
             from openai4s.security import byoc_confinement
 
-            spawn_env = {**env, **byoc_confinement.probe_environment()}
+            spawn_env = {
+                **env,
+                **byoc_confinement.probe_environment(),
+                # The one folder that it may write in. The Modal SDK makes a temporary
+                # file for every sandbox that it creates.
+                **dict.fromkeys(("TMPDIR", "TMP", "TEMP"), str(stage)),
+            }
             if docker:
                 try:
                     told = docker_cli.confined_settings(env, stage)

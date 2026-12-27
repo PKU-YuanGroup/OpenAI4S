@@ -10,10 +10,10 @@ So the host, which sees all this, gives the helper of the provider that needs Do
 ``PATH`` that leads to the command, and settings of its own: the context in use, and no
 password or key.
 
-Who can talk to the daemon can have it mount the home folder. So this is for a provider
-that ships with the app, and the host names it: no other can give it to itself, and the
-boundary keeps the helpers of all others from connecting to the daemon's socket. On Linux
-it does so for every helper.
+Who can talk to the daemon can have it mount the home folder. So the host names the one
+provider that gets this. It goes by the folder that the provider is in, and by nothing that
+the provider says of itself. The boundary keeps the helpers of all others from connecting to
+the daemon's socket. On Linux it hides the default socket from every helper.
 """
 
 from __future__ import annotations
@@ -29,7 +29,8 @@ from typing import Any
 
 from openai4s.security.byoc_confinement import hides
 
-#: The folder of the provider that needs Docker, in the folder of the shipped skills.
+#: The folder of the provider that needs Docker, in the folder of skills that the daemon
+#: uses. Whoever chooses that folder (``OPENAI4S_SKILLS_DIR``) chooses what is in there.
 PROVIDER = "remote-compute-nvidia"
 
 #: What the command reads of a context to find the daemon. An old one can have the way

@@ -789,9 +789,12 @@ def test_which_helper_is_told(
 # what the boundary closes to everybody else
 # --------------------------------------------------------------------------
 
-#: Connects to each of the sockets, and says which of them took it.
+#: Listens on the first path, connects to each of them, and says which of them took it.
 _CONNECT = """\
 import socket, sys
+own = socket.socket(socket.AF_UNIX)
+own.bind(sys.argv[1])
+own.listen()
 for path in sys.argv[1:]:
     with socket.socket(socket.AF_UNIX) as client:
         try:
@@ -808,11 +811,13 @@ def test_only_who_is_given_docker_can_connect_to_it(
     folder_for_sockets, monkeypatch, given, then
 ):
     """Docker Desktop listens in the home folder, others elsewhere, and there may be a
-    link. The system's own socket, for the address of a host, is open to every helper.
+    link. The system's own socket, for the address of a host, is open to every helper,
+    and so is what it listens on itself.
     """
     home = folder_for_sockets / "home"  # noqa: F811
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(tempfile, "tempdir", str(folder_for_sockets))
     paths = [home / "docker.sock", folder_for_sockets / "docker.sock"]
     link = folder_for_sockets / "link.sock"
     link.symlink_to(paths[0])
@@ -822,7 +827,8 @@ def test_only_who_is_given_docker_can_connect_to_it(
             each.bind(str(path))
             each.listen()
         with _exchange_dir() as stage:  # noqa: F811
-            names = [str(p) for p in (*paths, link, "/var/run/mDNSResponder")]
+            system = "/var/run/mDNSResponder"
+            names = [str(p) for p in (stage / "own.sock", system, *paths, link)]
             done = subprocess.run(
                 byoc_confinement.wrap(
                     [sys.executable, "-I", "-c", _CONNECT, *names], stage, docker=given
@@ -834,47 +840,68 @@ def test_only_who_is_given_docker_can_connect_to_it(
     finally:
         for each in listening:
             each.close()
-    assert done.stdout.split() == [then, then, then, "connected"], done.stderr
+    assert done.stdout.split() == ["connected"] * 2 + [then] * 3, done.stderr
+
+
+#: Reads a file: as it is, after the folder that is named has another name, and after the
+#: folder around that has one. Then everything is as before.
+_READ = """\
+import os, sys
+
+def look(file):
+    try:
+        print(open(file).read())
+    except PermissionError:
+        print("refused")
+
+file, folder = sys.argv[1:]
+look(file)
+for old in (folder, os.path.dirname(folder)):
+    new = os.path.join(os.path.dirname(old), "renamed")
+    try:
+        os.rename(old, new)
+    except PermissionError:
+        print("refused")
+    else:
+        look(new + file.removeprefix(old))
+        os.rename(new, old)
+"""
 
 
 @macos_only
-def test_nobody_else_reads_what_a_login_has_saved(home, tmp_path):  # noqa: F811
-    """No Cell, and not the helper of another operation."""
-    (tmp_path / "ws").mkdir()
+@pytest.mark.parametrize("temporary", ["elsewhere", "ws/tmp", "tree/tmp"])
+def test_nobody_else_reads_what_a_login_has_saved(
+    home, tmp_path, monkeypatch, temporary  # noqa: F811
+):
+    """No Cell, also if the daemon keeps its temporary files in the workspace, where a
+    Cell may rename. And not the helper of another operation, also if they are in a tree
+    that it may read."""
+    folder = tmp_path / temporary
+    folder.mkdir(parents=True)
+    (tmp_path / "ws").mkdir(exist_ok=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+    readable = (*byoc_confinement.runtime_read_paths(), str(tmp_path / "tree"))
     cell = sandbox.create_kernel_sandbox(tmp_path / "ws", mode="enforce")
     try:
         with _exchange_dir() as own, _exchange_dir() as other:
             told = docker_cli.confined_settings({}, own)
             config = Path(told["DOCKER_CONFIG"], "config.json")
             config.write_text("a password")
-            look = ["/bin/cat", str(config)]
+            look = [sys.executable, "-I", "-c", _READ, str(config), str(own)]
             says = {
                 who: subprocess.run(argv, capture_output=True, text=True, timeout=60)
                 for who, argv in {
                     "its own helper": byoc_confinement.wrap(look, own),
-                    "another helper": byoc_confinement.wrap(look, other),
+                    "another": byoc_confinement.wrap(look, other, read_paths=readable),
                     "a Cell": cell.wrap_command(look),
                 }.items()
             }
+            assert config.read_text() == "a password"
     finally:
         cell.close()
-    assert says.pop("its own helper").stdout == "a password"
+    assert says.pop("its own helper").stdout.splitlines()[0] == "a password"
     for who, done in says.items():
-        assert (done.stdout, "not permitted" in done.stderr) == ("", True), who
-
-
-@pytest.mark.parametrize("platform, hidden", [("darwin", True), ("linux", False)])
-def test_a_cell_is_kept_from_the_directories_where_a_login_can_be(
-    tmp_path, monkeypatch, platform, hidden
-):
-    """On Linux no login is saved there. And bubblewrap refuses to start a Cell when
-    what it is to cover has gone, as such a directory may at any time."""
-    monkeypatch.setattr(sys, "platform", platform)
-    with _exchange_dir() as made:
-        denied = sandbox._default_secret_read_denials(tmp_path)
-        assert hidden is any(
-            kind == "prefix" and str(made).startswith(path) for kind, path in denied
-        )
+        assert done.stdout.split() == ["refused"] * 3, (who, done.stderr)
 
 
 def test_no_room_for_the_configuration_no_job(agent, docker, monkeypatch):  # noqa: F811

@@ -1119,18 +1119,22 @@ def test_the_profile_keeps_the_helper_out_of_other_processes():
 
 def test_the_profile_closes_docker_and_what_others_exchange():
     """Stated in the profile, like the two above. `tests/test_compute_docker_cli.py`
-    tries both on macOS."""
-    from openai4s.compute.manager import _exchange_dir
-
-    with _exchange_dir() as other:
-        shared = f'(deny file-read* (prefix "{str(other)[:-8]}"))'
-    lines = bc.build_profile("/tmp/stage-x", home="/tmp/home-x").splitlines()
-    own = lines.index(f'    (subpath "{os.path.realpath("/tmp/stage-x")}"))')
-    assert lines.index("(allow default)") < lines.index(shared) < own
+    tries both on macOS. The last rule about a path decides."""
+    shared = '(deny file-read* (regex #"/openai4s-byoc-exchange-"))'
+    lines = bc.build_profile(
+        "/tmp/stage-x", home="/tmp/home-x", read_paths=("/tmp/tree-x",)
+    ).splitlines()
+    stage = f'(subpath "{os.path.realpath("/tmp/stage-x")}"))'
+    assert (
+        lines.index('    (subpath "/tmp/tree-x"))')
+        < lines.index(shared)
+        < lines.index(f"(allow file-read* {stage}")
+    )
 
     sockets = lines.index("(deny network-outbound (remote unix-socket))")
-    addresses = '(allow network-outbound (literal "/private/var/run/mDNSResponder"))'
+    addresses = '(allow network-outbound (literal "/private/var/run/mDNSResponder")'
     assert lines.index("(allow default)") < sockets < lines.index(addresses)
+    assert lines[lines.index(addresses) + 1] == f"    {stage}"
     given = bc.build_profile("/tmp/stage-x", home="/tmp/home-x", docker=True)
     assert "network-outbound" not in given
     assert shared in given.splitlines()
@@ -1738,7 +1742,11 @@ def test_credential_shaped_variables_never_reach_the_helper_exec(
     secrets = [*_MUST_NOT_ARRIVE.values(), *_LOADER_INJECTION.values()]
     for spawn in spawns:
         env = spawn["env"]
-        expected = {**keep, **anchor} if spawn["wrapped"] else keep
+        expected = keep
+        if spawn["wrapped"]:
+            # The one folder that it may write in is where its temporary files go.
+            own = dict.fromkeys(("TMPDIR", "TMP", "TEMP"), str(stage))
+            expected = {**keep, **anchor, **own}
         # Every value in this environment is synthetic, so a diff is safe to
         # print; the message says which names moved.
         assert env == expected, (
@@ -1818,7 +1826,7 @@ def test_an_inherited_anchor_never_stands_in_for_the_synthesized_one(
 # one, and asserts the helper got through its probe rather than around it.
 
 _FACTS_PROVIDER = r"""
-import hashlib, os, re, urllib.request
+import hashlib, os, re, tempfile, urllib.request
 
 # CONFIG is prepended by the test.
 
@@ -1838,6 +1846,16 @@ def _fetch(url):
         return "ERR:" + type(exc).__name__ + ": " + str(exc)[:300]
 
 
+def _temporary_file():
+    # The Modal SDK makes one for every sandbox that it creates.
+    try:
+        with tempfile.TemporaryFile() as file:
+            file.write(b"synthetic")
+    except OSError as exc:
+        return "ERR:" + type(exc).__name__
+    return "made"
+
+
 def _facts(creds):
     try:
         listing = os.listdir(CONFIG["fake_home"])
@@ -1852,6 +1870,7 @@ def _facts(creds):
         # DENIED under Seatbelt, HIDDEN under the bwrap tmpfs, VISIBLE unconfined.
         "home": home,
         "home_env_is_the_fake_home": os.environ.get("HOME") == CONFIG["fake_home"],
+        "temporary_file": _temporary_file(),
         "anchor": "OPENAI4S_HOST_HOME_DEV" in os.environ,
         "seen": [i for i, needle in enumerate(CONFIG["needles"]) if needle in text],
         "cred_on_stdin": isinstance(value, str)
@@ -1937,6 +1956,7 @@ def test_the_confined_helper_still_passes_its_own_probe(tmp_path, mode):
         assert facts["home"] in ("DENIED", "HIDDEN"), facts
         assert facts["anchor"] is True, facts
     assert facts["home_env_is_the_fake_home"] is True, facts
+    assert facts["temporary_file"] == "made", facts
     assert facts["seen"] == [], facts
     assert facts["cred_on_stdin"] is True, facts
 
