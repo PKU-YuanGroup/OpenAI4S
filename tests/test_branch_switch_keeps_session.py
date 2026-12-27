@@ -852,10 +852,131 @@ def test_the_other_branch_of_an_imported_session_opens(two_branches):
         if row["branch_id"] != imported["active_branch_id"]
     )
 
-    code, body = daemon.open(other)
+    both = {"mine.txt": "one\n", "other.txt": "other\n"}
+    main_line = imported["active_branch_id"]
+    # The second time from what the first visit left behind.
+    for branch, files in [
+        (other, both),
+        (main_line, {**both, "late.txt": "uploaded\n"}),
+    ] * 2:
+        code, body = daemon.open(branch)
+        assert code == 200, body
+        assert daemon.on_disk(branch) == files
+        assert daemon.listed() == files
+
+
+# what is not a file -----------------------------------------------------------
+def _comment(daemon):
+    """On a passage of a page; one on a picture has a point instead."""
+
+    daemon.store.add_annotation(
+        root_frame_id=daemon.frame_id,
+        artifact_id=daemon.artifact_id("mine.txt"),
+        artifact_name="mine.txt",
+        rel_x=0,
+        rel_y=0,
+        body="of which plate?",
+        kind="html",
+        locator='{"quote": "3.2 uM", "selector": "#ic50"}',
+    )
+    return lambda: daemon.store.list_annotations(daemon.frame_id)
+
+
+def _plan(daemon):
+    daemon.store.create_plan(
+        frame_id=daemon.frame_id,
+        project_id=PROJECT,
+        title="Fit the curves",
+        rationale=None,
+        confidence=None,
+        steps=[{"id": "s1", "title": "Read the plate"}],
+    )
+    return lambda: [
+        (plan["title"], plan["status"], plan["steps"])
+        for plan in daemon.store.list_plans(daemon.frame_id)
+    ]
+
+
+def _cards(daemon):
+    return [
+        (step["status"], (step.get("output") or {}).get("verdict"))
+        for step in daemon.store.list_steps(daemon.frame_id)
+        if step["kind"] == "review"
+    ]
+
+
+def _review(daemon):
+    daemon.store.add_step(step_id="r-1", frame_id=daemon.frame_id, kind="review")
+    daemon.store.update_step("r-1", status="done", output={"verdict": "pass"})
+    return lambda: _cards(daemon)
+
+
+@pytest.mark.parametrize(
+    "add", [_comment, _plan, _review], ids=lambda f: f.__name__.strip("_")
+)
+def test_what_was_added_beside_the_files_is_there_again(two_branches, add):
+    daemon, branch = two_branches
+    _there_and_back(daemon, branch)
+    seen = add(daemon)
+    left = seen()
+    assert left
+
+    for _ in range(2):
+        _there_and_back(daemon, branch)
+        assert seen() == left
+
+
+def test_a_review_that_ran_on_while_its_branch_was_left_does_not_run_for_good(
+    two_branches,
+):
+    daemon, branch = two_branches
+    store = daemon.store
+    store.add_step(step_id="r-1", frame_id=daemon.frame_id, kind="review")
+    assert _cards(daemon) == [("running", None)]
+
+    code, body = daemon.open(branch)
     assert code == 200, body
-    assert daemon.on_disk(other) == {"mine.txt": "one\n", "other.txt": "other\n"}
-    assert daemon.listed() == {"mine.txt": "one\n", "other.txt": "other\n"}
+    store.update_step("r-1", status="done", output={"verdict": "pass"})
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    assert _cards(daemon) == [("error", "unavailable")]
+    card = next(row for row in store.list_steps(daemon.frame_id))
+    assert card["output"]["reason"] == "saved_before_end"
+
+    # One that ends only now has its result on the card.
+    store.update_step("r-1", status="done", output={"verdict": "pass"})
+    _there_and_back(daemon, branch)
+    assert _cards(daemon) == [("done", "pass")]
+
+
+def test_a_clock_that_was_set_back_does_not_bring_an_older_version_back(
+    daemon, monkeypatch
+):
+    versions = daemon.store._artifacts
+    now = versions._clock_ms
+
+    def an_hour_ahead(do, *args):
+        with monkeypatch.context() as patch:
+            patch.setattr(versions, "_clock_ms", lambda: now() + 3_600_000)
+            do(*args)
+
+    an_hour_ahead(daemon.upload, "mine.txt", "first\n")
+    daemon.upload("mine.txt", "second\n")
+    branch = daemon.fork()
+    for opened in (branch, daemon.frame_id):
+        code, body = daemon.open(opened)
+        assert code == 200, body
+        assert daemon.listed() == daemon.on_disk(opened) == {"mine.txt": "second\n"}
+
+    # Nor do two that arrive while the person is on the other branch.
+    old = daemon.runner._state(daemon.frame_id, PROJECT)
+    code, body = daemon.open(branch)
+    assert code == 200, body
+    an_hour_ahead(_collect, daemon, old, "out.txt", "third\n")
+    _collect(daemon, old, "out.txt", "fourth\n")
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    assert daemon.listed() == {"mine.txt": "second\n", "out.txt": "fourth\n"}
 
 
 # variables --------------------------------------------------------------------

@@ -545,7 +545,9 @@ What else changes:
   restored. In 1.0.4 one could come back with a value that it had never had, and it
   was reported as restored. The page names the variables and these files. Run the
   Cells again to have them back. A Cell that was running when OpenAI4S was stopped
-  no longer keeps the variables of the session from being restored.
+  no longer keeps the variables of the session from being restored. A review that
+  had not ended when you left its branch no longer looks as if it ran for good when
+  you come back.
 - **Uploading a file whose name another branch has.** In 1.0.4 and earlier, the
   upload failed (`upload commit failed`) when another branch of the session had
   got a file of that name after the two had parted. So did uploading a file again
