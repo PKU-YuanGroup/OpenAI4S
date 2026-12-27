@@ -14,5 +14,5 @@ OpenAI4S is a scientific research agent: provider-native JSON tool calls are the
 - Edit the compatibility facades surgically (`server/gateway.py`, `host_dispatch.py`, `store.py`, `sdk/host.py`, `kernel/worker.py`, `kernel/manager.py`); new logic belongs in the owning service, repository or tool.
 - Kernel I/O is deadlock-sensitive: keep the single frame reader, the id-routed `host_response` and `_HOST_CALL_LOCK`, and rerun `tests/test_kernel.py`.
 - CI is Linux (bubblewrap, `sh` execs where macOS forks): force the Linux branch locally when you change sandbox, subprocess or platform code.
-- Never run a daemon or test against the real `~/.openai4s`: point `OPENAI4S_DATA_DIR` at a scratch directory and set `OPENAI4S_SKIP_DOTENV=1`.
+- Never run a daemon or test against the real `~/.openai4s` or the system keychain: point `OPENAI4S_DATA_DIR` at a scratch directory and set `OPENAI4S_SKIP_DOTENV=1` and `OPENAI4S_SECRET_STORE=plaintext`.
 - A route or service existing is not a feature finished: check its UI call site, and drive kernel, streaming and UI changes end to end against a running `openai4s serve`.
