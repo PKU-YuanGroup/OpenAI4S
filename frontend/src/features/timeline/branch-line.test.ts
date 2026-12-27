@@ -17,6 +17,7 @@ import { t as coreT } from "../../i18n";
 import { setLang } from "../../i18n/runtime";
 import { project, sessions } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
+import { _seqSeen, ws } from "../../stores/stream";
 import { activeTab } from "../../stores/ui";
 import { loadArtifacts } from "../artifacts/load";
 import { forkFromCell } from "../execution/branch";
@@ -26,10 +27,12 @@ import { FakeDoc, type FakeEl } from "../messages/fakeDom.testkit";
 import { bindTranscriptLanguage, openConversation } from "../messages/open";
 import * as line from "../sessions/chrome";
 import { exportSessionPackage } from "../sessions/package";
+import { handleIncomingMessage } from "../ws/connect";
 import { clearWsDebouncers, registerBuiltinHandlers } from "../ws/handlers";
 import { onEvent, resetWsHandlers } from "../ws/registry";
 import { actionErrorText, timelineT as t } from "./copy";
 import { installTimeline, loadWorkbenchState, renderActionTimeline } from "./index";
+import { followBranch } from "./ws";
 
 const ALT = "br-alt";
 const QUESTION = "Which dose fits best?";
@@ -38,10 +41,14 @@ type Answer = { status?: number; body: unknown };
 /** The session as the server has it: the branch that is open, its head, and its files. */
 let branch = "f-1";
 let head = "cp-main";
+/** The checkpoints of the open branch before that one, since it was opened. */
+let before: string[] = [];
 let files: string[] = [];
 let reverts = 0;
 /** Files that a branch lost: every change of the branch names them, as the server does. */
 let lost: string[] = [];
+/** How often the conversation was read. */
+let reads = 0;
 /** What a test answers itself, by the end of the path. */
 let answers: Record<string, () => Answer | Promise<Answer>> = {};
 
@@ -55,11 +62,15 @@ const dimensions = (namespace: unknown = {}) => ({
 
 function projection(): unknown {
   const on = { enabled: true };
-  // The head of a branch that was reverted says that this can be undone.
-  const undoable = (at: string) => (at.startsWith("cp-revert") ? { undo_checkpoint_id: "cp-before" } : {});
+  // The checkpoint of a revert says that this can be undone, while it is the head of the branch.
+  const automatic = (at: string) =>
+    ({ checkpoint_id: at, internal: true, metadata: at.startsWith("cp-revert") ? { undo_checkpoint_id: "cp-before" } : {} });
   const row = (id: string, name: string, at: string) => ({
     branch_id: id, name, head_checkpoint_id: at, activatable: true,
-    checkpoints: [{ checkpoint_id: "cp-old-" + id, reason: "manual" }, { checkpoint_id: at, internal: true, metadata: undoable(at) }],
+    checkpoints: [
+      ...[at, ...(id === branch ? before : [])].map(automatic),
+      { checkpoint_id: "cp-old-" + id, reason: "manual" },
+    ],
   });
   return {
     root_frame_id: "f-1",
@@ -74,6 +85,7 @@ function projection(): unknown {
 
 /** Another checkpoint for the open branch: every window is told before the answer goes out. */
 function reverted(): Answer {
+  before = [head, ...before];
   head = "cp-revert-" + (reverts += 1);
   const at = { frame_id: "f-1", branch_id: branch, checkpoint_id: head };
   onEvent({ type: "branch_projection_restored", ...at });
@@ -82,9 +94,15 @@ function reverted(): Answer {
 }
 function switched(id: string, status = "active", namespace: unknown = {}): Answer {
   branch = id;
+  before = [];
   head = id === ALT ? "cp-alt" : "cp-main";
   onEvent({ type: "branch_activation_state", frame_id: "f-1", branch_id: id, checkpoint_id: head, status });
   return ok({ ok: status === "active", status, current_branch_id: id, checkpoint_id: head, dimensions: dimensions(namespace) });
+}
+/** A Cell ran on the open branch: the last revert cannot be undone any more. */
+function ran(): void {
+  before = [head, ...before];
+  head = "cp-cell";
 }
 
 function serve(path: string, method: string): Answer | Promise<Answer> {
@@ -100,11 +118,13 @@ function serve(path: string, method: string): Answer | Promise<Answer> {
   }
   if (path.endsWith("/branches")) return ok(projection());
   if (path.endsWith("/artifacts")) return ok(files.map((name) => ({ id: name, filename: name })));
-  if (path.includes("/messages?"))
+  if (path.includes("/messages?")) {
+    reads += 1;
     return ok({
       messages: [{ role: "user", content: QUESTION, seq: 1, message_id: "m-1", fork_checkpoint_id: "cp-q" }],
       has_earlier: false,
     });
+  }
   if (path.endsWith("/steps")) return ok({ steps: [] });
   if (path.endsWith("/approvals")) return ok({ approvals: [] });
   if (path.endsWith("/status")) return ok({ running: false, status: "completed" });
@@ -157,6 +177,7 @@ beforeEach(async () => {
   resetWsHandlers();
   branch = "f-1";
   head = "cp-main";
+  before = [];
   files = [];
   lost = [];
   answers = {};
@@ -396,6 +417,80 @@ describe("files that were deleted", () => {
     elsewhere();
     await settle();
     expect([shown(), panelSays("branch-files-gone")]).toEqual(["", ""]);
+  });
+
+  // Nobody tells this window again. The page stayed on the branch that was open before.
+  describe("while this window had no connection", () => {
+    const sent: unknown[] = [];
+    const lostWhile = async (elsewhere: () => void) => {
+      resetWsHandlers();
+      elsewhere();
+      registerBuiltinHandlers();
+      installTimeline();
+      reads = 0;
+      ws.value = { readyState: 1, send: (text: string) => void sent.push(JSON.parse(text)) };
+      sent.length = 0;
+      _seqSeen.value["f-1"] = 7;
+      await followBranch();
+    };
+    const both = () => [shown(), panelSays("branch-files-gone")];
+
+    it.each([
+      ["was switched", () => void switched("f-1")],
+      ["was reverted", () => void reverted()],
+      ["was reverted, and a Cell has run there since", () => (reverted(), ran())],
+    ])("the branch %s: they are named no longer, and the session is read again", async (_what, elsewhere) => {
+      await press(t("branch.activate"));
+      expect(both()[1]).toBe(deleted("a.csv", "b.csv"));
+      await lostWhile(elsewhere);
+      handleIncomingMessage(JSON.stringify({ type: "cell_output", root_frame_id: "f-1", seq: 8 })); // was still on its way
+      await settle();
+      expect(both()).toEqual(["", ""]);
+      expect(reads).toBe(1);
+      // What was shown of a turn that runs there is gone as well: it is asked for from its start.
+      expect(sent).toEqual([expect.objectContaining({ type: "view_session", root_frame_id: "f-1", since_seq: 0 })]);
+    });
+
+    it("and another session is open before the page knows of it: what is said there stays", async () => {
+      answers["/frames/f-1/branches"] = async () => {
+        const there = ok(projection());
+        await openTimeline("f-2");
+        lost = [];
+        await press(t("branch.activate"));
+        return there;
+      };
+      await lostWhile(() => void reverted());
+      await settle();
+      expect(shown()).toBe(branchT("branch.switched", "Fit"));
+    });
+
+    it("and this window has just switched the branch itself: what it says of that stays", async () => {
+      let read = (_answer: Answer): void => undefined;
+      answers["/frames/f-1/branches"] = async () => {
+        delete answers["/frames/f-1/branches"];
+        answers["/feedback"] = () => new Promise((resolve) => { read = resolve; });
+        await press(t("branch.activate")); // and the session is still being read again
+        return ok(projection());
+      };
+      await lostWhile(() => {});
+      read(ok({}));
+      await settle();
+      expect(both()).toEqual([branchT("branch.switched", "Fit") + " " + deleted("a.csv", "b.csv"), deleted("a.csv", "b.csv")]);
+    });
+
+    it.each([
+      ["nobody did anything", () => {}],
+      ["a Cell has run there", ran],
+      ["the server cannot say", () => { answers["/branches"] = () => ({ status: 500, body: {} }); }],
+    ])("%s: all stays as it was", async (_what, elsewhere) => {
+      await revert();
+      const was = both();
+      expect(was).toEqual([deleted("a.csv", "b.csv"), deleted("a.csv", "b.csv")]);
+      await lostWhile(elsewhere);
+      await settle();
+      expect(both()).toEqual(was);
+      expect([reads, sent]).toEqual([0, []]);
+    });
   });
 
   it("are not named by either when another window was faster than the answer", async () => {

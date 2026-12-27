@@ -6,9 +6,11 @@
 
 import { isReady } from "../../compat/stub";
 import { publicText } from "../scrub/scrub";
+import { startOver } from "../ws/connect";
 import { eventFrameId, mine } from "../ws/guards";
 import { hasWsHandler, registerWsHandler } from "../ws/registry";
 import type { WsMessage } from "../ws/types";
+import { api } from "./api";
 import {
   actionTimelineBranchScope,
   mergeDelegationChildEvent,
@@ -33,6 +35,7 @@ import {
   sanitizeRecovery,
   sanitizeSecurity,
 } from "./sanitize";
+import type { BranchState } from "./types";
 
 function registerUnlessPresent(type: string, handler: (m: WsMessage) => void): void {
   if (!hasWsHandler(type)) registerWsHandler(type, handler);
@@ -162,6 +165,29 @@ function handleBranch(m: WsMessage): void {
     );
   if (S.activeTab === "timeline") scheduleActionTimelineRender();
   if (S.activeTab === "notebook") paintNotebook();
+}
+
+/** Which branch is open, and the last revert in it; to undo one is a revert too. */
+function branchPlace(state: BranchState): string {
+  const open = state.branches.find((branch) => branch.branch_id === state.branch_id);
+  const revert = open?.checkpoints.find((checkpoint) => checkpoint.undo_revert_checkpoint_id);
+  return state.branch_id + "/" + (revert?.checkpoint_id || "");
+}
+
+/**
+ * After a loss of the connection. What another window did to the branch meanwhile
+ * is not told again, so the page asks. When it was switched or reverted, the page
+ * reads the session again, as if it had been told, and a turn that runs there by now
+ * from its start: what was shown of it goes with the rest.
+ */
+export async function followBranch(): Promise<void> {
+  const fid = S.currentId;
+  if (!fid) return;
+  const now = await api(`/frames/${fid}/branches`).then(sanitizeBranches, () => null);
+  if (!now || S.currentId !== fid || !S.branchState || branchPlace(now) === branchPlace(S.branchState)) return;
+  noteBranchMove(now.branch_id, "");
+  startOver(fid);
+  scheduleBranchConversationResync(fid, 0);
 }
 
 function handleDelegation(m: WsMessage): void {

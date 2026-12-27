@@ -202,7 +202,7 @@ describe("bindWorkbench and the locale chunks", () => {
     await i18n.setLang("en");
   });
 
-  it("reads the list again and asks for the open session when a lost connection is back", async () => {
+  it("reads the list again and asks for the open session and its branch when a lost connection is back", async () => {
     watchDisconnect.mockClear();
     const { bindWorkbench } = await import("./boot");
     const ready = bindWorkbench();
@@ -211,12 +211,14 @@ describe("bindWorkbench and the locale chunks", () => {
     const { currentId, project } = await import("../../stores/session");
     project.value = null;
     currentId.value = "f-open";
+    (await import("../../stores/timeline")).branchState.value = { branch_id: "f-open" };
     const asked = vi.fn((_path: unknown) => new Promise<Response>(() => undefined));
     vi.stubGlobal("fetch", asked);
     watchDisconnect.mock.calls[0]![0]();
     expect(asked.mock.calls.map(([path]) => String(path))).toEqual([
       "/api/v1/frames?limit=100",
       "/api/v1/frames/f-open",
+      "/api/v1/frames/f-open/branches",
     ]);
   });
 

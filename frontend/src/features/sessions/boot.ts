@@ -33,6 +33,7 @@ import { bindReadCursor } from "./read-cursor";
 import { loadPins } from "./pins";
 import { bootNotifications } from "./notify";
 import { leaveIfGone } from "../messages/open";
+import { followBranch } from "../timeline/ws";
 import { newSession, routeInitialView } from "./conversation";
 import { bootDocumentTitle } from "./doc-title";
 import { setScopedExecutionRequest } from "../notebook/kernel";
@@ -222,6 +223,7 @@ export function bindWorkbench(): Promise<void> {
   watchDisconnect(() => {
     void loadSessions();
     void leaveIfGone();
+    void followBranch();
   });
   watchImportedSession();
   // H-74: a sub-agent's frame opens its own read-only page.

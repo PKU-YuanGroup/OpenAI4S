@@ -69,7 +69,7 @@ export function sub(f: string): void {
         JSON.stringify({
           type: "view_session",
           root_frame_id: f,
-          since_seq: _seqSeen.value[f] || 0,
+          since_seq: _seqSeen.value[f] === Infinity ? 0 : _seqSeen.value[f] || 0,
           epoch: _streamEpoch.value || undefined,
         }),
       );
@@ -77,6 +77,15 @@ export function sub(f: string): void {
   } catch {
     /* closed / mid-handshake */
   }
+}
+
+/**
+ * For a view that is emptied while events may still be on their way to it. None
+ * of them is taken any more, until the answer to the next `sub`: with that, a
+ * running turn comes again from its start.
+ */
+export function startOver(f: string): void {
+  _seqSeen.value[f] = Infinity;
 }
 
 /**
@@ -163,6 +172,7 @@ export function handleIncomingMessage(data: unknown): void {
   // One definition of a usable position for the gate and the writer alike: a
   // non-finite seq recorded as the cursor would drop every later event.
   const sq = typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : 0;
+  if (rid && m.type === "replay_begin" && _seqSeen.value[rid] === Infinity) delete _seqSeen.value[rid];
   if (rid && sq && !UNSEQUENCED_TYPES.has(String(m.type)) && sq <= (_seqSeen.value[rid] || 0)) return;
   onEvent(m);
   if (sessionEventListener && rid && rid === currentId.value && (sq || m.type === "replay_end")) {

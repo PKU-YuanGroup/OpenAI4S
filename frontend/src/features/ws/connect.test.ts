@@ -11,6 +11,8 @@ import {
   clearWsPing,
   connectWS,
   setWebSocketImpl,
+  startOver,
+  sub,
   watchDirectory,
   wsUrl,
   type WsSocket,
@@ -114,6 +116,32 @@ describe("connectWS", () => {
       since_seq: 7,
       epoch: "ep",
     });
+  });
+
+  it("takes nothing more of a session that starts over, until its turn comes from the start", () => {
+    currentId.value = "fid";
+    const taken: unknown[] = [];
+    registerBuiltinHandlers();
+    registerWsHandler("cell_output", (m) => void taken.push(m.seq));
+    connectWS();
+    const socket = FakeWebSocket.instances[0]!;
+    socket.open();
+    const from = (type: string, seq?: number, rid = "fid") => socket.emit(JSON.stringify({ type, seq, root_frame_id: rid }));
+    from("replay_begin");
+    [1, 2].forEach((seq) => from("cell_output", seq));
+    startOver("fid");
+    from("cell_output", 3); // was on its way
+    from("cell_output", 1, "another");
+    sub("fid");
+    expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ type: "view_session", root_frame_id: "fid", since_seq: 0 });
+    from("cell_output", 4); // and so was this one
+    expect(taken).toEqual([1, 2, 1]);
+    taken.length = 0;
+    from("replay_begin");
+    [1, 2, 3, 4, 4].forEach((seq) => from("cell_output", seq));
+    expect(taken).toEqual([1, 2, 3, 4]);
+    sub("fid");
+    expect(JSON.parse(socket.sent.at(-1)!).since_seq).toBe(4);
   });
 
   it("pings every 25s while open", () => {
