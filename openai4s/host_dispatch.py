@@ -2430,12 +2430,18 @@ class HostDispatcher:
 
         The receipt scope is bound only around a foreground Cell's single
         protocol reader, so a background kernel never qualifies; a Notebook
-        Cell the user ran carries its own origin and is not the model's.
+        Cell the user ran carries its own origin and is not the model's. Nor is
+        a call that no reader of its Cell takes: the image would come with the
+        result of another Cell.
         """
         foreground = isinstance(
             getattr(self._artifact_receipt_local, "receipts", None), list
         )
-        return foreground and self._current_cell_origin() in (None, "agent")
+        return (
+            foreground
+            and not self._cell_reader_left()
+            and self._current_cell_origin() in (None, "agent")
+        )
 
     def take_viewed_images(self) -> list[dict[str, Any]]:
         """Image references the last Agent Cell's ``view_image`` queued (G-98)."""

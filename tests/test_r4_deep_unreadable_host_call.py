@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 
 import pytest
 
@@ -74,14 +75,16 @@ finally:
 """
 
 
-def _next_cell_runs(kernel: Kernel, timeout: float = 30.0) -> dict:
+def _next_cell_runs(
+    kernel: Kernel, timeout: float = 30.0, code: str = "print('next cell ran')"
+) -> dict:
     """Run a plain Cell; fail (not hang) when the kernel is wedged."""
 
     out: dict = {}
 
     def run() -> None:
         try:
-            out["result"] = kernel.execute("print('next cell ran')")
+            out["result"] = kernel.execute(code)
         except BaseException as exc:  # noqa: BLE001 - reported below
             out["error"] = exc
 
@@ -104,6 +107,47 @@ def test_a_host_call_too_deep_to_decode_is_answered_and_the_kernel_goes_on():
         # Never dispatched: nothing could read its arguments.
         assert "ping" not in CALLS
         assert _next_cell_runs(kernel)["stdout"] == "next cell ran\n"
+
+
+def test_a_call_too_deep_to_decode_that_a_thread_began_between_cells(tmp_path):
+    """The worker marks such a call. The host has to know it by its first keys all
+    the same: unanswered, it keeps every later call of the kernel waiting."""
+
+    encoder, _ = _FOREIGN_ENCODER_CELL.replace("DEPTH", str(DECODABLE_BY_NO_ONE)).split(
+        "_worker.json = _DeeperEncoder\n"
+    )
+    later = (
+        "import os, threading, time\n"
+        "def _later():\n"
+        "    while not os.path.exists('go'):\n"
+        "        time.sleep(0.01)\n"
+        "    _worker.json = _DeeperEncoder\n"
+        "    open('calling', 'w').close()\n"
+        "    try:\n"
+        "        _worker.host_call('ping', [])\n"
+        "    except RuntimeError as exc:\n"
+        "        answers.append(str(exc))\n"
+        "    finally:\n"
+        "        _worker.json = _real_json\n"
+        "answers = []\n"
+        "_thread = threading.Thread(target=_later, daemon=True)\n"
+        "_thread.start()\n"
+    )
+    CALLS.clear()
+    with Kernel(dispatcher=_dispatcher, cwd=str(tmp_path)) as kernel:
+        assert kernel.execute(encoder + later)["error"] is None
+        (tmp_path / "go").touch()
+        deadline = time.monotonic() + 20
+        while not (tmp_path / "calling").exists():
+            assert time.monotonic() < deadline, "the thread never got to its call"
+            time.sleep(0.01)
+        time.sleep(0.2)
+        cell = _next_cell_runs(
+            kernel,
+            code="_thread.join(20)\n_worker.host_call('ping', [])\nprint(answers)",
+        )
+        assert cell["error"] is None and "nest too deep" in cell["stdout"]
+        assert CALLS.count("ping") == 1  # The Cell's own.
 
 
 @pytest.mark.skipif(

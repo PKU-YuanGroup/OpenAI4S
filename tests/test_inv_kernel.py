@@ -379,9 +379,14 @@ _CELL_THAT_LEAVES_A_THREAD = (
     + _K01_CELL_THAT_CALLS_THE_HOST.replace(
         'worker.host_call("ping", [])\nprint("from B")\n', ""
     )
-    + "def later():\n"
-    "    while not os.path.exists('a-returned'):\n"
+    + "def until(there):\n"
+    "    end = time.time() + 20\n"
+    "    while not there() and time.time() < end:\n"
     "        time.sleep(0.01)\n"
+    "def answered():\n"
+    "    return os.path.exists('answered')\n"
+    "def later():\n"
+    "    until(lambda: os.path.exists('a-returned'))\n"
     "    open('calling', 'w').close()\n"
     "    worker.host_call('ping', ['thread'])\n"
     "    open('answered', 'w').close()\n"
@@ -389,17 +394,19 @@ _CELL_THAT_LEAVES_A_THREAD = (
 )
 
 
+@pytest.mark.parametrize("reader_leaves", [False, True])
 @pytest.mark.parametrize(
     "dispatcher_type", [_OriginBindingDispatcher, _AbandonedAwareDispatcher]
 )
 def test_k01_a_call_begun_between_cells_is_not_the_next_cells(
-    tmp_path, dispatcher_type
+    tmp_path, dispatcher_type, reader_leaves
 ):
     """A thread of an agent's Cell calls the host after that Cell, and the person
     runs the next one. The worker keeps the call until then. Served as that Cell's,
     it would be the person's: ``host.exec_background`` would start what a Stop leaves
-    alone. It is served under no origin and no action context. The Cell's own calls
-    after it are served under the Cell's."""
+    alone. It is served under no origin and no action context, also when the reader
+    of the person's Cell leaves before the call and the Cell after it finds it. A
+    Cell's own calls are served under the Cell's."""
 
     class Dispatcher(dispatcher_type):
         def __init__(self) -> None:
@@ -432,11 +439,25 @@ def test_k01_a_call_begun_between_cells_is_not_the_next_cells(
             time.sleep(0.01)
         time.sleep(0.2)
         assert dispatcher.served == []  # Nobody reads between two Cells.
+        if reader_leaves:
+            read = kernel._readline
+
+            def leave():
+                kernel._readline = read
+                raise _StopReading
+
+            kernel._readline = leave
+            with pytest.raises(_StopReading), dispatcher.bind_cell_origin("user"):
+                kernel.execute(
+                    "until(lambda: worker._ANSWER_DUE[0] or answered())\n",
+                    origin="user",
+                    cell_id="left",
+                    action_context={"action_id": "left"},
+                )
+            assert dispatcher.served == []
         with dispatcher.bind_cell_origin("user"):
             cell = kernel.execute(
-                "import os, time\n"
-                "while not os.path.exists('answered'):\n"
-                "    time.sleep(0.01)\n" + _K01_CELL_THAT_CALLS_THE_HOST,
+                "until(answered)\n" + _K01_CELL_THAT_CALLS_THE_HOST,
                 origin="user",
                 cell_id="B",
                 action_context={"action_id": "b"},

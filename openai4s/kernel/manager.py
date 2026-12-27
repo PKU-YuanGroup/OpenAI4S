@@ -726,7 +726,8 @@ class Kernel:
                     self._discard_stale_response(frame, "")
                 elif ftype == "host_call":
                     # The worker runs one request at a time: the call is the
-                    # oldest unanswered request's.
+                    # oldest unanswered request's, or it says that it is no
+                    # Cell's (``_serving_no_cell``).
                     with self._serving_abandoned_cell(pending[0]):
                         self._service_host_call(frame)
                 elif ftype == "stdout_chunk":
@@ -791,7 +792,7 @@ class Kernel:
         context. The worker says which call it is, so this keeps honest code
         apart; a thread that calls while a Cell runs is not told from that Cell.
         """
-        context = self._active_action_context
+        context = getattr(self, "_active_action_context", None)
         self._active_action_context = {}
         try:
             with self._serving_abandoned_cell(""):
@@ -959,10 +960,7 @@ class Kernel:
                         if isinstance(refusals, list) and refusals:
                             frame["egress_refusals"] = refusals
                         return frame
-                    if ftype == "host_call" and frame.get("no_cell"):
-                        with self._serving_no_cell():
-                            self._service_host_call(frame)
-                    elif ftype == "host_call":
+                    if ftype == "host_call":
                         self._service_host_call(frame)
                     elif ftype == "stdout_chunk":
                         # A chunk belongs to the cell whose id it carries.
@@ -1343,6 +1341,10 @@ class Kernel:
             return
 
     def _service_host_call(self, frame: dict) -> None:
+        if frame.pop("no_cell", False):
+            with self._serving_no_cell():
+                self._service_host_call(frame)
+            return
         call_id = frame.get("id")
         method = frame.get("method", "")
         args = frame.get("args", [])

@@ -738,7 +738,8 @@ def host_call(method: str, args: list) -> object:
                 raise RuntimeError(f"host.{method}: no Cell is running")
             if not waited:
                 waited = True
-                payload = payload.replace("{", '{"no_cell": true, ', 1)
+                # At the end: the host knows an unreadable call by its first keys.
+                payload = payload[:-1] + ', "no_cell": true}'
             _CELL_RUNS.wait()
         # A stop must not come between taking the lock and the block that gives it
         # back (on Python 3.14 a `with` lets it in there), nor in the middle of the
