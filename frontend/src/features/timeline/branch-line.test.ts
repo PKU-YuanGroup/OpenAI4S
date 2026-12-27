@@ -396,6 +396,26 @@ describe("a sentence that the line and the panel both show", () => {
   });
 });
 
+describe("while the kernel is restored after a switch", () => {
+  it("the panel says so, and the button is off", async () => {
+    answers["/activate"] = () => switched(ALT, "partial", { issues: [{ type: "missing_symbols", names: ["df"] }] });
+    await press(t("branch.activate"));
+    let answer: (value: Answer) => void = () => {};
+    answers["/recovery/actions/restore"] = () => new Promise((resolve) => (answer = resolve));
+    await press(branchT("branch.restoreKernel"));
+    expect(!!button(branchT("branch.restoreKernel"))).toBe(false);
+    expect(button(branchT("branch.restoring"))?.disabled).toBe(true);
+    answer({ status: 409, body: { ok: false, status: "partial", results: [{ issues: [{ type: "missing_symbols", names: ["model"] }] }] } });
+    await settle();
+    expect(button(branchT("branch.restoreKernel"))?.disabled).toBe(false);
+    expect(panelSays("branch-kernel-gap")).toContain(branchT("branch.kernelGap", "model"));
+    // The line says what came of it, as long as this branch is where it was.
+    expect(shown()).toBe(branchT("branch.kernelGap", "model"));
+    reverted();
+    expect(shown()).toBe("");
+  });
+});
+
 describe("a branch from a question that could not be opened", () => {
   const forkButton = () => doc.querySelector("#messages .msg-fork-btn")!;
   const notOpened = () => historyT("history.forkMessage.notOpened", "Fit", why());
