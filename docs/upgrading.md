@@ -469,7 +469,9 @@ What else changes:
   more than a second says that it is under way. A session whose history cannot be
   saved, because its project folder is gone, is still kept, but the page now says
   how to delete it all the same. When a project is deleted in one window, the other
-  ones leave its sessions; in 1.0.4 they went on showing them.
+  ones leave its sessions; in 1.0.4 they went on showing them. On a team server,
+  the windows of everybody who could see a deleted session are told. In 1.0.4 only
+  those of an administrator were.
 - **Narrow windows.** Where the window is 900 px wide or less, the panel on the
   right covers the whole page. The status line under the composer, which says
   what a stop, a cancel or a refresh achieved, is now repeated at the foot of

@@ -9,6 +9,7 @@ inbound (cancel) answers like an unknown session. All passwords are fake.
 
 from __future__ import annotations
 
+import http.client
 import json
 import socket
 from pathlib import Path
@@ -395,3 +396,88 @@ def test_a_session_id_that_is_not_a_string_does_not_end_the_connection(daemon):
         assert "pong" in seen, seen
     finally:
         ws.close()
+
+
+def _delete(daemon, path: str, cookie: str) -> None:
+    connection = http.client.HTTPConnection("127.0.0.1", daemon.port, timeout=30)
+    try:
+        origin = f"http://127.0.0.1:{daemon.port}"
+        connection.request(
+            "DELETE", "/api/v1" + path, headers={"Cookie": cookie, "Origin": origin}
+        )
+        response = connection.getresponse()
+        assert response.status == 200, response.read()
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize("what", ["session", "project"])
+def test_a_deletion_is_told_to_everybody_who_could_see_the_session(
+    daemon, monkeypatch, what
+):
+    """Its rows are gone by then, so nobody but an admin could see it any more.
+
+    The owner's other window went on showing a session that the owner had deleted.
+    """
+
+    daemon.seed_user("carol", "fake-pw-c")
+    daemon.seed_user("root", "fake-pw-r", role="admin")
+    pid = str(daemon.store.list_projects()[0]["project_id"])
+    ids = {
+        name: str(daemon.store.team.get_user_by_username(name)["id"])
+        for name in ("alice", "carol")
+    }
+    for user_id in ids.values():
+        daemon.store.governance.set_member(pid, user_id, "member")
+    alice = _login(daemon, "alice", "fake-pw-a")
+    shared, private = _session_for(daemon, alice), _session_for(daemon, alice)
+    daemon.store.update_frame(shared, name="shared")
+    if shared == private:  # a session that nobody has used is handed out again
+        private = _session_for(daemon, alice)
+    daemon.store.team.set_session_visibility(private, "private", user_id=ids["alice"])
+
+    windows: dict[str, _WSClient] = {}
+
+    def window(name, cookie):
+        windows[name] = _WSClient(daemon.port, cookie)
+        windows[name].send({"type": "view_directory", "project_id": pid})
+        windows[name].send({"type": "ping"})
+        while (windows[name].recv_json() or {})["type"] != "pong":
+            pass
+
+    window("the owner", alice)
+    window("a member", _login(daemon, "carol", "fake-pw-c"))
+    window("a stranger", _login(daemon, "bob", "fake-pw-b"))
+    window("an admin", _login(daemon, "root", "fake-pw-r"))
+    gone = _login(daemon, "alice", "fake-pw-a")
+    window("the owner, signed out", gone)
+    assert _post(daemon.port, "/api/v1/auth/logout", {}, cookie=gone)[0] == 200
+    delete = getattr(daemon.runner, f"delete_{what}")
+
+    def slowly(*args, **options):
+        if "the owner, opened meanwhile" not in windows:
+            window("the owner, opened meanwhile", alice)
+        return delete(*args, **options)
+
+    monkeypatch.setattr(daemon.runner, f"delete_{what}", slowly)
+    if what == "project":
+        _delete(daemon, f"/projects/{pid}", alice)
+    else:
+        for fid in (shared, private):
+            _delete(daemon, f"/frames/{fid}", alice)
+
+    told = {}
+    for name, client in windows.items():
+        told[name] = set()
+        while (message := client.recv_json(timeout=0.8)) is not None:
+            if message.get("status") == "deleted":
+                told[name].add(message["frame_id"])
+        client.close()
+    assert told == {
+        "the owner": {shared, private},
+        "the owner, opened meanwhile": {shared, private},
+        "a member": {shared},
+        "an admin": {shared, private},
+        "a stranger": set(),
+        "the owner, signed out": set(),
+    }

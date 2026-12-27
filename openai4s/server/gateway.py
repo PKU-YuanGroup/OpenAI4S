@@ -1209,6 +1209,8 @@ class WSConnection:
         #: single-user default) means every subscription stays valid, which is
         #: the behaviour a daemon with no team mode has always had.
         self.visibility_check: Any = None
+        #: Team mode: who is signed in here now, or None. Set with the check above.
+        self.user_now: Any = None
         self._visibility_denied: set[str] = set()
         self._last_delivered_seq: dict[str, int] = {}
         self._q: "queue.Queue" = queue.Queue(maxsize=self._QUEUE_CAP)
@@ -1303,6 +1305,13 @@ class WSConnection:
         except Exception:  # noqa: BLE001 — undecidable is refused
             allowed = False
         return allowed
+
+    def is_among(self, visible_to: Callable[[dict | None], bool]) -> bool:
+        """Whether a session that is gone was visible to who is signed in here now."""
+        try:
+            return bool(visible_to(self.user_now()))
+        except Exception:  # noqa: BLE001 — undecidable is refused
+            return False
 
     def commit_visibility(self, root_frame_id: str, *, allowed: bool) -> int | None:
         """Commit one checked answer in the hub's ordered fan-out section.
@@ -2201,7 +2210,12 @@ class WSHub:
         return any(c.alive and root_frame_id in c.subs for c in conns)
 
     def notify_directory(
-        self, root_frame_id: str, project_id: str | None, obj: dict
+        self,
+        root_frame_id: str,
+        project_id: str | None,
+        obj: dict,
+        *,
+        visible_to: Callable[[dict | None], bool] | None = None,
     ) -> None:
         """Tell every tab whose sidebar lists this session's project about it.
 
@@ -2211,7 +2225,8 @@ class WSHub:
         the others minutes later. Unsequenced on purpose -- a directory is not
         a session stream, and a number here would desynchronise a cursor.
         Visibility is asked per connection outside the hub lock, exactly as a
-        broadcast does.
+        broadcast does. A session that is gone can no longer be asked about: in
+        team mode ``visible_to`` says who could see it.
         """
         with self._lock:
             targets = [
@@ -2222,7 +2237,10 @@ class WSHub:
                 and getattr(c, "directory", None) in ("*", project_id)
             ]
         for c in targets:
-            allowed = c.refresh_visibility(root_frame_id)
+            if visible_to is not None:
+                allowed = c.is_among(visible_to)
+            else:
+                allowed = c.refresh_visibility(root_frame_id)
             if allowed is None:
                 allowed = c.may_receive(root_frame_id)
             if allowed:
@@ -16902,6 +16920,13 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
         if cfg.team_mode
         else None
     )
+
+    def _who_may_see(root_frame_ids: list[str]) -> dict[str, Any]:
+        """Sessions that are about to be deleted, for `_announce_deleted`."""
+        if _team_auth is None:
+            return dict.fromkeys(root_frame_ids)
+        return {fid: store.team.session_visibility(fid) for fid in root_frame_ids}
+
     from openai4s.config import data_root_policies as _data_root_policies
     from openai4s.server.file_area import FileArea as _FileArea
 
@@ -19975,7 +20000,7 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 pid = m.group(1)
                 if method == "DELETE":
                     caller = getattr(self, "_team_identity", None)
-                    sessions = store.project_session_ids(pid)
+                    sessions = _who_may_see(store.project_session_ids(pid))
                     result = runner.delete_project(
                         pid,
                         leave_remote_jobs=leaves_remote_jobs(q),
@@ -20328,10 +20353,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     return
                 if method == "DELETE":
                     deleted = store.get_frame(fid) or {}
+                    sessions = _who_may_see([fid] if deleted else [])
                     runner.delete_session(fid, leave_remote_jobs=leaves_remote_jobs(q))
                     # Other tabs' sidebars drop the row without a reload.
-                    if deleted:
-                        _announce_deleted(hub, [fid], deleted.get("project_id"))
+                    _announce_deleted(hub, sessions, deleted.get("project_id"))
                     self._json({"ok": True})
                     return
             m = re.fullmatch(r"/frames/([^/]+)/messages", sub)
@@ -24258,6 +24283,7 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 root = frame.get("root_frame_id") or rid
                 return store.team.session_visible_to(str(root), user)
 
+            conn.user_now = _ws_user_now
             hub.add(conn)
             try:
                 while conn.alive:
@@ -24496,13 +24522,22 @@ def _session_status_event(
 
 
 def _announce_deleted(
-    hub: Any, root_frame_ids: list[str], project_id: str | None
+    hub: Any,
+    sessions: dict[str, Callable[[dict | None], bool] | None],
+    project_id: str | None,
 ) -> None:
-    """Tell the other windows: a sidebar drops the row, an open session is left."""
+    """Tell the other windows: a sidebar drops the row, an open session is left.
+
+    ``sessions`` has what `_who_may_see` said about each of them before.
+    """
     notify = getattr(hub, "notify_directory", None)
     if callable(notify):
-        for fid in root_frame_ids:
-            notify(fid, project_id, _session_status_event(fid, project_id, "deleted"))
+        for fid, visible_to in sessions.items():
+            event = _session_status_event(fid, project_id, "deleted")
+            if visible_to is None:
+                notify(fid, project_id, event)
+            else:
+                notify(fid, project_id, event, visible_to=visible_to)
 
 
 def _session_is_unused(store: Store, fj: dict) -> bool:
