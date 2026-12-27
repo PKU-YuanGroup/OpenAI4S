@@ -16,6 +16,7 @@ import time
 from contextlib import contextmanager
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
+from openai4s.execution.dependencies import cell_never_ran
 from openai4s.process_instance import PROCESS_INSTANCE_ID
 
 #: R1-RUN-8: what a turn the daemon died under says, and each step of it that
@@ -363,10 +364,11 @@ class SessionRecoveryService:
 
         An interrupt alone says that the kernel went on, with whatever the Cell had
         done by then in its variables. The recovery recipe tells the two apart by
-        these words.
+        these words. One that had not started keeps the words that say so.
         """
 
-        if not (result or {}).get("interrupted"):
+        ended = {**(result or {}), "status": "interrupted"}
+        if not ended.get("interrupted") or cell_never_ran(ended):
             return result
         from openai4s.host.contact_ask import session_language
 

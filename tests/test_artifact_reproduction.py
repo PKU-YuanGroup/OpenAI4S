@@ -17,6 +17,7 @@ import pytest
 
 from openai4s import llm
 from openai4s.config import Config, LLMConfig
+from openai4s.execution.dependencies import analyze_code
 from openai4s.server import artifact_reproduction as repro
 from openai4s.server import gateway as gateway_mod
 from openai4s.server.errors import GatewayError
@@ -337,6 +338,29 @@ def test_selection_follows_variables_and_lineage_and_skips_failures():
     assert truncated is True
     assert len(picked) == repro.MAX_CELLS
     assert picked[-1]["producing_cell_id"] == "c29"
+
+
+def test_selection_goes_on_past_a_cell_that_may_not_have_given_the_name():
+    """The `case` did not match, and the script ended with a NameError."""
+
+    codes = (
+        "angle = 30",
+        "cmd = ['go']",
+        "match cmd:\n    case ['turn', angle]:\n        pass",
+        "save(angle)",
+    )
+    cells = [
+        {
+            "producing_cell_id": f"c{number}",
+            "language": "python",
+            "code": code,
+            **analyze_code(code).as_record(),
+        }
+        for number, code in enumerate(codes, 1)
+    ]
+
+    picked, _truncated = repro.select_cells(cells, "c4")
+    assert [cell["producing_cell_id"] for cell in picked] == ["c1", "c2", "c3", "c4"]
 
 
 def test_scrubbing_keeps_code_and_drops_credentials():

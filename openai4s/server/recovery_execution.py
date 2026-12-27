@@ -115,22 +115,29 @@ class RecoveryMutationExecutor:
             results.append(result)
             if result.status != "active":
                 break
-        if results and results[-1].status == "partial":
-            # It names the variables of its own language. The kernels after it are
-            # not built, so theirs do not come back either.
-            not_begun = [
+
+        status = _aggregate_status(results, len(plan.manifests))
+        if results and status in {"partial", "cancelled"}:
+            # A partial result names the variables of its own language. Those of a
+            # kernel that failed, or was not built any more, do not come back either.
+            # When nothing did, the page says why, and not what.
+            told = {
+                manifest.language
+                for manifest, result in zip(plan.manifests, results)
+                if result.status in {"active", "partial"}
+            }
+            lost = [
                 {
                     "type": "missing_symbols",
                     "language": language,
                     "names": sorted(names),
                 }
-                for language in (it.language for it in plan.manifests[len(results) :])
-                if (names := plan.recipe.required_symbols.get(language))
+                for language in (manifest.language for manifest in plan.manifests)
+                if language not in told
+                and (names := plan.recipe.required_symbols.get(language))
             ]
-            issues = (*results[-1].issues, *not_begun)
+            issues = (*results[-1].issues, *lost)
             results[-1] = replace(results[-1], issues=issues)
-
-        status = _aggregate_status(results, len(plan.manifests))
         detail = {
             "action": plan.action_id,
             "checkpoint_id": plan.checkpoint_id,

@@ -9,7 +9,7 @@ import pytest
 from openai4s.execution.dependencies import (
     analyze_code,
     compute_stale_cells,
-    left_undefined,
+    unsure_names,
 )
 
 
@@ -93,23 +93,58 @@ def test_python_analysis_knows_what_binds_a_name(source, reads, writes):
         ("python", "for v in rows:\n    y = v\ndel v", {"v"}),
         ("python", "del tmp\ntmp = 2", set()),
         ("python", "tmp = 1\ndel tmp\ntmp = 2", set()),
-        ("python", "y = tmp\ndel tmp", set()),
+        ("python", "y = tmp\ndel tmp", {"tmp"}),
         ("python", "tmp = 1\ndel tmp.name, tmp[0]", set()),
         ("python", "def f():\n    tmp = 1\n    del tmp", set()),
+        ("python", "tmp = 1\nif tmp > 5:\n    del tmp", {"tmp"}),
+        ("python", "if on:\n    tmp = 1\n    del tmp", {"tmp"}),
+        ("python", "try:\n    a = 1\nexcept OSError as e:\n    b = str(e)", {"e"}),
+        ("python", "try:\n    a = 1\nexcept OSError as e:\n    e = 1", {"e"}),
+        ("python", "try:\n    a = 1\nexcept OSError as e:\n    b = 1\ne = 1", set()),
+        (
+            "python",
+            "def f():\n    try:\n        a = 1\n    except OSError as e:\n        b = 1",
+            set(),
+        ),
         ("r", "tmp <- 1\ny <- tmp\nrm(tmp)", {"tmp"}),
         ("r", "for (i in 1:3) z <- i\nrm(i)", {"i"}),
         ("r", "rm(tmp)\ntmp <- 2", set()),
         ("r", "tmp <- 1\nrm(tmp)\ntmp <- 2", set()),
+        ("r", "tmp <- 1\nif (tmp > 5) rm(tmp)", {"tmp"}),
         ("r", "rm(tmp)", set()),
     ],
 )
-def test_a_helper_that_a_cell_deletes_again_is_not_there_afterwards(
+def test_a_name_that_a_cell_deletes_may_not_be_there_afterwards(
     language, source, names
 ):
-    metadata = analyze_code(source, language)
-    cell = {"code": source, "language": language, **metadata.as_record()}
+    assert unsure_names({"code": source, "language": language}) == (names, set())
 
-    assert left_undefined(cell) == names
+
+@pytest.mark.parametrize(
+    ("source", "reads", "perhaps"),
+    [
+        ("match cmd:\n    case ['turn', n]:\n        go(n)\nm = n", {"n"}, {"n"}),
+        (
+            "match cmd:\n    case [n] if n > 1:\n        m = [n for i in a if n]",
+            set(),
+            {"n"},
+        ),
+        ("n = 0\nmatch cmd:\n    case [n]:\n        pass\nm = n", set(), set()),
+        ("match cmd:\n    case [n]:\n        pass\nn = 0\nm = n", set(), set()),
+        ("ok = any((n := r) > 3 for r in rows)\nm = n", {"n"}, {"n"}),
+        ("m = [n for r in rows if (n := r)]", set(), {"n"}),
+        ("if (n := len(rows)) > 3:\n    m = n", set(), set()),
+    ],
+)
+def test_a_name_that_only_a_match_binds_may_be_the_one_from_before(
+    source, reads, perhaps
+):
+    """`case [n]:` may not match, and `any()` of nothing never comes to its `:=`."""
+
+    metadata = analyze_code(source, "python")
+    assert set(metadata.reads) & {"n"} == reads
+    assert "n" in metadata.writes
+    assert unsure_names({"code": source}) == (set(), perhaps)
 
 
 def test_python_dynamic_namespace_and_parse_failures_are_uncertain():

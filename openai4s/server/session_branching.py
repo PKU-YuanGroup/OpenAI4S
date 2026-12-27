@@ -1744,6 +1744,19 @@ class SessionBranchingService:
             pass
 
 
+def _is_a_switch(event: Mapping[str, Any]) -> bool:
+    """Whether a timeline event says that a branch was opened, and says it each time.
+
+    1.0.4 wrote one without an ``operation_id``, and only once for the same place, so
+    the last one of these need not be the last switch.
+    """
+
+    details = event.get("canonical_arguments") or {}
+    return details.get("type") == "branch_activated" and bool(
+        details.get("operation_id")
+    )
+
+
 def project_branch_steps(
     store: Any,
     root_frame_id: str,
@@ -1778,11 +1791,7 @@ def project_branch_steps(
         for group in store.list_action_groups(
             root_frame_id, branch_id=name, kind="branch"
         ):
-            if any(
-                (event.get("canonical_arguments") or {}).get("type")
-                == "branch_activated"
-                for event in group.get("events") or ()
-            ):
+            if any(_is_a_switch(event) for event in group.get("events") or ()):
                 opened.append((int(group.get("created_at") or 0), name))
     opened.sort(key=lambda item: item[0])
     times = [at for at, _branch in opened]

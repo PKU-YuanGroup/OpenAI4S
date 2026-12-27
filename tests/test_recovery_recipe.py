@@ -208,15 +208,92 @@ def test_recipe_runs_a_cell_again_that_deletes_its_own_helper(
     assert whole["required_symbols"] == {language: ["a", "b", "c"]}
     assert whole["steps"][1]["payload"]["required_symbols"] == ["a"]
 
-    # A Cell that uses the name after that did not run in this order.
-    left = recipe(first, helper, later.replace("b", "tmp"))
-    assert left["steps"][2]["payload"]["manual_reasons"] == [
-        "unresolved input symbols: tmp"
-    ]
     # One that sets it anew does have it.
     again = recipe(first, helper + "\n" + first.replace("a", "tmp"), later)
     assert again["namespace_coverage"] == "verified"
     assert again["required_symbols"] == {language: ["a", "b", "c", "tmp"]}
+
+
+@pytest.mark.parametrize(
+    ("language", "first", "second", "third"),
+    [
+        ("python", "n = 1", "n = 2\nif n > 5:\n    del n", "m = n"),
+        ("python", "n = 1", "if False:\n    n = 2\n    del n", "m = n"),
+        ("r", "n <- 1", "n <- 2\nif (n > 5) rm(n)", "m <- n"),
+        (
+            "python",
+            "n = 1",
+            "try:\n    a = 1\nexcept OSError as n:\n    a = 2",
+            "m = 1",
+        ),
+        ("python", "rows = []", "b = any((n := r) > 3 for r in rows)", "m = 1"),
+        ("python", "p = 0", "match p:\n    case [n]:\n        b = n\nc = 1", "m = 1"),
+        ("python", "p = [0]", "match p:\n    case [n]:\n        pass", "m = n"),
+    ],
+)
+def test_recipe_does_not_ask_for_a_name_that_may_not_be_there(
+    language, first, second, third
+):
+    """A session without it lost every variable, though the Cells left the same."""
+
+    sources = (first, second, third)
+    recipe = build_recovery_recipe(
+        [_cell(code, i, language=language) for i, code in enumerate(sources, 1)],
+        generation_refs={language: {"bootstrap": _manifest(language)}},
+        artifact_hashes={},
+    )
+
+    assert recipe["namespace_coverage"] == "verified"
+    assert len(recipe["steps"]) == 3
+    assert "m" in recipe["required_symbols"][language]
+    assert "n" not in recipe["required_symbols"][language]
+
+
+def test_recipe_asks_for_a_name_that_was_there_before_a_match():
+    cells = [_cell("n = 30", 1), _cell("match 0:\n    case [n]:\n        pass", 2)]
+    recipe = build_recovery_recipe(
+        cells,
+        generation_refs={"python": {"bootstrap": _manifest()}},
+        artifact_hashes={},
+    )
+
+    assert recipe["namespace_coverage"] == "verified"
+    assert recipe["required_symbols"] == {"python": ["n"]}
+
+
+@pytest.mark.parametrize(
+    ("language", "error"),
+    [
+        (
+            "python",
+            'SystemExit trapped (worker kept alive):   File "job.py", line 1\n'
+            "    x = (\n        ^\nSyntaxError: '(' was never closed\n",
+        ),
+        (
+            "python",
+            "Traceback (most recent call last):\n"
+            '  File "/w/lazy.py", line 4, in __repr__\n    ast.parse("a b")\n'
+            '  File "<unknown>", line 1\n    a b\n      ^\nSyntaxError: invalid syntax\n',
+        ),
+        ("r", "Error: job.py failed\n  x = (\nSyntaxError: '(' was never closed"),
+    ],
+)
+def test_recipe_keeps_a_cell_that_ends_with_the_syntax_error_of_another(
+    language, error
+):
+    """It ran, and changed a variable. The value from before it came back."""
+
+    assign = "x = {}" if language == "python" else "x <- {}"
+    recipe = build_recovery_recipe(
+        [
+            _cell(assign.format(1), 1, language=language),
+            _cell(assign.format(2), 2, language=language, status="error", error=error),
+        ],
+        generation_refs={language: {"bootstrap": _manifest(language)}},
+        artifact_hashes={},
+    )
+
+    assert recipe["namespace_coverage"] == "unverified"
 
 
 @pytest.mark.parametrize("text", sorted(RESTART_STEP_TEXT.values()))

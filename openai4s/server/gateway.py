@@ -4756,11 +4756,13 @@ class SessionRunner:
                         # and started the first one. Nothing would ever stop that.
                         self._interrupt_background(st)
                         self._deny_pending_approvals(root_frame_id)
-                    self._release_bound_compute_in_execution(
-                        st, reason=Reason.USER_CANCELLED
-                    )
-                    st.kernels.stop("python", manual=False, reason=reason)
-                    st.kernels.stop("r", manual=False, reason=reason)
+                    try:
+                        self._release_bound_compute_in_execution(
+                            st, reason=Reason.USER_CANCELLED
+                        )
+                    finally:  # as in `stop_kernel`
+                        st.kernels.stop("python", manual=False, reason=reason)
+                        st.kernels.stop("r", manual=False, reason=reason)
                     st.detached = True
             finally:
                 st.stop_requested.clear()
@@ -9463,17 +9465,26 @@ class SessionRunner:
                     # Wait for the single protocol reader to leave before
                     # detaching and shutting down its exact worker slots.
                     with live.turn_lock:
-                        manager = getattr(self, "compute_sessions", None)
-                        if (
-                            manager is not None
-                            and self.store.leases.workload_for_session(root_frame_id)
-                        ):
-                            from openai4s.orchestration.models import Reason
+                        try:
+                            manager = getattr(self, "compute_sessions", None)
+                            if (
+                                manager is not None
+                                and self.store.leases.workload_for_session(
+                                    root_frame_id
+                                )
+                            ):
+                                from openai4s.orchestration.models import Reason
 
-                            manager.release(root_frame_id, reason=Reason.USER_CANCELLED)
-                            self._sync_placement_workspace(live, None)
-                        live.kernels.stop("python", manual=True, reason="manual_stop")
-                        live.kernels.stop("r", manual=True, reason="manual_stop")
+                                manager.release(
+                                    root_frame_id, reason=Reason.USER_CANCELLED
+                                )
+                                self._sync_placement_workspace(live, None)
+                        finally:
+                            # The Cell that this stopped is on record as one whose
+                            # kernel ended with it, so its kernel does end.
+                            stop = partial(live.kernels.stop, manual=True)
+                            stop("python", reason="manual_stop")
+                            stop("r", reason="manual_stop")
                     stopped_status = live.kernels.status("python")
                     self.executions.mark_finalizing(
                         ticket, reason="publishing stopped kernel state"

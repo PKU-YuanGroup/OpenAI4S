@@ -953,9 +953,11 @@ def test_a_partial_recovery_names_the_variables_of_every_language():
     control = RecoveryControlService(MagicMock())
     built = []
 
-    def run(**symbols):
+    def run(unavailable="", stopped=False, **symbols):
         def build(manifest):
             built.append(manifest.language)
+            if manifest.language == unavailable:
+                raise RuntimeError("no such interpreter")
             candidate = _Candidate(f"candidate-{manifest.language}")
             candidate.symbols = symbols
             candidate.environment = {
@@ -986,6 +988,7 @@ def test_a_partial_recovery_names_the_variables_of_every_language():
             artifact_digest=nothing,
             inspect_environment=lambda current: current.environment,
             publish_candidate=nothing,
+            cancelled=lambda: stopped and len(built) > 1,
         )
         plan = RecoveryActionPlan(
             action_id="restore",
@@ -1001,8 +1004,9 @@ def test_a_partial_recovery_names_the_variables_of_every_language():
         )
         answer = RecoveryMutationExecutor(control, ports).run(plan)
         issues = [issue for row in answer["results"] for issue in row["issues"]]
-        assert {issue["type"] for issue in issues} <= {"missing_symbols"}, issues
-        return answer["status"], {it["language"]: it["names"] for it in issues}
+        lost = [issue for issue in issues if issue["type"] == "missing_symbols"]
+        assert unavailable or stopped or lost == issues, issues
+        return answer["status"], {it["language"]: it["names"] for it in lost}
 
     everything = {"python": {"df", "total"}, "r": {"fit"}}
     assert run(**everything) == ("active", {})
@@ -1013,6 +1017,12 @@ def test_a_partial_recovery_names_the_variables_of_every_language():
         {"python": ["df", "total"], "r": ["fit"]},
     )
     assert built == ["python"]
+    # The first one is back, and the second cannot be built, or is not any more.
+    assert run("r", **everything) == ("partial", {"r": ["fit"]})
+    built.clear()
+    assert run(stopped=True, **everything) == ("cancelled", {"r": ["fit"]})
+    # With nothing at all, the reason is what the page has to say.
+    assert run("python", **everything) == ("failed", {})
 
 
 def test_validation_failure_is_partial_and_bootstrap_failure_is_failed():

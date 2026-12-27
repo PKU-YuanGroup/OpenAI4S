@@ -42,7 +42,7 @@ import time
 from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from openai4s.execution.dependencies import ran_in_own_kernel
+from openai4s.execution.dependencies import ran_in_own_kernel, unsure_names
 from openai4s.observability import _looks_opaque, redact_identities, redact_url
 from openai4s.storage.branch_projection import project_branch_records
 
@@ -242,7 +242,8 @@ def select_cells(
                     if _key(cell) not in chosen:
                         chosen.add(_key(cell))
                         pending.append(_key(cell))
-                    break
+                    if name not in unsure_names(cell)[1]:
+                        break  # Otherwise it may still be an earlier one.
     picked = sorted(chosen, key=lambda cid: order[cid])
     truncated = len(picked) > MAX_CELLS
     if truncated:

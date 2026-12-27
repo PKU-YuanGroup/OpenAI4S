@@ -18,9 +18,11 @@ import json
 import os
 import shutil
 import signal
+import sqlite3
 import threading
 import time
 import unicodedata
+from types import SimpleNamespace
 from urllib.parse import quote
 
 import pytest
@@ -29,6 +31,7 @@ from openai4s.config import Config, LLMConfig
 from openai4s.server import gateway as gateway_mod
 from openai4s.server import local_auth, recovery_runtime
 from openai4s.server.recovery_runtime import _left_out, _RecordedFiles, _spelling
+from openai4s.server.session_branching import project_branch_steps
 from openai4s.server.session_domain import SessionDomainService
 from openai4s.storage.snapshots import WorkspaceCAS, revert_recovery_setting_key
 from tests._ports import bound_gateway_server
@@ -1007,6 +1010,50 @@ def test_a_step_is_on_the_branch_that_was_open(two_branches):
         assert daemon.open(main_line)[0] == 200
 
 
+def test_a_switch_of_an_older_release_moves_no_step(two_branches):
+    """1.0.4 wrote no line when the same place was opened again, so its last line
+    need not be its last switch."""
+
+    daemon, branch = two_branches
+    store, main_line = daemon.store, daemon.frame_id
+    for opened in (branch, main_line):
+        time.sleep(0.002)
+        daemon.runner.session_domain._persist_domain_event(
+            {
+                "type": "branch_activated",
+                "root_frame_id": main_line,
+                "branch_id": opened,
+                "checkpoint_id": f"checkpoint of {opened}",
+            }
+        )
+    time.sleep(0.002)
+    store.add_message(
+        root_frame_id=main_line, branch_id=main_line, role="user", content="a question"
+    )
+    store.add_message(
+        root_frame_id=main_line, branch_id=branch, role="user", content="another"
+    )
+    time.sleep(0.002)
+    daemon.runner.session_domain._persist_domain_event(
+        {
+            "type": "branch_activated",
+            "root_frame_id": main_line,
+            "branch_id": main_line,
+            "checkpoint_id": "the place where it was before",
+        }
+    )
+    time.sleep(0.002)
+    store.add_step(step_id="made", frame_id=main_line, kind="review", status="done")
+
+    def seen(on):
+        rows = project_branch_steps(
+            store, main_line, store.list_steps(main_line), branch_id=on
+        )
+        return [row["step_id"] for row in rows]
+
+    assert (seen(branch), seen(main_line)) == (["made"], [])
+
+
 def test_a_look_at_another_branch_leaves_no_checkpoint(two_branches):
     """The list has an end, and these would push out the person's own ones."""
 
@@ -1199,6 +1246,51 @@ def test_a_cell_that_ended_with_its_kernel_does_not_cost_the_variables(daemon, w
         assert daemon.cell("print(x)")["stdout"].strip() == "42"
 
 
+@pytest.mark.parametrize("way", ["stopped", "deleted"])
+def test_a_kernel_ends_that_was_stopped_though_its_node_is_not_given_back(
+    daemon, monkeypatch, way
+):
+    """The Cell is on record as one that ended with its kernel. That one went on
+    with what the Cell had done, and an older value came back as the last one."""
+
+    daemon.cell("x = 41 + 1\n")
+    branch = daemon.fork()
+    job = _run_for_long(daemon)
+    kernel = _kernel(daemon)
+
+    def refuse(*_args, **_more):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    leases = type(daemon.store.leases)
+    with monkeypatch.context() as patch:
+        nodes = SimpleNamespace(release=refuse)
+        patch.setattr(daemon.runner, "compute_sessions", nodes)
+        patch.setattr(leases, "workload_for_session", lambda *_args: "w-1")
+        if way == "stopped":
+            stop = f"/frames/{daemon.frame_id}/kernel/stop"
+            assert daemon.request("POST", stop, {})[0] == 500
+        else:
+            assert daemon.request("DELETE", f"/frames/{daemon.frame_id}")[0] == 500
+    job.wait_result()
+
+    assert not kernel.is_alive()
+    body = _there_and_back(daemon, branch)
+    assert _namespace(body) == ("active", True), body
+    assert daemon.cell("print(x)")["stdout"].strip() == "42"
+
+
+def test_a_cell_that_ends_with_the_error_of_a_script_changed_the_variables(daemon):
+    """It was taken for one that never compiled, and `x` came back as 1."""
+
+    daemon.cell("x = 1\n")
+    branch = daemon.fork()
+    cell = daemon.cell(
+        "import sys\nx = 2\nsys.exit('job.py failed\\nSyntaxError: invalid syntax')"
+    )
+    assert "\nSyntaxError" in cell["error"]
+    assert _namespace(_there_and_back(daemon, branch)) == ("partial", False)
+
+
 def test_ordinary_cells_do_not_cost_the_variables(daemon):
     """Each of them alone kept every variable from coming back."""
 
@@ -1212,6 +1304,13 @@ def test_ordinary_cells_do_not_cost_the_variables(daemon):
         "try:\n    d = int('a')\nexcept ValueError as e:\n    d = str(e)",
         "def f(p):\n    match p:\n        case [u, w]:\n            return u + w\ng = f([1, 2])",
         "h = [i2 for i in range(3) if (i2 := i * 2)]",
+        # The names here may be there afterwards, or not, or be those from before.
+        "k = any((big := i) > 3 for i in [])",
+        "match ['go', 1]:\n    case ['turn', angle]:\n        k = angle",
+        "a2 = 1\nif a2 > 5:\n    del a2",
+        "a2 = 2\nif a2 < 5:\n    del a2",
+        "for e in [1, 2]:\n    k = e",
+        "try:\n    k = int('a')\nexcept ValueError as e:\n    k = str(e)",
     ):
         daemon.cell(code)
     names = "print(sorted(name for name in dir() if not name.startswith('_')), x)"

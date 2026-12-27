@@ -23,9 +23,9 @@ from typing import Any
 
 from openai4s.execution.dependencies import (
     cell_never_ran,
-    left_undefined,
     normalize_string_list,
     ran_in_own_kernel,
+    unsure_names,
 )
 from openai4s.kernel.recovery import BootstrapManifest, replay_safety_error
 from openai4s.server.cell_run import (
@@ -180,7 +180,7 @@ def build_recovery_recipe(
             cell.get("producing_cell_id")
             or f"cell-{cell.get('state_revision') or index + 1}"
         )
-        helpers = left_undefined(cell)
+        gone, perhaps = unsure_names(cell)
         required = tuple(sorted(set(reads) | (set(deletes) - set(writes))))
         runtime_symbols = _runtime_symbols(language)
         language_producers = producers.setdefault(language, {})
@@ -194,7 +194,9 @@ def build_recovery_recipe(
         unresolved = sorted(
             name
             for name in required
-            if name not in runtime_symbols and not language_producers.get(name)
+            if name not in runtime_symbols
+            and not language_producers.get(name)
+            and name not in perhaps
         )
         host_methods, host_shape_error = _python_host_usage(code, language)
         reasons = _manual_reasons(
@@ -242,11 +244,13 @@ def build_recovery_recipe(
             if successful:
                 live_symbols.setdefault(language, set()).discard(name)
         for name in writes:
-            if name in helpers:
-                continue
             language_producers[name] = cell_id if not reasons else None
-            if successful:
+            if successful and name not in perhaps:
                 live_symbols.setdefault(language, set()).add(name)
+        # A replay leaves the same names. Those that may not be there after the Cell
+        # are not asked for, or a session without them would lose everything.
+        if successful:
+            live_symbols.setdefault(language, set()).difference_update(gone)
 
     required_symbols = {
         language: sorted(names) for language, names in live_symbols.items() if names
