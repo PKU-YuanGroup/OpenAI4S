@@ -282,8 +282,8 @@ describe("reading a delimited table", () => {
   /**
    * Rule: the columns of a JSON table stand as its records write them, each
    * where it comes first, whatever they are called and whatever the values or
-   * the document around the records hold; the Files tile shows the first
-   * record's. The beginning of the file has the columns of its whole records.
+   * the document around the records hold, and the Files tile shows the same.
+   * The beginning of the file has the columns of its whole records.
    */
   it("keeps the columns of a JSON table in the order of the file", async () => {
     const name = fc.constantFrom("gene", "0", "7", "24", "2024", "01", "-1", "", "rows", 'a"b', "\\", "数据", "__proto__");
@@ -310,7 +310,7 @@ describe("reading a delimited table", () => {
           const text = open + lines.join(",") + close;
           const names = (whole: number) => [...new Set(records.slice(0, whole).flatMap((pairs) => pairs.map(([key]) => key)))];
           expect(parseTable(text, { filename: "t.json" })?.columns).toEqual(names(records.length));
-          expect(tableShape(text, { filename: "t.json" })?.columns).toEqual(names(1));
+          expect(tableShape(text, { filename: "t.json" })?.columns).toEqual(names(records.length));
           const cut = Math.floor(at * text.length);
           let whole = 0;
           for (let end = open!.length - 1; whole < lines.length && (end += 1 + lines[whole]!.length) <= cut; ) whole++;

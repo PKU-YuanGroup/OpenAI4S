@@ -13,7 +13,11 @@ import {
   SHEET_MAX_CELLS,
   SHEET_MAX_COLUMNS,
   SHEET_MAX_ROWS,
+  type SheetRows,
 } from "./sheet";
+
+/** Rows without the names of their columns, as `window.renderSheet` may be handed them. */
+const bare = (rows: Record<string, unknown>[]) => rows as SheetRows;
 
 describe("renderSheet shape (app.js:8771-8802)", () => {
   it("counts the union of keys, not just rows[0]", () => {
@@ -215,7 +219,7 @@ describe("interactive default table (ART-3)", () => {
       createTextNode: (text: string) => Object.assign(new LiveNode("#text"), { textContent: text }),
     });
     const host = new LiveNode("div");
-    renderSheet(host as unknown as HTMLElement, rows);
+    renderSheet(host as unknown as HTMLElement, bare(rows));
     const all = (tag: string) => childrenByTag(host, tag) as LiveNode[];
     const column = (index: number) =>
       all("tr").slice(1).map((tr) => (tr.children[index] as LiveNode | undefined)?.textContent);
@@ -296,7 +300,7 @@ describe("interactive default table (ART-3)", () => {
       Object.fromEntries(Array.from({ length: 103 }, (_, c) => ["c" + c, String(r + c)])),
     );
     const summary = "900,000 rows × 103 columns, showing the first 2 rows";
-    renderSheet(host as unknown as HTMLElement, wide, { summary });
+    renderSheet(host as unknown as HTMLElement, bare(wide), { summary });
     const note = childrenByTag(host, "div").find((n) => n.className.includes("renderer-completeness"))!;
     expect(note.attrs.role).toBe("status");
     expect(note.attrs["data-state"]).toBe("partial");

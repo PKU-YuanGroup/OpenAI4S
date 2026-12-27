@@ -57,6 +57,16 @@ describe("CSV quoted-newline: the paths agree", () => {
 });
 
 describe("a quote inside a cell is text", () => {
+  it("counts for the card every column of a JSON table, and reads no cell that a record lacks", () => {
+    const text = '[{"gene":"a"},{"gene":"b","s1":1,"constructor":2}]';
+    expect(tableShape(text, { filename: "t.json" })).toEqual({
+      rows: 2,
+      columns: ["gene", "s1", "constructor"],
+      head: [["a", "", ""], ["b", "1", "2"]],
+    });
+    expect(parseTable(text, { filename: "t.json" })!.columns).toEqual(["gene", "s1", "constructor"]);
+  });
+
   /** A parts list written without quoting, where `"` is the inch mark. */
   const FITTINGS = 'id,name,OD\n1,12" pipe,8.6\n2,elbow,6.6\n3,5" tee,5.5\n4,cap,4.5\n';
 

@@ -773,7 +773,7 @@
       "tests": "tests/test_notebook_export.py,tests/test_gateway_session_domain_routes.py",
       "browser_evidence": "tests/browser_smoke.mjs",
       "external_evidence": "",
-      "evidence_digest": "f917a8ff2f282be0e811eede30b23800ceede4fa7521625570fa2d6e15ad76fd"
+      "evidence_digest": "04d4b7cea02892a4b47e0fd23ddd101ec221b6e3529f238c5b59d6630486bd12"
     },
     {
       "source": "R7",

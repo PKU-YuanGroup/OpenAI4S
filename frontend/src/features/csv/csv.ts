@@ -411,10 +411,12 @@ export function tableShape(
   if (readsAsJson(text, a, cut)) {
     const rows = parseTable(text, a, cut);
     if (!rows) return null;
-    const columns = rows.columns.filter((name) => Object.prototype.hasOwnProperty.call(rows[0], name));
-    const cell = (value: unknown): string =>
-      value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
-    return { rows: rows.length, columns, head: rows.slice(0, HEAD_ROWS).map((row) => columns.map((key) => cell(row[key]))) };
+    const { columns } = rows;
+    const cell = (row: Record<string, unknown>, key: string): string => {
+      const value = Object.prototype.hasOwnProperty.call(row, key) ? row[key] : null;
+      return value == null ? "" : typeof value === "object" ? JSON.stringify(value) : String(value);
+    };
+    return { rows: rows.length, columns, head: rows.slice(0, HEAD_ROWS).map((row) => columns.map((key) => cell(row, key))) };
   }
   const { columns, rows } = readGrid(text, a, cut);
   if (!rows.length && !cut) return null;

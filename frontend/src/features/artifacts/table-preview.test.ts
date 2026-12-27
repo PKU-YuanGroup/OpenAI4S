@@ -193,7 +193,11 @@ describe("the preview-table contract the viewer relies on", () => {
     // Everything shown: no "first N rows".
     const whole = payload({ total_rows: 2, truncated: false });
     expect(previewSummary(whole)).toBe(previewT("preview.rows.exact", "2", "3"));
-    const gz = payload({ compression: "gzip", inner_filename: "scrna_counts.csv", columns: ["a"], total_columns: 1201 });
+    // A cell beyond the header is a column of its own, and it is drawn.
+    const ragged = payload({ total_rows: 2, truncated: false, columns: ["a", "b"], rows: [["1", "2", "3"], ["4", "5"]] });
+    expect(previewRecords(ragged).columns).toHaveLength(3);
+    expect(previewSummary(ragged)).toBe(previewT("preview.rows.exact", "2", "3"));
+    const gz = payload({ compression: "gzip", inner_filename: "scrna_counts.csv", columns: ["a"], total_columns: 1201, rows: [["1"], ["2"]] });
     expect(previewSummary(gz)).toBe(
       previewT("preview.rows.exact", (900000).toLocaleString(), (1201).toLocaleString()) +
         previewT("preview.shown.both", "2", "1") +
