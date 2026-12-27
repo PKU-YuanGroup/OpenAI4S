@@ -15837,6 +15837,11 @@
                     "cursor_checkpoint": {
                       "type": "boolean"
                     },
+                    "generation_cursor": {
+                      "properties": {},
+                      "required": [],
+                      "type": "object"
+                    },
                     "memories": {
                       "items": {
                         "properties": {
@@ -15894,14 +15899,19 @@
                     "source_kind": {
                       "type": "string"
                     },
+                    "state_read_at": {
+                      "type": "integer"
+                    },
                     "state_source": {
                       "type": "string"
                     }
                   },
                   "required": [
+                    "generation_cursor",
                     "memories",
                     "plans",
                     "project_id",
+                    "state_read_at",
                     "state_source"
                   ],
                   "type": "object"
@@ -16472,6 +16482,73 @@
       "schema": {
         "properties": {
           "annotations": {
+            "items": {
+              "properties": {
+                "annotation_id": {
+                  "type": "string"
+                },
+                "artifact_id": {
+                  "type": "string"
+                },
+                "artifact_name": {
+                  "type": "null"
+                },
+                "body": {
+                  "type": "string"
+                },
+                "created_at": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "locator": {
+                  "type": "null"
+                },
+                "number": {
+                  "type": "integer"
+                },
+                "root_frame_id": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "updated_at": {
+                  "type": "string"
+                },
+                "version_id": {
+                  "type": "string"
+                },
+                "x": {
+                  "type": "number"
+                },
+                "y": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "annotation_id",
+                "artifact_id",
+                "artifact_name",
+                "body",
+                "created_at",
+                "id",
+                "kind",
+                "locator",
+                "number",
+                "root_frame_id",
+                "status",
+                "updated_at",
+                "version_id",
+                "x",
+                "y"
+              ],
+              "type": "object"
+            },
             "type": "array"
           }
         },
@@ -16528,6 +16605,22 @@
                   "properties": {
                     "command": {
                       "type": "string"
+                    },
+                    "command_sha256": {
+                      "type": "string"
+                    },
+                    "cwd": {
+                      "type": "string"
+                    },
+                    "environment": {
+                      "type": "string"
+                    },
+                    "python": {
+                      "type": "string"
+                    },
+                    "sandbox": {
+                      "machine_state": true,
+                      "type": "object"
                     }
                   },
                   "required": [
@@ -16545,7 +16638,10 @@
                   ]
                 },
                 "resolution_context": {
-                  "type": "null"
+                  "type": [
+                    "null",
+                    "string"
+                  ]
                 },
                 "resolved_at": {
                   "type": [
@@ -16567,6 +16663,15 @@
                 },
                 "state": {
                   "type": "string"
+                },
+                "sub_agent": {
+                  "type": "boolean"
+                },
+                "suggested_patterns": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "target": {
                   "type": "string"
@@ -17839,6 +17944,11 @@
                           "cursor_checkpoint": {
                             "type": "boolean"
                           },
+                          "generation_cursor": {
+                            "properties": {},
+                            "required": [],
+                            "type": "object"
+                          },
                           "memories": {
                             "items": {
                               "properties": {
@@ -17904,9 +18014,11 @@
                           }
                         },
                         "required": [
+                          "generation_cursor",
                           "memories",
                           "plans",
                           "project_id",
+                          "state_read_at",
                           "state_source"
                         ],
                         "type": "object"
@@ -46208,6 +46320,15 @@
           },
           "metadata": {
             "properties": {
+              "generation_cursor": {
+                "properties": {
+                  "python": {
+                    "type": "integer"
+                  }
+                },
+                "required": [],
+                "type": "object"
+              },
               "memories": {
                 "type": "array"
               },
@@ -46243,9 +46364,11 @@
               }
             },
             "required": [
+              "generation_cursor",
               "memories",
               "plans",
               "project_id",
+              "state_read_at",
               "state_source"
             ],
             "type": "object"
@@ -47918,15 +48041,27 @@
             "properties": {
               "artifacts": {
                 "properties": {
+                  "added_count": {
+                    "type": "integer"
+                  },
                   "applied": {
                     "type": "boolean"
+                  },
+                  "missing": {
+                    "type": "array"
+                  },
+                  "missing_count": {
+                    "type": "integer"
                   },
                   "version_count": {
                     "type": "integer"
                   }
                 },
                 "required": [
+                  "added_count",
                   "applied",
+                  "missing",
+                  "missing_count",
                   "version_count"
                 ],
                 "type": "object"
@@ -48474,7 +48609,10 @@
                 "type": "string"
               },
               "artifact_name": {
-                "type": "string"
+                "type": [
+                  "null",
+                  "string"
+                ]
               },
               "body": {
                 "type": "string"

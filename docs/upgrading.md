@@ -269,15 +269,16 @@ What else changes:
   files that have come back from the job. 1.0.4 listed whatever had changed in the
   workspace meanwhile, such as a file that a Cell was still writing. And when
   a Cell that was running at the time ended, 1.0.4 listed the job's files
-  again, as that Cell's own. Now a Cell lists them only if it wrote to them
-  itself. Files that a cancel brings back are treated in the same way.
+  again, as that Cell's own. Now a Cell does not list what a refresh has brought
+  back, unless it wrote to it itself. Files that a cancel brings back are treated
+  in the same way.
 - **The agent asking after a remote job.** The agent asks for a job's result
   again and again until the job is over. In 1.0.4 each of these requests listed
   whatever had changed in the workspace meanwhile, such as a file that a
   background Cell (`host.exec_background`) was still writing. That file got one
   more version every time, even while the job was still running. Now such a
   request lists only files that have come back from a remote job. So a file that a
-  sub-agent writes in that time, or a program that a Cell has left running, is not
+  sub-agent, or a program that a Cell has left running, writes in that time is not
   listed by the way any more: `host.save_artifact("name")` in a Cell lists it.
 - **Where a fold or a score was computed.** When a Cell has called
   `host.fold` or `host.score_mutations`, Provenance names the machine and the
@@ -470,15 +471,21 @@ What else changes:
   Save, then delete. The files in the folder are kept. In 1.0.4 the dialog covered
   the reason, so Delete seemed to do nothing.
 - **A project folder that does not answer.** From 0.3.1 to 1.0.4, one project
-  folder that did not answer, such as one on a network drive that was cut off,
-  held up every project: nothing more was saved to the other folders, and each
-  deletion of a session or a project waited ten seconds and was refused, also
-  where no folder was linked. Removing the path of that folder did not help
-  while another project had one. Now it holds up only its own project. Its
-  sessions are still kept while they cannot be saved, and are deleted at once
-  when the path has been removed. One limit is left: for the ten seconds that a
-  deletion of that project waits for the folder, no other project can be
-  deleted, because only one is deleted at a time.
+  folder that did not answer, such as one on a network drive that was cut off, held
+  up every project: nothing more was saved to the other folders, and each deletion
+  of a session or a project waited ten seconds and was refused, also where no
+  folder was linked. Removing the path of that folder did not help while another
+  project had one. Now it holds up only its own project. Its sessions are still
+  kept while they cannot be saved, and are deleted at once when the path has been
+  removed. One limit is left: for the ten seconds that a deletion of that project
+  waits for the folder, no other project can be deleted, because only one is
+  deleted at a time. A crash, or a stop while a slow drive was being written to,
+  could also leave a folder in a state in which nothing more was saved to it and
+  nothing in its project could be deleted. A save that is cut off no longer does
+  that, and a folder that 1.0.4 has left like this is saved to again. A session in
+  such a project that you delete while OpenAI4S is stopping is now kept, and the
+  page says why, if it can no longer be saved. 1.0.4 deleted it, and its last
+  messages and files were missing from the folder.
 - **What a stop cancels.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
@@ -488,16 +495,18 @@ What else changes:
   an export and a share can be refused, because the session is busy, was just
   stopped or is opening another branch. The page now says in the interface's
   language that nothing was done, why, and what to do, and the line stays until
-  there is something else to say. 1.0.4 showed the server's English sentence, and
-  after a change of the branch it was gone at once. When you open or revert a
-  branch, the line names the files that have been deleted: up to three of them, and
-  how many there are. The branch panel names up to eight. A deletion that takes
-  more than a second says that it is under way. A session whose history cannot be
-  saved, because its project folder is gone, is still kept, but the page now says
-  how to delete it all the same. When a project is deleted in one window, the other
-  ones leave its sessions; in 1.0.4 they went on showing them. On a team server,
-  the windows of everybody who could see a deleted session are told. In 1.0.4 only
-  those of an administrator were.
+  there is something else to say or you try again. 1.0.4 showed the server's
+  English sentence, and after a change of the branch it was gone at once. When you
+  open or revert a branch, the line names the files that have been deleted: up to
+  three of them, and how many there are. The branch panel names up to eight. While
+  a session is being deleted, its row in the sidebar says so. A session whose
+  history cannot be saved, because its project folder is gone, is still kept, but
+  the page now says how to delete it all the same. When a session or its project is
+  deleted in one window, the other ones leave it at once, also after a lost
+  connection, and what was typed there stays in the message box. In 1.0.4 they went
+  on showing the sessions of a deleted project. On a team server, the windows of
+  everybody who could see a deleted session are told. In 1.0.4 only those of an
+  administrator were.
 - **Narrow windows.** Where the window is 900 px wide or less, the panel on the
   right covers the whole page. The status line under the composer, which says
   what a stop, a cancel or a refresh achieved, is now repeated at the foot of
@@ -596,14 +605,22 @@ What else changes:
   and upload (`423`), also after a restart. It works now, and the page names the file
   that is not there. A session that 1.0.4 left like this takes messages and Cells
   again after the upgrade.
-- **Uploading a file whose name another branch has.** In 1.0.4 and earlier, the
-  upload failed (`upload commit failed`) when another branch of the session had
-  got a file of that name after the two had parted. So did uploading a file again
-  after a revert had taken it back. From then on OpenAI4S did not start any more
-  and said `artifact upload recovery could not be verified`. Such an upload now
-  goes through, and the other branch keeps its own file. If your OpenAI4S does
-  not start for this reason, it starts after the upgrade, and you have nothing
-  else to do. The file of the failed upload was not kept: upload it again.
+- **Uploads that kept OpenAI4S from starting.** In 1.0.4 and earlier, OpenAI4S
+  could refuse to start after a file had been uploaded or edited on the page. It
+  said `artifact upload recovery could not be verified`. This was the end of an
+  upload (`upload commit failed`) when another branch of the session had got a file
+  of that name after the two had parted, or when a revert had taken the file back.
+  It also came from a very long name, on Linux of about 75 Chinese characters or
+  226 letters, from a program that was still writing to the file that was replaced,
+  and from an upload that was interrupted when that file had been changed since its
+  last version. Such uploads go through now, and another branch keeps its own file.
+  If your OpenAI4S does not start for this reason, it starts after the upgrade: an
+  upload that was interrupted is completed or taken back, and a file that a program
+  has put there or written to meanwhile is kept. Should a damaged record still keep
+  it from starting, `openai4s serve` names that file and says what to do. The file
+  of an upload that failed was not kept: upload it again. On a Mac, uploading
+  `Late.txt` where the session has a `late.txt` now makes a new version of it;
+  1.0.4 listed two files for the one on the disk.
 - **A thread that a Cell leaves behind.** When such a thread called `host` after its
   Cell had ended, the next Cell could wait for good. Only a stop ended it, and the
   variables were gone with the kernel. Now the call waits for the next Cell and is

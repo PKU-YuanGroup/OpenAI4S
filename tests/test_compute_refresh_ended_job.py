@@ -35,10 +35,15 @@ from types import SimpleNamespace
 
 import pytest
 
+from openai4s.compute import manager as compute_manager
 from openai4s.compute import registry, states
 from openai4s.compute.manager import ComputeError, ComputeManager
+from openai4s.config import Config
+from openai4s.project_history import ProjectHistoryService
+from openai4s.sdk.bash import _workspace_snapshot
 from openai4s.server import compute_tasks
 from openai4s.server.artifacts import ArtifactManager, BackgroundCaptureLifetime
+from openai4s.storage.snapshots import WorkspaceCAS
 from openai4s.tools.registry import execute_tool_call
 from tests import test_compute_cancel_ended_job as cancel_tests
 from tests.test_compute_cancel_ended_job import (
@@ -643,6 +648,34 @@ def test_files_that_arrived_before_a_refresh_failed_are_registered(
     assert _refresh(client, frame, job_id)[0] == 200
     assert _collected(client, frame, job_id) == THREE_FILES
     assert _registered(client, frame).keys() == _results_of(job_id).keys()
+
+
+def test_files_that_are_still_arriving_are_taken_for_nobodys(
+    client, lab, monkeypatch, tmp_path
+):
+    """Whoever looks at the folder meanwhile would keep them under a hidden name."""
+    frame = client.session()
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
+    root = Path(client.owner_key(frame))
+    (root / "notes.txt").write_text("mine")
+    copytree, seen = compute_manager._copytree_at, []
+
+    def copy(staging, root_fd, name):
+        copytree(staging, root_fd, name)
+        assert (root / "hpc" / name / "answer.txt").exists()
+        history = ProjectHistoryService(client.store, Config(data_dir=tmp_path / "h"))
+        kept = WorkspaceCAS(tmp_path / "cas").capture(root)
+        seen.append([entry["path"] for entry in kept["entries"]])
+        seen.append(sorted(_workspace_snapshot(root)[0]))
+        saved = history._file_sources(frame, root, [])
+        seen.append([str(path) for _row, _root, path in saved])
+
+    _on_another_disk(monkeypatch)
+    monkeypatch.setattr(compute_manager, "_copytree_at", copy)
+
+    assert _refresh(client, frame, job_id)[0] == 200
+    assert seen == [["notes.txt"]] * 3
+    assert _collected(client, frame, job_id) == THREE_FILES
 
 
 def test_a_folder_that_is_a_link_brings_in_nobody_elses_files(client, lab):

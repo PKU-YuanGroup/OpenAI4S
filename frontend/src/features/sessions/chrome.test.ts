@@ -4,14 +4,19 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const showNotice = vi.hoisted(() => vi.fn());
 vi.mock("../chrome/dialog", () => ({ showNotice }));
-import { LANG } from "../../i18n";
+import { LANG, setLang, t } from "../../i18n";
 import { currentId } from "../../stores/session";
 import { running } from "../../stores/stream";
 import { forgetStopLine, recentStopLine, rememberStopLine } from "../compute/monitor";
+import { hint as composerHint } from "../chrome/dom";
+import { approvalCopy, approvalPendingFor, questionPendingFor } from "../messages/approval";
 import {
+  dropHint,
   errorPrefix,
   hideDisconnectBanner,
   hint,
+  hintLine,
+  hintMeanwhile,
   hintRefusal,
   hintThroughReread,
   keepLastingHint,
@@ -148,13 +153,14 @@ describe("reportFailure", () => {
 });
 
 class El {
+  attrs: Record<string, string> = {};
   childNodes: El[] = [];
   className = "";
   textContent = "";
   style: Record<string, string> = {};
   onclick: ((event: { target: El }) => void) | null = null;
   get firstChild(): El | null { return this.childNodes[0] ?? null; }
-  setAttribute(): void {}
+  setAttribute(name: string, value: string): void { this.attrs[name] = value; }
   appendChild(node: El): El { this.childNodes.push(node); return node; }
   replaceChildren(...nodes: El[]): void { this.childNodes = nodes; }
   cloneNode(): El { return Object.assign(new El(), { className: this.className, textContent: this.textContent }); }
@@ -162,8 +168,34 @@ class El {
   set innerHTML(_value: string) { this.childNodes = []; }
 }
 
+/** A page with a status line, and what it says: a line at work is a spinner and a text. */
+function statusLine(line = new El()): () => string {
+  const text = (node: El): string => node.childNodes.map(text).join("") || node.textContent;
+  vi.stubGlobal("document", {
+    querySelector: (selector: string) => (selector === "#composer-hint" ? line : null),
+    querySelectorAll: () => [],
+    createElement: () => new El(),
+    createTextNode: (words: string) => Object.assign(new El(), { textContent: words }),
+  });
+  return () => text(line).trim();
+}
+
+/** The open session, as a test has it. */
+function openSession(state: { runs?: boolean; approval?: boolean; question?: boolean } = {}): void {
+  currentId.value = "f-1";
+  running.value = !!state.runs;
+  approvalPendingFor.value = state.approval ? "f-1" : null;
+  questionPendingFor.value = state.question ? "f-1" : null;
+}
+function noSession(): void {
+  openSession();
+  currentId.value = null;
+  forgetStopLine();
+  vi.unstubAllGlobals();
+}
+
 describe("the status line and how a kernel stop ended", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(noSession);
 
   it("repeats the status line at the foot of the side panel, and its × puts both away", () => {
     const hosts: Record<string, El> = { "#composer-hint": new El(), "#dock-hint": new El() };
@@ -195,30 +227,66 @@ describe("the status line and how a kernel stop ended", () => {
     expect(recentStopLine().say()).toBe(""); // put away: what still comes of that stop does not bring it back
   });
 
-  it.each<[string, { frame?: string; error?: boolean; turn?: boolean }, boolean]>([
+  it.each<[string, { frame?: string; error?: boolean; runs?: boolean }, boolean]>([
     ["nothing runs", {}, true],
     ["it was not confirmed", { error: true }, true],
-    ["this page still counts a turn as running: its end, or the new turn, has the line", { turn: true }, false],
-    ["it was not confirmed, and the turn that runs may be the one to stop", { error: true, turn: true }, true],
-    ["it was another session's, and a turn runs in this one", { frame: "f-2", turn: true }, true],
-  ])("says how a stop ended again once the socket is back: %s", (_what, { frame = "f-1", error = false, turn = false }, again) => {
-    const line = new El();
-    vi.stubGlobal("document", { querySelector: (selector: string) => (selector === "#composer-hint" ? line : null), createElement: () => new El() });
-    const shown = () => line.childNodes.map((node) => node.textContent).join("");
+    ["this page still counts a turn as running: its end, or the new turn, has the line", { runs: true }, false],
+    ["it was not confirmed, and the turn that runs may be the one to stop", { error: true, runs: true }, true],
+    ["it was another session's, and a turn runs in this one", { frame: "f-2", runs: true }, true],
+  ])("says how a stop ended again once the socket is back: %s", (_what, { frame = "f-1", error = false, runs = false }, again) => {
+    const shown = statusLine();
     const lost = () => {
+      hint("Uploaded a.csv.");
       showDisconnectBanner();
-      expect(shown()).not.toContain("stopped");
+      expect(shown()).toMatch(/^(Disconnected|连接已断开)/);
       hideDisconnectBanner();
       return shown();
     };
-    currentId.value = "f-1";
-    running.value = turn;
+    const state = runs ? t("toast.running") : "";
+    openSession({ runs });
     rememberStopLine(frame, () => "The kernel stopped.", error);
-    expect(lost()).toBe(again ? (error ? errorPrefix(LANG) : "") + "The kernel stopped." : "");
+    expect(lost()).toBe(again ? (error ? errorPrefix(LANG) : "") + "The kernel stopped." : state);
     forgetStopLine();
-    expect(lost()).toBe("");
-    running.value = false;
-    currentId.value = null;
+    expect(lost()).toBe(state);
+  });
+});
+
+describe("what the open session itself has to say", () => {
+  const line = new El();
+  let shown: () => string;
+  beforeEach(() => {
+    line.innerHTML = "";
+    shown = statusLine(line);
+  });
+  afterEach(noSession);
+
+  // It said nothing, over an open approval card for one.
+  it.each<[string, Parameters<typeof openSession>[0], () => string]>([
+    ["it waits for an approval", { approval: true, runs: true }, () => approvalCopy("waiting")],
+    ["it waits for an answer", { question: true, runs: true }, () => approvalCopy("question.waiting")],
+    ["a Cell run by hand waits for an approval", { approval: true }, () => approvalCopy("waiting")],
+    ["it runs", { runs: true }, () => t("toast.running")],
+    ["nothing", {}, () => ""],
+  ])("is said again when a refusal is taken away or put away, and when a mode is switched off: %s", (_what, state, words) => {
+    openSession(state);
+    const refused = () => hintThroughReread(() => "The branch is in use.", true, "branch");
+    refused();
+    dropHint("branch");
+    expect(shown()).toBe(words());
+    refused();
+    line.childNodes[1]!.onclick!({ target: line });
+    expect(shown()).toBe(words());
+    hint("Plan mode is on.");
+    hint("");
+    expect(shown()).toBe(words());
+  });
+
+  it("is not written again as it stands, which a screen reader would read out once more", () => {
+    openSession({ runs: true });
+    hint("");
+    const node = hintLine();
+    hint("");
+    expect(hintLine()).toBe(node);
   });
 });
 
@@ -233,7 +301,7 @@ describe("a line that the re-read after a branch switch leaves in place", () => 
   afterEach(() => vi.unstubAllGlobals());
 
   it("stands as it was at the end of the read, without being read out a second time", () => {
-    hintThroughReread(() => "The restart was refused.", true);
+    hintThroughReread(() => "The restart was refused.", true, "kernel");
     const node = line.firstChild;
     expect(keepLastingHint()).toBe(true);
     expect(keepLastingHint()).toBe(true);
@@ -243,7 +311,7 @@ describe("a line that the re-read after a branch switch leaves in place", () => 
 
   it("is said again in other words, when these have changed with the language", () => {
     let words = "Switched to branch “Second”.";
-    hintThroughReread(() => words);
+    hintThroughReread(() => words, false, "branch");
     words = "已切换到分支「Second」。";
     expect(keepLastingHint()).toBe(true);
     expect(shown()).toBe(words);
@@ -251,33 +319,205 @@ describe("a line that the re-read after a branch switch leaves in place", () => 
   });
 
   it("is not kept once something else was said, the reader put it away, or its time is over", () => {
-    hintThroughReread(() => "Switched to branch “Second”.");
+    hintThroughReread(() => "Switched to branch “Second”.", false, "branch");
     hint("Uploaded a.csv.");
     expect(keepLastingHint()).toBe(false);
     expect(shown()).toBe("Uploaded a.csv."); // the caller decides about that line
 
-    hintThroughReread(() => "The restart was refused.", true);
+    hintThroughReread(() => "The restart was refused.", true, "kernel");
     line.childNodes[1]!.onclick!({ target: line });
     expect(keepLastingHint()).toBe(false);
     expect(shown()).toBe("");
 
     let words = "Switched to branch “Second”.";
-    hintThroughReread(() => words);
+    hintThroughReread(() => words, false, "branch");
     words = "";
     expect(keepLastingHint()).toBe(false);
+    expect(shown()).toBe(""); // at once: it is not the caller who has to take it away
+  });
+
+  it("goes when the next action of its kind starts, and stands when another one does", () => {
+    hintThroughReread(() => "Switched to branch “Second”.", false, "branch");
+    dropHint("deletion");
+    expect(shown()).toBe("Switched to branch “Second”.");
+    dropHint("branch");
+    expect(shown()).toBe("");
+    // Not the line that somebody else wrote over it.
+    hintThroughReread(() => "Switched to branch “Second”.", false, "branch");
+    hint("Uploaded a.csv.");
+    dropHint("branch");
+    expect(shown()).toBe("Uploaded a.csv.");
   });
 
   it("is what the Timeline and the Notebook write, which reach the status line through the page's globals", async () => {
     const installed: Record<string, unknown> = {};
     (await import("./boot")).installSessionExports(installed);
-    for (const name of ["hintThroughReread", "hintRefusal"]) vi.stubGlobal(name, installed[name]);
+    for (const name of ["hintThroughReread", "hintRefusal", "dropHint", "keepLastingHint"]) vi.stubGlobal(name, installed[name]);
     const timeline = await import("../timeline/api");
     const kept = (await import("./chrome")).keepLastingHint;
-    timeline.hintThroughReread(() => "Switched to branch “Second”.");
+    timeline.hintThroughReread(() => "Switched to branch “Second”.", "branch");
     expect([shown(), kept()]).toEqual(["Switched to branch “Second”.", true]);
-    timeline.hintRefusal(() => "The restart was refused.");
+    timeline.hintRefusal(() => "The restart was refused.", "kernel");
     expect([shown(), kept()]).toEqual([errorPrefix(LANG) + "The restart was refused.", true]);
+    timeline.keepLastingHint();
+    timeline.dropHint("branch");
+    expect(kept()).toBe(true);
+    timeline.dropHint("kernel");
+    expect([shown(), kept()]).toEqual(["", false]);
   }, 30_000);
+});
+
+describe("what is said while something is under way", () => {
+  const line = new El();
+  let shown: () => string;
+  beforeEach(() => {
+    line.innerHTML = "";
+    shown = statusLine(line);
+    openSession({ runs: true });
+  });
+  afterEach(noSession);
+
+  it("gives back a line that lasts when it ends, as that is now", () => {
+    let words = "Switched to branch “Second”.";
+    hintThroughReread(() => words, false, "branch");
+    const answered = hintMeanwhile(() => "Creating a branch…");
+    expect(shown()).toBe("Creating a branch…");
+    words = "已切换到分支「Second」。";
+    keepLastingHint(); // what that line tells of has changed: not the news now
+    expect(shown()).toBe("Creating a branch…");
+    answered();
+    expect(shown()).toBe(words);
+    // Not when that is over as well: the session that the line is of was deleted.
+    hintMeanwhile(() => "Deleting…")(true);
+    expect(shown()).toBe(t("toast.running"));
+  });
+
+  it("gives back an error too, and no other line: that one has had its time", () => {
+    hint("The message was not sent.", true);
+    hintMeanwhile(() => "Deleting…")();
+    expect(shown()).toBe(errorPrefix(LANG) + "The message was not sent.");
+    hint("The session package was saved.");
+    hintMeanwhile(() => "Deleting…")();
+    expect(shown()).toBe(t("toast.running"));
+  });
+
+  it("gives back no error in the language that the page had before", async () => {
+    const before = LANG;
+    hint("The message was not sent.", true);
+    const answered = hintMeanwhile(() => "Deleting…");
+    await setLang(before === "en" ? "zh" : "en");
+    try {
+      answered();
+      expect(shown()).toBe(t("toast.running"));
+    } finally {
+      await setLang(before);
+    }
+  });
+
+  it("does not take away what was said since, nor bring back what that replaced", () => {
+    hintThroughReread(() => "Switched to branch “Second”.", false, "branch");
+    const answered = hintMeanwhile(() => "Creating a branch…");
+    hint("The turn failed.", true);
+    answered();
+    expect(shown()).toBe(errorPrefix(LANG) + "The turn failed.");
+    hint("");
+    expect(shown()).toBe(t("toast.running"));
+  });
+
+  it.each([
+    ["the first of two ends first", [0, 1]],
+    ["the second ends first", [1, 0]],
+  ])("leaves neither of two behind when %s", (_what, order) => {
+    hintThroughReread(() => "The restart was refused.", true, "kernel");
+    const answered = [hintMeanwhile(() => "Creating a branch…"), hintMeanwhile(() => "Deleting…")];
+    answered[order[0]!]!();
+    expect(shown()).toBe(order[0] ? "Creating a branch…" : "Deleting…");
+    answered[order[1]!]!();
+    expect(shown()).toBe(errorPrefix(LANG) + "The restart was refused.");
+  });
+
+  it("says the later of two again, and gives back no line whose time was over meanwhile", () => {
+    const [created, deleted] = [hintMeanwhile(() => "Creating a branch…"), hintMeanwhile(() => "Deleting…")];
+    hintThroughReread(() => "Switched to branch “Second”.", false, "branch");
+    hint(""); // a turn ends
+    expect(shown()).toBe("Deleting…");
+    deleted();
+    expect(shown()).toBe("Creating a branch…");
+    created();
+    expect(shown()).toBe(t("toast.running"));
+  });
+
+  // The end of a turn, or of a read, emptied the line although a deletion went on for seconds.
+  it("stands until it ends, in the language of the page, whatever else is said and is over meanwhile", () => {
+    let words = "Deleting “A1”…";
+    const answered = hintMeanwhile(() => words);
+    running.value = false;
+    hint("");
+    expect(shown()).toBe(words);
+    words = "正在删除「A1」…";
+    if (!keepLastingHint()) hint(""); // as the end of a read does
+    expect(shown()).toBe(words);
+    hint("Uploaded a.csv.");
+    hint("");
+    expect(shown()).toBe(words);
+    answered();
+    expect(shown()).toBe("");
+  });
+
+  it("belongs to its session, and so does the line under it", () => {
+    hintThroughReread(() => "Switched to branch “Second”.", false, "branch");
+    const lost = hintMeanwhile(() => "Disconnected…");
+    const created = hintMeanwhile(() => (currentId.value === "f-1" ? "Creating a branch…" : ""));
+    currentId.value = "f-2";
+    hint(""); // as the opening of a session does
+    expect(shown()).toBe("Disconnected…");
+    lost();
+    expect(shown()).toBe(t("toast.running"));
+    currentId.value = "f-1";
+    hint("");
+    expect(shown()).toBe("Creating a branch…");
+    created();
+  });
+});
+
+describe("a lost connection", () => {
+  const line = new El();
+  let shown: () => string;
+  beforeEach(() => {
+    line.innerHTML = "";
+    shown = statusLine(line);
+  });
+  afterEach(noSession);
+
+  // The line was empty afterwards, over an open approval card and beside a panel that named the files.
+  it("gives back what the line said, and leaves what was said meanwhile, also when a retry fails", () => {
+    openSession({ approval: true, runs: true });
+    hint("");
+    showDisconnectBanner();
+    hideDisconnectBanner();
+    expect(shown()).toBe(approvalCopy("waiting"));
+    hintThroughReread(() => "Switched to branch “Second”; gone.csv was deleted.", false, "branch");
+    showDisconnectBanner();
+    showDisconnectBanner();
+    hideDisconnectBanner();
+    expect(shown()).toBe("Switched to branch “Second”; gone.csv was deleted.");
+    showDisconnectBanner();
+    hint("The message was not sent.", true);
+    showDisconnectBanner();
+    hideDisconnectBanner();
+    expect(shown()).toBe(errorPrefix(LANG) + "The message was not sent.");
+  });
+
+  it.each([
+    ["the page", hint],
+    ["an upload or the microphone", composerHint],
+  ])("is announced by the banner alone, and the next line, from %s, is announced again", (_who, say) => {
+    showDisconnectBanner();
+    expect([shown() !== "", line.attrs["aria-live"]]).toEqual([true, "off"]);
+    say("The message was not sent.", true);
+    expect(line.attrs["aria-live"]).toBe("polite");
+    hideDisconnectBanner();
+  });
 });
 
 it("breaks a long file name on the status line, which made the page of a phone wider than its window", () => {
@@ -314,7 +554,7 @@ describe("why something was refused", () => {
   ])("stands %s", (_where, { narrow, sidebar, start }, where) => {
     Object.assign(hidden, { workspace: start, sidebar });
     vi.stubGlobal("window", { matchMedia: () => ({ matches: narrow }) });
-    hintRefusal(() => "Delete failed.");
+    hintRefusal(() => "Delete failed.", "deletion");
     if (where === "notice") {
       expect(showNotice.mock.calls).toEqual([["Delete failed."]]);
       expect(line.childNodes).toEqual([]);

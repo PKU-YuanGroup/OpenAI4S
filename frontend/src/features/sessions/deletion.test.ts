@@ -19,8 +19,10 @@ vi.mock("./chrome", () => {
   });
   return {
     hint,
-    hintLine: () => status.line,
     hintRefusal: vi.fn((say: () => string) => hint(say(), true)),
+    // What a deletion that takes a while shows is tested with the real line (deletion.page.test.ts).
+    hintMeanwhile: () => () => undefined,
+    dropHint: vi.fn(),
     openMenu: vi.fn(),
     ensureActivateKeys: vi.fn(),
     reportFailure: vi.fn(),
@@ -36,7 +38,6 @@ import { deleteSession, sessionMenu } from "./actions";
 import { deleteSessionBranch } from "./branches";
 import { hint, hintRefusal, openMenu } from "./chrome";
 import { leaveDeletedSession } from "./deleted";
-import { DELETING_HINT_MS } from "./deletion";
 import { deleteProject } from "./projects";
 
 const LEAVE = "?leave_remote_jobs=1";
@@ -108,6 +109,7 @@ describe.each(ways)("deleting a $kind in which remote jobs may run", ({ kind, pa
     expect(askConfirm.mock.calls[asked]![1]).toEqual({
       title: "3 remote jobs may still be running",
       danger: true,
+      unasked: true, // the answer may take a while, and the person may be typing
       okLabel: "Delete anyway",
       cancelLabel: `Keep ${kind}`,
     });
@@ -250,107 +252,20 @@ describe("what the second question says", () => {
   });
 });
 
-// It saves the local history, waits for the save under way and stops the kernel:
-// for up to a minute the page showed nothing, and a second Delete was refused.
+// It saves the local history, waits for the save under way and stops the kernel: for up to a minute.
 describe("the deletion of a session that takes a while", () => {
-  let answer: (httpStatus: number, body?: object) => void;
-  const shown = () => status.line?.text ?? "";
-  const seconds = (n: number) => vi.advanceTimersByTimeAsync(n * 1000);
-  const busyAgain = { code: "conflict", error: "session deletion is already in progress" };
-
-  beforeEach(() => {
-    vi.useFakeTimers();
-    const others = globalThis.fetch;
-    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
-      if (init?.method !== "DELETE") return others(url, init);
-      sent.push(String(url).replace(/^.*\/api\/v1/, ""));
-      return new Promise<Response>((resolve) => {
-        answer = (httpStatus, body = { ok: true }) => resolve(new Response(JSON.stringify(body), { status: httpStatus }));
-      });
-    });
-    sessions.value = [{ id: "f", project_id: "p", name: "Docking" }, { id: "g", project_id: "p", name: "Old trial" }];
-  });
-  afterEach(() => vi.useRealTimers());
-
-  it.each([
-    ["en", "Deleting the session “Old trial”…"],
-    ["zh", "正在删除会话「Old trial」…"],
-  ] as const)("is told on the status line until the answer comes (%s)", async (lang, line) => {
-    await setLang(lang);
-    const deleting = deleteSession("g");
-    await vi.advanceTimersByTimeAsync(DELETING_HINT_MS - 1);
-    expect(hint).not.toHaveBeenCalled();
-    await seconds(60);
-    expect(hint).toHaveBeenCalledExactlyOnceWith(line, false, true);
-    answer(200);
-    await deleting;
-    expect(shown()).toBe("");
-  });
-
-  it("is not told when it is answered at once", async () => {
-    const deleting = deleteSession("g");
-    await vi.advanceTimersByTimeAsync(DELETING_HINT_MS / 2);
-    answer(200);
-    await deleting;
-    await seconds(60);
-    expect(hint).not.toHaveBeenCalled();
-  });
-
-  it("gives its line to the reason when it is refused, and can be tried again", async () => {
-    const deleting = deleteSession("g");
-    await seconds(2);
-    answer(409, busyAgain);
-    await deleting;
-    expect(shown()).toBe(t("toast.deleteFailed", "session deletion is already in progress"));
-    const again = deleteSession("g");
-    expect(sent).toEqual(["/frames/g", "/frames/g"]);
-    answer(200);
-    await again;
-  });
-
-  it("leaves a line that was written meanwhile", async () => {
-    const deleting = deleteSession("g");
-    await seconds(2);
-    hint("Uploaded a.csv.");
-    answer(200);
-    await deleting;
-    expect(shown()).toBe("Uploaded a.csv.");
-  });
-
-  it("says nothing in a session that was opened meanwhile", async () => {
-    const deleting = deleteSession("f");
-    currentId.value = "g";
-    await seconds(2);
-    expect(hint).not.toHaveBeenCalled();
-    hint("A line of the other session.");
-    answer(200);
-    await deleting;
-    expect(shown()).toBe("A line of the other session.");
-  });
-
-  it("says nothing while the question about remote jobs is open", async () => {
-    let decide: (leave: boolean) => void = () => undefined;
-    askConfirm.mockImplementationOnce(() => new Promise((resolve) => { decide = resolve; }));
-    const deleting = deleteSession("g");
-    await seconds(2);
-    answer(409, running(1, [main]));
-    await seconds(60);
-    expect(askConfirm).toHaveBeenCalledTimes(1);
-    expect(shown()).toBe("");
-    decide(true);
-    await seconds(2);
-    expect(shown()).toBe("Deleting the session “Old trial”…");
-    answer(200);
-    await deleting;
-    expect(shown()).toBe("");
-  });
-
   it("takes no second Delete, neither from the menu nor from a question that was still open", async () => {
     const pressDelete = async () => {
       sessionMenu({} as Element, "g");
       const items = vi.mocked(openMenu).mock.calls.at(-1)![1];
       await items.find((item) => item.label === t("common.delete"))!.onClick!();
     };
+    let answer: (value: Response) => void = () => undefined;
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      if (init?.method !== "DELETE") return Promise.resolve(new Response(JSON.stringify({ frames: [], has_more: false })));
+      sent.push(String(url).replace(/^.*\/api\/v1/, ""));
+      return new Promise<Response>((resolve) => { answer = resolve; });
+    });
     askConfirm.mockResolvedValue(true);
     await pressDelete();
     expect(askConfirm).toHaveBeenCalledTimes(1);
@@ -361,7 +276,7 @@ describe("the deletion of a session that takes a while", () => {
     // Another session is not held up.
     const other = deleteSession("f");
     expect(sent).toEqual(["/frames/g", "/frames/f"]);
-    answer(200);
+    answer(new Response(JSON.stringify({ ok: true })));
     await other;
   });
 });

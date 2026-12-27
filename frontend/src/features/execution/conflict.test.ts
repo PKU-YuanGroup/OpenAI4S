@@ -56,6 +56,9 @@ function conflict409(message = FORK_NO_CHECKPOINT_MESSAGE): {
   return { status: 409, code: "conflict", message, error: message };
 }
 
+/** Why the last branch action failed, as the branch panel would say it now. */
+const panelReason = () => (workbenchErrors.value.branchAction as () => string)();
+
 describe("fork 409 presentation (CursorCheckpointUnavailable)", () => {
   it("presents the server sentence for fork-without-checkpoint and never retries", () => {
     const presented = presentForkError(conflict409());
@@ -162,8 +165,8 @@ describe("forkFromMessage", () => {
     const refresh = vi.fn();
     setMessageForkRefresh(refresh);
     const posts: Array<{ url: string; body: unknown }> = [];
-    vi.stubGlobal("hint", (message: string) => {
-      hints.push(message);
+    vi.stubGlobal("hintThroughReread", (say: () => string) => {
+      hints.push(say());
     });
     setExecutionFetch(async (url, init) => {
       posts.push({ url: String(url), body: JSON.parse(String(init?.body || "{}")) });
@@ -200,7 +203,7 @@ describe("forkFromMessage", () => {
         message: FORK_NO_CHECKPOINT_MESSAGE,
       },
     });
-    expect(workbenchErrors.value.branchAction).toBe(FORK_NO_CHECKPOINT_MESSAGE);
+    expect(panelReason()).toBe(FORK_NO_CHECKPOINT_MESSAGE);
     expect(refresh).not.toHaveBeenCalled();
   });
 
@@ -214,7 +217,7 @@ describe("forkFromMessage", () => {
       ok: false,
       presentation: { message: historyT("history.forkMessage.failed"), retry: false },
     });
-    expect(workbenchErrors.value.branchAction).toBe(historyT("history.forkMessage.failed"));
+    expect(panelReason()).toBe(historyT("history.forkMessage.failed"));
   });
 
   it("a second call while the first is in flight does not post", async () => {
@@ -245,8 +248,8 @@ describe("forkFromMessage", () => {
     setMessageForkRefresh(refresh);
     const held = { recoveryAction: "keep" };
     workbenchErrors.value = held;
-    vi.stubGlobal("hint", (message: string) => {
-      hints.push(message);
+    vi.stubGlobal("hintThroughReread", (say: () => string) => {
+      hints.push(say());
     });
     let release: (response: Response) => void = () => undefined;
     setExecutionFetch(() => new Promise<Response>((resolve) => {
@@ -273,8 +276,8 @@ describe("forkFromMessage", () => {
     setMessageForkRefresh(refresh);
     const held = { recoveryAction: "keep" };
     workbenchErrors.value = held;
-    vi.stubGlobal("hint", (message: string) => {
-      hints.push(message);
+    vi.stubGlobal("hintThroughReread", (say: () => string) => {
+      hints.push(say());
     });
     let release: (response: Response) => void = () => undefined;
     setExecutionFetch(() => new Promise<Response>((resolve) => {
@@ -302,8 +305,8 @@ describe("forkFromMessage", () => {
       calls += 1;
       throw new Error("refresh down");
     });
-    vi.stubGlobal("hint", (message: string) => {
-      hints.push(message);
+    vi.stubGlobal("hintThroughReread", (say: () => string) => {
+      hints.push(say());
     });
     setExecutionFetch(async () => jsonResponse({ branch_id: "br-5", name: "kept" }, 200));
     await expect(forkFromMessage("frame-1", "msg-9")).resolves.toEqual({
@@ -342,10 +345,10 @@ describe("forking from a question opens the branch", () => {
       },
     };
     vi.stubGlobal("document", { getElementById: (id: string) => (id === "composer" ? composer : null) });
-    vi.stubGlobal("hint", (message: string) => {
-      hints.push(message);
+    vi.stubGlobal("hintThroughReread", (say: () => string) => {
+      hints.push(say());
     });
-    const activate = vi.fn(async () => activated);
+    const activate = vi.fn(async (_branch: string, _options: { refused: (why: () => string) => void }) => activated);
     vi.stubGlobal("activateSessionBranch", activate);
     const posts: unknown[] = [];
     setExecutionFetch(async (_url, init) => {
@@ -381,7 +384,7 @@ describe("forking from a question opens the branch", () => {
     // VIEW-2b: the question is asked again from the composer, so the branch
     // must end just before it, not already hold it.
     expect(posts).toEqual([{ from_message_id: "msg-9", name, before_source: true }]);
-    expect(activate).toHaveBeenCalledWith("br-q", { confirmed: true, name });
+    expect(activate).toHaveBeenCalledWith("br-q", { confirmed: true, name, refused: expect.any(Function) });
     expect(result).toEqual({ ok: true, branch_id: "br-q", name, activated: true });
     expect(composer.value).toBe(QUESTION);
     expect(composer.events).toEqual(["input"]);
@@ -428,14 +431,14 @@ describe("forking from a question opens the branch", () => {
     const { activate } = setup(false);
     vi.stubGlobal("hintRefusal", (say: () => string) => hints.push("refused: " + say()));
     // Left there by an earlier action: not the reason for this one.
-    workbenchErrors.value = { branchAction: "an older refusal" };
+    workbenchErrors.value = { branchAction: () => "an older refusal" };
     await forkFromMessage("frame-1", "msg-9", { question: QUESTION });
     const name = questionBranchName(QUESTION);
     expect(hints.splice(0)).toEqual([historyT("history.forkMessage.created", name)]);
 
-    // `activateSessionBranch` leaves its reason in the branch panel.
-    activate.mockImplementation(async () => {
-      workbenchErrors.value.branchAction = "a turn is running";
+    // `activateSessionBranch` hands its reason over instead of saying it as well.
+    activate.mockImplementation(async (_branch, options) => {
+      options.refused(() => "a turn is running");
       return false;
     });
     await forkFromMessage("frame-1", "msg-9", { question: QUESTION });
@@ -476,7 +479,8 @@ describe("applyForkPresentation", () => {
     applyForkPresentation(presentForkError(conflict409()));
     stop();
     expect(seen).toHaveLength(2);
-    expect(seen[1]).toEqual({ recoveryAction: "earlier", branchAction: FORK_NO_CHECKPOINT_MESSAGE });
+    expect(seen[1]).toEqual({ recoveryAction: "earlier", branchAction: expect.any(Function) });
+    expect(panelReason()).toBe(FORK_NO_CHECKPOINT_MESSAGE);
   });
 });
 
@@ -638,7 +642,7 @@ describe("a fork refused for want of a checkpoint says why (R1-UIA-12)", () => {
     await setLang("en");
   });
   function refuse(status: number, body: Record<string, unknown>): void {
-    vi.stubGlobal("hint", (message: string, error?: boolean) => hints.push([message, error]));
+    vi.stubGlobal("hintThroughReread", (say: () => string, error: boolean) => hints.push([say(), error]));
     vi.stubGlobal("hintRefusal", (say: () => string) => hints.push([say(), true]));
     vi.stubGlobal("document", { querySelectorAll: () => [], documentElement: { lang: "", setAttribute: () => {} } });
     setExecutionFetch(async () => new Response(JSON.stringify(body), { status }));
@@ -652,7 +656,7 @@ describe("a fork refused for want of a checkpoint says why (R1-UIA-12)", () => {
     await forkFromCell("frame-1", "c-7");
     expect(hints).toEqual([[branchT("branch.noCheckpoint"), false]]);
     expect(hints[0]![0]).not.toMatch(/失败|failed|cursor/);
-    expect(workbenchErrors.value.branchAction).toBe(FORK_NO_CHECKPOINT_MESSAGE);
+    expect(panelReason()).toBe(FORK_NO_CHECKPOINT_MESSAGE);
     hints.length = 0;
     await setLang("en");
     await forkFromCell("frame-1", "c-7");
@@ -683,7 +687,7 @@ describe("a fork from a cell or a message is refused in the page's language (R1-
     await setLang("en");
   });
   function refuse(status: number, body: Record<string, unknown>): void {
-    vi.stubGlobal("hint", (message: string, error?: boolean) => hints.push([message, error]));
+    vi.stubGlobal("hintThroughReread", (say: () => string, error: boolean) => hints.push([say(), error]));
     vi.stubGlobal("hintRefusal", (say: () => string) => {
       lasting.push(say());
       hints.push([say(), true]);
@@ -708,9 +712,9 @@ describe("a fork from a cell or a message is refused in the page's language (R1-
         refuse(status, body);
         await fork();
         expect(hints).toEqual([[timelineT("branch.actionFailed", timelineT(key)), true]]);
-        expect(workbenchErrors.value.branchAction).toBe(timelineT(key));
+        expect(panelReason()).toBe(timelineT(key));
         // The same words the Timeline's own controls give the same refusal.
-        expect(workbenchErrors.value.branchAction).toBe(actionErrorText({ ...body, status, message: body.error }));
+        expect(panelReason()).toBe(actionErrorText({ ...body, status, message: body.error }));
         expect(hints[0]![0]).not.toMatch(/[A-Za-z]{3}/);
       }
     }
@@ -722,7 +726,7 @@ describe("a fork from a cell or a message is refused in the page's language (R1-
     refuse(409, { error: FORK_NO_CHECKPOINT_MESSAGE, code: "conflict", status: 409 });
     await forkFromCell("frame-1", "c-7");
     expect(hints).toEqual([[branchT("branch.noCheckpoint"), false]]);
-    expect(workbenchErrors.value.branchAction).toBe(FORK_NO_CHECKPOINT_MESSAGE);
+    expect(panelReason()).toBe(FORK_NO_CHECKPOINT_MESSAGE);
     hints.length = 0;
     refuse(409, { error: "session deletion is already in progress", code: "conflict", status: 409 });
     await forkFromMessage("frame-1", "msg-9");

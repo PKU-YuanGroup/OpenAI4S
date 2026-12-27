@@ -59,6 +59,8 @@ import { activeTab, dock } from "../../stores/ui";
 import { t } from "../../i18n/runtime";
 import { copyFailedText } from "../chrome/clipboard";
 import { queueRefusalText } from "../chrome/queue-refusal";
+import { FakeDoc } from "../messages/fakeDom.testkit";
+import { hint as statusLine } from "../sessions/chrome";
 import { LIVE_OUTPUT_CHAR_CAP, LIVE_OUTPUT_TRUNCATION } from "../stream/cap";
 import { registerBuiltinHandlers, setArtifactCreatedSideEffects } from "../ws/handlers";
 import { onEvent, resetWsHandlers } from "../ws/registry";
@@ -690,7 +692,7 @@ describe("F-14 Notebook", () => {
     it("Fork sends one request while one is out, and says when the branch exists", async () => {
       branchState.value = { capabilities: { fork_from_cell: true } };
       const hints: string[] = [];
-      vi.stubGlobal("hint", (message: string) => hints.push(message));
+      vi.stubGlobal("hintThroughReread", (say: () => string) => hints.push(say()));
       const posts: string[] = [];
       let answer: (response: Response) => void = () => undefined;
       vi.stubGlobal("fetch", (url: string) => {
@@ -713,7 +715,7 @@ describe("F-14 Notebook", () => {
     it("Fork shows the server's refusal, not a success", async () => {
       branchState.value = { capabilities: { fork_from_cell: true } };
       const hints: string[] = [];
-      vi.stubGlobal("hint", (message: string) => hints.push(message));
+      vi.stubGlobal("hintThroughReread", (say: () => string) => hints.push(say()));
       const sentence = "historical source has no exact cursor checkpoint";
       vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: sentence }), { status: 409 }));
       await forkNotebookCell({ producing_cell_id: "c7", fork_checkpoint_id: "ckpt-1" });
@@ -1061,9 +1063,15 @@ describe("F-14 Notebook", () => {
     ];
 
     it.each(waiting)("says in the page's language that %s never got its turn, and why", async (_what, press, line) => {
+      const dropped: string[] = [];
+      vi.stubGlobal("dropHint", (of: string) => dropped.push(of));
       for (const code of ["execution_cancelled", "branch_changed"]) {
         hints.length = lasting.length = 0;
-        answer = json({ error: "the server's sentence", code, status: 409, request_id: "r1" }, 409);
+        const refused = json({ error: "the server's sentence", code, status: 409, request_id: "r1" }, 409);
+        answer = () => {
+          expect(dropped.splice(0)).toEqual(["kernel"]); // why the last try failed is gone by now
+          return refused();
+        };
         await press();
         expect(hints).toEqual([[t(line, queueRefusalText({ code })), true]]);
         // After a switch this window reads the session again, which clears any other line.
@@ -1075,6 +1083,35 @@ describe("F-14 Notebook", () => {
       answer = json({ error: "Internal server error", code: "internal_error", status: 500, request_id: "req-7" }, 500);
       await press();
       expect(hints).toEqual([[t(line, "Internal server error [req-7]"), true]]);
+    });
+
+    // Where the refusal is a notice, the line went on saying that the restart will run.
+    it("says that a restart waits for the agent only as long as it waits", async () => {
+      const page = new FakeDoc();
+      const line = page.createElement("div");
+      line.id = "composer-hint";
+      page.body.appendChild(line);
+      vi.stubGlobal("document", page);
+      vi.stubGlobal("hintRefusal", () => undefined);
+      running.value = true;
+      executionQueue.value = { owner: { execution_id: "t-1", owner: { kind: "agent", id: "t-1" } }, queue: [] };
+      const said: string[] = [];
+      answer = () => {
+        said.push(line.textContent.trim());
+        currentId.value = "frame-2"; // where a turn runs as well
+        statusLine("");
+        said.push(line.textContent.trim());
+        currentId.value = "frame-1";
+        running.value = false; // the turn ends, and the restart has its turn
+        statusLine("");
+        said.push(line.textContent);
+        running.value = true;
+        statusLine("");
+        return json({ error: "x", code: "execution_cancelled", status: 409 }, 409)();
+      };
+      await kernelCtl("restart");
+      expect(said).toEqual([nbT("nb.kernel.restartWaits"), t("toast.running"), ""]);
+      expect(line.textContent.trim()).toBe(t("toast.running"));
     });
 
     it.each(waiting)("does not say in another session why %s was refused", async (_what, press) => {

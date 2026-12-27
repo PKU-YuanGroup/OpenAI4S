@@ -32,7 +32,7 @@ import { paintIcon } from "../icons/paths";
 import { renderMd } from "../md/render";
 import { publicText } from "../scrub/scrub";
 import { api } from "../sessions/api";
-import { hint, reportFailure } from "../sessions/chrome";
+import { hint, hintMeanwhile, reportFailure } from "../sessions/chrome";
 import { grow } from "../sessions/dom";
 import { iconEl } from "../sessions/icon";
 import { teamT } from "../chrome/team-copy";
@@ -345,35 +345,13 @@ function installForkMessageVisibility(): void {
   });
 }
 
-/**
- * Which fork owns the busy sentence in `#composer-hint`. Every session shows
- * the same sentence, so the text alone cannot tell a late settlement from
- * another session apart from this session's own pending fork.
- */
-let busyHintOwner = "";
-
-function clearBusyHint(owner: string, busy: string): void {
-  if (busyHintOwner !== owner) return;
-  busyHintOwner = "";
-  const doc = globalThis.document as { getElementById?: (id: string) => HTMLElement | null } | undefined;
-  if (!doc || typeof doc.getElementById !== "function") return;
-  const host = doc.getElementById("composer-hint");
-  if (host && (host.textContent || "").includes(busy)) hint();
-}
-
 function settleForkButton(
   button: HTMLButtonElement,
   frameId: string,
-  owner: string,
-  busy: string,
   label: string,
   result: ForkResult | null,
 ): void {
-  if (currentId.value !== frameId) {
-    clearBusyHint(owner, busy);
-    return;
-  }
-  if (busyHintOwner === owner) busyHintOwner = "";
+  if (currentId.value !== frameId) return;
   if (result && result.ok === false && result.presentation.noCheckpoint) {
     // R1-UIA-12: said in the UI language; the server's English stays on the
     // Timeline's stored branch error, not on the button.
@@ -404,7 +382,7 @@ function forkMessageControl(messageId: string): HTMLElement {
     // A repaint while the POST is pending: the first button still owns it.
     if (messageForkPending(frameId, messageId)) return;
     const busy = historyT("history.forkMessage.busy");
-    const owner = frameId + "\0" + messageId;
+    let answered = (): void => undefined;
     // VIEW-2: the question as its bubble shows it names the branch and goes
     // back into the composer once the branch is open.
     const wrap = row.parentNode as HTMLElement | null;
@@ -416,16 +394,20 @@ function forkMessageControl(messageId: string): HTMLElement {
       button.setAttribute("aria-busy", "true");
       button.textContent = busy;
       button.title = busy;
-      hint(busy, false, true);
-      busyHintOwner = owner;
+      answered = hintMeanwhile(() => (currentId.value === frameId ? historyT("history.forkMessage.busy") : ""));
+    };
+    // Whatever came of it is said elsewhere, on that line or not.
+    const settle = (result: ForkResult | null) => {
+      answered();
+      settleForkButton(button, frameId, label, result);
     };
     return forkFromMessage(frameId, messageId, { question, onCreating: creating }).then(
       (result) => {
-        settleForkButton(button, frameId, owner, busy, label, result);
+        settle(result);
         return result;
       },
       (error: unknown) => {
-        settleForkButton(button, frameId, owner, busy, label, null);
+        settle(null);
         throw error;
       },
     );
@@ -1127,11 +1109,13 @@ export function renderEmptySession(host: ParentNode | null = messagesHost()): vo
  * A link to a session that does not exist (or that this login may not see).
  * The workbench used to open as if it did -- an empty transcript, a usable
  * composer, and "Invalid running state" in the history banner -- with no way
- * back but the browser's.
+ * back but the browser's. The way back to the project shows once it is known
+ * that it is `there`; its place is kept until then, so that nothing moves under
+ * the pointer.
  */
 export function renderMissingSession(
   host: ParentNode | null,
-  back: { project?: (() => void) | null; home: () => void },
+  back: { project?: { open: () => void; there: Promise<boolean> } | null; home: () => void },
 ): void {
   if (!host) return;
   const wrap = el("div", "empty-session missing-session");
@@ -1141,13 +1125,18 @@ export function renderMissingSession(
   // project this login is not in: the API answers 404 either way (TEAM-26).
   wrap.appendChild(el("div", "es-sub", teamUser.value ? teamT("team.missing.sub") : historyT("history.missing.sub")));
   const actions = el("div", "missing-actions");
-  const button = (label: string, onClick: () => void): void => {
+  const button = (label: string, onClick: () => void): HTMLButtonElement => {
     const b = el("button", "outline-btn", label) as HTMLButtonElement;
     b.type = "button";
     b.onclick = onClick;
     actions.appendChild(b);
+    return b;
   };
-  if (back.project) button(historyT("history.missing.project"), back.project);
+  if (back.project) {
+    const toProject = button(historyT("history.missing.project"), back.project.open);
+    toProject.style.visibility = "hidden";
+    void back.project.there.then((there) => { if (there) toProject.style.visibility = ""; });
+  }
   button(historyT("history.missing.home"), back.home);
   wrap.appendChild(actions);
   host.appendChild(wrap);

@@ -812,6 +812,25 @@ class ArtifactRepository:
             ).fetchone()
         return self._get_artifact(row["artifact_id"]) if row else None
 
+    def artifact_path_versioned_since(
+        self,
+        paths: list[str],
+        since: int,
+        *,
+        except_version_ids: tuple[str, ...] = (),
+    ) -> bool:
+        """Whether a live file got another version at or after ``since``."""
+
+        named = ",".join("?" * len(paths))
+        others = ",".join("?" * len(except_version_ids))
+        with self._lock:
+            row = self._connection.execute(
+                f"SELECT 1 FROM artifact_versions WHERE path IN ({named}) "
+                f"AND created_at>=? AND version_id NOT IN ({others}) LIMIT 1",
+                (*paths, since, *except_version_ids),
+            ).fetchone()
+        return row is not None
+
     def artifact_write_scope(
         self,
         *,
@@ -1124,8 +1143,9 @@ class ArtifactRepository:
     ) -> bool:
         """Remove exactly one incomplete upload during startup recovery.
 
-        Without a ``previous_filename`` the upload made the Artifact. With one but
-        no ``previous_version_id`` the Artifact had no current version before.
+        Without a ``previous_filename`` the upload made the Artifact, which goes too,
+        unless it has other versions by now: then nothing changes. With one but no
+        ``previous_version_id`` the Artifact had no current version before.
         """
 
         with self._lock:
@@ -1164,6 +1184,12 @@ class ArtifactRepository:
                     (version_id,),
                 )
                 if previous_version_id is None and previous_filename is None:
+                    other = self._connection.execute(
+                        "SELECT 1 FROM artifact_versions WHERE artifact_id=? LIMIT 1",
+                        (artifact_id,),
+                    ).fetchone()
+                    if other is not None:
+                        raise RuntimeError("the Artifact has other versions by now")
                     self._connection.execute(
                         "DELETE FROM artifacts WHERE artifact_id=?", (artifact_id,)
                     )

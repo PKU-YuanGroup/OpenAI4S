@@ -2124,11 +2124,11 @@ html[data-theme="dark"] .toggle:disabled{background:var(--bg-300)}
 .session:hover{background:var(--bg-200)}
 .session.active{background:var(--bg-300);color:var(--text-000);font-weight:500}
 .session .s-dot{display:none}
-.session.running .s-dot{display:inline-block;order:2;width:10px;height:10px;border:1.5px solid var(--text-000);border-right-color:transparent;border-radius:50%;background:transparent;animation:spin 1s linear infinite}
+.session.running .s-dot,.session.deleting .s-dot{display:inline-block;order:2;width:10px;height:10px;border:1.5px solid var(--text-000);border-right-color:transparent;border-radius:50%;background:transparent;animation:spin 1s linear infinite}
 .s-badge.run{background:transparent;color:var(--text-400);font-weight:500;animation:none}
 .s-badge.live{background:var(--success)}
 /* a turn blocked on an approval request: not a spinner, a call to act */
-.session.awaiting .s-dot{border:0;background:var(--warn);animation:none}
+.session.awaiting:not(.deleting) .s-dot{border:0;background:var(--warn);animation:none}
 .s-badge.run.approval{background:var(--warn-bg);color:var(--warn-text);font-weight:600}
 /* SCI-17 / SYNC-28: how the last turn ended, in words with an icon. */
 .s-badge.outcome{display:inline-flex;align-items:center;gap:3px;font-weight:500}
@@ -2136,6 +2136,8 @@ html[data-theme="dark"] .toggle:disabled{background:var(--bg-300)}
 .s-badge.outcome.failed,.s-badge.outcome.blocked_by_guardian{background:var(--danger-bg);color:var(--danger)}
 .s-badge.outcome.cancelled{background:var(--bg-200);color:var(--text-200)}
 .s-badge.outcome.interrupted{background:var(--warn-bg);color:var(--warn-text)}
+/* a session that is being deleted looks as busy as a running one, and says only that */
+.session.deleting .s-badge:not(.deleting){display:none}
 /* M-73: the open session's branches, under its row. */
 .session-branches{display:flex;flex-direction:column;gap:1px;margin:0 0 2px 22px}
 .session-branch{display:flex;align-items:center;gap:6px;height:28px;padding:0 8px;border:0;border-radius:var(--radius);background:transparent;color:var(--text-300);font:inherit;font-size:13px;text-align:left;cursor:pointer;white-space:nowrap;overflow:hidden}
@@ -2892,7 +2894,7 @@ html[data-theme="dark"] #dash-theme,html[data-theme="dark"] #ws-theme{color:var(
 .activity .a-head .a-time{flex:none;color:var(--text-400);font-size:12px;font-variant-numeric:tabular-nums}
 .nb-send{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;padding:0;border:0;border-radius:999px;background:var(--clay);color:#fff;cursor:pointer}
 .nb-send:active{background:var(--clay-em)}
-.nb-card:has(#composer:placeholder-shown) .nb-send{background:var(--line);color:var(--text-400);cursor:default}
-html[data-theme="dark"] .nb-card:has(#composer:placeholder-shown) .nb-send{background:var(--bg-300)}
+.nb-card:has(#composer:placeholder-shown) .nb-send,.nb-send:disabled{background:var(--line);color:var(--text-400);cursor:default}
+html[data-theme="dark"] .nb-card:has(#composer:placeholder-shown) .nb-send,html[data-theme="dark"] .nb-send:disabled{background:var(--bg-300)}
 @media (max-width:900px){.nb-send{width:40px;height:40px;min-width:40px;min-height:40px}}
 @media (max-width:900px){body.sidebar-collapsed #sidebar{box-shadow:none}}

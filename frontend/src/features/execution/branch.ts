@@ -18,7 +18,7 @@ import { askConfirm } from "../chrome/dialog";
 import { queueRefusalText } from "../chrome/queue-refusal";
 import { historyT } from "../messages/copy";
 import { publicText } from "../scrub/scrub";
-import { hintRefusal } from "../timeline/api";
+import { dropHint, hintRefusal, hintThroughReread, laneCall } from "../timeline/api";
 import { actionErrorText, timelineT } from "../timeline/copy";
 import { api, ApiError } from "./api";
 import { branchT } from "./copy";
@@ -29,14 +29,19 @@ import {
   type ForkPresentation,
 } from "./conflict";
 
-function hint(msg: string, err?: boolean): void {
-  const fn = (globalThis as unknown as { hint?: unknown }).hint;
-  if (isReady(fn)) (fn as (m: string, e?: boolean) => void)(msg, err);
+/**
+ * The Timeline's branch-error banner: how to say it, or null for none. A new
+ * object, so a subscriber sees it change; an open panel is drawn again.
+ */
+function setBranchError(say: (() => string) | null): void {
+  workbenchErrors.value = { ...(workbenchErrors.value || {}), branchAction: say };
+  laneCall("renderActionTimeline");
 }
 
-/** The Timeline's branch-error banner; "" for none. A new object, so a subscriber sees it change. */
-function setBranchError(text: string): void {
-  workbenchErrors.value = { ...(workbenchErrors.value || {}), branchAction: text };
+/** A fork goes out: what the last branch action said goes, from the banner and from the status line. */
+function startFork(): void {
+  if (workbenchErrors.value?.branchAction) setBranchError(null);
+  dropHint("branch");
 }
 
 /**
@@ -47,12 +52,14 @@ function setBranchError(text: string): void {
  * same (`timeline/island.ts`).
  */
 export function applyForkPresentation(presentation: ForkPresentation): void {
-  setBranchError(forkErrorDisplay(presentation));
-  if (presentation.noCheckpoint) hint(branchT("branch.noCheckpoint"), false);
-  else hintRefusal(() => timelineT("branch.actionFailed", forkErrorDisplay(presentation)));
+  const why = () => forkErrorDisplay(presentation);
+  setBranchError(why);
+  if (presentation.noCheckpoint) hintThroughReread(() => branchT("branch.noCheckpoint"), "branch");
+  else hintRefusal(() => timelineT("branch.actionFailed", why()), "branch");
 }
 
 export async function forkFromCell(frameId: string, cellId: string): Promise<ForkPresentation | null> {
+  startFork();
   const attempt = await forkOnce(() =>
     api(`/frames/${encodeURIComponent(frameId)}/branches/fork`, {
       method: "POST",
@@ -132,7 +139,7 @@ export function questionBranchName(question: string): string {
 
 type ActivateBranch = (
   branchId: string,
-  options: { confirmed: true; name: string },
+  options: { confirmed: true; name: string; refused: (why: () => string) => void },
 ) => Promise<boolean> | boolean | void;
 
 /**
@@ -198,6 +205,7 @@ export async function forkFromMessage(
         return null;
       if (!stillOnFrame(frameId)) return null;
     }
+    startFork();
     if (options.onCreating) options.onCreating();
     const body: Record<string, string | boolean> = { from_message_id: messageId };
     if (name) body.name = name;
@@ -220,17 +228,17 @@ export async function forkFromMessage(
     const created = branchLabel(attempt.result);
     if (!stillOnFrame(frameId)) return { ok: true, ...created };
     refreshAfterMessageFork();
-    // Cleared first: a reason that stands there afterwards is this switch's.
-    if (activate) setBranchError("");
-    if (activate && (await activate(created.branch_id, { confirmed: true, name: created.name })) === true) {
+    let why = null as (() => string) | null;
+    const refused = (reason: () => string) => void (why = reason);
+    if (activate && (await activate(created.branch_id, { confirmed: true, name: created.name, refused })) === true) {
       if (stillOnFrame(frameId)) prefillQuestion(question);
       return { ok: true, ...created, activated: true };
     }
     // Not switched (no activation here, or it was refused): the branch exists.
     if (stillOnFrame(frameId)) {
-      const why = activate ? publicText(workbenchErrors.value.branchAction, 240) : "";
-      if (why) hintRefusal(() => historyT("history.forkMessage.notOpened", created.name, why));
-      else hint(historyT("history.forkMessage.created", created.name));
+      const reason = why;
+      if (reason) hintRefusal(() => historyT("history.forkMessage.notOpened", created.name, reason()), "branch");
+      else hintThroughReread(() => historyT("history.forkMessage.created", created.name), "branch");
     }
     return { ok: true, ...created };
   } finally {
@@ -245,6 +253,7 @@ export async function forkFromCheckpoint(
 ): Promise<ForkPresentation | null> {
   const body: Record<string, string> = { from_checkpoint_id: checkpointId };
   if (name) body.name = name;
+  startFork();
   const attempt = await forkOnce(() =>
     api(`/frames/${encodeURIComponent(frameId)}/branches/fork`, {
       method: "POST",
@@ -434,7 +443,8 @@ export async function restoreBranchKernel(frameId: string, branchId: string): Pr
   } catch (error) {
     const body = error instanceof ApiError ? record(error.body) : {};
     if (typeof body.status === "string") return kernelOutcome(body);
-    return { status: "failed", missing: [], message: actionErrorText(error) };
+    // Asked again whenever it is said, so that it follows the language.
+    return { status: "failed", missing: [], get message() { return actionErrorText(error); } };
   }
 }
 

@@ -37,7 +37,6 @@ import {
   msgCursor,
   msgHasEarlier,
   project,
-  projects,
   sessions,
   sessionsLoading,
   foldersLoading,
@@ -95,9 +94,11 @@ import {
   renderActionTimeline,
   resetComputeTasks,
 } from "../timeline/island";
-import { hint, keepLastingHint } from "../sessions/chrome";
+import { holdDraft } from "../chrome/drafts";
+import { closeMenu, hint, keepLastingHint, underWayText } from "../sessions/chrome";
 import { refreshComputeStatus } from "../sessions/compute";
 import { showDashboard, showWorkspace } from "../sessions/dashboard";
+import { leaveDeletedSession } from "../sessions/deleted";
 import {
   enableComposer,
   framePath,
@@ -111,7 +112,7 @@ import { loadSessions, renderSessions } from "../sessions/load";
 import { openProject, renderProjMenu } from "../sessions/projects";
 import { sub, unsub } from "../ws/connect";
 import { apiGet, fetchRecentMessages, recordRows, uniqueMessages, MESSAGE_PAGE_SIZE } from "./fetch";
-import { syncPendingApproval } from "./approval";
+import { syncPendingApproval, waitingText } from "./approval";
 import { ensureMessageDom, messagesHost } from "./dom";
 import {
   cancelFramedRender,
@@ -455,10 +456,14 @@ async function loadHistory(fid: string, gen: number): Promise<HistoryLoadResult>
     if (runState.value.running) {
       const btn = typeof document !== "undefined" && document.getElementById("cancel-btn");
       if (btn) btn.classList.remove("hidden");
-      hint(t("conv.resuming.hint"), false, true);
-      // True for a moment only: the stream's first event, or the status
-      // row, takes over (turnStatus.ts).
-      noteResumingHint();
+      // That it waits for the person, or what is under way in it, is the news.
+      if (waitingText() || underWayText()) hint("");
+      else {
+        hint(t("conv.resuming.hint"), false, true);
+        // True for a moment only: the stream's first event, or the status
+        // row, takes over (turnStatus.ts).
+        noteResumingHint();
+      }
       resumeWatch(fid, gen);
     } else {
       closeTurnTicket(); hideCancel();
@@ -470,11 +475,8 @@ async function loadHistory(fid: string, gen: number): Promise<HistoryLoadResult>
       // live here, whose terminal event was missed, gets the line.
       const last =
         liveAtRead && runState.value.status === "failed" ? lastTerminalFailure() : null;
-      // How a kernel stop ended is not the turn's line either, so it stays. A
-      // line written to outlast this read is newer than that, when it stands.
-      const stop = recentStopLine();
       if (last) hint(failureHint(last), true);
-      else if (!keepLastingHint()) hint(stop.say(), stop.error);
+      else if (!keepLastingHint()) hint("");
       if (liveAtRead) {
         // The terminal events were missed (replay gap, watchdog): finish
         // what they would have done for the Notebook and the Files pane.
@@ -614,6 +616,7 @@ export function bindTranscriptLanguage(): () => void {
     if (lang === painted) return;
     painted = lang;
     const fid = currentId.value;
+    if (!fid) missing?.();
     if (!fid || openedFrameId.value !== fid) return;
     if (running.value) reopenInLanguage(fid);
     else void recoverConversation(fid);
@@ -645,38 +648,69 @@ async function locateSession(
   }
 }
 
+/** The message box and its button are off while there is no session here to send to. */
+function setSending(on: boolean): void {
+  if (typeof document === "undefined") return;
+  for (const id of ["composer", "send-btn"]) {
+    const node = document.getElementById(id) as HTMLButtonElement | null;
+    if (node) node.disabled = !on;
+  }
+}
+
+/** Draws the view of a session that is not there, once more for another language. Null when one is opened. */
+let missing: (() => void) | null = null;
+
 /**
- * A link to a session that does not exist: say so, offer the way back, and
- * leave nothing usable that would act on a session that is not there.
+ * A link to a session that does not exist, or one that was deleted in another
+ * window: say so and offer the way back. No session is open then, so nothing on
+ * the page -- the title, a menu, the side panel, an upload -- acts on one that
+ * is not there.
  */
 function showMissingSession(pid: string | null): void {
-  const host = messagesHost();
-  if (host) host.innerHTML = "";
+  holdDraft();
+  currentId.value = null;
   historyLoad.value = null;
-  _titleName.value = t("history.missing.title");
-  setTitle(_titleName.value);
-  hideCancel();
-  hint("");
-  const knownProject = !!pid && (projects.value as Array<{ project_id?: string; id?: string }>)
-    .some((row) => (row?.project_id || row?.id) === pid);
-  renderMissingSession(host, {
-    project: knownProject ? () => { void openProject(pid as string).catch(() => showDashboard()); } : null,
-    home: () => showDashboard(),
-  });
-  // Re-enabled by the next open (`enableComposer`): there is nothing here to send to.
-  const composer = typeof document !== "undefined" ? document.getElementById("composer") as HTMLTextAreaElement | null : null;
-  if (composer) composer.disabled = true;
+  closeMenu();
+  renderSessions();
+  keepDockPane("notebook");
+  // The project may have been deleted with it, and the list in memory has only the first ones.
+  const toProject = pid ? {
+    open: () => { void openProject(pid).catch(() => showDashboard()); },
+    there: apiGet(`/projects/${encodeURIComponent(pid)}`)
+      .then((row) => (row as { project_id?: unknown } | null)?.project_id === pid, () => false),
+  } : null;
+  missing = () => {
+    const host = messagesHost();
+    if (host) host.innerHTML = "";
+    _titleName.value = t("history.missing.title");
+    setTitle(_titleName.value);
+    renderMissingSession(host, { project: toProject, home: () => showDashboard() });
+    keepLastingHint();
+  };
+  missing();
+  setSending(false);
+}
+
+/**
+ * After a loss of the connection. What was deleted meanwhile is not told again,
+ * so the page asks whether the open session is still there.
+ */
+export async function leaveIfGone(): Promise<void> {
+  const fid = currentId.value;
+  if (fid && (await locateSession(fid)) === null) await leaveDeletedSession(fid, project.value, false);
 }
 
 /**
  * Open another conversation, or reload this one while preserving confirmed
  * content. `replaceUrl` is for routing: the address being resolved is
- * replaced rather than stacked under the one it resolves to.
+ * replaced rather than stacked under the one it resolves to. `gone`: it is not
+ * there, so nobody has to be asked.
  */
 export async function openConversation(
-  fid: string, pid?: string | null, options?: { resetHistory?: boolean; replaceUrl?: boolean },
+  fid: string, pid?: string | null, options?: { resetHistory?: boolean; replaceUrl?: boolean; gone?: boolean },
 ): Promise<HistoryLoadResult> {
   if (_branchConversationTimer.value != null) clearTimeout(_branchConversationTimer.value as ReturnType<typeof setTimeout>);
+  missing = null;
   const previousFid = currentId.value;
   const switching = previousFid !== fid;
   // What is on screen can belong to another session even when `currentId`
@@ -685,7 +719,7 @@ export async function openConversation(
   // previous session's Notebook cells, merged with its own. Home clears
   // `currentId` without clearing that state either.
   const shownFid = openedFrameId.value;
-  const rescoping = switching || shownFid !== fid;
+  const rescoping = switching || shownFid !== fid || !!options?.gone;
   if (previousFid && switching) unsub(previousFid);
   // With no current conversation, the one still shown (Home, a delete that
   // emptied the list) is released the same way, even when it is the one being
@@ -744,7 +778,7 @@ export async function openConversation(
     delete _seqSeen.value[fid];
     closeTurnTicket(); resetSessionScoped();
     historyContent.value = null; historyMutation.value = 0; resetHistorySubmissions();
-    enableComposer(true); hideCancel(); hint("");
+    enableComposer(true); setSending(true); hideCancel(); hint("");
     if (_resumeTimer.value != null) clearTimeout(_resumeTimer.value as ReturnType<typeof setTimeout>);
     showDockPane("notebook"); invalidateKernelCache();
     if (typeof document !== "undefined") {
@@ -757,6 +791,10 @@ export async function openConversation(
     callLane("edacTeardown"); callLane("_molTeardown"); renderDockTabs();
   }
   openedFrameId.value = fid;
+  if (options?.gone) {
+    showMissingSession(pid || project.value || null);
+    return incomplete();
+  }
   // Deliberately not awaited: a session must open even where the route is missing.
   void refreshComputeStatus(fid);
   if (!sessions.value.length || directoryPending) {
@@ -771,10 +809,7 @@ export async function openConversation(
     // wrong project id), or no session at all (a stale or mistyped link).
     const located = await locateSession(fid);
     if (!current(fid, gen)) return obsolete();
-    if (located === null) {
-      showMissingSession(pid || project.value || null);
-      return incomplete();
-    }
+    if (located === null) return openConversation(fid, pid, { ...options, gone: true });
     if (located?.project_id && located.project_id !== project.value) {
       // Put the address, the project name and the sidebar on the project the
       // session belongs to, instead of rendering it under one it is not in.

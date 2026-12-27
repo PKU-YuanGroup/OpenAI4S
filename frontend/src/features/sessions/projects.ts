@@ -14,9 +14,10 @@ import {
 } from "../../stores/session";
 import { _modalMode } from "../../stores/ui";
 import { API } from "../../base-path";
+import { showNotice } from "../chrome/dialog";
 import { api } from "./api";
 import { binds } from "./binds";
-import { hint, hintRefusal, reportFailure } from "./chrome";
+import { hint, reportFailure } from "./chrome";
 import { showDashboard, showWorkspace } from "./dashboard";
 import { deletionRefusalText, sendDeletion } from "./deletion";
 import { $, closeModalEl, el, openModalEl } from "./dom";
@@ -611,7 +612,7 @@ export async function deleteProject(id: string): Promise<void> {
     }
   } catch (e) {
     if (shown()) showProjectModalError(deletionRefusalText("project", id, e));
-    else hintRefusal(() => deletionRefusalText("project", id, e));
+    else void showNotice(deletionRefusalText("project", id, e));
   } finally {
     if (btn) {
       btn.disabled = false;

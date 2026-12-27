@@ -12,7 +12,7 @@ import { loadEarlierMessages } from "../sessions/messages";
 import { historyT } from "./copy";
 import { FORK_NO_CHECKPOINT_MESSAGE } from "../execution/conflict";
 import { branchT } from "../execution/copy";
-import { hint } from "../sessions/chrome";
+import { hint, hintThroughReread } from "../sessions/chrome";
 
 vi.mock("preact/hooks", async (original) => ({
   ...await original<typeof import("preact/hooks")>(),
@@ -235,8 +235,15 @@ class RowEl {
     } while (text !== previous);
     this.text = text;
   }
+  get childNodes(): RowEl[] {
+    return this.children;
+  }
   get firstChild(): RowEl | null {
     return this.children[0] ?? null;
+  }
+  replaceChildren(...nodes: RowEl[]): void {
+    this.textContent = "";
+    nodes.forEach((node) => this.appendChild(node));
   }
   setAttribute(name: string, value: string): void {
     this.attrs[name] = String(value);
@@ -802,7 +809,7 @@ describe("stored rows, first page and older page alike", () => {
         release = resolve;
       });
     });
-    vi.stubGlobal("hint", hint);
+    vi.stubGlobal("hintThroughReread", hintThroughReread);
     const row = renderFirstPage(forkable) as unknown as RowEl;
     const button = forkButton(row)!;
     button.focus();
@@ -835,7 +842,7 @@ describe("stored rows, first page and older page alike", () => {
   it("a no-checkpoint 409 leaves the button unavailable and says why", async () => {
     branchState.value = { capabilities: { fork_from_message: true } };
     currentId.value = "frame-1";
-    vi.stubGlobal("hint", hint);
+    vi.stubGlobal("hintThroughReread", hintThroughReread);
     const posts: unknown[] = [];
     vi.stubGlobal("fetch", (_url: string, init?: RequestInit) => {
       posts.push(JSON.parse(String(init?.body || "{}")));
@@ -865,7 +872,7 @@ describe("stored rows, first page and older page alike", () => {
     await setLang("zh");
     branchState.value = { capabilities: { fork_from_message: true } };
     currentId.value = "frame-1";
-    vi.stubGlobal("hint", hint);
+    vi.stubGlobal("hintThroughReread", hintThroughReread);
     vi.stubGlobal("fetch", () => Promise.resolve(new Response(
       JSON.stringify({ error: FORK_NO_CHECKPOINT_MESSAGE, code: "conflict", status: 409 }),
       { status: 409 },
@@ -883,7 +890,7 @@ describe("stored rows, first page and older page alike", () => {
   it("leaving the session drops the busy announcement and does not invite another fork", async () => {
     branchState.value = { capabilities: { fork_from_message: true } };
     currentId.value = "frame-1";
-    vi.stubGlobal("hint", hint);
+    vi.stubGlobal("hintThroughReread", hintThroughReread);
     let release: (response: Response) => void = () => undefined;
     vi.stubGlobal("fetch", () => new Promise<Response>((resolve) => {
       release = resolve;
@@ -903,7 +910,7 @@ describe("stored rows, first page and older page alike", () => {
 
   it("a late fork from another session leaves this session's busy announcement", async () => {
     branchState.value = { capabilities: { fork_from_message: true } };
-    vi.stubGlobal("hint", hint);
+    vi.stubGlobal("hintThroughReread", hintThroughReread);
     const releases: Array<(response: Response) => void> = [];
     vi.stubGlobal("fetch", () => new Promise<Response>((resolve) => {
       releases.push(resolve);
@@ -927,7 +934,7 @@ describe("stored rows, first page and older page alike", () => {
   it("a row repainted while its fork is pending does not start a second busy state", async () => {
     branchState.value = { capabilities: { fork_from_message: true } };
     currentId.value = "frame-1";
-    vi.stubGlobal("hint", hint);
+    vi.stubGlobal("hintThroughReread", hintThroughReread);
     const posts: unknown[] = [];
     let release: (response: Response) => void = () => undefined;
     vi.stubGlobal("fetch", (_url: string, init?: RequestInit) => {

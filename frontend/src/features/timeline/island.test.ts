@@ -18,7 +18,7 @@ vi.mock("../chrome/dialog", () => ({
   showNotice: async () => undefined,
 }));
 import { resetStoreFields } from "../../stores/signal-field";
-import { artifacts, artifactsFrameId } from "../../stores/artifacts";
+import { artifacts, artifactsFrameGeneration, artifactsFrameId } from "../../stores/artifacts";
 import { _kc, pendingReplIdentity } from "../../stores/notebook";
 import { delegationState, executionQueue } from "../../stores/timeline";
 import { activeTab, dock } from "../../stores/ui";
@@ -57,7 +57,7 @@ import { queueRefusalText } from "../chrome/queue-refusal";
 import { branchT, provenanceT } from "../execution/copy";
 import { restoreBranchKernel } from "../execution/branch";
 import { LANG, setLang, t } from "../../i18n/runtime";
-import { sessions } from "../../stores/session";
+import { _openGen, sessions } from "../../stores/session";
 import { isChildFrame } from "../sessions/frameKind";
 
 type Listener = (event: FakeEvent) => void;
@@ -1860,12 +1860,10 @@ describe("switching to another branch", () => {
     return { hints, asked };
   }
 
-  // The answer of a switch outlives a test: one that lost nothing takes its place, or
-  // the next test would begin with a repaint, when the list of files is emptied.
-  afterEach(async () => {
-    S.currentId = "frame-b";
-    stubApi(() => ({ ok: true, status: "active" }));
-    await activateSessionBranch("frame-b", { confirmed: true });
+  // What a switch lost goes with the session, or the next test would begin with
+  // a repaint, when the list of files is emptied.
+  afterEach(() => {
+    S.currentId = null;
   });
 
   it("asks first, saying the kernel's variables will be lost", async () => {
@@ -1998,7 +1996,12 @@ describe("switching to another branch", () => {
     renderActionTimeline();
     expect(gone()).toBe(branchT("branch.deletedFiles", "again.csv, gone.csv"));
 
-    // The list of another session, read before this one's.
+    // The list that was read before the switch, and one of another session.
+    artifactsFrameId.value = "frame-b";
+    artifacts.value = [{ filename: "again.csv" }];
+    frames.run();
+    expect(gone()).toBe(branchT("branch.deletedFiles", "again.csv, gone.csv"));
+    artifactsFrameGeneration.value = _openGen.value + 1;
     artifactsFrameId.value = "frame-x";
     artifacts.value = [{ filename: "again.csv" }];
     frames.run();
@@ -2011,10 +2014,10 @@ describe("switching to another branch", () => {
     artifacts.value = [{ filename: "again.csv" }, { filename: "gone.csv" }];
     frames.run();
     expect(gone()).toBeNull();
-    // Deleted once more: true again.
+    // Deleted once more, by somebody who knows it.
     artifacts.value = [{ filename: "gone.csv" }];
     frames.run();
-    expect(gone()).toBe(branchT("branch.deletedFiles", "again.csv"));
+    expect(gone()).toBeNull();
   });
 
   it("says something of the branch only until the next switch, whoever makes it", async () => {
@@ -2039,7 +2042,7 @@ describe("switching to another branch", () => {
     expect(await activateSessionBranch("br-fork1234567890")).toBe(false);
     const why = actionErrorText(refused);
     expect(why).toBe(queueRefusalText(refused));
-    expect(S.workbenchErrors.branchAction).toBe(why);
+    expect(S.workbenchErrors.branchAction()).toBe(why);
     expect(hints).toEqual([[t("branch.actionFailed", why), true]]);
 
     // Not in a session that was opened meanwhile.
@@ -2073,7 +2076,7 @@ describe("switching to another branch", () => {
     await flush();
     await flush();
     expect(hints).toEqual([[t("branch.actionFailed", queueRefusalText(refused)), true]]);
-    expect(S.workbenchErrors.branchAction).toBe(queueRefusalText(refused));
+    expect(S.workbenchErrors.branchAction()).toBe(queueRefusalText(refused));
     S.branchUndo = null;
     dialogMock.text = null;
   });
@@ -2192,7 +2195,7 @@ describe("the branch panel says why a fork was refused (R1-UIA-12)", () => {
     mountDocument();
     S.currentId = "frame-f";
     S.branchState = sanitizeBranches({ root_frame_id: "frame-f", branch_id: "frame-f", branches: [] });
-    S.workbenchErrors.branchAction = stored;
+    S.workbenchErrors.branchAction = () => stored;
     return renderBranchPanel().querySelector(".timeline-error")!.textContent || "";
   }
   it("the 409's reason, in the UI language and without 'failed'", async () => {
@@ -2243,7 +2246,7 @@ describe("a branch or recovery action's failure is said by its code (R1-UIA-16)"
     vi.stubGlobal("hint", () => undefined);
     refuse(status, body);
     expect(await activateSessionBranch("br-gone", { confirmed: true, name: "QC" })).toBe(false);
-    return String(S.workbenchErrors.branchAction);
+    return String(S.workbenchErrors.branchAction());
   }
 
   it("a branch that is gone reads in the page's language, without the route's English", async () => {
@@ -2305,7 +2308,7 @@ describe("a branch or recovery action's failure is said by its code (R1-UIA-16)"
     await flush();
     const why = queueRefusalText({ code: "branch_changed" });
     expect(said).toEqual([t("recovery.action.failed", why)]);
-    expect(S.workbenchErrors.recoveryAction).toBe(why);
+    expect(S.workbenchErrors.recoveryAction()).toBe(why);
     delete S.workbenchErrors.recoveryAction;
   });
 

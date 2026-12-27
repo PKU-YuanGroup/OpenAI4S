@@ -10,8 +10,8 @@
 
 import { LANG } from "../../i18n/runtime";
 import { currentId, project, sessions } from "../../stores/session";
-import { hint } from "./chrome";
-import { loadProjects } from "./load";
+import { teamUser } from "../chrome/team-identity";
+import { hintThroughReread } from "./chrome";
 
 const COPY: Record<"en" | "zh", string> = {
   en: "This session was deleted in another window or tab. Nothing more can be sent to it; anything you typed is still in the message box.",
@@ -23,47 +23,49 @@ export function sessionDeletedElsewhereText(): string {
 }
 
 /**
- * Deletions this tab started, of a session or of a project with its sessions.
- * It moves on by itself, and the events for that deletion -- which can arrive
- * before the DELETE's response -- must not also say it happened somewhere else.
+ * Deletions this tab started, of a session or of a project with its sessions,
+ * and whether an event has said that it is gone. The tab moves on by itself,
+ * and those events -- which can arrive before the DELETE's response -- must not
+ * also say it happened somewhere else.
  */
-const ownDeletions = new Set<string>();
+const ownDeletions = new Map<string, boolean>();
 
 export function expectOwnDeletion(id: string): void {
-  ownDeletions.add(id);
+  ownDeletions.set(id, false);
 }
 
-export function forgetOwnDeletion(id: string): void {
+/** Its request has failed. True when it is gone all the same: the server sends the event after that. */
+export function forgetOwnDeletion(id: string): boolean {
+  const gone = ownDeletions.get(id) === true;
   ownDeletions.delete(id);
+  return gone;
 }
 
-type OpenConversation = (fid: string, pid?: string | null) => unknown;
+type OpenConversation = (fid: string, pid: string | null, options: { gone: true }) => unknown;
 
 /**
  * Leave a session another tab deleted. Re-opening it lands on the "Session
- * not found" view (its read is a 404 now), which disables the composer
- * without clearing it and offers the way back; the hint says why.
+ * not found" view, at once because nobody has to be asked, which disables the
+ * composer without clearing it and offers the way back; the hint says why.
+ * `told` is false when the server only does not find it any more.
  */
-export async function leaveDeletedSession(fid: string, projectId?: string | null): Promise<void> {
-  if (!fid || ownDeletions.delete(fid)) return;
-  // One event for each session of a project, so its id stays for the next.
-  if (projectId && ownDeletions.has(projectId)) return;
-  if (currentId.value !== fid) return;
-  // Out of the list first: an open finds the row there and would read the
-  // deleted session's (empty) history instead of asking whether it exists.
+export async function leaveDeletedSession(fid: string, projectId?: string | null, told = true): Promise<void> {
+  const own = [fid, projectId || ""].find((id) => ownDeletions.has(id));
+  if (own) ownDeletions.set(own, true);
+  if (!fid || own || currentId.value !== fid) return;
+  // Out of the list, which the open draws again: the next reading of it is not there yet.
   const rows = sessions.value as Array<{ id?: unknown }>;
   if (Array.isArray(rows) && rows.some((row) => row?.id === fid)) {
     sessions.value = rows.filter((row) => row?.id !== fid);
   }
-  // Its project may be gone too: the not-found view offers one that is listed.
-  await loadProjects();
-  if (currentId.value !== fid) return;
   const open = (globalThis as Record<string, unknown>).openConversation;
   if (typeof open !== "function") return;
   try {
-    await (open as OpenConversation)(fid, projectId || project.value || null);
+    await (open as OpenConversation)(fid, projectId || project.value || null, { gone: true });
   } catch {
     /* the notice below is still the one thing worth showing */
   }
-  if (currentId.value === fid) hint(sessionDeletedElsewhereText(), true);
+  if (currentId.value) return; // another one was opened meanwhile
+  // For a member of a team "not found" can also mean that its owner keeps it private now: the view names both.
+  if (told || !teamUser.value) hintThroughReread(sessionDeletedElsewhereText, true, null);
 }

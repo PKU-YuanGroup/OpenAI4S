@@ -333,9 +333,12 @@ def test_frameless_restore_journal_recovery_keeps_the_committed_inode(
     assert not list(runner.artifacts.versions_dir().glob(".upload-v-*.json"))
 
 
-def test_restore_recovery_rolls_back_a_same_byte_published_inode_swap(
+def test_restore_recovery_keeps_the_version_and_a_file_swapped_since(
     runner, monkeypatch
 ):
+    """The committed version has its stored copy. The live name is not the daemon's
+    alone: a program can have replaced the file while no daemon was running."""
+
     first = runner.artifacts.upload(_payload(None, b"alpha\n"))
     artifact_id = first["artifact_id"]
     source_version_id = runner.store.get_artifact(artifact_id)["latest_version_id"]
@@ -345,8 +348,6 @@ def test_restore_recovery_rolls_back_a_same_byte_published_inode_swap(
         ("renamed-current.txt", "text/x-current", artifact_id),
     )
     runner.store._conn.commit()
-    previous_head = copy.deepcopy(runner.store.get_artifact(artifact_id))
-    previous_versions = copy.deepcopy(runner.store.list_versions(artifact_id))
     real_unlink = Path.unlink
 
     def leave_journal(self, *args, **kwargs):
@@ -358,18 +359,21 @@ def test_restore_recovery_rolls_back_a_same_byte_published_inode_swap(
     restored = runner.artifacts.restore(artifact_id, source_version_id)
     monkeypatch.undo()
     assert restored["ok"] is True
+    committed_head = copy.deepcopy(runner.store.get_artifact(artifact_id))
+    committed_versions = copy.deepcopy(runner.store.list_versions(artifact_id))
     live = runner.cfg.data_dir.resolve() / "uploads" / "table.tsv"
     parked = live.with_name("parked-published-restore.tsv")
     decoy = live.with_name("same-byte-published-restore.tsv")
     decoy.write_bytes(b"alpha\n")
     live.rename(parked)
     decoy.rename(live)
+    swapped = live.stat().st_ino
 
     _reopen_artifacts(runner)
 
-    assert runner.store.get_artifact(artifact_id) == previous_head
-    assert runner.store.list_versions(artifact_id) == previous_versions
-    assert live.read_bytes() == b"beta\n"
+    assert runner.store.get_artifact(artifact_id) == committed_head
+    assert runner.store.list_versions(artifact_id) == committed_versions
+    assert live.stat().st_ino == swapped
     assert not list(runner.artifacts.versions_dir().glob(".upload-v-*.json"))
     parked.unlink()
 
@@ -469,7 +473,7 @@ def test_changed_exact_edit_rolls_back_a_same_byte_pre_publish_name_swap(
     assert runner.store.list_versions(artifact_id) == before_versions
     assert target.read_bytes() == b"old\n"
     assert not list(target.parent.glob("*.part"))
-    assert not list(target.parent.glob(".*.upload-*.backup"))
+    assert not list(target.parent.glob("*.backup"))
     assert not list(runner.artifacts.versions_dir().glob(".upload-v-*.json"))
     parked.unlink()
 
@@ -563,7 +567,10 @@ def test_prior_head_snapshot_failure_refuses_before_publish_and_restart(
     assert target.read_bytes() == b"legacy\n"
 
 
-def test_restore_rolls_back_a_same_byte_post_publish_name_swap(runner, monkeypatch):
+def test_a_restore_is_done_although_its_live_name_was_swapped(runner, monkeypatch):
+    """Its version and the stored copy count. Undoing it would only take away a file
+    that somebody else has put there."""
+
     first = runner.artifacts.upload(_payload(None, b"alpha\n"))
     artifact_id = first["artifact_id"]
     source_version_id = runner.store.get_artifact(artifact_id)["latest_version_id"]
@@ -573,12 +580,10 @@ def test_restore_rolls_back_a_same_byte_post_publish_name_swap(runner, monkeypat
         ("renamed-current.txt", "text/x-current", artifact_id),
     )
     runner.store._conn.commit()
-    before = copy.deepcopy(runner.store.get_artifact(artifact_id))
-    before_versions = copy.deepcopy(runner.store.list_versions(artifact_id))
     target = runner.cfg.data_dir.resolve() / "uploads" / "table.tsv"
     parked = target.with_name("parked-restored-stage.tsv")
-    decoy = target.with_name("same-byte-restored-decoy.tsv")
-    decoy.write_bytes(b"alpha\n")
+    decoy = target.with_name("restored-decoy.tsv")
+    decoy.write_bytes(b"decoy\n")
     original = runner.store.record_artifact_restore
 
     def swap_after_publish(**fields):
@@ -593,15 +598,17 @@ def test_restore_rolls_back_a_same_byte_post_publish_name_swap(runner, monkeypat
         return original(**{**fields, "publish": wrapped_publish})
 
     monkeypatch.setattr(runner.store, "record_artifact_restore", swap_after_publish)
-    refused = runner.artifacts.restore(artifact_id, source_version_id)
+    restored = runner.artifacts.restore(artifact_id, source_version_id)
     monkeypatch.undo()
 
-    assert refused == {"error": "restore failed", "code": "restore_failed"}
-    assert runner.store.get_artifact(artifact_id) == before
-    assert runner.store.list_versions(artifact_id) == before_versions
-    assert target.read_bytes() == b"beta\n"
+    assert restored["ok"] is True
+    head = runner.store.get_artifact(artifact_id)["latest_version_id"]
+    assert head == restored["version_id"]
+    stored = Path(runner.store.version_meta(head)["snapshot_path"])
+    assert stored.read_bytes() == b"alpha\n"
+    assert target.read_bytes() == b"decoy\n"
     assert not list(target.parent.glob("*.part"))
-    assert not list(target.parent.glob(".*.upload-*.backup"))
+    assert not list(target.parent.glob("*.backup"))
     assert not list(runner.artifacts.versions_dir().glob(".upload-v-*.json"))
     parked.unlink()
 
@@ -916,7 +923,7 @@ def test_upload_publish_fault_restores_exact_previous_state(
     assert (target.read_bytes() if target.exists() else None) == before_live
     assert set(runner.artifacts.versions_dir().iterdir()) == before_snapshots
     assert not list(target.parent.glob("*.part"))
-    assert not list(target.parent.glob(".*.upload-*.backup"))
+    assert not list(target.parent.glob("*.backup"))
 
     # Reopening runs the same recovery pass used at daemon startup. A normal
     # API failure has already closed the transaction, so this is idempotent and
@@ -1221,14 +1228,11 @@ def test_startup_finishes_committed_upload_journal_cleanup(
 
 
 @pytest.mark.parametrize("existing", ["first", "no-version"])
-def test_recovery_rolls_back_same_byte_final_snapshot_inode_swap(
-    runner, monkeypatch, existing
-):
-    """Journal identity binds committed immutable bytes, not only their hash."""
+def test_recovery_knows_the_stored_copy_by_its_bytes(runner, monkeypatch, existing):
+    """Its inode is another one in a data directory that was copied or restored."""
 
     frame_id = runner.store.new_frame(kind="turn", project_id="default", status="ready")
-    prior = _name_in_use(runner, frame_id, existing)
-    before = _records(runner, frame_id, prior)
+    _name_in_use(runner, frame_id, existing)
     real_unlink = Path.unlink
 
     def leave_journal(self, *args, **kwargs):
@@ -1239,6 +1243,8 @@ def test_recovery_rolls_back_same_byte_final_snapshot_inode_swap(
     monkeypatch.setattr(Path, "unlink", leave_journal)
     saved = runner.artifacts.upload(_payload(frame_id, b"committed bytes\n"))
     monkeypatch.undo()
+    committed = runner.store.get_artifact(saved["artifact_id"])
+    before = _records(runner, frame_id, committed)
     journal = next(runner.artifacts.versions_dir().glob(".upload-v-*.json"))
     payload = json.loads(journal.read_text("utf-8"))
     final = Path(payload["final"])
@@ -1247,9 +1253,11 @@ def test_recovery_rolls_back_same_byte_final_snapshot_inode_swap(
     artifacts_mod.os.replace(replacement, final)
 
     _reopen_artifacts(runner)
-    assert runner.store.get_artifact(saved["artifact_id"]) == prior
-    assert _records(runner, frame_id, prior) == before
-    assert not (runner.workspace_for(frame_id) / "table.tsv").exists()
+    assert _records(runner, frame_id, committed) == before
+    assert final.read_bytes() == b"committed bytes\n"
+    assert (runner.workspace_for(frame_id) / "table.tsv").read_bytes() == (
+        b"committed bytes\n"
+    )
     assert not journal.exists()
 
 
@@ -1318,10 +1326,15 @@ def test_nested_exact_artifact_recovery_finishes_committed_cleanup(runner, monke
     assert target.read_bytes() == b"committed bytes\n"
     assert not list(runner.artifacts.versions_dir().glob(".upload-v-*.json"))
     assert not list(target.parent.glob("*.part"))
-    assert not list(target.parent.glob(".*.backup"))
+    assert not list(target.parent.glob("*.backup"))
 
 
-def test_nested_exact_artifact_recovery_refuses_a_swapped_parent(runner, tmp_path):
+def test_nested_exact_artifact_recovery_does_not_follow_a_swapped_parent(
+    runner, tmp_path
+):
+    """The folder of the file is a link by now. The daemon starts, and touches neither
+    what the link leads to nor the folder that was moved away."""
+
     frame_id = runner.store.new_frame(kind="turn", project_id="default", status="ready")
     prior, target = _nested_text_artifact(runner, frame_id)
     prior_head = runner.store.get_artifact(prior["artifact_id"])
@@ -1372,15 +1385,14 @@ def test_nested_exact_artifact_recovery_refuses_a_swapped_parent(runner, tmp_pat
         parked.rename(target.parent)
         pytest.skip("directory symlinks are unavailable")
 
-    with pytest.raises(
-        RuntimeError, match="artifact upload recovery could not be verified"
-    ):
-        _reopen_artifacts(runner)
+    _reopen_artifacts(runner)
 
     assert outside_target.read_bytes() == b"OUTSIDE_CANARY\n"
+    assert [path.name for path in outside.iterdir()] == [target.name]
     assert (parked / target.name).read_bytes() == b"old bytes\n"
     assert (parked / staged.name).read_bytes() == new_bytes
-    assert journal.exists()
+    assert not pending.exists()
+    assert not journal.exists()
     assert (
         runner.store.get_artifact(prior["artifact_id"])["latest_version_id"]
         == prior_head["latest_version_id"]

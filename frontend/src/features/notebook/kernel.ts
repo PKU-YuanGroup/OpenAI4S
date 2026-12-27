@@ -45,7 +45,8 @@ import {
 import { forkFromCell } from "../execution/branch";
 import { mintClientRequestId } from "../receipts/receipts";
 import { publicText } from "../scrub/scrub";
-import { hintRefusal } from "../timeline/api";
+import { hintMeanwhile } from "../sessions/chrome";
+import { dropHint, hintRefusal, hintThroughReread } from "../timeline/api";
 import { sanitizeSecurity } from "../timeline/sanitize";
 import type { SecurityState } from "../timeline/types";
 import type { WsMessage } from "../ws/types";
@@ -508,7 +509,7 @@ async function stopKernel(sid: string): Promise<void> {
  * to read the session again, and the line has to outlast that.
  */
 function kernelRequestFailed(sid: string, line: string, error: unknown): void {
-  if (currentId.value === sid) hintRefusal(() => t(line, apiErrorText(error)));
+  if (currentId.value === sid) hintRefusal(() => t(line, apiErrorText(error)), "kernel");
 }
 
 /** app.js:9911-9918 */
@@ -520,7 +521,9 @@ export async function kernelCtl(action: string): Promise<void> {
   if (currentId.value !== sid) return;
   const ticket = { sid, action };
   kernelAction.value = ticket;
+  dropHint("kernel");
   if (dockIsNotebook()) nbRender();
+  let answered = (): void => undefined;
   try {
     if (action === "restart") {
       // A restart queues behind the execution that owns the kernel. The
@@ -528,13 +531,15 @@ export async function kernelCtl(action: string): Promise<void> {
       // interrupt it rather than make the restart wait for it to finish; an
       // agent turn is not the restart button's to stop, so say it waits.
       if (identityForOwner(executionQueue.value, "user_repl")) await interruptRepl();
-      else if (identityForOwner(executionQueue.value, "agent")) hint(nbT("nb.kernel.restartWaits"));
+      else if (identityForOwner(executionQueue.value, "agent"))
+        answered = hintMeanwhile(() => (currentId.value === sid && running.value ? nbT("nb.kernel.restartWaits") : ""));
     }
     if (action === "stop") await stopKernel(sid);
     else await notebookFetch(`/frames/${sid}/kernel/${action}`, { method: "POST" });
   } catch (e) {
     kernelRequestFailed(sid, "nb.kernel.opFailed", e);
   } finally {
+    answered();
     if (kernelAction.value === ticket) kernelAction.value = null;
   }
   invalidateKernelCache();
@@ -1116,6 +1121,7 @@ export async function nbSwitchEnv(name: string): Promise<void> {
   const sid = currentId.value;
   if (!sid || !name) return;
   envChoice.value = { sid, name, posting: true };
+  dropHint("kernel");
   try {
     const r = await notebookFetch(`/frames/${sid}/kernel/env`, {
       method: "POST",
@@ -1141,6 +1147,7 @@ export async function nbSwitchEnv(name: string): Promise<void> {
 export async function nbUseDefaultR(): Promise<void> {
   const sid = currentId.value;
   if (!sid) return;
+  dropHint("kernel");
   try {
     const r = await notebookFetch(`/frames/${sid}/kernel/env`, {
       method: "POST",
@@ -1301,7 +1308,7 @@ export async function forkNotebookCell(cell: NotebookCell): Promise<void> {
   try {
     const refused = await forkFromCell(frameId, nbCellKey(cell));
     if (!refused && currentId.value === frameId) {
-      hint(t("branch.forked", shortRuntime(checkpointId)));
+      hintThroughReread(() => t("branch.forked", shortRuntime(checkpointId)), "branch");
       scheduleWorkbenchRefresh();
     }
   } finally {

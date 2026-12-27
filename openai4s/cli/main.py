@@ -655,6 +655,18 @@ def _bind_failure_message(exc: OSError, cfg) -> str | None:
     return None
 
 
+def _unsettled_upload_message(journal: Path, reason: str) -> str:
+    """The one line for an interrupted upload that keeps the daemon from starting."""
+    version = journal.stem.removeprefix(".upload-")
+    return (
+        "error: an interrupted upload can be neither finished nor taken back "
+        f"({reason}). If the disk is in order, move its journal to another folder "
+        f"and start again: {journal}. The files then stay as they are. If it was "
+        "replacing a file, the old one may be beside it, as a hidden file whose name "
+        f"ends in {version}.backup."
+    )
+
+
 def _apply_serve_overrides(args, cfg) -> None:
     """Apply command-line listen overrides to config and the child environment.
 
@@ -923,6 +935,18 @@ def _detached_startup_refusal(
             + f" The reason is in {log_path}.",
             2,
         )
+    unsettled = re.search(
+        r"^error: an interrupted upload can be neither finished nor taken back "
+        r"[^\n]{1,8192}/(\.upload-v-[A-Za-z0-9_-]{1,64}\.json)\. The files then ",
+        startup,
+        re.MULTILINE,
+    )
+    if unsettled:
+        journal = Path(cfg.data_dir) / "artifact-versions" / unsettled[1]
+        return (
+            _unsettled_upload_message(journal, f"the reason is in {log_path}"),
+            1,
+        )
     lines = set(startup.splitlines())
     for code in (errno.EADDRINUSE, errno.EACCES, errno.EADDRNOTAVAIL):
         bind = _bind_failure_message(OSError(code, os.strerror(code)), cfg)
@@ -960,6 +984,7 @@ def _prepared_config():
 
 def cmd_serve(args) -> int:
     from openai4s.server import build_server, run_server
+    from openai4s.server.artifacts import UploadRecoveryError
 
     try:
         preflight_schema(get_config(initialize_dirs=False).db_path)
@@ -1023,6 +1048,12 @@ def cmd_serve(args) -> int:
         _clear_state(cfg, only_if_owned_by=my_pid)
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    except UploadRecoveryError as exc:
+        signal.signal(signal.SIGTERM, previous_sigterm)
+        _clear_state(cfg, only_if_owned_by=my_pid)
+        reason = getattr(exc.error, "strerror", None) or str(exc.error)
+        print(_unsettled_upload_message(exc.journal, reason), file=sys.stderr)
+        return 1
     except OSError as exc:
         signal.signal(signal.SIGTERM, previous_sigterm)
         _clear_state(cfg, only_if_owned_by=my_pid)

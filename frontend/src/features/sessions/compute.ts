@@ -16,7 +16,7 @@ import { computeStatus } from "../../stores/timeline";
 import { _modalMode } from "../../stores/ui";
 import { queueRefusalText } from "../chrome/queue-refusal";
 import { ApiError, api, apiErrorText } from "./api";
-import { hint, hintRefusal } from "./chrome";
+import { dropHint, hint, hintRefusal } from "./chrome";
 import { $, closeModalEl, el, openModalEl } from "./dom";
 import { iconEl } from "./icon";
 
@@ -442,6 +442,7 @@ export async function openRunLocationDialog(fid: string | null | undefined): Pro
     pendingSubmits.add(key);
     setActionsDisabled(true);
     wrap.setAttribute("aria-busy", "true");
+    dropHint("location");
     try {
       if (profile === null) {
         await api(`/sessions/${encodeURIComponent(target)}/compute/release`, { method: "POST", body: "{}" });
@@ -461,7 +462,7 @@ export async function openRunLocationDialog(fid: string | null | undefined): Pro
       const ambiguous = submitOutcomeUnknown(error);
       if (ambiguous) markUnconfirmed(target, generation);
       if (ownsDialog()) {
-        hintRefusal(() => queueRefusalText(error) || apiErrorText(error));
+        hintRefusal(() => queueRefusalText(error) || apiErrorText(error), "location");
         if (ambiguous) showUnconfirmedNote();
         setActionsDisabled(false);
       }

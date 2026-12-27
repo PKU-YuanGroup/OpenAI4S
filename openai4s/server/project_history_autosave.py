@@ -6,13 +6,21 @@ import json
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple
 
 
 class _Lane:
     """The saves of one project into one folder, which follow each other."""
 
-    __slots__ = ("project_id", "folder", "roots", "complete", "handed", "settled")
+    __slots__ = (
+        "project_id",
+        "folder",
+        "roots",
+        "complete",
+        "handed",
+        "settled",
+        "parts",
+    )
 
     def __init__(self, project_id: str, folder: str) -> None:
         self.project_id = project_id
@@ -22,6 +30,22 @@ class _Lane:
         # The newest change it was handed, and the newest one it has saved.
         self.handed = 0
         self.settled = 0
+        # What became of each session last, and of the settings (""), with the
+        # newest change that this covers.
+        self.parts: dict[str, tuple[int, dict[str, Any]]] = {}
+
+    def covers(self, part: str) -> int:
+        return self.parts[part][0] if part in self.parts else 0
+
+
+class _Request(NamedTuple):
+    """Somebody waits until a change is saved, and all before it."""
+
+    sequence: int
+    project_id: str  # "" for every project.
+    part: str | None  # A session, "" for the settings, None for everything.
+    # The workspace and the branch of every session that it stops.
+    places: dict[str, tuple[Path, str]]
 
 
 class ProjectHistoryAutosave:
@@ -41,9 +65,10 @@ class ProjectHistoryAutosave:
     much later, or never. So one thread sorts the queue, reading the DB and no
     folder, and each project is saved by a thread of its own, its lane. Lanes
     take turns, or a sweep over many projects would slow every request down.
-    A save that does not come back loses its turn, a project that a request
-    waits for needs none, and what became of a save is kept only while the
-    project is still linked to the folder it was saved to.
+    A save that does not come back loses its turn. A project that a request
+    waits for needs none, and saves what is waited for before the rest; while
+    the daemon closes no project needs one. What became of a save is kept only
+    while the project is still linked to the folder it was saved to.
     """
 
     EVENTS = frozenset(
@@ -55,6 +80,7 @@ class ProjectHistoryAutosave:
         }
     )
     _TERMINAL = frozenset({"completed", "failed", "cancelled"})
+    _SAVED = frozenset({"saved", "unchanged"})
     _STATUS_PREFIX = "project_history:autosave:"
     # Seconds one save may keep the others waiting for their turn.
     _patience = 1.0
@@ -82,6 +108,7 @@ class ProjectHistoryAutosave:
         self._sorted = 0
         self._due = 0.0
         self._immediate = False
+        self._closing = False
         self._stopping = False
         self._thread: threading.Thread | None = None
         # A lane is listed for as long as its thread runs, so a folder that
@@ -89,9 +116,7 @@ class ProjectHistoryAutosave:
         self._lanes: dict[tuple[str, str], _Lane] = {}
         self._turn: _Lane | None = None
         self._turn_ends = 0.0
-        # The requests that wait: the project each waits for ("" for all), and
-        # the workspace and the branch of every session that it stops.
-        self._awaited: list[tuple[str, dict[str, tuple[Path, str]]]] = []
+        self._awaited: list[_Request] = []
         # Each outcome with the newest change it covers.
         self._results: dict[str, tuple[int, dict[str, Any]]] = {}
         self._project_results: dict[str, tuple[int, dict[str, Any]]] = {}
@@ -186,6 +211,10 @@ class ProjectHistoryAutosave:
         project = self.store.get_project(project_id) or {}
         return str(project.get("folder_path") or "")
 
+    @staticmethod
+    def _component(root: str) -> str:
+        return "session:" + root if root else "settings"
+
     def _linked(self, lane: _Lane, root: str = "") -> bool:
         """Whether a lane, or one session of it, is still saved to its folder."""
         try:
@@ -200,9 +229,14 @@ class ProjectHistoryAutosave:
         result: dict[str, Any],
         *,
         component: str,
-        complete: bool = False,
+        parts: Mapping[str, bool] | None = None,
     ) -> None:
-        """Only a successful retry of the failed component clears its error."""
+        """Only a successful retry of the failed component clears its error.
+
+        ``parts`` come with a save of everything, and tell which of them are
+        saved. They stand for the project then: what it failed with is over
+        when the last of them is.
+        """
         if result.get("code") == "project_history_session_changed":
             # Transient: the session moved on mid-snapshot (e.g. a running
             # turn's next checkpoint) and that event already queued a resave.
@@ -235,11 +269,14 @@ class ProjectHistoryAutosave:
                     ),
                     "failed_at": int(time.time() * 1000),
                 }
-            elif result.get("state") in {"saved", "unchanged"}:
-                if complete:
-                    failures.clear()
-                else:
-                    failures.pop(component, None)
+            elif result.get("state") in self._SAVED:
+                whole = failures.pop(component, None)
+                if parts is not None:
+                    failures = {
+                        part: failures.get(part) or whole
+                        for part, saved in parts.items()
+                        if part in failures or (whole and not saved)
+                    }
             if failures:
                 first = next(iter(failures.values()))
                 state = {**first, "failures": failures}
@@ -258,6 +295,8 @@ class ProjectHistoryAutosave:
         """Drop a deleted session's remembered outcome."""
         with self._condition:
             self._results.pop(root_frame_id, None)
+            for lane in self._lanes.values():
+                lane.parts.pop(root_frame_id, None)
 
     def forget_project(self, project_id: str, roots: tuple[str, ...] = ()) -> None:
         """Drop a deleted project's outcomes and its persisted status row."""
@@ -279,9 +318,7 @@ class ProjectHistoryAutosave:
 
     def clear_error(self, project_id: str) -> None:
         """Clear after an explicit, successful full-project save only."""
-        self._remember(
-            project_id, {"state": "saved"}, component="project", complete=True
-        )
+        self._remember(project_id, {"state": "saved"}, component="project", parts={})
 
     def status(
         self, project_id: str, *, sessions: list[dict] | None = None
@@ -418,37 +455,61 @@ class ProjectHistoryAutosave:
                     self._condition.notify_all()
 
     def _save(self, lane: _Lane, number: int, roots: set[str], complete: bool) -> None:
-        settings = self._step(lane, number)
+        settings = self._step(lane)
         if settings is None:
             return
-        outcomes = [settings]
-        for root in sorted(roots):
-            saved = self._step(lane, number, root)
-            if saved is not None:
-                outcomes.append(saved)
-        failed = next((o for o in outcomes if o.get("state") == "error"), None)
+        left = sorted(roots)
+        while left:
+            # One of its own each time, so that it ends whatever is asked for.
+            for root in dict.fromkeys((*self._wanted(lane), left[0])):
+                self._step(lane, root)
+                if root in left:
+                    left.remove(root)
         with self._condition:
             if not self._linked(lane):
                 return
+            outcomes = {part: outcome for part, (_, outcome) in lane.parts.items()}
+            failed = next(
+                (o for o in outcomes.values() if o.get("state") == "error"), None
+            )
             # Each root keeps its own outcome: a sibling's failure must not
             # veto deleting a session whose own snapshot was published.
             self._project_results[lane.project_id] = number, failed or settings
-            if (
-                complete
-                and failed is None
-                and all(o.get("state") in {"saved", "unchanged"} for o in outcomes[1:])
-            ):
+            if complete:
+                parts = {
+                    self._component(part): outcome.get("state") in self._SAVED
+                    for part, outcome in outcomes.items()
+                }
                 self._remember(
-                    lane.project_id, settings, component="project", complete=True
+                    lane.project_id,
+                    {"state": "saved"},
+                    component="project",
+                    parts=parts,
                 )
 
-    def _step(self, lane: _Lane, number: int, root: str = "") -> dict[str, Any] | None:
+    def _wanted(self, lane: _Lane) -> list[str]:
+        """What a request waits for that was not saved since it asked."""
+        with self._condition:
+            return [
+                request.part
+                for request in self._awaited
+                if request.project_id == lane.project_id
+                and request.part is not None
+                and lane.covers(request.part) < request.sequence <= self._sorted
+            ]
+
+    def _step(self, lane: _Lane, root: str = "") -> dict[str, Any] | None:
         """Save the settings, or one session; None if that is not wanted now.
 
         It can be unlinked, moved or deleted before its turn comes, and while
         the folder answers, which may take any time.
         """
         self._take_turn(lane)
+        with self._condition:
+            # What was handed over is in the DB, so this save has it, and the
+            # next batch need not save it again.
+            number = lane.handed
+            lane.roots.discard(root)
         try:
             if not self._linked(lane, root):
                 return None
@@ -466,20 +527,21 @@ class ProjectHistoryAutosave:
         with self._condition:
             if not self._linked(lane, root):
                 return None
+            lane.parts[root] = number, result
             if root:
                 self._results[root] = number, result
             else:
                 self._settings_results[lane.project_id] = number, result
-            self._remember(
-                lane.project_id,
-                result,
-                component="session:" + root if root else "settings",
-            )
+            self._remember(lane.project_id, result, component=self._component(root))
+            # A request that waited for this one only can go on.
+            self._condition.notify_all()
         return result
 
     def _take_turn(self, lane: _Lane) -> None:
         with self._condition:
-            while all(lane.project_id != pid for pid, _places in self._awaited):
+            while not self._closing and all(
+                lane.project_id != request.project_id for request in self._awaited
+            ):
                 remaining = self._turn_ends - time.monotonic()
                 if self._turn is None or remaining <= 0:
                     self._turn = lane
@@ -491,9 +553,9 @@ class ProjectHistoryAutosave:
         branch_id = self.store.active_session_branch(root)
         with self._condition:
             given = [
-                places[root][0]
-                for _pid, places in self._awaited
-                if root in places and places[root][1] == branch_id
+                request.places[root][0]
+                for request in self._awaited
+                if root in request.places and request.places[root][1] == branch_id
             ]
         if given:
             # The DB does not tell where a session on a cluster has its files.
@@ -504,11 +566,15 @@ class ProjectHistoryAutosave:
             workspace = self._workspace_for(root)
         return self.service.sync_session(root, workspace=workspace, branch_id=branch_id)
 
-    def _unsaved(self, sequence: int, project_id: str = "") -> Iterator[_Lane]:
+    def _unsaved(
+        self, sequence: int, project_id: str = "", part: str | None = None
+    ) -> Iterator[_Lane]:
         """Lanes that have not saved every change up to ``sequence`` yet."""
         for lane in self._lanes.values():
+            due = min(sequence, lane.handed)
             if (
-                lane.settled < min(sequence, lane.handed)
+                lane.settled < due
+                and (part is None or lane.covers(part) < due)
                 and project_id in ("", lane.project_id)
                 and self._linked(lane)
             ):
@@ -519,20 +585,22 @@ class ProjectHistoryAutosave:
         sequence: int,
         timeout: float,
         project_id: str = "",
+        part: str | None = None,
         workspaces: dict[str, tuple[Path, str]] | None = None,
     ) -> bool:
-        """Wait until a change is saved, and all before it: of one project, or of all.
+        """Wait until a change is saved, and all before it: of one project or one
+        part of it, which is saved next, or of all.
 
         While it waits, the sessions in ``workspaces`` are saved from there,
         each for as long as it stays on the branch that is named with it.
         """
         deadline = time.monotonic() + max(0.0, timeout)
-        request = project_id, workspaces or {}
+        request = _Request(sequence, project_id, part, workspaces or {})
         with self._condition:
             self._awaited.append(request)
             try:
                 while self._sorted < sequence or any(
-                    self._unsaved(sequence, project_id)
+                    self._unsaved(sequence, project_id, part)
                 ):
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
@@ -556,28 +624,31 @@ class ProjectHistoryAutosave:
         """
         if not self._folder(project_id):
             return {"state": "skipped"}
-        results = {
-            "session": self._results,
-            "settings": self._settings_results,
-            "project": self._project_results,
+        results, part, component = {
+            "session": (self._results, identity, self._component(identity)),
+            "settings": (self._settings_results, "", self._component("")),
+            "project": (self._project_results, None, "project"),
         }[kind]
         with self._condition:
+            if self._stopping:
+                # Not skipped: what is asked for may be the last copy there is.
+                return {
+                    "state": "error",
+                    "error": "OpenAI4S is stopping; try again when it has started",
+                }
             sequence = self._enqueue(kind, identity, immediate=True)
-            finished = self._wait(sequence, timeout, project_id, workspaces)
+            finished = self._wait(sequence, timeout, project_id, part, workspaces)
             covers, outcome = results.get(identity, (0, {}))
+            if not finished and covers < sequence:
+                failure = {
+                    "state": "error",
+                    "error": "Project history autosave timed out; changes are still pending",
+                }
+                # Before it can be saved after all, which takes this back.
+                self._remember(project_id, failure, component=component)
+                return failure
         if not sequence:
             return {"state": "skipped"}
-        if not finished:
-            failure = {
-                "state": "error",
-                "error": "Project history autosave timed out; changes are still pending",
-            }
-            self._remember(
-                project_id,
-                failure,
-                component="session:" + identity if kind == "session" else kind,
-            )
-            return failure
         if covers >= sequence:
             return dict(outcome)
         if not self._folder(project_id, identity if kind == "session" else ""):
@@ -611,22 +682,23 @@ class ProjectHistoryAutosave:
         workspaces: dict[str, tuple[Path, str]] | None = None,
     ) -> None:
         with self._condition:
+            self._closing = True
             sequence = self._enqueue("all", "", immediate=True)
             self._wait(sequence, timeout, workspaces=workspaces)
             self._stopping = True
             unsaved = {lane.project_id for lane in self._unsaved(sequence)}
             if self._sorted < sequence:
                 unsaved |= self._enabled
+            for pid in unsaved:
+                self._remember(
+                    pid,
+                    {
+                        "state": "error",
+                        "error": "Project history autosave did not finish before daemon shutdown",
+                    },
+                    component="project",
+                )
             self._condition.notify_all()
-        for pid in unsaved:
-            self._remember(
-                pid,
-                {
-                    "state": "error",
-                    "error": "Project history autosave did not finish before daemon shutdown",
-                },
-                component="project",
-            )
 
     def flush_project_settings(
         self, project_id: str, *, timeout: float = 10.0

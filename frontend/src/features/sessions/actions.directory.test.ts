@@ -8,12 +8,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./api", () => ({ api: vi.fn(), apiErrorText: String, API: "/api/v1", ApiError: Error }));
-vi.mock("./chrome", () => ({ hint: vi.fn(), openMenu: vi.fn(), ensureActivateKeys: vi.fn() }));
+vi.mock("./chrome", () => ({ hint: vi.fn(), dropHint: vi.fn(), openMenu: vi.fn(), ensureActivateKeys: vi.fn() }));
 vi.mock("./conversation", () => ({ openConversation: vi.fn(), resumeWatch: vi.fn() }));
 vi.mock("../chrome/dialog", () => ({ askConfirm: vi.fn(), askText: vi.fn(), showNotice: vi.fn() }));
 
 import { t } from "../../i18n";
-import { _foldersFor, _sessionScope, currentId, folders, project, sessions } from "../../stores/session";
+import { _foldersFor, _sessionScope, _titleName, currentId, folders, project, sessions } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
 import { deleteSession, moveToFolderAt } from "./actions";
 import { api } from "./api";
@@ -76,25 +76,28 @@ describe("deleting the open session while the list refresh fails", () => {
   }
 
   it("opens another session, never the one it just deleted", async () => {
-    await deleteWithFailedRefresh([{ id: "f", project_id: "P" }, { id: "g", project_id: "P" }]);
-    expect(openConversation).toHaveBeenCalledExactlyOnceWith("g", "P");
-    expect((sessions.value as Array<{ id: string }>).map((row) => row.id)).toEqual(["g"]);
+    await deleteWithFailedRefresh([{ id: "f", project_id: "P" }, { id: "q", project_id: "Q" }, { id: "g", project_id: "P" }]);
+    expect(openConversation).toHaveBeenCalledExactlyOnceWith("g", "P"); // of the project that is open
+    expect((sessions.value as Array<{ id: string }>).map((row) => row.id)).toEqual(["q", "g"]);
   });
 
   it("clears the conversation when the deleted session was the only one", async () => {
+    _titleName.value = "Assay";
     await deleteWithFailedRefresh([{ id: "f", project_id: "P" }]);
     expect(openConversation).not.toHaveBeenCalled();
     expect(currentId.value).toBeNull();
+    expect(_titleName.value).toBe(t("conv.title.default")); // what the title goes back to when it is edited
   });
 });
 
 describe("deleting the open session", () => {
-  // The page moves on when the list has been read again. Whoever had opened a
-  // session, or gone to the start page, in the meantime was taken away from it.
+  // The page moved on when the list had been read again: until then the deleted
+  // session stood there with a message box that could be used, and whoever had
+  // opened a session, or gone to the start page, was taken away from it.
   it.each([
     ["another session", "h"],
     ["the start page", null],
-  ])("stays with %s that was opened while the list was read again", async (_what, opened) => {
+  ])("leaves it at once, and stays with %s that was opened while the list was read again", async (_what, opened) => {
     project.value = "P";
     _sessionScope.value = "P";
     currentId.value = "f";
@@ -110,11 +113,12 @@ describe("deleting the open session", () => {
     });
     const deleting = deleteSession("f");
     await vi.waitFor(() => expect(vi.mocked(api).mock.calls.some(([path]) => path.startsWith("/frames?"))).toBe(true));
+    expect(openConversation).toHaveBeenCalledExactlyOnceWith("g", "P");
     currentId.value = opened;
     answer();
     await deleting;
     expect((sessions.value as Array<{ id: string }>).map((row) => row.id)).toEqual(["g", "h"]);
-    expect(openConversation).not.toHaveBeenCalled();
+    expect(openConversation).toHaveBeenCalledTimes(1);
     expect(currentId.value).toBe(opened);
   });
 });

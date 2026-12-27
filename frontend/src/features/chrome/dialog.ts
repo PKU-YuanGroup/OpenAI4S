@@ -29,6 +29,8 @@ export type DialogOptions = {
   cancelLabel?: string;
   /** A destructive confirm: the button reads as one, and Enter does not land on it first. */
   danger?: boolean;
+  /** It comes on its own, as a notice does, and the person may be typing: no button has the focus. */
+  unasked?: boolean;
 };
 
 type Kind = "confirm" | "text" | "notice";
@@ -96,7 +98,10 @@ function showDialog(kind: Kind, message: string, opts: DialogOptions, initial = 
     );
     ok.type = "button";
     actions.appendChild(ok);
-    if (!input) (opts.danger && cancel ? cancel : ok).setAttribute("data-autofocus", "");
+    // A notice comes on its own: a key that was meant for a text field would
+    // press its button, and it would be gone unread.
+    const unasked = kind === "notice" || opts.unasked;
+    if (!input) (unasked ? box : opts.danger && cancel ? cancel : ok).setAttribute("data-autofocus", "");
     form.appendChild(actions);
     box.appendChild(form);
     modal.appendChild(box);

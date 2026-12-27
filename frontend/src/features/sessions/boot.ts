@@ -17,9 +17,11 @@ import {
   showContextUsage,
 } from "./actions";
 import {
+  dropHint,
   hint,
   hintRefusal,
   hintThroughReread,
+  keepLastingHint,
   watchActivateKeys,
   watchCoveredHint,
   watchDisconnect,
@@ -30,6 +32,8 @@ import { watchSessionBranches } from "./branches";
 import { bindReadCursor } from "./read-cursor";
 import { loadPins } from "./pins";
 import { bootNotifications } from "./notify";
+import { leaveIfGone } from "../messages/open";
+import { followBranch } from "../timeline/ws";
 import { newSession, routeInitialView } from "./conversation";
 import { bootDocumentTitle } from "./doc-title";
 import { setScopedExecutionRequest } from "../notebook/kernel";
@@ -74,6 +78,8 @@ export function installSessionExports(
   target.hint = hint;
   target.hintThroughReread = hintThroughReread;
   target.hintRefusal = hintRefusal;
+  target.dropHint = dropHint;
+  target.keepLastingHint = keepLastingHint;
   target.loadSessions = loadSessions;
   target.showDashboard = showDashboard;
   // The command palette reaches both of these through `hostFn`, and neither
@@ -141,11 +147,11 @@ function repaintListsRenderedWithoutDictionaries(): void {
   repaintEmptySession();
 }
 
-/** Only an empty session has this node, and it is all that session shows. */
+/** Only an empty session has this node, and it is all that session shows. Not the view of one that is not there. */
 function repaintEmptySession(): void {
   const host = $("#messages");
   const empty = host?.querySelector(":scope > .empty-session");
-  if (host && empty) {
+  if (host && empty && !empty.classList.contains("missing-session")) {
     empty.remove();
     renderEmptySession(host);
   }
@@ -213,7 +219,12 @@ export function bindWorkbench(): Promise<void> {
   applyStaticI18n(document);
   watchActivateKeys(document);
   watchCoveredHint();
-  watchDisconnect();
+  // What was deleted, added or renamed meanwhile was told to the others only.
+  watchDisconnect(() => {
+    void loadSessions();
+    void leaveIfGone();
+    void followBranch();
+  });
   watchImportedSession();
   // H-74: a sub-agent's frame opens its own read-only page.
   watchSubagentPage();
