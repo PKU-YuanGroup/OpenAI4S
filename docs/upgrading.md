@@ -550,6 +550,12 @@ What else changes:
   goes through, and the other branch keeps its own file. If your OpenAI4S does
   not start for this reason, it starts after the upgrade, and you have nothing
   else to do. The file of the failed upload was not kept: upload it again.
+- **Dataclasses in a Cell.** In a Python Cell, `@dataclass` on a class with a field
+  such as `x: int` always failed with `AttributeError: 'NoneType' object has no
+  attribute '__dict__'`. It works now. The reason was that annotations in a Cell were
+  text instead of the types they name. They are now what they are in any Python file.
+  So up to Python 3.13 a name in an annotation has to exist when the Cell runs, or
+  stand in quotes: inside `class Node`, write `def add(self, other: "Node")`.
 - **What an API client sees change.**
   `POST /frames/{fid}/compute/tasks/{job_id}/cancel` answers 409
   `already_terminal`, with how the job ended in `task`, for a job of this
