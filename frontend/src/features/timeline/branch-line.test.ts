@@ -305,6 +305,10 @@ describe("why a branch action failed goes when the next one is started", () => {
     fork();
     await settle();
     expect(both()).toEqual([meanwhile(), ""]);
+    await openTimeline("f-2"); // where no branch is made
+    expect(both()).toEqual(["", ""]);
+    await openTimeline("f-1");
+    expect(both()).toEqual([meanwhile(), ""]);
     answer(ok({ branch_id: ALT, name: "Fit" }));
     await settle();
   });

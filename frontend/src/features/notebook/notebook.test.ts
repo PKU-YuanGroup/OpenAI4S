@@ -1098,6 +1098,10 @@ describe("F-14 Notebook", () => {
       const said: string[] = [];
       answer = () => {
         said.push(line.textContent.trim());
+        currentId.value = "frame-2"; // where a turn runs as well
+        statusLine("");
+        said.push(line.textContent.trim());
+        currentId.value = "frame-1";
         running.value = false; // the turn ends, and the restart has its turn
         statusLine("");
         said.push(line.textContent);
@@ -1106,7 +1110,7 @@ describe("F-14 Notebook", () => {
         return json({ error: "x", code: "execution_cancelled", status: 409 }, 409)();
       };
       await kernelCtl("restart");
-      expect(said).toEqual([nbT("nb.kernel.restartWaits"), ""]);
+      expect(said).toEqual([nbT("nb.kernel.restartWaits"), t("toast.running"), ""]);
       expect(line.textContent.trim()).toBe(t("toast.running"));
     });
 

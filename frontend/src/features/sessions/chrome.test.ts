@@ -4,10 +4,11 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const showNotice = vi.hoisted(() => vi.fn());
 vi.mock("../chrome/dialog", () => ({ showNotice }));
-import { LANG, t } from "../../i18n";
+import { LANG, setLang, t } from "../../i18n";
 import { currentId } from "../../stores/session";
 import { running } from "../../stores/stream";
 import { forgetStopLine, recentStopLine, rememberStopLine } from "../compute/monitor";
+import { hint as composerHint } from "../chrome/dom";
 import { approvalCopy, approvalPendingFor, questionPendingFor } from "../messages/approval";
 import {
   dropHint,
@@ -172,6 +173,7 @@ function statusLine(line = new El()): () => string {
   const text = (node: El): string => node.childNodes.map(text).join("") || node.textContent;
   vi.stubGlobal("document", {
     querySelector: (selector: string) => (selector === "#composer-hint" ? line : null),
+    querySelectorAll: () => [],
     createElement: () => new El(),
     createTextNode: (words: string) => Object.assign(new El(), { textContent: words }),
   });
@@ -399,6 +401,19 @@ describe("what is said while something is under way", () => {
     expect(shown()).toBe(t("toast.running"));
   });
 
+  it("gives back no error in the language that the page had before", async () => {
+    const before = LANG;
+    hint("The message was not sent.", true);
+    const answered = hintMeanwhile(() => "Deleting…");
+    await setLang(before === "en" ? "zh" : "en");
+    try {
+      answered();
+      expect(shown()).toBe(t("toast.running"));
+    } finally {
+      await setLang(before);
+    }
+  });
+
   it("does not take away what was said since, nor bring back what that replaced", () => {
     hintThroughReread(() => "Switched to branch “Second”.", false, "branch");
     const answered = hintMeanwhile(() => "Creating a branch…");
@@ -419,6 +434,17 @@ describe("what is said while something is under way", () => {
     expect(shown()).toBe(order[0] ? "Creating a branch…" : "Deleting…");
     answered[order[1]!]!();
     expect(shown()).toBe(errorPrefix(LANG) + "The restart was refused.");
+  });
+
+  it("says the later of two again, and gives back no line whose time was over meanwhile", () => {
+    const [created, deleted] = [hintMeanwhile(() => "Creating a branch…"), hintMeanwhile(() => "Deleting…")];
+    hintThroughReread(() => "Switched to branch “Second”.", false, "branch");
+    hint(""); // a turn ends
+    expect(shown()).toBe("Deleting…");
+    deleted();
+    expect(shown()).toBe("Creating a branch…");
+    created();
+    expect(shown()).toBe(t("toast.running"));
   });
 
   // The end of a turn, or of a read, emptied the line although a deletion went on for seconds.
@@ -482,10 +508,13 @@ describe("a lost connection", () => {
     expect(shown()).toBe(errorPrefix(LANG) + "The message was not sent.");
   });
 
-  it("is announced by the banner alone, and the next line is announced again", () => {
+  it.each([
+    ["the page", hint],
+    ["an upload or the microphone", composerHint],
+  ])("is announced by the banner alone, and the next line, from %s, is announced again", (_who, say) => {
     showDisconnectBanner();
     expect([shown() !== "", line.attrs["aria-live"]]).toEqual([true, "off"]);
-    hint("The message was not sent.", true);
+    say("The message was not sent.", true);
     expect(line.attrs["aria-live"]).toBe("polite");
     hideDisconnectBanner();
   });

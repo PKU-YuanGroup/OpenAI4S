@@ -16,18 +16,21 @@ vi.mock("./conversation", () => ({ openConversation: vi.fn(), resumeWatch: vi.fn
 vi.mock("./dashboard", () => ({ showDashboard: vi.fn(), showWorkspace: vi.fn() }));
 
 import { setLang, t } from "../../i18n";
+import { cells } from "../../stores/notebook";
 import { _foldersFor, currentId, folders, project } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
 import { running } from "../../stores/stream";
+import { _menu } from "../../stores/ui";
 import { askConfirm } from "../chrome/dialog";
 import { _resetDrafts, bootDrafts } from "../chrome/drafts";
+import { teamUser } from "../chrome/team-identity";
 import { approvalCopy, approvalPendingFor } from "../messages/approval";
 import { FakeDoc, type FakeEl } from "../messages/fakeDom.testkit";
 import { bindTranscriptLanguage, leaveIfGone, openConversation } from "../messages/open";
 import { clearWsDebouncers, registerBuiltinHandlers } from "../ws/handlers";
 import { onEvent, resetWsHandlers } from "../ws/registry";
 import { commitTitle, deleteSession } from "./actions";
-import { dropHint, hint } from "./chrome";
+import { dropHint, hint, hintThroughReread } from "./chrome";
 import { openConversation as openNext } from "./conversation";
 import { forgetOwnDeletion, sessionDeletedElsewhereText } from "./deleted";
 import { loadSessions, renderSessions } from "./load";
@@ -271,12 +274,16 @@ describe("the status line of the open session", () => {
     expect(line()).toBe(" Deleting the session “Session a”…");
   });
 
-  it("has nothing left to say of the open one when it is gone", async () => {
-    hint("Running…", false, true);
+  it.each([
+    ["says again what an earlier action said when the session is kept", 409, jobs, "Switched to branch “Main line”."],
+    ["has nothing left to say of the open one when it is gone", 200, {}, ""],
+  ])("%s", async (_what, httpStatus, body, after) => {
+    hintThroughReread(() => "Switched to branch “Main line”.", false, "branch");
     void deleteSession("a");
     await seconds(2);
-    await answer("a");
-    expect(line()).toBe("");
+    expect(line()).toBe(" Deleting the session “Session a”…");
+    await answer("a", httpStatus, body);
+    expect(line()).toBe(after);
   });
 
   it("leaves a line that was written meanwhile", async () => {
@@ -438,6 +445,17 @@ describe("the open session when another window deletes it", () => {
     expect([view(), title().value, ...sendIsOff()]).toEqual([null, "Session b", false, false]);
   });
 
+  it("takes its Notebook, its turn and an open menu with it", async () => {
+    const drawn: unknown[] = [];
+    vi.stubGlobal("renderNotebook", () => void drawn.push([currentId.value, cells.value]));
+    cells.value = [{ id: "cell-1" }];
+    running.value = true;
+    _menu.value = doc.body.appendChild(doc.createElement("div"));
+    await deletedElsewhere();
+    expect(drawn.at(-1)).toEqual([null, []]);
+    expect([running.value, _menu.value]).toEqual([false, null]);
+  });
+
   it("leaves what was typed for it in the message box, until another session is opened", async () => {
     bootDrafts();
     try {
@@ -467,6 +485,9 @@ describe("the open session when another window deletes it", () => {
       await openConversation("b", "p");
       await setLang("en");
       expect([view(), title().value, line()]).toEqual([null, "Session b", ""]);
+      currentId.value = null; // the start page, or the last session was deleted here
+      await setLang("zh");
+      expect([view(), title().value]).toEqual([null, "Session b"]);
     } finally {
       stop();
     }
@@ -481,6 +502,17 @@ describe("the open session when another window deletes it", () => {
     expect([currentId.value, waysBack()]).toEqual([null, ["Back to the project", "Back to Home"]]);
     expect(line()).toBe("Error: " + sessionDeletedElsewhereText());
     expect(inList()).toEqual(["b", "c"]);
+  });
+
+  it("is only not found any more for a member of a team, whom its owner may keep it from", async () => {
+    teamUser.value = { username: "bob", role: "member" };
+    try {
+      rows = rows.filter((one) => one.id !== "a");
+      await leaveIfGone();
+      expect([currentId.value, title().value, line()]).toEqual([null, "Session not found", ""]);
+    } finally {
+      teamUser.value = null;
+    }
   });
 
   it("stays when the server cannot be asked, or another one was opened meanwhile", async () => {

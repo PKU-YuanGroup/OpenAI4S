@@ -13,7 +13,7 @@ vi.mock("./conversation", () => ({ openConversation: vi.fn(), resumeWatch: vi.fn
 vi.mock("../chrome/dialog", () => ({ askConfirm: vi.fn(), askText: vi.fn(), showNotice: vi.fn() }));
 
 import { t } from "../../i18n";
-import { _foldersFor, _sessionScope, currentId, folders, project, sessions } from "../../stores/session";
+import { _foldersFor, _sessionScope, _titleName, currentId, folders, project, sessions } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
 import { deleteSession, moveToFolderAt } from "./actions";
 import { api } from "./api";
@@ -76,15 +76,17 @@ describe("deleting the open session while the list refresh fails", () => {
   }
 
   it("opens another session, never the one it just deleted", async () => {
-    await deleteWithFailedRefresh([{ id: "f", project_id: "P" }, { id: "g", project_id: "P" }]);
-    expect(openConversation).toHaveBeenCalledExactlyOnceWith("g", "P");
-    expect((sessions.value as Array<{ id: string }>).map((row) => row.id)).toEqual(["g"]);
+    await deleteWithFailedRefresh([{ id: "f", project_id: "P" }, { id: "q", project_id: "Q" }, { id: "g", project_id: "P" }]);
+    expect(openConversation).toHaveBeenCalledExactlyOnceWith("g", "P"); // of the project that is open
+    expect((sessions.value as Array<{ id: string }>).map((row) => row.id)).toEqual(["q", "g"]);
   });
 
   it("clears the conversation when the deleted session was the only one", async () => {
+    _titleName.value = "Assay";
     await deleteWithFailedRefresh([{ id: "f", project_id: "P" }]);
     expect(openConversation).not.toHaveBeenCalled();
     expect(currentId.value).toBeNull();
+    expect(_titleName.value).toBe(t("conv.title.default")); // what the title goes back to when it is edited
   });
 });
 
