@@ -6,6 +6,7 @@ import importlib
 import sqlite3
 import sys
 import threading
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -21,6 +22,11 @@ from openai4s.kernel.recovery import (
     merge_bootstrap_sidecar_loads,
     replay_safety_error,
     sidecar_from_load_event,
+)
+from openai4s.server.recovery_control import RecoveryActionPlan, RecoveryControlService
+from openai4s.server.recovery_execution import (
+    RecoveryExecutionPorts,
+    RecoveryMutationExecutor,
 )
 from openai4s.storage.recovery import RecoveryJournalRepository
 
@@ -62,7 +68,9 @@ def _manifest():
     )
 
 
-def _orchestrator(candidate, events, published, executed, *, bootstrap=None):
+def _orchestrator(
+    candidate, events, published, executed, *, bootstrap=None, answer=None
+):
     return KernelRecoveryOrchestrator(
         build_candidate=lambda manifest: candidate,
         bootstrap_candidate=bootstrap
@@ -73,8 +81,10 @@ def _orchestrator(candidate, events, published, executed, *, bootstrap=None):
         hydrate_artifact=lambda current, payload: events.append(
             ("artifact", dict(payload))
         ),
-        execute_cell=lambda current, code, language: executed.append((language, code))
-        or {"error": None},
+        execute_cell=lambda current, code, language, _payload: executed.append(
+            (language, code)
+        )
+        or {"error": None, **(answer or {})},
         inspect_symbols=lambda current, language: current.symbols.get(language, set()),
         artifact_digest=lambda current, name: current.artifacts.get(name),
         inspect_environment=lambda current: current.environment,
@@ -889,6 +899,58 @@ def test_a_cell_whose_input_was_changed_is_skipped_and_the_file_is_named():
     assert executed == published == []
 
 
+@pytest.mark.parametrize(
+    "answer, reason, files",
+    [
+        (
+            {"changed_inputs": ["b.csv"]},
+            "a file that this Cell opens is not as it was then: b.csv",
+            ["b.csv"],
+        ),
+        # What the page says of ``files`` is not true of these: they are as they were.
+        (
+            {"other_inputs": ["b.csv", "a.csv"]},
+            "this Cell did not open the same files as then: b.csv, a.csv",
+            None,
+        ),
+        # The Cell can have failed because of the file.
+        (
+            {"changed_inputs": ["b.csv"], "error": "KeyError: 'dose'"},
+            "a file that this Cell opens is not as it was then: b.csv",
+            ["b.csv"],
+        ),
+    ],
+)
+def test_a_cell_that_opened_other_files_is_not_restored(answer, reason, files):
+    """Its variables are in the candidate, so nothing but this says that they are wrong."""
+
+    candidate = _Candidate()
+    published = []
+    result = _orchestrator(candidate, [], published, [], answer=answer).restore(
+        root_frame_id="root",
+        branch_id=None,
+        manifest=_manifest(),
+        recipe=RecoveryRecipe(
+            steps=(
+                RecoveryStep(
+                    kind="replay_cell",
+                    step_id="cell-1",
+                    payload={"language": "python", "code": "df = tools.latest()"},
+                    replay_policy=REPLAY_SAFE,
+                ),
+            ),
+            required_symbols={"python": ("df",)},
+        ),
+        source_generation_id="old",
+    )
+
+    assert result.status == "partial"
+    assert (result.skipped_steps, published) == (("cell-1",), [])
+    skipped, lost = result.issues
+    assert (skipped["reason"], skipped.get("files")) == (reason, files)
+    assert (lost["type"], lost["names"]) == ("missing_symbols", ["df"])
+
+
 def test_replay_step_source_hash_is_rechecked_before_execution():
     candidate = _Candidate()
     executed = []
@@ -939,6 +1001,84 @@ def test_prior_cells_without_namespace_coverage_cannot_be_declared_active():
     assert result.issues[0]["type"] == "namespace_unverified"
     assert published == []
     assert candidate.shutdown_calls == 1
+
+
+def test_a_partial_recovery_names_the_variables_of_every_language():
+    """The kernel of the second language is not built after the first."""
+
+    control = RecoveryControlService(MagicMock())
+    built = []
+
+    def run(unavailable="", stopped=False, **symbols):
+        def build(manifest):
+            built.append(manifest.language)
+            if manifest.language == unavailable:
+                raise RuntimeError("no such interpreter")
+            candidate = _Candidate(f"candidate-{manifest.language}")
+            candidate.symbols = symbols
+            candidate.environment = {
+                "interpreter": manifest.interpreter,
+                "python_version": manifest.runtime_version,
+            }
+            return candidate
+
+        def nothing(*_args):
+            return None
+
+        manifests = tuple(
+            BootstrapManifest(
+                language=language,
+                interpreter=f"/env/bin/{language}",
+                runtime_version="1",
+                working_directory="/workspace",
+            )
+            for language in ("python", "r")
+        )
+        ports = RecoveryExecutionPorts(
+            build_candidate=build,
+            bootstrap_candidate=nothing,
+            hydrate_workspace=nothing,
+            hydrate_artifact=nothing,
+            execute_cell=lambda *_args: {"error": None},
+            inspect_symbols=lambda current, language: current.symbols[language],
+            artifact_digest=nothing,
+            inspect_environment=lambda current: current.environment,
+            publish_candidate=nothing,
+            cancelled=lambda: stopped and len(built) > 1,
+        )
+        plan = RecoveryActionPlan(
+            action_id="restore",
+            recovery_id="recovery-1",
+            root_frame_id="root",
+            branch_id="root",
+            checkpoint_id="checkpoint-1",
+            manifests=manifests,
+            source_generation_ids={},
+            recipe=RecoveryRecipe(
+                required_symbols={"python": ("total", "df"), "r": ("fit",)}
+            ),
+        )
+        answer = RecoveryMutationExecutor(control, ports).run(plan)
+        issues = [issue for row in answer["results"] for issue in row["issues"]]
+        lost = [issue for issue in issues if issue["type"] == "missing_symbols"]
+        assert unavailable or stopped or lost == issues, issues
+        return answer["status"], {it["language"]: it["names"] for it in lost}
+
+    everything = {"python": {"df", "total"}, "r": {"fit"}}
+    assert run(**everything) == ("active", {})
+    assert run(**{**everything, "r": set()}) == ("partial", {"r": ["fit"]})
+    built.clear()
+    assert run(**{**everything, "python": {"df"}}) == (
+        "partial",
+        {"python": ["df", "total"], "r": ["fit"]},
+    )
+    assert built == ["python"]
+    # The first one is back, and the second cannot be built, or is not any more.
+    assert run("r", **everything) == ("partial", {"r": ["fit"]})
+    built.clear()
+    assert run(stopped=True, **everything) == ("cancelled", {"r": ["fit"]})
+    # With nothing at all, the reason is what the page has to say.
+    assert run("python", **everything) == ("failed", {})
 
 
 def test_validation_failure_is_partial_and_bootstrap_failure_is_failed():

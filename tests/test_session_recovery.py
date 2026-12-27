@@ -4,8 +4,16 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from openai4s.kernel.supervisor import KernelSupervisor
-from openai4s.server.session_recovery import SessionRecoveryService, kernel_idle_ttl
+from openai4s.server.cell_run import CELL_CANCELLED_BEFORE_START_MESSAGE
+from openai4s.server.session_recovery import (
+    KERNEL_STOPPED_STEP_TEXT,
+    RESTART_STEP_TEXT,
+    SessionRecoveryService,
+    kernel_idle_ttl,
+)
 
 
 class _Kernel:
@@ -183,3 +191,21 @@ def test_startup_reconcile_and_sweeper_thread_have_explicit_lifecycle():
     assert service.running
     service.stop()
     assert not service.running
+
+
+@pytest.mark.parametrize("app", [True, False], ids=["the app", "the kernel"])
+def test_a_cell_that_had_not_started_is_not_said_to_have_been_running(app):
+    """It was, and Cells before it were shown as out of date because of it."""
+
+    service = _service(
+        session=None, now={"s": 0.0}, blockers={}, released=[], ttl_s=0.0
+    )
+
+    def logged(error):
+        result = {"interrupted": True, "error": error}
+        return service.ended_with_kernel(result, "root", app=app)["error"]
+
+    texts = RESTART_STEP_TEXT if app else KERNEL_STOPPED_STEP_TEXT
+    assert logged("Interrupted") == texts["en"]
+    waited = CELL_CANCELLED_BEFORE_START_MESSAGE
+    assert logged(waited) == waited

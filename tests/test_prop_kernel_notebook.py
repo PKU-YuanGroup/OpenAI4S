@@ -71,7 +71,7 @@ def _no_op_cells(draw, index):
             mutation_uncertain=uncertain,
         )
     error = {
-        "syntax": "Traceback (most recent call last):\nSyntaxError: invalid syntax",
+        "syntax": '  File "<kernel:3>", line 1\n    a b\nSyntaxError: invalid syntax',
         "parse": "ParseError: unexpected symbol",
         "cancelled": "the cell was cancelled before it started",
     }[kind]

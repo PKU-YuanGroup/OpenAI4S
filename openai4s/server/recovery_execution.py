@@ -10,7 +10,7 @@ Gateway runtime so this service remains directly testable.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 
 from openai4s.kernel.recovery import (
@@ -40,7 +40,7 @@ class RecoveryExecutionPorts:
     bootstrap_candidate: Callable[[Candidate, BootstrapManifest], Any]
     hydrate_workspace: Callable[[Candidate, Mapping[str, Any]], Any]
     hydrate_artifact: Callable[[Candidate, Mapping[str, Any]], Any]
-    execute_cell: Callable[[Candidate, str, str], Mapping[str, Any]]
+    execute_cell: Callable[[Candidate, str, str, Mapping[str, Any]], Mapping[str, Any]]
     inspect_symbols: Callable[[Candidate, str], Any]
     artifact_digest: Callable[[Candidate, str], str | None]
     inspect_environment: Callable[[Candidate], Mapping[str, Any]]
@@ -117,6 +117,27 @@ class RecoveryMutationExecutor:
                 break
 
         status = _aggregate_status(results, len(plan.manifests))
+        if results and status in {"partial", "cancelled"}:
+            # A partial result names the variables of its own language. Those of a
+            # kernel that failed, or was not built any more, do not come back either.
+            # When nothing did, the page says why, and not what.
+            told = {
+                manifest.language
+                for manifest, result in zip(plan.manifests, results)
+                if result.status in {"active", "partial"}
+            }
+            lost = [
+                {
+                    "type": "missing_symbols",
+                    "language": language,
+                    "names": sorted(names),
+                }
+                for language in (manifest.language for manifest in plan.manifests)
+                if language not in told
+                and (names := plan.recipe.required_symbols.get(language))
+            ]
+            issues = (*results[-1].issues, *lost)
+            results[-1] = replace(results[-1], issues=issues)
         detail = {
             "action": plan.action_id,
             "checkpoint_id": plan.checkpoint_id,

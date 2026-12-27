@@ -130,6 +130,13 @@ def test_only_a_foreground_agent_cell_hands_an_image_to_the_model(tmp_path):
     # A Notebook Cell the user ran is not the model's.
     with dispatcher.bind_artifact_receipt_scope(), dispatcher.bind_cell_origin("user"):
         assert dispatcher("view_image", [{"path": "fig.png"}])["model_sees"] is False
+    # Nor is what a Cell asks after its reader left, or a thread between two Cells:
+    # the image would come with the result of the Cell that runs now.
+    for origin in ("agent", None):
+        with dispatcher.bind_artifact_receipt_scope():
+            with dispatcher.serving_abandoned_cell(origin):
+                viewed = dispatcher("view_image", [{"path": "fig.png"}])
+        assert viewed["rendered"] is True and viewed["model_sees"] is False
     assert dispatcher.take_viewed_images() == []
 
 

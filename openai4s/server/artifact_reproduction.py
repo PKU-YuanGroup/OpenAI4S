@@ -10,9 +10,11 @@ with one model call, only when the user asks:
   that produced the versions it read, recursively, through the recorded
   lineage edges; and, for each selected Cell, the latest earlier Cell that
   wrote a variable it reads (``variable_reads`` / ``variable_writes`` of the
-  execution log), until nothing new is needed. Only Cells of the target's
-  language in the same session; at most :data:`MAX_CELLS`, the ones nearest
-  the target kept.
+  execution log), until nothing new is needed. "Earlier" is in the kernel that
+  the Cell ran in: a branch has a state of its own, a revert goes back to an
+  older one, and a background Cell shares files with the others but no variable.
+  Only Cells of the target's language in the same session; at most
+  :data:`MAX_CELLS`, the ones nearest the target kept.
 * **What the model sees is code and names, never contents.** The selected
   Cells' code with credential-shaped string literals, secret-named
   assignments, key-bearing URL parts and home-directory paths redacted; the
@@ -31,17 +33,22 @@ with one model call, only when the user asks:
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 import posixpath
 import re
 import threading
 import time
-from typing import Any, Callable, Iterable, Mapping
+from types import SimpleNamespace
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from openai4s.execution.dependencies import ran_in_own_kernel, unsure_names
 from openai4s.observability import _looks_opaque, redact_identities, redact_url
+from openai4s.storage.branch_projection import project_branch_records
 
 KEY_PREFIX = "artifact_repro:"
-PROMPT_VERSION = 1
+#: 2: the prompt says from which Cell a name comes when their order does not.
+PROMPT_VERSION = 2
 #: At most this many Cells go into one script.
 MAX_CELLS = 16
 #: Per-Cell and total code budgets for the prompt, in characters.
@@ -58,6 +65,9 @@ _LANGUAGES = {"python": ("Python", "python", ".py"), "r": ("R", "r", ".R")}
 _FAILED = frozenset({"error", "failed", "interrupted", "cancelled"})
 _HIDDEN = frozenset({"system", "recovery"})
 
+#: For a Cell, the ones that ran before it on its branch, oldest first.
+CellsBefore = Callable[[Mapping[str, Any]], Sequence[Mapping[str, Any]]]
+
 _inflight: set[str] = set()
 _inflight_lock = threading.Lock()
 
@@ -70,6 +80,10 @@ class ReproductionError(Exception):
         self.status = status
         self.code = code
         self.message = message
+
+
+class HistoryDamaged(Exception):
+    """A checkpoint that the branch of a Cell stands on is not there."""
 
 
 # --------------------------------------------------------------------------
@@ -125,13 +139,76 @@ def lineage_cells(
     return producers, external
 
 
+def _position(cell: Mapping[str, Any]) -> int:
+    return int(cell.get("state_revision") or cell.get("cell_index") or 0)
+
+
+def cells_before(store: Any, root_frame_id: str) -> CellsBefore:
+    """The history that each Cell of a session was added to.
+
+    It begins with what the Cell's branch took over from its checkpoint, and what
+    a revert had dropped is not in it. The open branch has no part in it, nor has
+    a later revert or undo, so a version's Cells are always the same ones.
+    """
+
+    @functools.cache
+    def on_branch(branch_id: str) -> list[Mapping[str, Any]]:
+        return store.list_cells(root_frame_id, branch_id=branch_id)
+
+    branches = {root_frame_id} | {
+        branch["branch_id"] for branch in store.list_session_branches(root_frame_id)
+    }
+    ran_on = {_key(cell): b for b in branches for cell in on_branch(b)}
+    checkpoints = SimpleNamespace(
+        get_session_branch=store.get_session_branch,
+        get_session_checkpoint=store.session_checkpoint_outlines(root_frame_id).get,
+    )
+    #: A history, and where in it a Cell stands. What comes before a Cell in one
+    #: history is its own, so a history answers for all the Cells in it.
+    known: dict[str, tuple[list[Mapping[str, Any]], int]] = {}
+
+    def before(cell: Mapping[str, Any]) -> Sequence[Mapping[str, Any]]:
+        key = _key(cell)
+        if key not in known and key in ran_on:
+            try:
+                history = project_branch_records(
+                    checkpoints,
+                    root_frame_id,
+                    ran_on[key],
+                    list_local=on_branch,
+                    record_position=_position,
+                    cursor_key="cell_cursor",
+                    as_of=_position(cell),
+                )
+            except ValueError as error:
+                raise HistoryDamaged(str(error)) from error
+            for place, row in enumerate(history):
+                known.setdefault(_key(row), (history, place))
+        history, place = known.get(key, ([], 0))
+        return history[:place]
+
+    return before
+
+
+def _gives_variables(cell: Mapping[str, Any]) -> bool:
+    """Whether a later Cell of its branch may have a variable from this one."""
+
+    return (
+        not ran_in_own_kernel(cell)
+        and str(cell.get("status") or "").lower() not in _FAILED
+    )
+
+
 def select_cells(
     cells: list[Mapping[str, Any]],
     target_id: str,
     producers: Iterable[str] = (),
+    before: CellsBefore | None = None,
 ) -> tuple[list[Mapping[str, Any]], bool]:
     """The Cells a standalone script for ``target_id``'s output needs, in
-    execution order, and whether the :data:`MAX_CELLS` cap dropped any."""
+    execution order, and whether the :data:`MAX_CELLS` cap dropped any.
+
+    Without ``before``, all of ``cells`` ran on one branch."""
 
     order = {_key(cell): i for i, cell in enumerate(cells) if _key(cell)}
     if target_id not in order:
@@ -145,25 +222,28 @@ def select_cells(
         and _language(cell) == language
         and str(cell.get("visibility") or "scientific") not in _HIDDEN
     }
+    if before is None:
+        before = lambda cell: cells[: order[_key(cell)]]  # noqa: E731
     chosen = {target_id} | {p for p in producers if p in usable}
-    pending = list(chosen)
+    # The newest one is taken first: its history has the older ones in it.
+    pending = sorted(chosen, key=lambda cid: order[cid])
     while pending:
-        cid = pending.pop()
-        position = order[cid]
-        for name in cells[position].get("variable_reads") or []:
-            for earlier in range(position - 1, -1, -1):
-                cell = cells[earlier]
-                wid = _key(cell)
-                if (
-                    wid not in usable
-                    or str(cell.get("status") or "").lower() in _FAILED
-                ):
-                    continue
+        reader = cells[order[pending.pop()]]
+        if ran_in_own_kernel(reader):
+            continue
+        writers = [
+            cell
+            for cell in before(reader)
+            if _key(cell) in usable and _gives_variables(cell)
+        ]
+        for name in reader.get("variable_reads") or []:
+            for cell in reversed(writers):
                 if name in (cell.get("variable_writes") or []):
-                    if wid not in chosen:
-                        chosen.add(wid)
-                        pending.append(wid)
-                    break
+                    if _key(cell) not in chosen:
+                        chosen.add(_key(cell))
+                        pending.append(_key(cell))
+                    if name not in unsure_names(cell)[1]:
+                        break  # Otherwise it may still be an earlier one.
     picked = sorted(chosen, key=lambda cid: order[cid])
     truncated = len(picked) > MAX_CELLS
     if truncated:
@@ -172,6 +252,44 @@ def select_cells(
         if target_id not in picked:
             picked = picked[1:] + [target_id]
     return [cells[order[cid]] for cid in picked], truncated
+
+
+def kernel_notes(
+    selected: Sequence[Mapping[str, Any]], before: CellsBefore
+) -> list[str]:
+    """Where the order of the selected Cells names the wrong source of a variable.
+
+    Read from top to bottom, a name has the value that the last Cell above gave it.
+    That is wrong when this Cell is here for a file that it wrote, and the reader
+    did not share its kernel.
+    """
+
+    def writes(cell: Mapping[str, Any], name: str) -> bool:
+        return name in (cell.get("variable_writes") or [])
+
+    #: (reader, source or None, the last one above) -> names
+    found: dict[tuple[Any, Any, Any], list[str]] = {}
+    for place, reader in enumerate(selected):
+        history = [] if ran_in_own_kernel(reader) else before(reader)
+        shared = {_key(cell) for cell in history if not ran_in_own_kernel(cell)}
+        for name in reader.get("variable_reads") or []:
+            above = [cell for cell in reversed(selected[:place]) if writes(cell, name)]
+            if not above or _key(above[0]) in shared:
+                continue
+            sources = [c for c in above if _key(c) in shared and _gives_variables(c)]
+            numbers = tuple(
+                cell and cell.get("cell_index")
+                for cell in (reader, next(iter(sources), None), above[0])
+            )
+            found.setdefault(numbers, []).append(f"`{name}`")
+    return [
+        (
+            f"Cell {reader} uses {', '.join(names)} from Cell {source}, not from Cell {last}."
+            if source is not None
+            else f"Cell {reader} does not use {', '.join(names)} from Cell {last}."
+        )
+        for (reader, source, last), names in found.items()
+    ]
 
 
 def _file_name(raw: Any) -> str:
@@ -266,6 +384,7 @@ def build_messages(
     inputs: list[str],
     cells: list[Mapping[str, Any]],
     truncated: bool,
+    notes: Sequence[str] = (),
 ) -> list[dict[str, str]]:
     """The two-message prompt: rules, then the cells (code and names only)."""
 
@@ -280,6 +399,13 @@ def build_messages(
         parts.append(
             f"Only the {len(cells)} cells nearest the target are included; "
             "earlier ones were left out."
+        )
+    if notes:
+        parts.append(
+            "The cells did not all run in one kernel. They share files, not "
+            "variables, so a name can have another value than the last cell above "
+            "gave it. Keep those values apart in the script:\n"
+            + "\n".join(f"- {note}" for note in notes)
         )
     budget = MAX_TOTAL_CHARS
     for cell in cells:
@@ -350,9 +476,13 @@ class Plan:
     cells: list[Mapping[str, Any]]
     inputs: list[str]
     truncated: bool
+    notes: list[str] = dataclasses.field(default_factory=list)
+    damaged: bool = False
 
     @property
     def reason(self) -> str | None:
+        if self.damaged:
+            return "history_damaged"
         if not self.cells:
             return "no_cell"
         if self.language not in _LANGUAGES:
@@ -387,8 +517,16 @@ def plan(store: Any, artifact_id: str, version_id: str | None) -> Plan:
             False,
         )
     producers, external = lineage_cells(store, vid, root)
-    cells = store.list_cells(root)
-    selected, truncated = select_cells(cells, target_id, producers)
+    before = cells_before(store, root)
+    damaged = False
+    try:
+        selected, truncated = select_cells(
+            store.list_cells(root), target_id, producers, before
+        )
+        notes = kernel_notes(selected, before)
+    except HistoryDamaged:
+        # The order of the whole session gives Cells too, but maybe the wrong ones.
+        selected, truncated, notes, damaged = [], False, [], True
     return Plan(
         artifact_id,
         vid,
@@ -399,13 +537,42 @@ def plan(store: Any, artifact_id: str, version_id: str | None) -> Plan:
         selected,
         input_files(selected, external),
         truncated,
+        notes,
+        damaged,
     )
+
+
+def _outdated(store: Any, p: Plan, script: Mapping[str, Any] | None) -> bool:
+    """Whether a stored script can have a variable from the wrong Cell.
+
+    Up to 1.0.4 a variable was taken from the last Cell of the whole session that
+    wrote it, whatever its kernel, and the prompt had no notes. The script's own
+    Cells are judged, not whether they are those of ``p``: when an input file has
+    been deleted, ``p`` no longer has the Cell that wrote it, and the script is as
+    right as it was. Without Cells in ``p`` there are no right ones to name.
+    """
+
+    if p.reason or script is None or script.get("prompt_version") != 1:
+        return False
+    cells = store.list_cells(p.root_frame_id)
+    numbers = script.get("cell_indices") or []
+    used = [cell for cell in cells if cell.get("cell_index") in numbers]
+    if not used:
+        return False
+    before = cells_before(store, p.root_frame_id)
+    try:
+        needed, _ = select_cells(cells, _key(used[-1]), map(_key, used), before)
+        return needed != used or bool(kernel_notes(used, before))
+    except HistoryDamaged:
+        # Nothing shows that it is right, and ``p`` has the right Cells to name.
+        return True
 
 
 def view(store: Any, p: Plan, *, model_ready: bool) -> dict[str, Any]:
     """The Code tab's reproduction state for one version."""
 
     reason = p.reason or (None if model_ready else "no_model")
+    script = cached(store, p.version_id)
     with _inflight_lock:
         busy = p.version_id in _inflight
     return {
@@ -422,7 +589,8 @@ def view(store: Any, p: Plan, *, model_ready: bool) -> dict[str, Any]:
         ],
         "input_files": p.inputs,
         "truncated": p.truncated,
-        "script": cached(store, p.version_id),
+        "script": script,
+        "script_outdated": _outdated(store, p, script),
     }
 
 
@@ -444,6 +612,13 @@ def generate(
 ) -> dict[str, Any]:
     """One metered model call; the result cached with the version."""
 
+    if p.damaged:
+        raise ReproductionError(
+            409,
+            "reproduction_history_damaged",
+            "the branch records of this session are damaged, so it cannot be told "
+            "which Cells this version depends on",
+        )
     if p.reason:
         raise ReproductionError(
             409,
@@ -483,7 +658,7 @@ def generate(
             except Exception:  # noqa: BLE001 - keep the session's own config
                 cfg = llm_cfg
         messages = build_messages(
-            str(p.language), p.filename, p.inputs, p.cells, p.truncated
+            str(p.language), p.filename, p.inputs, p.cells, p.truncated, p.notes
         )
         try:
             reply = chat_call(
@@ -542,9 +717,11 @@ __all__ = [
     "ReproductionError",
     "build_messages",
     "cached",
+    "cells_before",
     "extract_script",
     "generate",
     "input_files",
+    "kernel_notes",
     "lineage_cells",
     "plan",
     "scrub_code",

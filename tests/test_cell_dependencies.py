@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import hashlib
 
-from openai4s.execution.dependencies import analyze_code, compute_stale_cells
+import pytest
+
+from openai4s.execution.dependencies import (
+    analyze_code,
+    compute_stale_cells,
+    unsure_names,
+)
 
 
 def test_python_analysis_tracks_external_inputs_and_namespace_mutations():
@@ -31,6 +37,114 @@ def test_python_analysis_excludes_function_locals_but_keeps_global_inputs():
     assert metadata.writes == ("score",)
     assert metadata.deletes == ()
     assert metadata.uncertain is False
+
+
+@pytest.mark.parametrize(
+    ("source", "reads", "writes"),
+    [
+        ("x: int", {"int"}, set()),
+        ("x: int = seed", {"int", "seed"}, {"x"}),
+        ("try:\n    y = 1\nexcept KeyError as e:\n    y = e", {"KeyError"}, {"y"}),
+        (
+            "try:\n    y = 1\nexcept KeyError as e:\n    y = 2\nz = e",
+            {"KeyError", "e"},
+            {"y", "z"},
+        ),
+        (
+            "def f():\n    try:\n        g()\n    except KeyError as e:\n        return e",
+            {"KeyError", "g"},
+            {"f"},
+        ),
+        (
+            "match pair:\n    case [a, *more] as whole:\n        n = a",
+            {"pair"},
+            {"a", "more", "n", "whole"},
+        ),
+        (
+            "match pair:\n    case {'k': v, **rest}:\n        pass",
+            {"pair"},
+            {"rest", "v"},
+        ),
+        (
+            "def f(p):\n    match p:\n        case {'k': v, **rest}:\n            return v, rest\n        case [a, *more] as whole:\n            return a, more, whole",
+            set(),
+            {"f"},
+        ),
+        ("y = [w for i in rows if (w := i)]", {"rows"}, {"w", "y"}),
+        (
+            "def f(rows):\n    y = [w for i in rows if (w := i)]\n    return w, y",
+            set(),
+            {"f"},
+        ),
+    ],
+)
+def test_python_analysis_knows_what_binds_a_name(source, reads, writes):
+    metadata = analyze_code(source, "python")
+
+    assert set(metadata.reads) == reads
+    assert set(metadata.writes) == writes
+    assert metadata.deletes == ()
+
+
+@pytest.mark.parametrize(
+    ("language", "source", "names"),
+    [
+        ("python", "tmp = 1\ny = tmp\ndel tmp", {"tmp"}),
+        ("python", "for v in rows:\n    y = v\ndel v", {"v"}),
+        ("python", "del tmp\ntmp = 2", set()),
+        ("python", "tmp = 1\ndel tmp\ntmp = 2", set()),
+        ("python", "y = tmp\ndel tmp", {"tmp"}),
+        ("python", "tmp = 1\ndel tmp.name, tmp[0]", set()),
+        ("python", "def f():\n    tmp = 1\n    del tmp", set()),
+        ("python", "tmp = 1\nif tmp > 5:\n    del tmp", {"tmp"}),
+        ("python", "if on:\n    tmp = 1\n    del tmp", {"tmp"}),
+        ("python", "try:\n    a = 1\nexcept OSError as e:\n    b = str(e)", {"e"}),
+        ("python", "try:\n    a = 1\nexcept OSError as e:\n    e = 1", {"e"}),
+        ("python", "try:\n    a = 1\nexcept OSError as e:\n    b = 1\ne = 1", set()),
+        (
+            "python",
+            "def f():\n    try:\n        a = 1\n    except OSError as e:\n        b = 1",
+            set(),
+        ),
+        ("r", "tmp <- 1\ny <- tmp\nrm(tmp)", {"tmp"}),
+        ("r", "for (i in 1:3) z <- i\nrm(i)", {"i"}),
+        ("r", "rm(tmp)\ntmp <- 2", set()),
+        ("r", "tmp <- 1\nrm(tmp)\ntmp <- 2", set()),
+        ("r", "tmp <- 1\nif (tmp > 5) rm(tmp)", {"tmp"}),
+        ("r", "rm(tmp)", set()),
+    ],
+)
+def test_a_name_that_a_cell_deletes_may_not_be_there_afterwards(
+    language, source, names
+):
+    assert unsure_names({"code": source, "language": language}) == (names, set())
+
+
+@pytest.mark.parametrize(
+    ("source", "reads", "perhaps"),
+    [
+        ("match cmd:\n    case ['turn', n]:\n        go(n)\nm = n", {"n"}, {"n"}),
+        (
+            "match cmd:\n    case [n] if n > 1:\n        m = [n for i in a if n]",
+            set(),
+            {"n"},
+        ),
+        ("n = 0\nmatch cmd:\n    case [n]:\n        pass\nm = n", set(), set()),
+        ("match cmd:\n    case [n]:\n        pass\nn = 0\nm = n", set(), set()),
+        ("ok = any((n := r) > 3 for r in rows)\nm = n", {"n"}, {"n"}),
+        ("m = [n for r in rows if (n := r)]", set(), {"n"}),
+        ("if (n := len(rows)) > 3:\n    m = n", set(), set()),
+    ],
+)
+def test_a_name_that_only_a_match_binds_may_be_the_one_from_before(
+    source, reads, perhaps
+):
+    """`case [n]:` may not match, and `any()` of nothing never comes to its `:=`."""
+
+    metadata = analyze_code(source, "python")
+    assert set(metadata.reads) & {"n"} == reads
+    assert "n" in metadata.writes
+    assert unsure_names({"code": source}) == (set(), perhaps)
 
 
 def test_python_dynamic_namespace_and_parse_failures_are_uncertain():

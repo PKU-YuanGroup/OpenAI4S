@@ -726,7 +726,8 @@ class Kernel:
                     self._discard_stale_response(frame, "")
                 elif ftype == "host_call":
                     # The worker runs one request at a time: the call is the
-                    # oldest unanswered request's.
+                    # oldest unanswered request's, or it says that it is no
+                    # Cell's (``_serving_no_cell``).
                     with self._serving_abandoned_cell(pending[0]):
                         self._service_host_call(frame)
                 elif ftype == "stdout_chunk":
@@ -779,6 +780,25 @@ class Kernel:
         origins = getattr(self, "_unanswered_origins", None) or {}
         with serve(origins.get(request_id)):
             yield
+
+    @contextmanager
+    def _serving_no_cell(self):
+        """Serve a Host call that a thread began while no Cell ran.
+
+        The worker keeps such a call until a Cell runs, since the host reads only
+        then. It is not that Cell's: one from a thread of an agent Cell would be
+        served as the person's who runs the next Cell. So it is served like what a
+        Cell still asks after its reader left, under no origin and no action
+        context. The worker says which call it is, so this keeps honest code
+        apart; a thread that calls while a Cell runs is not told from that Cell.
+        """
+        context = getattr(self, "_active_action_context", None)
+        self._active_action_context = {}
+        try:
+            with self._serving_abandoned_cell(""):
+                yield
+        finally:
+            self._active_action_context = context
 
     def execute(
         self,
@@ -1050,6 +1070,10 @@ class Kernel:
             # optimistic status probe and ownership of the protocol channel.
             if not self.is_alive():
                 raise RuntimeError("kernel worker is not alive")
+            if getattr(self, "_unanswered_requests", None):
+                # The Cell that a caller left may still ask the host something. Only
+                # the next execute answers that (``_settle_abandoned_requests``).
+                raise KernelBusyError("kernel worker is busy")
             request_id = f"variables-{uuid.uuid4()}"
             self._send({"type": "inspect_variables", "id": request_id, "limit": limit})
             diagnostic_frames = 0
@@ -1317,6 +1341,10 @@ class Kernel:
             return
 
     def _service_host_call(self, frame: dict) -> None:
+        if frame.pop("no_cell", False):
+            with self._serving_no_cell():
+                self._service_host_call(frame)
+            return
         call_id = frame.get("id")
         method = frame.get("method", "")
         args = frame.get("args", [])

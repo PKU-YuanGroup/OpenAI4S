@@ -63,6 +63,13 @@ class _Scope:
     locals: frozenset[str]
     globals: frozenset[str] = frozenset()
     deferred: bool = False
+    comprehension: bool = False
+
+
+def _own_name(node: ast.AST) -> str | None:
+    """What a pattern of `match`, or an `except ... as`, binds by itself."""
+
+    return getattr(node, "rest" if isinstance(node, ast.MatchMapping) else "name")
 
 
 class _Bindings(ast.NodeVisitor):
@@ -114,6 +121,14 @@ class _Bindings(ast.NodeVisitor):
 
     def visit_Lambda(self, node: ast.Lambda) -> None:  # noqa: N802
         del node
+
+    def _visit_named(self, node: ast.AST) -> None:
+        self.generic_visit(node)
+        if name := _own_name(node):
+            self.locals.add(name)
+
+    visit_ExceptHandler = _visit_named
+    visit_MatchAs = visit_MatchStar = visit_MatchMapping = _visit_named
 
 
 def _function_scope(arguments: ast.arguments, body: Iterable[ast.AST]) -> _Scope:
@@ -176,6 +191,12 @@ class _PythonDependencies(ast.NodeVisitor):
         self.writes: set[str] = set()
         self.deletes: set[str] = set()
         self.uncertain = False
+        #: Deleted after the last place that binds them for certain. That place or
+        #: this one may not have run, so nobody can say whether they exist.
+        self.gone: set[str] = set()
+        #: Bound only where Python may never come: in the pattern of a `case`, or
+        #: by a `:=` in a comprehension over nothing.
+        self.perhaps: set[str] = set()
         self._scopes: list[_Scope] = []
         self._defined_in_cell: set[str] = set()
 
@@ -190,14 +211,30 @@ class _PythonDependencies(ast.NodeVisitor):
     def _is_deferred(self) -> bool:
         return any(scope.deferred for scope in self._scopes)
 
-    def _write_name(self, name: str, *, delete: bool = False) -> None:
+    def _is_a_variable(self, name: str) -> bool:
+        """Whether what binds a name here binds a variable of the kernel."""
         if not self._scopes:
-            (self.deletes if delete else self.writes).add(name)
-            self._defined_in_cell.add(name)
+            return True
+        return name in self._scopes[-1].globals and not self._is_deferred()
+
+    def _write_name(
+        self, name: str, *, delete: bool = False, perhaps: bool = False
+    ) -> None:
+        if not self._is_a_variable(name):
             return
-        if name in self._scopes[-1].globals and not self._is_deferred():
-            (self.deletes if delete else self.writes).add(name)
-            self._defined_in_cell.add(name)
+        if delete:
+            self.gone.add(name)
+        elif not perhaps:
+            self.gone.discard(name)
+            self.perhaps.discard(name)
+        elif name not in self.writes:
+            self.perhaps.add(name)
+        (self.deletes if delete else self.writes).add(name)
+        self._defined_in_cell.add(name)
+
+    def _forget_perhaps(self, before: set[str]) -> None:
+        """What follows may read the value that such a name had before the cell."""
+        self._defined_in_cell -= self.perhaps - before
 
     def _mutate_root(self, node: ast.AST, *, delete: bool = False) -> None:
         name = _root_name(node)
@@ -227,11 +264,42 @@ class _PythonDependencies(ast.NodeVisitor):
         self.visit(node.annotation)
         if node.value is not None:
             self.visit(node.value)
+        elif isinstance(node.target, ast.Name):
+            return  # `x: int` alone binds nothing.
         self._visit_assignment_target(node.target)
 
     def visit_NamedExpr(self, node: ast.NamedExpr) -> None:  # noqa: N802
         self.visit(node.value)
-        self._visit_assignment_target(node.target)
+        scopes = self._scopes
+        # In a comprehension it binds the name outside.
+        while self._scopes and self._scopes[-1].comprehension:
+            self._scopes = self._scopes[:-1]
+        self._write_name(node.target.id, perhaps=self._scopes is not scopes)
+        self._scopes = scopes
+
+    def _visit_pattern(self, node: ast.AST) -> None:
+        self.generic_visit(node)
+        if name := _own_name(node):
+            self._write_name(name, perhaps=True)
+
+    visit_MatchAs = visit_MatchStar = visit_MatchMapping = _visit_pattern
+
+    def visit_match_case(self, node: ast.match_case) -> None:
+        before = set(self._defined_in_cell)
+        self.generic_visit(node)
+        self._forget_perhaps(before)
+
+    def visit_ExceptHandler(self, node: ast.ExceptHandler) -> None:  # noqa: N802
+        if node.type is not None:
+            self.visit(node.type)
+        inside = {node.name} - self._defined_in_cell if node.name else set()
+        self._defined_in_cell |= inside
+        for item in node.body:
+            self.visit(item)
+        self._defined_in_cell -= inside
+        # Python deletes the name when the handler ends, whoever had bound it.
+        if node.name and self._is_a_variable(node.name):
+            self.gone.add(node.name)
 
     def visit_AugAssign(self, node: ast.AugAssign) -> None:  # noqa: N802
         if isinstance(node.target, ast.Name):
@@ -344,13 +412,14 @@ class _PythonDependencies(ast.NodeVisitor):
         values: Sequence[ast.AST],
     ) -> None:
         bound: set[str] = set()
+        before = set(self._defined_in_cell)
         # Only the first iterable is evaluated in the enclosing scope.  Every
         # target is local to the implicit scope in Python 3, so a later
         # ``for b in rows[i + 1:]`` reads the comprehension's own ``i``.
         self.visit(generators[0].iter)
         for generator in generators:
             bound.update(_target_names(generator.target))
-        self._scopes.append(_Scope(frozenset(bound)))
+        self._scopes.append(_Scope(frozenset(bound), comprehension=True))
         try:
             for generator in generators[1:]:
                 self.visit(generator.iter)
@@ -361,6 +430,7 @@ class _PythonDependencies(ast.NodeVisitor):
                 self.visit(value)
         finally:
             self._scopes.pop()
+        self._forget_perhaps(before)
 
     def visit_ListComp(self, node: ast.ListComp) -> None:  # noqa: N802
         self._visit_comprehension(node.generators, (node.elt,))
@@ -466,10 +536,11 @@ def _strip_r_literals(code: str) -> tuple[str, bool]:
     return "".join(output), quote is not None
 
 
-def _r_dependencies(code: str) -> tuple[set[str], set[str], set[str], bool]:
+def _r_dependencies(code: str) -> tuple[set[str], set[str], set[str], set[str], bool]:
     clean, uncertain = _strip_r_literals(code)
     writes: set[str] = set()
     deletes: set[str] = set()
+    removed_at: dict[str, int] = {}
     assignments: list[tuple[str, int, bool]] = []
     target_spans: set[tuple[int, int]] = set()
     ignored_read_spans: set[tuple[int, int]] = set()
@@ -548,6 +619,7 @@ def _r_dependencies(code: str) -> tuple[set[str], set[str], set[str], bool]:
         pieces = [piece.strip() for piece in body.split(",") if piece.strip()]
         if pieces and all(re.fullmatch(r"[A-Za-z.][A-Za-z0-9._]*", p) for p in pieces):
             deletes.update(pieces)
+            removed_at.update(dict.fromkeys(pieces, match.start()))
             body_start = match.start(1)
             for symbol in re.finditer(r"[A-Za-z.][A-Za-z0-9._]*", body):
                 ignored_read_spans.add(
@@ -590,7 +662,12 @@ def _r_dependencies(code: str) -> tuple[set[str], set[str], set[str], bool]:
             for previous_name, previous_position, _ in assignments
         ):
             reads.add(name)
-    return reads, writes, deletes, uncertain
+    # Removed after its last assignment.
+    gone = writes & deletes
+    for name, position, _in_place in assignments:
+        if position > removed_at.get(name, position):
+            gone.discard(name)
+    return reads, writes, deletes, gone, uncertain
 
 
 def analyze_code(code: str, language: str = "python") -> CellDependencyMetadata:
@@ -617,7 +694,7 @@ def analyze_code(code: str, language: str = "python") -> CellDependencyMetadata:
             analyzer.uncertain,
         )
     if normalized_language == "r":
-        reads, writes, deletes, uncertain = _r_dependencies(source)
+        reads, writes, deletes, _gone, uncertain = _r_dependencies(source)
         return CellDependencyMetadata(
             code_hash,
             tuple(sorted(reads)),
@@ -663,13 +740,19 @@ def _cell_id(cell: Mapping[str, Any], index: int) -> str:
     return f"cell-S{revision}"
 
 
-#: The final exception of a Python cell that never compiled.
-_COMPILE_FAILURE = re.compile(r"^(?:SyntaxError|IndentationError|TabError)\b", re.M)
+#: The report of a Python cell that never compiled: the error itself, after nothing
+#: but the place in the cell. Older releases put the frames of the worker before it.
+#: A cell that ran can end with the same words, such as the output of a script.
+_COMPILE_FAILURE = re.compile(
+    r"\A(?:(?>(?:Traceback \(most recent call last\):\n(?:.*\n)*?)?"
+    r'  File "<(?:kernel:\d+|cell \d+(?:\.\d+)?)>", line \d+\n)(?:.*\n)*?)?'
+    r"(?:SyntaxError|IndentationError|TabError)\b"
+)
 #: A frame inside the cell itself: the cell's code was running when it failed.
 _CELL_FRAME = re.compile(r'File "<(?:kernel:\d+|cell \d+(?:\.\d+)?)>", line \d+, in ')
 
 
-def _cell_never_ran(cell: Mapping[str, Any]) -> bool:
+def cell_never_ran(cell: Mapping[str, Any]) -> bool:
     """Whether none of the cell's code executed, so it changed no namespace.
 
     Python compiles a whole cell before running any of it, and R parses one
@@ -687,6 +770,33 @@ def _cell_never_ran(cell: Mapping[str, Any]) -> bool:
     if error.startswith("the cell was cancelled before it started"):
         return True
     return bool(_COMPILE_FAILURE.search(error)) and not _CELL_FRAME.search(error)
+
+
+#: Code with none of these binds what it says for certain, and keeps it.
+_UNSURE_CODE = {
+    "python": re.compile(r"\b(?:del|except|case)\b|:="),
+    "r": re.compile(r"\b(?:rm|remove)\s*\("),
+}
+
+
+def unsure_names(cell: Mapping[str, Any]) -> tuple[frozenset[str], frozenset[str]]:
+    """The names that a cell may have deleted, and those it may not have bound.
+
+    ``tmp = 1; del tmp`` leaves a helper behind that is not there. After ``case
+    [angle]:`` there may be an ``angle`` or not, or still the one of an earlier cell.
+    """
+
+    code, language = str(cell.get("code") or ""), _namespace(cell)
+    if not _UNSURE_CODE[language].search(code):
+        return frozenset(), frozenset()
+    if language == "r":
+        return frozenset(_r_dependencies(code)[3]), frozenset()
+    analyzer = _PythonDependencies()
+    try:
+        analyzer.visit(ast.parse(code))
+    except (SyntaxError, ValueError, TypeError, MemoryError, RecursionError):
+        return frozenset(), frozenset()
+    return frozenset(analyzer.gone), frozenset(analyzer.perhaps)
 
 
 def _namespace(cell: Mapping[str, Any]) -> str:
@@ -814,7 +924,7 @@ def compute_stale_cells(cells: Sequence[Mapping[str, Any]]) -> list[dict[str, An
     Cell (and a row of unknown origin) keeps the conservative answer.
 
     Python and R are projected separately: an R ``wt <- ...`` cannot change a
-    Python ``wt``. A cell none of whose code ran (`_cell_never_ran`) neither
+    Python ``wt``. A cell none of whose code ran (`cell_never_ran`) neither
     reads nor writes, so a SyntaxError no longer counts as an unknown mutation
     of everything before it. Re-importing the module a name is already bound
     to is not a new value version. Nor does a background job share a variable
@@ -850,7 +960,7 @@ def _stale_in_one_namespace(
     # historical result; only its downstream consumers become stale.
     invalidations: list[tuple[set[int], str, int, bool]] = []
     uncertain_at: list[int] = []
-    never_ran = {index for index, cell in enumerate(cells) if _cell_never_ran(cell)}
+    never_ran = {index for index, cell in enumerate(cells) if cell_never_ran(cell)}
     #: Names whose latest binding was a loop/context target: nothing to read.
     leftover: set[str] = set()
 

@@ -4452,6 +4452,9 @@ class Store:
             source_kind=source_kind,
         )
 
+    def session_checkpoint_outlines(self, root_frame_id: str) -> dict[str, dict]:
+        return self._session_snapshots.checkpoint_outlines(root_frame_id)
+
     def list_session_checkpoints(
         self,
         root_frame_id: str,

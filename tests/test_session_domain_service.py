@@ -878,7 +878,7 @@ def test_recovery_pipeline_factory_persists_every_phase(tmp_path):
         bootstrap_candidate=lambda _candidate, _manifest: None,
         hydrate_workspace=lambda _candidate, _payload: None,
         hydrate_artifact=lambda _candidate, _payload: None,
-        execute_cell=lambda _candidate, _code, _language: {"error": None},
+        execute_cell=lambda *_args: {"error": None},
         inspect_symbols=lambda _candidate, _language: (),
         artifact_digest=lambda _candidate, _name: None,
         inspect_environment=lambda _candidate: {

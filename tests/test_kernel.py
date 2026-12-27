@@ -1,6 +1,8 @@
 """Kernel tests: persistent namespace, print capture, error attribution,
 usage accounting, and host_call RPC round-trip (dispatcher stubbed)."""
 
+import io
+import json
 import ntpath
 import os
 import signal
@@ -8,6 +10,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -446,6 +449,29 @@ def test_variable_inspector_fails_busy_without_competing_frame_reader():
         assert result["cell"]["interrupted"] is True
         # The failed busy read consumed no frame; the next request is aligned.
         assert isinstance(kernel.inspect_variables()["variables"], list)
+
+
+def test_variable_inspector_takes_no_frame_of_a_cell_that_its_caller_left():
+    """It took the Cell's host call, which then nobody answered, nor the next Cell."""
+
+    class Left(Exception):
+        pass
+
+    def leave(_text):
+        raise Left
+
+    with Kernel(dispatcher=_echo_dispatcher) as kernel:
+        with pytest.raises(Left):
+            kernel.execute(
+                "kept = 1\nprint('x', flush=True)\nreply = host._call('ping', [])",
+                on_chunk=leave,
+            )
+        with pytest.raises(KernelBusyError, match="busy"):
+            kernel.inspect_variables()
+        cell = _within(kernel, lambda: kernel.execute("print(kept, reply)"))
+        assert cell["stdout"] == "1 pong\n"
+        names = {item["name"] for item in kernel.inspect_variables()["variables"]}
+        assert {"kept", "reply"} <= names
 
 
 def test_variable_inspector_limit_validation_is_local():
@@ -1669,6 +1695,383 @@ def test_host_call_desync_over_budget_raises_and_kernel_survives():
         assert r2["stdout"].strip() == "pong"
 
 
+#: A Cell whose thread calls the host once the file `go` is there.
+_LEAVES_A_CALLING_THREAD = """import os, threading, time
+answers = []
+def later():
+    while not os.path.exists('go'):
+        time.sleep(0.01)
+    open('calling', 'w').close()
+    answers.append(host._call('ping', []))
+helper = threading.Thread(target=later)
+helper.start()
+"""
+
+
+def _within(kernel, run, seconds=30):
+    """What `run` returns, or a failure: a kernel that is stuck must not stay."""
+
+    box = []
+    thread = threading.Thread(target=lambda: box.append(run()), daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if not box:
+        kernel._transport.kill()
+        pytest.fail("the kernel did not answer")
+    return box[0]
+
+
+def _until_there(path):
+    deadline = time.monotonic() + 20
+    while not path.exists():
+        assert time.monotonic() < deadline, f"no {path.name}"
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize("between", ["variables", "nothing"])
+def test_a_call_made_between_two_cells_waits_for_the_next(tmp_path, between):
+    """Its thread read the stream together with the main loop. One of them then
+    took what was for the other, and the kernel answered no Cell any more."""
+
+    with Kernel(dispatcher=_echo_dispatcher, cwd=str(tmp_path)) as kernel:
+        assert kernel.execute(_LEAVES_A_CALLING_THREAD)["error"] is None
+        (tmp_path / "go").touch()
+        _until_there(tmp_path / "calling")
+        time.sleep(0.2)  # It is in its call now.
+        if between == "variables":
+            seen = _within(kernel, kernel.inspect_variables)["variables"]
+            assert "answers" in {variable["name"] for variable in seen}
+        for _ in range(2):
+            cell = _within(
+                kernel, lambda: kernel.execute("helper.join(20)\nprint(answers)")
+            )
+            assert cell["stdout"] == "['pong']\n"
+
+
+def test_cells_are_answered_while_a_thread_calls_without_a_pause(tmp_path):
+    """The main loop took the answer to its call, or it took the next Cell."""
+
+    code = (
+        "import threading\nwrong, calls = [], [0]\n"
+        "def call():\n"
+        "    while True:\n        calls[0] += 1\n"
+        "        if host._call('echo', [calls[0]]) != calls[0]:\n"
+        "            wrong.append(calls[0])\n"
+        "threading.Thread(target=call, daemon=True).start()"
+    )
+    kernel = Kernel(dispatcher=lambda _method, args: args[0], cwd=str(tmp_path))
+    with kernel:
+        assert kernel.execute(code)["error"] is None
+        for number in range(300):
+            cell = _within(kernel, partial(kernel.execute, f"print({number})"))
+            assert cell["stdout"] == f"{number}\n"
+        cell = _within(kernel, lambda: kernel.execute("print(calls[0] > 0, wrong)"))
+        assert cell["stdout"] == "True []\n"
+
+
+def test_a_call_that_a_thread_has_begun_is_answered_before_its_cell(tmp_path):
+    def slowly(method, args):
+        (tmp_path / "asked").touch()
+        time.sleep(0.3)
+        return _echo_dispatcher(method, args)
+
+    (tmp_path / "go").touch()
+    with Kernel(dispatcher=slowly, cwd=str(tmp_path)) as kernel:
+        for _ in range(3):
+            (tmp_path / "asked").unlink(missing_ok=True)
+            cell = _within(
+                kernel,
+                lambda: kernel.execute(
+                    _LEAVES_A_CALLING_THREAD
+                    + "while not os.path.exists('asked'):\n    time.sleep(0.01)"
+                ),
+            )
+            assert cell["error"] is None
+            cell = _within(
+                kernel, lambda: kernel.execute("helper.join(20)\nprint(answers)")
+            )
+            assert cell["stdout"] == "['pong']\n"
+
+
+def test_a_signal_handler_that_calls_between_two_cells_does_not_wait(tmp_path):
+    """It runs in the thread of the main loop, which would wait for itself."""
+
+    with Kernel(dispatcher=_echo_dispatcher, cwd=str(tmp_path)) as kernel:
+        cell = kernel.execute(
+            "import signal\nanswers = []\n"
+            "def ring(*_):\n"
+            "    try:\n        answers.append(host._call('ping', []))\n"
+            "    except RuntimeError as error:\n        answers.append(str(error))\n"
+            "    open('rung', 'w').close()\n"
+            "signal.signal(signal.SIGALRM, ring)\n"
+            "_ = signal.setitimer(signal.ITIMER_REAL, 0.2)\n"
+        )
+        assert cell["error"] is None
+        _until_there(tmp_path / "rung")
+        for _ in range(2):
+            cell = _within(kernel, lambda: kernel.execute("print(answers)"))
+            assert cell["stdout"] == "['host.ping: no Cell is running']\n"
+
+
+def test_a_thread_that_waits_for_the_next_cell_does_not_keep_the_worker(tmp_path):
+    kernel = Kernel(dispatcher=_echo_dispatcher, cwd=str(tmp_path))
+    try:
+        assert kernel.execute(_LEAVES_A_CALLING_THREAD)["error"] is None
+        (tmp_path / "go").touch()
+        _until_there(tmp_path / "calling")
+        time.sleep(0.2)
+    finally:
+        kernel.shutdown()
+    assert kernel._transport.process.returncode == 0  # nobody had to kill it
+
+
+@pytest.mark.parametrize("way", ["request", "answer", "answer and output"])
+def test_a_stop_in_the_middle_of_a_long_line_leaves_the_kernel(tmp_path, way):
+    """The host read half a request, or the main loop the rest of an answer, and the
+    kernel was lost. A long answer and a long response waited for each other."""
+
+    size = 1_000_000 if way != "answer" else 1_000
+    with Kernel(dispatcher=lambda _, args: args[0], cwd=str(tmp_path)) as kernel:
+        assert kernel.execute("kept = 1")["error"] is None
+        if way == "request":
+            read = kernel._readline
+
+            def read_late():
+                kernel._readline = read
+                time.sleep(0.4)  # The worker waits in its line: the pipe is full.
+                kernel.interrupt()
+                time.sleep(0.2)
+                return read()
+
+            kernel._readline = read_late
+        else:
+            write = kernel._transport.write_line
+
+            def in_two(line):
+                if '"host_response"' in line:
+                    write(line[:900])
+                    time.sleep(0.2)
+                    kernel.interrupt()
+                    time.sleep(0.2)
+                    line = line[900:]
+                write(line)
+
+            kernel._transport.write_line = in_two
+        printed = 300_000 if way == "answer and output" else 1
+        cell = _within(
+            kernel,
+            lambda: kernel.execute(
+                f"print('p' * {printed})\n_ = host._call('echo', ['x' * {size}])"
+            ),
+        )
+        assert cell["interrupted"] is True
+        cell = _within(
+            kernel, lambda: kernel.execute("print(kept, host._call('echo', ['on']))")
+        )
+        assert cell["stdout"] == "1 on\n"
+
+
+def _own_locks(monkeypatch):
+    """What the worker sets up before its first Cell, in this process."""
+
+    for name in ("_openai4s_protocol_lock", "_openai4s_host_call_lock"):
+        monkeypatch.setattr(sys, name, threading.RLock(), raising=False)
+
+
+def _stop_state(monkeypatch):
+    """The Cell of this process runs, and a stop can come."""
+
+    monkeypatch.setattr(worker_mod.signal, "signal", lambda *_args: None)
+    for name, value in (
+        ("_in_user_code", True),
+        ("_sigint_delivered", False),
+        ("_sigint_pending", False),
+    ):
+        monkeypatch.setattr(worker_mod, name, [value])
+
+
+@pytest.mark.parametrize("which", ["number", "call"])
+def test_a_stop_while_a_lock_is_taken_does_not_leave_it_held(monkeypatch, which):
+    """Python 3.14 looks for signals between the `__enter__` of a `with` and its block."""
+
+    class _Lock:
+        held = False
+
+        def acquire(self, timeout=-1):
+            self.held = True
+            worker_mod._sigint_handler(signal.SIGINT, None)
+            return True
+
+        def release(self):
+            self.held = False
+
+        def _is_owned(self):
+            return self.held
+
+        __enter__ = acquire
+
+        def __exit__(self, *_exc):
+            self.release()
+
+    _stop_state(monkeypatch)
+    lock = _Lock()
+    _own_locks(monkeypatch)
+    if which == "number":
+        monkeypatch.setattr(worker_mod, "_HOST_CALL_SEQ_LOCK", lock)
+    else:
+        monkeypatch.setattr(sys, "_openai4s_host_call_lock", lock)
+    monkeypatch.setattr(worker_mod, "_proto_out", io.StringIO)
+    with pytest.raises(KeyboardInterrupt):
+        worker_mod.host_call("ping", [])
+    assert lock.held is False
+
+
+def test_a_stop_as_a_call_ends_does_not_leave_the_lock_held(monkeypatch):
+    def answer(_method, _call_id):
+        worker_mod._sigint_pending[0] = True
+        return 42
+
+    _stop_state(monkeypatch)
+    _own_locks(monkeypatch)
+    monkeypatch.setattr(worker_mod, "_proto_out", io.StringIO)
+    monkeypatch.setattr(worker_mod, "_read_answer", answer)
+    with pytest.raises(KeyboardInterrupt):
+        worker_mod.host_call("ping", [])
+    assert not worker_mod._is_mine(sys._openai4s_host_call_lock)
+
+
+@pytest.mark.parametrize("what", ["prints", "calls the host"])
+def test_what_runs_in_the_middle_of_a_line_does_not_wait_for_itself(monkeypatch, what):
+    """The garbage collector runs a finalizer at any place, also while a line is written.
+
+    In the same thread, that waited for a lock which its own thread had, for good.
+    """
+
+    lines, failed = [], []
+
+    def finalizer():
+        if what == "prints":
+            worker_mod._write_frame({"type": "stdout_chunk", "text": "closed"})
+        else:
+            with pytest.raises(RuntimeError, match="in the middle of another message"):
+                worker_mod.host_call("ping", [])
+            failed.append(True)
+
+    class _Pipe:
+        busy = False
+
+        def write(self, text):
+            assert not _Pipe.busy, "reentrant call, says io.BufferedWriter"
+            _Pipe.busy = True
+            if not lines:
+                finalizer()
+            lines.append(json.loads(text)["text"])
+            _Pipe.busy = False
+
+        def flush(self):
+            pass
+
+    _own_locks(monkeypatch)
+    monkeypatch.setattr(worker_mod, "_proto_out", _Pipe)
+    write = partial(worker_mod._write_frame, {"type": "stdout_chunk", "text": "a line"})
+    thread = threading.Thread(target=write, daemon=True)
+    thread.start()
+    thread.join(20)
+    assert not thread.is_alive()
+    if what == "prints":
+        assert lines == ["a line", "closed"]
+    else:
+        assert (lines, failed) == (["a line"], [True])
+
+
+def test_what_runs_in_the_middle_of_a_call_does_not_wait_for_itself(monkeypatch):
+    answers = []
+
+    def read():
+        with pytest.raises(RuntimeError, match="in the middle of another message"):
+            worker_mod.host_call("from a signal handler", [])
+        sent = json.loads(out.getvalue())
+        return json.dumps({"type": "host_response", "id": sent["id"], "data": 42})
+
+    out = io.StringIO()
+    _own_locks(monkeypatch)
+    monkeypatch.setattr(worker_mod, "_proto_out", lambda: out)
+    monkeypatch.setattr(worker_mod, "_readline_protocol", read)
+    call = partial(worker_mod.host_call, "ping", [])
+    thread = threading.Thread(target=lambda: answers.append(call()), daemon=True)
+    thread.start()
+    thread.join(20)
+    assert answers == [42]
+
+
+def test_two_calls_never_have_the_same_number(monkeypatch):
+    """A finalizer that calls while the number is taken would get it, too."""
+
+    _own_locks(monkeypatch)
+    with worker_mod._HOST_CALL_SEQ_LOCK:
+        with pytest.raises(RuntimeError, match="in the middle of another message"):
+            worker_mod.host_call("ping", [])
+
+
+def test_a_finalizer_does_not_keep_the_response_of_a_cell_from_going_out(monkeypatch):
+    """The response is written beside the main loop then, and the next Cell waits for it:
+    a call in there must not wait for the next Cell."""
+
+    raised = []
+
+    def call():
+        try:
+            worker_mod.host_call("ping", [])
+        except RuntimeError as error:
+            raised.append(str(error))
+
+    _own_locks(monkeypatch)
+    monkeypatch.setattr(worker_mod, "_CELL_RUNS", threading.Event())
+    thread = threading.Thread(target=call, daemon=True)
+    monkeypatch.setattr(worker_mod, "_RESPONDER", [thread])
+    thread.start()
+    thread.join(20)
+    assert raised == ["host.ping: no Cell is running"]
+
+
+def test_a_stop_is_raised_in_the_cell_and_not_in_a_thread_that_writes(monkeypatch):
+    """The thread took it, and the Cell ran on to its end."""
+
+    writes, may_go_on, got_it = threading.Event(), threading.Event(), []
+
+    class _Pipe:
+        def write(self, _text):
+            writes.set()
+            assert may_go_on.wait(20)
+
+        def flush(self):
+            pass
+
+    _stop_state(monkeypatch)
+    monkeypatch.setattr(
+        sys, "_openai4s_protocol_lock", threading.RLock(), raising=False
+    )
+    monkeypatch.setattr(worker_mod, "_proto_out", _Pipe)
+
+    def write():
+        try:
+            worker_mod._write_frame({"type": "log", "msg": "from a thread"})
+        except KeyboardInterrupt:
+            got_it.append("the thread")
+
+    thread = threading.Thread(target=write)
+    thread.start()
+    try:
+        assert writes.wait(20)
+        with pytest.raises(KeyboardInterrupt):
+            # Python runs the handler in the thread of the Cell.
+            worker_mod._sigint_handler(signal.SIGINT, None)
+    finally:
+        may_go_on.set()
+        thread.join(20)
+    assert got_it == []
+
+
 def test_sigint_interrupt_reports_interrupted_true_lineno_none():
     """The host.exec_interrupt contract: a DELIVERED SIGINT ends the cell with
     interrupted=True, error='Interrupted' and NO error_lineno — and the kernel
@@ -2123,7 +2526,7 @@ def test_a_sigint_during_a_protocol_write_still_finishes_the_frame(monkeypatch):
 
     if not hasattr(_sys, "_openai4s_protocol_lock"):
         monkeypatch.setattr(
-            _sys, "_openai4s_protocol_lock", _threading.Lock(), raising=False
+            _sys, "_openai4s_protocol_lock", _threading.RLock(), raising=False
         )
     monkeypatch.setattr(worker_mod.signal, "signal", lambda *_args: None)
 

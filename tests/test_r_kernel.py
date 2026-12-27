@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from openai4s.kernel import sink_drain
 from openai4s.kernel.r_kernel import r_argv, resolve_r_interpreter, spawn_r_kernel
 
 _FAKE = Path(__file__).parent / "fixtures" / "fake_rscript.py"
@@ -121,7 +122,8 @@ def test_r_worker_source_binds_nothing_in_the_user_namespace():
 
     assert "\nlocal({\n.oai4s_private <- environment()\n" in source
     assert source.endswith(
-        "\n.oai4s_main()\n}, envir = new.env(parent = globalenv()))\n"
+        "\n.oai4s_suspend_interrupts(.oai4s_main())\n"
+        "}, envir = new.env(parent = globalenv()))\n"
     )
     assert ".GlobalEnv$" not in source
     # Cells evaluate in .GlobalEnv and the inspector reads it; binding into it
@@ -633,15 +635,22 @@ def test_real_r_worker_survives_hostile_cells(tmp_path):
         # closeAllConnections() closes the protocol connections — reopen path
         assert k.execute("closeAllConnections(); 1 + 1")["error"] is None
         assert "[1] 4" in k.execute("2 + 2")["stdout"]
-        # idle SIGINT is latched by R and fires at the next checkpoint — the
-        # per-frame guard absorbs it as an Interrupted response
+        # a SIGINT while idle is swallowed: it neither ends the worker nor
+        # reaches the next cell
         k.interrupt()
         time.sleep(0.3)
         r = k.execute("41 + 1")
         assert k.is_alive()
-        if r["interrupted"]:
-            r = k.execute("41 + 1")
-        assert "[1] 42" in r["stdout"]
+        assert "[1] 42" in r["stdout"], r
+        # the worker looks for that SIGINT between cells, with Sys.sleep(0). R
+        # also raises a time limit there that has run out, and the user may
+        # have a Sys.sleep() of their own
+        k.execute("setTimeLimit(elapsed = 0.02)")
+        for _ in range(6):
+            k.execute("1 + 1")
+        k.execute("setTimeLimit()")
+        k.execute("Sys.sleep <- function(...) stop('mine')")
+        assert "[1] 42" in k.execute("41 + 1")["stdout"]
         # byte-true output cap: multibyte output must not leak 3-4x the cap
         big = k.execute('cat(strrep("中", 600000))')  # 3 bytes/char ≈ 1.8MB
         assert len(big["stdout"].encode("utf-8")) < 1_100_000
@@ -865,3 +874,125 @@ def test_real_r_interrupt_survives_a_spawning_process_that_ignores_sigint(tmp_pa
             kernel.shutdown()
     finally:
         signal.signal(signal.SIGINT, old)
+
+
+# Two places where a cell runs outside `eval()`. The worker flushes the cell's
+# output between two expressions; a slow method for that, which removes itself
+# once called, holds the moment open. Both are busy, as drawing is: Sys.sleep()
+# can be interrupted even where the worker does not allow it.
+_BUSY = "cat('begun\\n'); end <- Sys.time() + 60; while (Sys.time() < end) {}"
+_OUTSIDE_EVAL = {
+    "while a value is printed": (
+        f"print.slow <- function(x, ...) {{ {_BUSY} }}\nstructure(1, class = 'slow')"
+    ),
+    "between two expressions": (
+        "flush.fifo <- function(con) {\n"
+        f"  rm(flush.fifo, envir = globalenv()); {_BUSY}\n"
+        "}\n"
+        "invisible(1)"
+    ),
+}
+
+
+@pytest.mark.skipif(_REAL_R is None, reason="no Rscript resolvable on this machine")
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signal dispositions")
+@pytest.mark.parametrize("moment", _OUTSIDE_EVAL)
+def test_real_r_a_stop_outside_eval_ends_the_cell_like_any_other(
+    moment, monkeypatch, tmp_path
+):
+    """The worker used to catch a stop around `eval()` and nowhere else.
+
+    One that came while a value was printed -- a ggplot is drawn only then --
+    fell through to the per-frame guard, which answered at once, but with zeros
+    for the running time, no files read, the plot unfinished and both of the
+    cell's fifos open. The host waited two seconds for each of them.
+    """
+    # That wait, made long, so that a busy machine is never mistaken for it.
+    monkeypatch.setattr(sink_drain, "_FINISH_GRACE_SECONDS", 30.0)
+    (tmp_path / "input.csv").write_text("a\n1\n")
+    kernel = spawn_r_kernel(cwd=str(tmp_path), rscript=_REAL_R)
+    stopped: list[float] = []
+
+    def stop_at_the_first_output(_text: str) -> None:
+        if not stopped:
+            stopped.append(time.monotonic())
+            kernel.interrupt()
+
+    try:
+        result = kernel.execute(
+            "x <- read.csv('input.csv'); plot(1:3); Sys.sleep(0.2)\n"
+            + _OUTSIDE_EVAL[moment],
+            on_chunk=stop_at_the_first_output,
+        )
+        took = time.monotonic() - stopped[0]
+        assert took < 15, f"the cell ended {took:.1f} s after the stop"
+        assert result["interrupted"] is True, result
+        assert result["error"] == "Interrupted"
+        assert result["stdout"] == "begun\n"
+        assert result["usage"]["wall_s"] >= 0.2, result["usage"]
+        assert result["files_read"] == ["input.csv"]
+        assert [p.name for p in tmp_path.glob("*.png")] == ["Rplot_1_01.png"]
+        # Nothing of it is left for the next cell. gc() is when R says on
+        # stderr that it found a connection nobody had closed.
+        after = kernel.execute("cat('ran\\n'); invisible(gc())")
+        assert after["error"] is None, after
+        assert (after["stdout"], after["stderr"]) == ("ran\n", "")
+    finally:
+        kernel.shutdown()
+
+
+@pytest.mark.skipif(_REAL_R is None, reason="no Rscript resolvable on this machine")
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signal dispositions")
+def test_real_r_a_signal_between_cells_never_costs_the_next_one(monkeypatch, tmp_path):
+    """An idle worker swallows a signal; the R one kept it for the next cell.
+
+    The watchdog repeats a stop after a second, so one can reach R when the
+    cell it was meant for is over. R notes a signal and raises it at a later
+    check, about one in a thousand steps. Most often the next cell answered
+    `Interrupted` without having run; sometimes its request was dropped with
+    the signal, and the host waited for an answer that never came. Cells of
+    different lengths move the place where that check falls.
+    """
+    monkeypatch.setattr(sink_drain, "_POLL_SECONDS", 0.01)
+    kernel = spawn_r_kernel(cwd=str(tmp_path), rscript=_REAL_R)
+    # Ends the wait for an answer that never comes.
+    guard = threading.Timer(120, kernel.kill_worker)
+    guard.start()
+    try:
+        for steps in range(0, 1000, 25):
+            kernel.execute(f"for (i in seq_len({steps})) identity(i)")
+            kernel.interrupt()
+            result = kernel.execute(f"cat({steps})")
+            assert result["error"] is None, (steps, result)
+            assert result["stdout"] == str(steps)
+    finally:
+        guard.cancel()
+        kernel.shutdown()
+
+
+@pytest.mark.skipif(_REAL_R is None, reason="no Rscript resolvable on this machine")
+def test_real_r_a_failing_worker_closes_the_cells_output(monkeypatch, tmp_path):
+    """An error in the worker's own code left the cell's fifos open as well.
+
+    The worker looks names up through `.GlobalEnv`, so a user's `inherits()`,
+    which removes itself once called, makes one cell fail after its output has
+    been opened and before any of its code runs.
+    """
+    monkeypatch.setattr(sink_drain, "_FINISH_GRACE_SECONDS", 30.0)
+    kernel = spawn_r_kernel(cwd=str(tmp_path), rscript=_REAL_R)
+    try:
+        kernel.execute(
+            "inherits <- function(...) {\n"
+            "  rm(inherits, envir = globalenv()); stop('broken')\n"
+            "}"
+        )
+        begun = time.monotonic()
+        failed = kernel.execute("cat('not reached')")
+        took = time.monotonic() - begun
+        assert failed["error"] == "openai4s r_worker internal error: broken"
+        assert took < 15, f"the failure took {took:.1f} s to arrive"
+        after = kernel.execute("cat('ran\\n'); invisible(gc())")
+        assert after["error"] is None, after
+        assert (after["stdout"], after["stderr"]) == ("ran\n", "")
+    finally:
+        kernel.shutdown()

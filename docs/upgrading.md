@@ -159,6 +159,15 @@ What else changes:
   again; 1.0.4 started a kernel for the branch that you had left, and nothing could
   stop it. Deleting a session in the moment in which its Cell or message starts
   leaves no kernel behind.
+- **Stopping an R Cell.** In 1.0.4, an R Cell that you stopped while it printed
+  its result, as when a ggplot is being drawn, ended only about four seconds
+  later. It was recorded with a running time of zero and without the files it
+  had read, and its figure was saved only when a later Cell ended. The next R
+  Cell answered `Interrupted`, although none of it had run. Now and then it got
+  no answer at all. It then stayed running, and stopping it cleared the R
+  variables of the session. Now the Cell stops at once and keeps its running
+  time, its files and its figure, and the next one runs. A stop that comes just
+  as an R Cell ends no longer reaches the next one either.
 - **Several windows at once.** When two or more windows opened at the same
   moment, as when a browser restores its tabs, 1.0.4 on macOS could refuse some
   of their requests, and a page then stayed blank or came up without its styles.
@@ -328,6 +337,16 @@ What else changes:
   branch with such a Cell does not get its variables back. Print the id instead of
   keeping it, and write the code inside the call or assign it in a Cell of its own:
   `print(host.exec_background(code)["exec_id"])`.
+- **The standalone reproduction script.** Provenance → Code can make a script that
+  creates a file again. 1.0.4 looked for the variables that its Cells use in the
+  whole session. It could take one from a Cell of another branch, from a Cell that
+  a revert had dropped or from a background Cell. The script then computed with
+  wrong values, and the page listed the wrong Cells. Now a variable comes from the
+  Cells that ran before in the same kernel. A background Cell is still in the script
+  if it wrote a file that the script needs. Scripts from before the upgrade are
+  kept. Where one can have wrong values, the page says so and names the Cells that
+  the file depends on: choose "Regenerate". A script that you have downloaded
+  carries no such note, so look at the page before you use it.
 - **A remote job whose host does not answer.** When a refresh cannot ask the
   host, because the network is down, the sign-in is refused or the machine is
   off, the page now says so, and the job carries a note until its host answers
@@ -554,20 +573,33 @@ What else changes:
   that 1.0.4 had already dropped from the list may not come back by itself: it is
   still in the branch's folder, and `host.save_artifact("name")` in a Cell lists it
   again. Variables are restored by running Cells again, as before. But if one of
-  these Cells read a file that was changed, renamed or deleted since, no variable
-  is restored. In 1.0.4 one could come back with a value that it had never had, and
-  it was reported as restored. The page names the variables and these files. Run
-  the Cells again to have them back, and once more after each later restart or
-  switch: "Restore checkpoint" does not bring them back either. As before, a value
-  can come back different when a Cell read something that OpenAI4S does not
-  compare: a file outside the session's folder, one that a library opens without
-  Python, as RDKit and `sqlite3` do, one over 64 MiB that is not listed in the
-  session, or one that was not there yet when the Cell looked for it. So can a
-  value that a library drew at random without a seed, as `df.sample(3)` does. A
-  Cell that was running when OpenAI4S crashed or was killed no longer keeps the
-  variables of the session from being restored. One that was running at
-  `openai4s stop` or Ctrl-C still does. A review that had not ended when you left
-  its branch no longer looks as if it ran for good when you come back.
+  these Cells read a file that was changed, renamed or deleted since, or opens
+  other files than it did then, no variable is restored. In 1.0.4 one could come
+  back with a value that it had never had, and it was reported as restored. A Cell
+  opens other files when it takes the newest one or reads a whole folder, and there
+  are more files now. On a new branch it can do so although nothing was changed:
+  each file there is a new copy with a new time, and a full path leads to the folder
+  of the old branch. The page names the variables, and the files that were changed,
+  went or came. Run the Cells again to have them back, and once more after each
+  later restart or switch: "Restore checkpoint" does not bring them back either. As
+  before, a value can come back different when a Cell read something that OpenAI4S
+  does not compare: a file outside the session's folder, one that a library opens
+  without Python, as RDKit and `sqlite3` do, one that another thread of the Cell
+  opens, or one over 64 MiB that is not listed in the session. So can a value that a
+  Cell made of the names, sizes or times of files without opening them, and one that
+  a library drew at random without a seed, as `df.sample(3)` does. An object comes
+  back without a change that a Cell made only by a call, such as
+  `graph.add_edge("a", "b")`: that Cell is not run again. A
+  Cell that was running when OpenAI4S was stopped or crashed, or when its kernel
+  was stopped or died, no longer keeps the variables of the session from being
+  restored. Nor does a Cell with a syntax error, or one that deletes a helper
+  variable of its own (`del tmp`). One that failed after it had set a variable
+  still does. After a restart, "Restore checkpoint" no longer fails with
+  `workspace recovery conflicts` when a file was edited, replaced, renamed or
+  deleted after the last Cell. A review that had not ended when you left its branch
+  no longer looks as if it ran for good when you come back. A review that you ask
+  for right after a switch, before any new message, is shown on that branch; in
+  1.0.4 no branch showed it.
 - **Going back to a checkpoint with a file that you have deleted since.** In 1.0.4
   this failed with `internal error`, and the session then refused every message, Cell
   and upload (`423`), also after a restart. It works now, and the page names the file
@@ -589,6 +621,20 @@ What else changes:
   of an upload that failed was not kept: upload it again. On a Mac, uploading
   `Late.txt` where the session has a `late.txt` now makes a new version of it;
   1.0.4 listed two files for the one on the disk.
+- **A thread that a Cell leaves behind.** When such a thread called `host` after its
+  Cell had ended, the next Cell could wait for good. Only a stop ended it, and the
+  variables were gone with the kernel. Now the call waits for the next Cell and is
+  answered while that Cell runs. It does not count as a call of that Cell, and it
+  cannot start a background Cell.
+- **Stopping a Cell that calls `host`.** When the stop came while a long request or
+  answer (more than about 64 KB) was on its way, the kernel was lost with all
+  variables. On Python 3.14 this could also happen when the stop came just as a call
+  began. Now only the Cell ends. A stop that came just as a thread of the Cell
+  printed something was lost; it ends the Cell now.
+- **A Cell with a `__del__` that prints.** Python can run it while the Cell prints
+  something else, and then the kernel hung until a stop, which cost the variables.
+  Its output now comes after the other line. If it calls `host` at such a moment, the
+  call fails with a `RuntimeError`. The same goes for a signal handler.
 - **Dataclasses in a Cell.** In a Python Cell, `@dataclass` on a class with a field
   such as `x: int` always failed with `AttributeError: 'NoneType' object has no
   attribute '__dict__'`. It works now. Annotations in a Cell are still text, as after
@@ -630,6 +676,9 @@ What else changes:
   when one of them was deleted. `dimensions.workspace` counts the changed ones,
   and `dimensions.artifacts.missing` names the deleted ones. `checkpoint_id` can
   be a checkpoint that the switch has just taken.
+  `GET` and `POST /artifacts/{id}/reproduction` have a new field,
+  `script_outdated`. It is `true` when the stored `script` can have wrong values
+  because of the Cells it was made from; `cells` has the right ones.
 
 ## Upgrading to 1.0.4 (schema 52, no migration)
 

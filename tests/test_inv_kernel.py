@@ -113,9 +113,11 @@ def wire(monkeypatch):
 
     sink = _FrameSink()
     monkeypatch.setattr(sys, "_openai4s_protocol_stdout", sink, raising=False)
-    monkeypatch.setattr(sys, "_openai4s_protocol_lock", threading.Lock(), raising=False)
     monkeypatch.setattr(
-        sys, "_openai4s_host_call_lock", threading.Lock(), raising=False
+        sys, "_openai4s_protocol_lock", threading.RLock(), raising=False
+    )
+    monkeypatch.setattr(
+        sys, "_openai4s_host_call_lock", threading.RLock(), raising=False
     )
     return sink
 
@@ -372,6 +374,101 @@ def test_k01_a_late_host_call_is_served_under_its_own_cells_origin(
         assert kernel._unanswered_origins == {}
 
 
+_CELL_THAT_LEAVES_A_THREAD = (
+    "import os, threading, time\n"
+    + _K01_CELL_THAT_CALLS_THE_HOST.replace(
+        'worker.host_call("ping", [])\nprint("from B")\n', ""
+    )
+    + "def until(there):\n"
+    "    end = time.time() + 20\n"
+    "    while not there() and time.time() < end:\n"
+    "        time.sleep(0.01)\n"
+    "def answered():\n"
+    "    return os.path.exists('answered')\n"
+    "def later():\n"
+    "    until(lambda: os.path.exists('a-returned'))\n"
+    "    open('calling', 'w').close()\n"
+    "    worker.host_call('ping', ['thread'])\n"
+    "    open('answered', 'w').close()\n"
+    "threading.Thread(target=later, daemon=True).start()\n"
+)
+
+
+@pytest.mark.parametrize("reader_leaves", [False, True])
+@pytest.mark.parametrize(
+    "dispatcher_type", [_OriginBindingDispatcher, _AbandonedAwareDispatcher]
+)
+def test_k01_a_call_begun_between_cells_is_not_the_next_cells(
+    tmp_path, dispatcher_type, reader_leaves
+):
+    """A thread of an agent's Cell calls the host after that Cell, and the person
+    runs the next one. The worker keeps the call until then. Served as that Cell's,
+    it would be the person's: ``host.exec_background`` would start what a Stop leaves
+    alone. It is served under no origin and no action context, also when the reader
+    of the person's Cell leaves before the call and the Cell after it finds it. A
+    Cell's own calls are served under the Cell's."""
+
+    class Dispatcher(dispatcher_type):
+        def __init__(self) -> None:
+            super().__init__()
+            self.contexts = []
+
+        @contextmanager
+        def bind_action_context(self, context):
+            self._local.context = context
+            try:
+                yield
+            finally:
+                self._local.context = None
+
+        def __call__(self, method, args):
+            if method == "ping":
+                self.contexts.append(self._local.context)
+            return super().__call__(method, args)
+
+    dispatcher = Dispatcher()
+    with Kernel(dispatcher=dispatcher, cwd=str(tmp_path)) as kernel:
+        with dispatcher.bind_cell_origin("agent"):
+            assert (
+                kernel.execute(_CELL_THAT_LEAVES_A_THREAD, cell_id="A")["error"] is None
+            )
+        (tmp_path / "a-returned").touch()
+        deadline = time.monotonic() + 20
+        while not (tmp_path / "calling").exists():
+            assert time.monotonic() < deadline, "the thread never got to its call"
+            time.sleep(0.01)
+        time.sleep(0.2)
+        assert dispatcher.served == []  # Nobody reads between two Cells.
+        if reader_leaves:
+            read = kernel._readline
+
+            def leave():
+                kernel._readline = read
+                raise _StopReading
+
+            kernel._readline = leave
+            with pytest.raises(_StopReading), dispatcher.bind_cell_origin("user"):
+                kernel.execute(
+                    "until(lambda: worker._ANSWER_DUE[0] or answered())\n",
+                    origin="user",
+                    cell_id="left",
+                    action_context={"action_id": "left"},
+                )
+            assert dispatcher.served == []
+        with dispatcher.bind_cell_origin("user"):
+            cell = kernel.execute(
+                "until(answered)\n" + _K01_CELL_THAT_CALLS_THE_HOST,
+                origin="user",
+                cell_id="B",
+                action_context={"action_id": "b"},
+            )
+        assert cell["error"] is None and cell["stdout"] == "from B\n"
+    assert dispatcher.served == [None, "user"]
+    assert dispatcher.contexts == [{}, {"action_id": "b"}]
+    if dispatcher_type is _AbandonedAwareDispatcher:
+        assert dispatcher.pings_through_it == [True, False]
+
+
 def _response(call_id: str) -> str:
     return json.dumps({"type": "response", "id": call_id, "stdout": call_id}) + "\n"
 
@@ -477,7 +574,9 @@ def _strict_utf8_wire(monkeypatch):
     raw = io.BytesIO()
     out = io.TextIOWrapper(raw, encoding="utf-8", newline="\n", line_buffering=True)
     monkeypatch.setattr(sys, "_openai4s_protocol_stdout", out, raising=False)
-    monkeypatch.setattr(sys, "_openai4s_protocol_lock", threading.Lock(), raising=False)
+    monkeypatch.setattr(
+        sys, "_openai4s_protocol_lock", threading.RLock(), raising=False
+    )
     return raw
 
 

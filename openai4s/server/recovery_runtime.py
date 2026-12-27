@@ -9,6 +9,7 @@ and dispatcher without importing Gateway or SessionRunner.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import json
 import os
@@ -16,11 +17,12 @@ import sys
 import unicodedata
 import urllib.parse
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
+from openai4s.artifact_paths import ignored_artifact_path
 from openai4s.kernel import Kernel, KernelLease, KernelSupervisor
 from openai4s.kernel.recovery import (
     REPLAY_NEVER,
@@ -30,6 +32,7 @@ from openai4s.kernel.recovery import (
     frozen_sidecar_bootstrap_code,
 )
 from openai4s.security.sandbox import KernelReadIsolation
+from openai4s.server.notebook_lineage import workspace_reads
 from openai4s.server.recovery_control import RecoveryActionPlan, RecoveryControlService
 from openai4s.server.recovery_execution import (
     RecoveryExecutionPorts,
@@ -162,8 +165,26 @@ class SessionRecoveryRuntime:
                 ),
             )
         in_folder = self._in_folder(checkpoint or {})
+        spelling = _spelling(self.workspace)
+        folder = str((checkpoint or {}).get("workspace_tree_id") or "")
+        after_cell = functools.cache(self._files_after_cell)
+        files_in = functools.cache(
+            lambda tree_id: self._recorded_files(
+                {**(checkpoint or {}), "workspace_tree_id": tree_id}
+            )
+        )
+
+        def changed(cell_id: Any, opened: Sequence[str]) -> list[str]:
+            """Those of these files that are not as they were for this Cell."""
+
+            then = after_cell(str(cell_id or "")) if opened else None
+            if then is None:
+                return []
+            now = files_in(folder)
+            return [name for name in opened if then.is_another_in(now, name)]
+
         if checkpoint:
-            plan = self._without_changed_inputs(plan, checkpoint)
+            plan = _without_changed_inputs(plan, changed)
             files = {
                 name: digest
                 for name, digest in plan.recipe.artifact_hashes.items()
@@ -179,6 +200,7 @@ class SessionRecoveryRuntime:
         )
 
         def hydrate_workspace(_candidate, payload: Mapping[str, Any]) -> None:
+            nonlocal folder
             tree_id = str(payload.get("tree_id") or "")
             if not allowed_tree or tree_id != str(allowed_tree):
                 raise RuntimeError(
@@ -200,6 +222,8 @@ class SessionRecoveryRuntime:
                     "workspace recovery conflicts: "
                     + (", ".join(conflicts[:20]) or "unknown conflict")
                 )
+            # It can have files that came after the checkpoint.
+            folder = str(restored["observed_tree_id"])
 
         def hydrate_artifact(_candidate, payload: Mapping[str, Any]) -> None:
             version_id = str(payload.get("version_id") or "")
@@ -236,6 +260,23 @@ class SessionRecoveryRuntime:
                     "artifact version is not materialized in the restored "
                     f"workspace: {version_id}"
                 )
+
+        loaded: set[str] = set()
+
+        def execute_cell(candidate, code, language, payload):
+            response = self._execute_cell(candidate, code, language)
+            opened, _ = workspace_reads(
+                self.workspace, response.get("files_read") or ()
+            )
+            then = payload.get("file_dependencies") or ()
+            others = _opened_otherwise(then, opened, loaded, spelling)
+            loaded.update(map(spelling, opened))
+            return {
+                **response,
+                "changed_inputs": changed(payload.get("cell_id"), opened),
+                # One that failed may not have come to the files that it opened then.
+                "other_inputs": [] if response.get("error") else others,
+            }
 
         def publish(candidate, manifest, source_generation_id):
             published_manifest = manifest.with_observed_environment(
@@ -280,7 +321,7 @@ class SessionRecoveryRuntime:
                 bootstrap_candidate=self._bootstrap_candidate,
                 hydrate_workspace=hydrate_workspace,
                 hydrate_artifact=hydrate_artifact,
-                execute_cell=self._execute_cell,
+                execute_cell=execute_cell,
                 inspect_symbols=self._inspect_symbols,
                 artifact_digest=self._artifact_digest,
                 inspect_environment=lambda candidate: (candidate.observed_environment),
@@ -301,46 +342,9 @@ class SessionRecoveryRuntime:
                 )
         return result
 
-    def _without_changed_inputs(
-        self, plan: RecoveryActionPlan, checkpoint: Mapping[str, Any]
-    ) -> RecoveryActionPlan:
-        """Do not replay a Cell when a file that it read is another one now, or gone.
-
-        The replay would read the new file, and the variable would come back
-        with a value that it never had, reported as restored.
-        """
-
-        restored: _RecordedFiles | None = None
-        by_checkpoint: dict[str, _RecordedFiles] = {}
-        steps: list[RecoveryStep] = []
-        for step in plan.recipe.steps:
-            read = step.payload.get("file_dependencies") or ()
-            if step.replay_policy == REPLAY_SAFE and read:
-                own = self.ports.cell_checkpoint(str(step.payload.get("cell_id") or ""))
-                if own is not None:
-                    key = str(own.get("checkpoint_id") or "")
-                    if key not in by_checkpoint:
-                        by_checkpoint[key] = self._recorded_files(own)
-                    if restored is None:
-                        restored = self._recorded_files(checkpoint)
-                    then = by_checkpoint[key]
-                    # A digest that was not recorded proves nothing.
-                    changed = [
-                        name
-                        for name in read
-                        if then.get(name)
-                        and restored.get(name, "") not in (None, then.get(name))
-                    ]
-                    if changed:
-                        step = dataclasses.replace(
-                            step,
-                            replay_policy=REPLAY_NEVER,
-                            payload={**step.payload, "changed_inputs": changed},
-                        )
-            steps.append(step)
-        return dataclasses.replace(
-            plan, recipe=dataclasses.replace(plan.recipe, steps=tuple(steps))
-        )
+    def _files_after_cell(self, cell_id: str) -> _RecordedFiles | None:
+        checkpoint = self.ports.cell_checkpoint(cell_id)
+        return None if checkpoint is None else self._recorded_files(checkpoint)
 
     def _in_folder(self, checkpoint: Mapping[str, Any]) -> Callable[[str, str], bool]:
         """Tells whether the checkpoint's folder has a listed file, by name and digest.
@@ -380,7 +384,7 @@ class SessionRecoveryRuntime:
         files.update(
             (entry["path"], entry["blob"]) for entry in tree.get("entries") or ()
         )
-        return _RecordedFiles(files, _spelling(self.workspace))
+        return _RecordedFiles(files, _spelling(self.workspace), left_out)
 
     def kernel_status_event(
         self, result: Mapping[str, Any], recovery_id: str
@@ -578,6 +582,82 @@ class SessionRecoveryRuntime:
         return live if self.workspace in live.parents else None
 
 
+def _without_changed_inputs(
+    plan: RecoveryActionPlan, changed: Callable[[Any, Sequence[str]], list[str]]
+) -> RecoveryActionPlan:
+    """Do not replay a Cell when a file that it read is another one now, or gone.
+
+    The replay would read the new file, and the variable would come back
+    with a value that it never had, reported as restored.
+    """
+
+    steps: list[RecoveryStep] = []
+    for step in plan.recipe.steps:
+        if step.replay_policy == REPLAY_SAFE:
+            read = step.payload.get("file_dependencies") or ()
+            if other := changed(step.payload.get("cell_id"), read):
+                step = dataclasses.replace(
+                    step,
+                    replay_policy=REPLAY_NEVER,
+                    payload={**step.payload, "changed_inputs": other},
+                )
+        steps.append(step)
+    return dataclasses.replace(
+        plan, recipe=dataclasses.replace(plan.recipe, steps=tuple(steps))
+    )
+
+
+#: The kernel lists no more files than this for one Cell.
+_MOST_FILES = 256
+
+
+def _opened_otherwise(
+    then: Sequence[str],
+    now: Sequence[str],
+    loaded: Collection[str],
+    spelling: Callable[[str], str],
+) -> list[str]:
+    """The files that a Cell opened only in the replay, or only when it first ran.
+
+    Its values are others then, also when no file was changed. On a new branch each
+    file is a new copy, so another one can be the newest, and a full path leads to the
+    folder of the old branch.
+
+    A module is opened once, by whichever Cell comes first, and so is a file that a
+    module keeps: ``loaded`` are those that the replay has opened before this Cell. No
+    list at all, as older versions left it, says nothing, nor does a full one.
+    """
+
+    if not 0 < len(then) < _MOST_FILES:
+        return []
+    before, again = (
+        {spelling(name): name for name in names if not _is_code(name)}
+        for names in (then, now)
+    )
+    only_now = [again[key] for key in again if key not in before]
+    only_then = [
+        before[key] for key in before if key not in again and key not in loaded
+    ]
+    return _not_kept(only_now, only_then) + _not_kept(only_then, only_now)
+
+
+def _not_kept(names: Sequence[str], instead: Sequence[str]) -> list[str]:
+    """These files, unless a helper opened a copy that it keeps of them ``instead``.
+
+    Only one in a hidden folder is to be looked for: a Cell that made it anywhere else
+    has written a file of the session, and such a Cell is not run again.
+    """
+
+    if any(ignored_artifact_path(Path(name)) for name in instead):
+        return []
+    return [name for name in names if not ignored_artifact_path(Path(name))]
+
+
+def _is_code(name: str) -> bool:
+    path = PurePosixPath(name)
+    return path.suffix == ".py" or not {".venv", "__pycache__"}.isdisjoint(path.parts)
+
+
 class _RecordedFiles:
     """The digest of each file on record, by the name that a Cell used for it.
 
@@ -586,11 +666,25 @@ class _RecordedFiles:
     """
 
     def __init__(
-        self, files: Mapping[str, str | None], spelling: Callable[[str], str]
+        self,
+        files: Mapping[str, str | None],
+        spelling: Callable[[str], str],
+        left_out: Callable[[str], bool],
     ) -> None:
         self._files = files
         self._spelling = spelling
+        self._left_out = left_out
         self._alike: dict[str, list[str]] | None = None
+
+    def is_another_in(self, later: _RecordedFiles, name: str) -> bool:
+        """Whether a Cell that opened the name would find something else later."""
+
+        then = self.get(name, None if self._left_out(name) else "")
+        now = later.get(name, "")
+        if then == "":  # The Cell went on without the file.
+            return now != ""
+        # A digest that was not recorded proves nothing.
+        return then is not None and now not in (None, then)
 
     def get(self, name: str, missing: str | None = None) -> str | None:
         if name in self._files:

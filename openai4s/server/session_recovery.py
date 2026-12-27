@@ -16,6 +16,7 @@ import time
 from contextlib import contextmanager
 from typing import Any, Callable, Iterable, Iterator, Mapping
 
+from openai4s.execution.dependencies import cell_never_ran
 from openai4s.process_instance import PROCESS_INSTANCE_ID
 
 #: R1-RUN-8: what a turn the daemon died under says, and each step of it that
@@ -61,6 +62,10 @@ RESTART_TURN_TEXT = {
 RESTART_STEP_TEXT = {
     "en": "The app restarted while this was running; it did not finish.",
     "zh": "运行期间应用重启了；这一步没有完成。",
+}
+KERNEL_STOPPED_STEP_TEXT = {
+    "en": "The kernel was stopped while this was running; it did not finish.",
+    "zh": "运行期间内核被停止了；这一步没有完成。",
 }
 RESTART_STEP_SUMMARY = {
     "en": "Not finished: the app restarted",
@@ -351,6 +356,25 @@ class SessionRecoveryService:
                 }
             )
         return settled
+
+    def ended_with_kernel(
+        self, result: Mapping[str, Any] | None, root_frame_id: str, *, app: bool
+    ) -> Mapping[str, Any] | None:
+        """How a Cell is logged while its kernel is being stopped with it.
+
+        An interrupt alone says that the kernel went on, with whatever the Cell had
+        done by then in its variables. The recovery recipe tells the two apart by
+        these words. One that had not started keeps the words that say so.
+        """
+
+        ended = {**(result or {}), "status": "interrupted"}
+        if not ended.get("interrupted") or cell_never_ran(ended):
+            return result
+        from openai4s.host.contact_ask import session_language
+
+        lang = "zh" if session_language(self.store, root_frame_id) == "zh" else "en"
+        text = RESTART_STEP_TEXT if app else KERNEL_STOPPED_STEP_TEXT
+        return {**(result or {}), "error": text[lang]}
 
     def _log_restart_killed_cells(self) -> list[str]:
         """R1-RUN-18: log each Cell the dead daemon was still running.

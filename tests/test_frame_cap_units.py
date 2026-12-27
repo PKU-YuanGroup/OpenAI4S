@@ -127,7 +127,7 @@ def test_an_oversized_frame_still_answers_the_caller(monkeypatch):
 
     if not hasattr(_sys, "_openai4s_protocol_lock"):
         monkeypatch.setattr(
-            _sys, "_openai4s_protocol_lock", _threading.Lock(), raising=False
+            _sys, "_openai4s_protocol_lock", _threading.RLock(), raising=False
         )
     oversized = {
         "type": "response",
