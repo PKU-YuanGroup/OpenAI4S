@@ -1,7 +1,8 @@
 /**
  * Session-menu actions keep the sidebar directory truthful: a folder made by
  * "New folder and move" is listed, and deleting the open session never
- * reopens it, even when the list refresh after the delete fails.
+ * reopens it, even when the list refresh after the delete fails, and leaves
+ * whatever was opened meanwhile.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -84,5 +85,36 @@ describe("deleting the open session while the list refresh fails", () => {
     await deleteWithFailedRefresh([{ id: "f", project_id: "P" }]);
     expect(openConversation).not.toHaveBeenCalled();
     expect(currentId.value).toBeNull();
+  });
+});
+
+describe("deleting the open session", () => {
+  // The page moves on when the list has been read again. Whoever had opened a
+  // session, or gone to the start page, in the meantime was taken away from it.
+  it.each([
+    ["another session", "h"],
+    ["the start page", null],
+  ])("stays with %s that was opened while the list was read again", async (_what, opened) => {
+    project.value = "P";
+    _sessionScope.value = "P";
+    currentId.value = "f";
+    sessions.value = ["f", "g", "h"].map((id) => ({ id, project_id: "P" }));
+    let answer!: () => void;
+    const listed = new Promise<void>((resolve) => { answer = resolve; });
+    vi.mocked(api).mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path.startsWith("/frames/f") && init?.method === "DELETE") return { ok: true };
+      if (path === "/projects/P/folders") return { folders: [] };
+      if (!path.startsWith("/frames?")) throw new Error(`unexpected request: ${path}`);
+      await listed;
+      return { frames: [{ id: "g", project_id: "P" }, { id: "h", project_id: "P" }], has_more: false };
+    });
+    const deleting = deleteSession("f");
+    await vi.waitFor(() => expect(vi.mocked(api).mock.calls.some(([path]) => path.startsWith("/frames?"))).toBe(true));
+    currentId.value = opened;
+    answer();
+    await deleting;
+    expect((sessions.value as Array<{ id: string }>).map((row) => row.id)).toEqual(["g", "h"]);
+    expect(openConversation).not.toHaveBeenCalled();
+    expect(currentId.value).toBe(opened);
   });
 });

@@ -52,7 +52,23 @@ class _GatedKernel:
         self.release.set()
 
 
-def _child_with_a_job(monkeypatch, ending):
+class _Submits(_GatedKernel):
+    """One that asks, as a submit of a remote job does, whether it was stopped."""
+
+    def __init__(self, stopped) -> None:
+        super().__init__()
+        self.stopped = stopped
+        self.go_on, self.asked = threading.Event(), threading.Event()
+        self.answer = None
+
+    def execute(self, code, origin="agent", on_chunk=None):
+        self.go_on.wait(60)
+        self.answer = self.stopped()
+        self.asked.set()
+        return super().execute(code, origin, on_chunk)
+
+
+def _child_with_a_job(monkeypatch, ending, worker=lambda _agent: _GatedKernel()):
     """Patch ``Agent.run``: launch one job in the child's dispatcher, then end."""
 
     seen: dict = {}
@@ -60,7 +76,8 @@ def _child_with_a_job(monkeypatch, ending):
 
     def run(self, task):
         del task
-        executor = BackgroundExecutor(lambda: _GatedKernel(), dispatcher=None)
+        seen["worker"] = worker(self)
+        executor = BackgroundExecutor(lambda: seen["worker"], dispatcher=None)
         self.dispatcher._bg_executor = executor
         seen["executor"] = executor
         seen["exec_id"] = executor.launch("train()")["exec_id"]
@@ -141,6 +158,38 @@ def test_a_stopped_child_stops_its_job(monkeypatch, who):
     assert result["stop_reason"] == "stopped"
     job = _job(seen)
     assert (job["status"], job["stop_requested"]) == ("interrupted", True)
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_job_knows_of_the_stop_before_the_child_has_ended(monkeypatch, stopped):
+    """The child ends its jobs when it ends, and that can take as long as an answer
+    of its model. A remote job that one of them submitted until then ran on, for a
+    session that had been deleted meanwhile."""
+    end = threading.Event()
+
+    def until_told(_agent):
+        end.wait(30)
+        return {"stop_reason": "cancelled", "submitted_output": None}
+
+    seen, launched = _child_with_a_job(
+        monkeypatch, until_told, lambda agent: _Submits(agent.dispatcher._turn_stopped)
+    )
+    runner = DelegationRunner(get_config(), child_max_turns=2)
+    try:
+        handle = runner({"request": "start a training job", "wait": False})
+        assert launched.wait(30)
+        if stopped:
+            runner.cancel_all("the session is deleted")
+        seen["worker"].go_on.set()
+        assert seen["worker"].asked.wait(30)
+        assert _job(seen)["status"] == "running", "the child is not over"
+        end.set()
+        runner.collect({"child_ids": [handle["child_id"]]})
+    finally:
+        end.set()
+        runner.close(cancel=True)
+
+    assert seen["worker"].answer is stopped
 
 
 def test_the_parents_own_job_is_untouched(monkeypatch):

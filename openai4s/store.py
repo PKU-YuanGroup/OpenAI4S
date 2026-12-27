@@ -3740,6 +3740,7 @@ class Store:
         root_frame_id: str | None = None,
         cell_index: int | None = None,
         state_revision: int | None = None,
+        next_revision: bool = False,
         kernel_id: str = "python",
         language: str = "python",
         visibility: str | None = None,
@@ -3762,6 +3763,7 @@ class Store:
             root_frame_id=root_frame_id,
             cell_index=cell_index,
             state_revision=state_revision,
+            next_revision=next_revision,
             kernel_id=kernel_id,
             language=language,
             visibility=visibility,
@@ -3959,6 +3961,7 @@ class Store:
         group_id: str,
         producing_cell_id: str,
         state_revision: int | None = None,
+        next_revision: bool = False,
         generation_id: str | None = None,
         owner_instance_id: str | None = None,
         replayed_from_cell_id: str | None = None,
@@ -3970,6 +3973,7 @@ class Store:
             group_id=group_id,
             producing_cell_id=producing_cell_id,
             state_revision=state_revision,
+            next_revision=next_revision,
             generation_id=generation_id,
             owner_instance_id=owner_instance_id,
             replayed_from_cell_id=replayed_from_cell_id,
@@ -4645,6 +4649,7 @@ class Store:
         preserve_content_type: bool = False,
         reuse_policy: str = "any",
         reuse_matching_head: bool = False,
+        branch_id: str | None = None,
     ) -> dict:
         return self._artifacts.record_cell_artifact(
             path=path,
@@ -4664,6 +4669,7 @@ class Store:
             preserve_content_type=preserve_content_type,
             reuse_policy=reuse_policy,
             reuse_matching_head=reuse_matching_head,
+            branch_id=branch_id,
         )
 
     def commit_artifact_upload(self, **fields) -> dict:

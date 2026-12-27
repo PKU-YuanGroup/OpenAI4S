@@ -14,7 +14,7 @@ raises the bound of the depth-bounded proofs for a longer run.
 | E05 | P | every branch of the flush path (nothing pending, timer armed, timer already armed, due by bytes, due by time, failed write, back-off, timer firing, not running, finish) plus one launched job, with recording locks and a hand-fired timer |
 | E06 | P | every sequence of 5 launch/finish operations up to depth 4 with the cap at 2 (780), plus 8 concurrent launches |
 | E07 | P | 144 spellings (signs, exponents that underflow or overflow, digit runs, underscores, junk): a positive finite value enables the watchdog, kept below `MAX_TIMEOUT_S` (a year) so every budget decreases on each poll; 0, negative, inf and nan disable it; junk keeps 900 |
-| C01 | P | every sequence of 12 coordinator operations on one session up to depth 4 (22,620), queue depth 2 |
+| C01 | P | every sequence of 13 coordinator operations on one session up to depth 4 (30,940), queue depth 2 |
 | C02 | P | the same sequences, per session lifetime (reuse after `cleanup_session` is documented) |
 | C03 | P | the same sequences: queue order is submission order and a held ticket runs only through `release_held` |
 | S01 | S+C | wire-encoded args x Skill names without surrounding whitespace (S); a Skill named " " loses its attribution (C) |
@@ -1075,6 +1075,7 @@ _C_OPS = (
     "admission-timeout",
     "close-session",
     "cleanup-session",
+    "reopen-session",
 )
 
 
@@ -1150,8 +1151,13 @@ class _CoordinatorRun:
                     self.coordinator.wait_until_running(queued[0], timeout=0)
         elif op == "close-session":
             self.coordinator.close_session("s")
-        else:
+        elif op == "cleanup-session":
             self.coordinator.cleanup_session("s")
+        else:
+            closed = session is not None and session.closed
+            assert self.coordinator.reopen_session("s") is closed
+            assert self.session() is session  # C02: the same lifetime
+            assert session is None or not session.closed
         # C03: a held ticket starts running only through release_held.
         for ticket in held:
             if ticket.state is TicketState.RUNNING:
@@ -1196,16 +1202,17 @@ _C_HELD_OPS = (
 
 @pytest.mark.parametrize(
     ("ops", "default_depth", "expected"),
-    [(_C_OPS, 4, 22_620), (_C_HELD_OPS, 6, 55_986)],
-    ids=["all-12-ops-depth-4", "held-6-ops-depth-6"],
+    [(_C_OPS, 4, 30_940), (_C_HELD_OPS, 6, 55_986)],
+    ids=["all-13-ops-depth-4", "held-6-ops-depth-6"],
 )
 def test_c01_c02_c03_the_coordinator_over_every_short_history(
     ops, default_depth, expected
 ):
-    """P over every sequence of the 12 operations (agent and user submits, a
+    """P over every sequence of the 13 operations (agent and user submits, a
     resubmitted id, complete, fail, cancel the first and the last queued
-    ticket, release_held, interrupt, an admission timeout, close, cleanup)
-    on one session with queue depth 2, up to depth 4 (22,620 sequences);
+    ticket, release_held, interrupt, an admission timeout, close, cleanup,
+    reopen) on one session with queue depth 2, up to depth 4 (30,940
+    sequences);
     and of the 6 operations a held queue needs, up to depth 6 (55,986).
     After every operation: at most one ticket runs and it is
     `session.active`; queued tickets are QUEUED; held ids are queued ids;

@@ -332,8 +332,11 @@ used again when an upload failed for any other reason, and only that job is refu
 A submit waits while the sandbox is being stopped, because only the end of that
 tells whether it is still there, and while another job is being sent to it. It is
 refused after 45 seconds. Until the wait is over the job is on no record, and a
-Stop of the turn, or of the background Cell that it comes from, refuses it too. A
-refused one leaves nothing to end, and its `idempotency_key` can be used again.
+Stop of the turn, or of the background Cell that it comes from, refuses it too.
+So it does where there is nothing to wait for, also over `ssh:*`: a Cell that
+catches the interrupt of a Stop can submit no job after it, and neither can a
+sub-agent that was stopped. A refused one leaves nothing to end, and its
+`idempotency_key` can be used again.
 The same holds for a job with an input that cannot be read: the inputs are packed
 first.
 
@@ -403,6 +406,16 @@ that has moved, as long as the old place leads to the new one
 (`ln -s <new> <old>`). Where it does not, the jobs recorded under the old path
 stay in the database, but the page does not list them and a restart does not
 load them.
+
+Deleting a session, a branch or a project does not stop its jobs. They go on, a
+rented sandbox goes on billing, and nothing in the app lists or reaches them
+afterwards; their records stay as they were. So a deletion is refused while a job
+may still be running there, on whichever branch, and says how many there are and
+where. The page then asks once more. A script that means to leave them sends the
+request again with `?leave_remote_jobs=1`. Only jobs count. The sandbox that an
+agent keeps for its next job goes on without one, and may bill: on Modal until its
+lifetime ends, a container until somebody removes it. To end it, let a Cell
+`close()` its handle before the deletion.
 
 `host.compute.reconcile()` reports what came back:
 

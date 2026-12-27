@@ -15,7 +15,7 @@ import { exploreMode, pendingExecutionId, planMode, running } from "../../stores
 import { API, api, apiErrorText } from "./api";
 import { hint, openMenu, reportFailure, type MenuItem } from "./chrome";
 import { askConfirm, askText } from "../chrome/dialog";
-import { expectOwnDeletion, forgetOwnDeletion } from "./deleted";
+import { sendDeletion } from "./deletion";
 import { isChildFrame } from "./frameKind";
 import { buildSkillBody, procedureSteps } from "./skill-draft";
 import { openRunLocationDialog } from "./compute";
@@ -730,16 +730,12 @@ export async function renameFrame(fid: string): Promise<void> {
 }
 
 export async function deleteSession(fid: string): Promise<void> {
-  // This tab moves on itself; its own deletion's event is not "deleted elsewhere".
-  expectOwnDeletion(fid);
   try {
-    await api("/frames/" + fid, { method: "DELETE" });
+    if (!(await sendDeletion("/frames/" + fid, "session", fid))) return;
   } catch (e) {
-    forgetOwnDeletion(fid);
     hint(t("toast.deleteFailed", apiErrorText(e)), true);
     return;
   }
-  const wasCurrent = fid === currentId.value;
   const read = await loadSessions();
   if (read.status !== "loaded") {
     // A failed or superseded refresh keeps the rows it had, the deleted one
@@ -747,7 +743,9 @@ export async function deleteSession(fid: string): Promise<void> {
     sessions.value = (sessions.value as SessionLike[]).filter((f) => f.id !== fid);
     renderSessions();
   }
-  if (wasCurrent) {
+  // Not when another session or the start page was opened while the list was read:
+  // that is where the person is now.
+  if (fid === currentId.value) {
     let ss = (sessions.value as SessionLike[]).filter((f) => f.id !== fid);
     if (project.value) ss = ss.filter((f) => f.project_id === project.value);
     if (ss.length && ss[0]?.id) void openConversation(ss[0].id, ss[0].project_id);

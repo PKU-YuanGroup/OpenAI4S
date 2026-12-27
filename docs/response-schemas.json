@@ -17892,6 +17892,9 @@
                           "source_kind": {
                             "type": "string"
                           },
+                          "state_read_at": {
+                            "type": "integer"
+                          },
                           "state_source": {
                             "type": "string"
                           }
@@ -21653,6 +21656,45 @@
           "rules": {
             "properties": {
               "conversation": {
+                "items": {
+                  "properties": {
+                    "created_at": {
+                      "type": "integer"
+                    },
+                    "decision": {
+                      "type": "string"
+                    },
+                    "pattern": {
+                      "type": "string"
+                    },
+                    "rule_id": {
+                      "type": "string"
+                    },
+                    "scope": {
+                      "type": "string"
+                    },
+                    "scope_id": {
+                      "type": "string"
+                    },
+                    "tool": {
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "created_at",
+                    "decision",
+                    "pattern",
+                    "rule_id",
+                    "scope",
+                    "scope_id",
+                    "tool",
+                    "updated_at"
+                  ],
+                  "type": "object"
+                },
                 "type": "array"
               },
               "global": {
@@ -46171,8 +46213,29 @@
               "project_id": {
                 "type": "string"
               },
+              "state_read_at": {
+                "type": "integer"
+              },
               "state_source": {
                 "type": "string"
+              },
+              "workspace_skipped": {
+                "items": {
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "reason"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -46656,15 +46719,27 @@
             "properties": {
               "artifacts": {
                 "properties": {
+                  "added_count": {
+                    "type": "integer"
+                  },
                   "applied": {
                     "type": "boolean"
+                  },
+                  "missing": {
+                    "type": "array"
+                  },
+                  "missing_count": {
+                    "type": "integer"
                   },
                   "version_count": {
                     "type": "integer"
                   }
                 },
                 "required": [
+                  "added_count",
                   "applied",
+                  "missing",
+                  "missing_count",
                   "version_count"
                 ],
                 "type": "object"
@@ -46904,7 +46979,13 @@
               },
               "required_symbols": {
                 "keys": "data",
-                "type": "object"
+                "type": "object",
+                "values": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
               },
               "steps": {
                 "items": {
@@ -46914,6 +46995,54 @@
                     },
                     "payload": {
                       "properties": {
+                        "cell_id": {
+                          "type": "string"
+                        },
+                        "code": {
+                          "type": "string"
+                        },
+                        "code_hash": {
+                          "type": "string"
+                        },
+                        "deleted_symbols": {
+                          "type": "array"
+                        },
+                        "dependency_cells": {
+                          "type": "array"
+                        },
+                        "file_dependencies": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "host_methods": {
+                          "type": "array"
+                        },
+                        "language": {
+                          "type": "string"
+                        },
+                        "manual_reasons": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "produced_symbols": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "required_symbols": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "state_revision": {
+                          "type": "integer"
+                        },
                         "tree_id": {
                           "type": "string"
                         },
@@ -46925,6 +47054,9 @@
                       "type": "object"
                     },
                     "replay_policy": {
+                      "type": "string"
+                    },
+                    "step_id": {
                       "type": "string"
                     }
                   },
@@ -48777,15 +48909,30 @@
             "properties": {
               "artifacts": {
                 "properties": {
+                  "added_count": {
+                    "type": "integer"
+                  },
                   "applied": {
                     "type": "boolean"
+                  },
+                  "missing": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "missing_count": {
+                    "type": "integer"
                   },
                   "version_count": {
                     "type": "integer"
                   }
                 },
                 "required": [
+                  "added_count",
                   "applied",
+                  "missing",
+                  "missing_count",
                   "version_count"
                 ],
                 "type": "object"
@@ -48849,6 +48996,15 @@
                   "issues": {
                     "items": {
                       "properties": {
+                        "error": {
+                          "type": "string"
+                        },
+                        "files": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
                         "language": {
                           "type": "string"
                         },
@@ -48935,8 +49091,20 @@
                   "applied": {
                     "type": "boolean"
                   },
+                  "changed_count": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
                   "deletes_count": {
                     "type": "integer"
+                  },
+                  "missing_count": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
                   },
                   "preserved_untracked_count": {
                     "type": "integer"
@@ -48947,7 +49115,9 @@
                 },
                 "required": [
                   "applied",
+                  "changed_count",
                   "deletes_count",
+                  "missing_count",
                   "preserved_untracked_count",
                   "writes_count"
                 ],
@@ -49017,6 +49187,15 @@
                     "issues": {
                       "items": {
                         "properties": {
+                          "error": {
+                            "type": "string"
+                          },
+                          "files": {
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
                           "language": {
                             "type": "string"
                           },
@@ -49047,6 +49226,9 @@
                       "type": "string"
                     },
                     "replayed_steps": {
+                      "items": {
+                        "type": "string"
+                      },
                       "type": "array"
                     },
                     "skipped_steps": {
@@ -52052,15 +52234,27 @@
             "properties": {
               "artifacts": {
                 "properties": {
+                  "added_count": {
+                    "type": "integer"
+                  },
                   "applied": {
                     "type": "boolean"
+                  },
+                  "missing": {
+                    "type": "array"
+                  },
+                  "missing_count": {
+                    "type": "integer"
                   },
                   "version_count": {
                     "type": "integer"
                   }
                 },
                 "required": [
+                  "added_count",
                   "applied",
+                  "missing",
+                  "missing_count",
                   "version_count"
                 ],
                 "type": "object"

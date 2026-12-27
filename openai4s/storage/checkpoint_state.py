@@ -551,7 +551,9 @@ class CheckpointStateRepository:
                 self._restore_plans(state["plans"], root_frame_id)
                 review = state["review"]
                 self._restore_review_steps(review["steps"], root_frame_id)
-                self._restore_annotations(review["annotations"], root_frame_id)
+                annotation_count = self._restore_annotations(
+                    review["annotations"], root_frame_id
+                )
                 self._restore_review_settings(review["settings"], root_frame_id)
                 memory = self._restore_memories(
                     state["memory"]["entries"], project_id, root_frame_id
@@ -573,7 +575,7 @@ class CheckpointStateRepository:
             "review": {
                 "applied": True,
                 "step_count": len(state["review"]["steps"]),
-                "annotation_count": len(state["review"]["annotations"]),
+                "annotation_count": annotation_count,
                 "settings_count": sum(
                     1
                     for item in state["review"]["settings"].values()
@@ -1044,6 +1046,15 @@ class CheckpointStateRepository:
         self._reject_foreign_ids("plans", "plan_id", "frame_id", root_frame_id, plans)
         self._connection.execute("DELETE FROM plans WHERE frame_id=?", (root_frame_id,))
         for item in plans:
+            # As deleting the file does: the plan stays, without the link to it.
+            artifact_id = item.get("artifact_id")
+            if (
+                self._connection.execute(
+                    "SELECT 1 FROM artifacts WHERE artifact_id=?", (artifact_id,)
+                ).fetchone()
+                is None
+            ):
+                artifact_id = None
             self._connection.execute(
                 "INSERT INTO plans(plan_id,frame_id,project_id,title,rationale,"
                 "confidence,steps,status,step_status,artifact_id,created_at,"
@@ -1059,7 +1070,7 @@ class CheckpointStateRepository:
                     _canonical_json(item.get("steps") or []).decode("utf-8"),
                     item.get("status") or "draft",
                     _canonical_json(item.get("step_status") or {}).decode("utf-8"),
-                    item.get("artifact_id"),
+                    artifact_id,
                     int(item.get("created_at") or 0),
                     int(item.get("updated_at") or 0),
                 ),
@@ -1097,7 +1108,8 @@ class CheckpointStateRepository:
 
     def _restore_annotations(
         self, annotations: list[dict[str, Any]], root_frame_id: str
-    ) -> None:
+    ) -> int:
+        """Put the snapshot's comments back and return how many there are."""
         self._reject_foreign_ids(
             "annotations",
             "annotation_id",
@@ -1161,12 +1173,16 @@ class CheckpointStateRepository:
                 "AND state IN ('reserved','pending')",
                 (self._clock_ms(), holder, root_frame_id),
             )
+        restored = 0
         for item in annotations:
             artifact = self._connection.execute(
                 "SELECT root_frame_id FROM artifacts WHERE artifact_id=?",
                 (item.get("artifact_id"),),
             ).fetchone()
-            if artifact is None or artifact["root_frame_id"] != root_frame_id:
+            if artifact is None:
+                # The file was deleted, and its comments with it.
+                continue
+            if artifact["root_frame_id"] != root_frame_id:
                 raise ValueError("checkpoint annotation Artifact is unavailable")
             settled = settle_restored_annotation(item)
             self._connection.execute(
@@ -1207,6 +1223,8 @@ class CheckpointStateRepository:
                     settled.get("reservation_id"),
                 ),
             )
+            restored += 1
+        return restored
 
     def _restore_review_settings(
         self, settings: Mapping[str, Any], root_frame_id: str
