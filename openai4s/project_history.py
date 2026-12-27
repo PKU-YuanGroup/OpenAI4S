@@ -22,7 +22,7 @@ import weakref
 import zlib
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterator
+from typing import Any, Iterable, Iterator
 
 from openai4s.artifact_restore import trusted_snapshot_roots
 from openai4s.host.files import is_secret_path
@@ -56,6 +56,8 @@ _CHUNK_SPLIT = 8
 _CHUNK_RECORDS = 2 * _CHUNK_SPLIT
 _ID = re.compile(r"[A-Za-z0-9_-]{1,160}\Z")
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
+#: What a file is called until all of it is on disk; see ``_Tree.write``.
+_PENDING = re.compile(r"\.pending-[0-9a-f]{32}\Z")
 
 
 class _Locks:
@@ -229,6 +231,8 @@ class _Tree:
         self.fd = descriptor
         with _GUARD:
             self.locks = _LOCKS.setdefault((info.st_dev, info.st_ino), _Locks())
+        # For a save: when its daemon was started.
+        self.started = 0.0
         # Measured by the first write that would grow the archive, then kept
         # current by every write; a save that adds nothing never walks it.
         self.used_bytes: int | None = None
@@ -268,6 +272,9 @@ class _Tree:
         try:
             descriptor = os.open(parts[-1], _flags(), dir_fd=parent)
             before = os.fstat(descriptor)
+            if self.started and before.st_nlink != 1:
+                self._tidy(parent, os.listdir(parent))
+                before = os.fstat(descriptor)
             if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
                 raise ProjectHistoryError("archive file is not a private regular file")
             if before.st_size > limit:
@@ -311,6 +318,23 @@ class _Tree:
         finally:
             os.close(parent)
 
+    def _tidy(self, parent: int, names: Iterable[str]) -> None:
+        """Remove what a save that ended in the middle left in a directory.
+
+        Up to 1.0.4 that could be the second name of a file that is complete,
+        which is refused everywhere. A file that has no other name can be another
+        daemon's that saves here now, unless it is older than this daemon.
+        """
+        for name in names:
+            if _PENDING.fullmatch(name):
+                # What cannot be removed is judged like any other file.
+                with suppress(OSError):
+                    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                    if stat.S_ISREG(info.st_mode) and (
+                        info.st_nlink > 1 or info.st_mtime <= self.started
+                    ):
+                        os.unlink(name, dir_fd=parent)
+
     def measure(self) -> int:
         """Walk the archive once; refuse unsafe entries and reached limits."""
         total = entries = 0
@@ -322,30 +346,37 @@ class _Tree:
             except FileNotFoundError:
                 continue
             try:
+                found = []
                 with os.scandir(descriptor) as items:
                     for entry in items:
-                        entries += 1
-                        if entries > MAX_SCAN_ENTRIES:
+                        found.append(entry)
+                        if entries + len(found) > MAX_SCAN_ENTRIES:
                             raise ProjectHistoryError(
                                 "project history reached its entry limit",
                                 409,
                                 LIMIT_CODE,
                             )
+                self._tidy(descriptor, (entry.name for entry in found))
+                for entry in found:
+                    try:
                         info = entry.stat(follow_symlinks=False)
-                        if stat.S_ISDIR(info.st_mode):
-                            stack.append((*parts, entry.name))
-                        elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-                            total += info.st_size
-                        else:
-                            raise ProjectHistoryError(
-                                "project history contains an unsafe file"
-                            )
-                        if total > MAX_ARCHIVE_BYTES:
-                            raise ProjectHistoryError(
-                                "project history reached its storage limit",
-                                409,
-                                LIMIT_CODE,
-                            )
+                    except FileNotFoundError:
+                        continue
+                    entries += 1
+                    if stat.S_ISDIR(info.st_mode):
+                        stack.append((*parts, entry.name))
+                    elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                        total += info.st_size
+                    else:
+                        raise ProjectHistoryError(
+                            "project history contains an unsafe file"
+                        )
+                    if total > MAX_ARCHIVE_BYTES:
+                        raise ProjectHistoryError(
+                            "project history reached its storage limit",
+                            409,
+                            LIMIT_CODE,
+                        )
             finally:
                 os.close(descriptor)
         self.used_bytes, self.used_entries = total, entries
@@ -374,6 +405,9 @@ class _Tree:
         try:
             try:
                 existing = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
+                if existing.st_nlink != 1:
+                    self._tidy(parent, os.listdir(parent))
+                    existing = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
             except FileNotFoundError:
                 existing = None
             if existing is not None:
@@ -407,6 +441,9 @@ class _Tree:
                     raise ProjectHistoryError(
                         "project history reached its entry limit", 409, LIMIT_CODE
                     )
+            elif self.used_bytes is None:
+                # Nothing walks the archive then, which would have tidied up here.
+                self._tidy(parent, os.listdir(parent))
             descriptor = os.open(
                 temporary,
                 os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
@@ -417,24 +454,10 @@ class _Tree:
                 sink.write(data)
                 sink.flush()
                 os.fsync(sink.fileno())
-            if immutable:
-                try:
-                    os.link(
-                        temporary,
-                        parts[-1],
-                        src_dir_fd=parent,
-                        dst_dir_fd=parent,
-                        follow_symlinks=False,
-                    )
-                except FileExistsError:
-                    if self.read(path, max(MAX_METADATA_BYTES, MAX_FILE_BYTES)) != data:
-                        raise ProjectHistoryError(
-                            "immutable project history was modified"
-                        )
-                    # An identical copy won the race; nothing new is stored.
-                    return
-            else:
-                os.replace(temporary, parts[-1], src_dir_fd=parent, dst_dir_fd=parent)
+            # Not linked, which would leave two names if the process ended before
+            # it removed the first. An immutable file that another daemon put there
+            # meanwhile says the same: its path is made from its content.
+            os.replace(temporary, parts[-1], src_dir_fd=parent, dst_dir_fd=parent)
             os.fsync(parent)
             if self.used_bytes is not None:
                 self.used_bytes += delta
@@ -480,6 +503,7 @@ class ProjectHistoryService:
         # (source, metadata, secret set) -> archived digest, so an unchanged
         # file is not re-read and re-hashed on every autosave.
         self._digests: dict[tuple, str] = {}
+        self._started = time.time()
 
     def _root(self, pid: str) -> Path:
         return project_folder_path(self.store, self.cfg, pid)
@@ -511,6 +535,7 @@ class ProjectHistoryService:
                 # be replaced during the save as well.
                 if last or os.path.samestat(os.fstat(tree.fd), os.stat(root)):
                     self._check_folder(pid, folder)
+                    tree.started = self._started
                     yield tree
                     return
 

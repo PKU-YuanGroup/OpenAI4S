@@ -95,7 +95,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_h64_egress_blocked_reopen.py`](test_h64_egress_blocked_reopen.py) | H-64：单元被拦下的请求数在重开会话后仍在。内核结果带 `egress_refusals` 的 Web 单元把数量存进 `execution_log.egress_blocked`（与它的 `notebook_cell_finished` 发出的数相同），没有被拒的单元存 NULL；CLI 或委派子代理的单元同样保存；`GET /frames/{fid}/execution-log` 的每个条目返回该值（没有时为 null）；存储只接受正整数；会话包导出再导入后仍保留；schema 49 的数据库经迁移 50 获得这一列（旧行为 NULL，不回填），迁移 50 再跑一遍也不出错。 |
 | [`test_h64_egress_event_ids.py`](test_h64_egress_event_ids.py) | H-64：每个 `kernel.egress` 事件（放行、拒绝、ask 模式下的挂起及其拒绝）在内核知道时写明会话的 `frame_id` 和正在运行的 `cell_id`，不知道的就不写（逐个比较完整事件）；`notebook_cell_finished` 带上 `egress_blocked`，即该 Cell 被拒请求的数量，没有被拒时不带。在 macOS 上，真实 Seatbelt Cell 的拒绝会连同其会话和 Cell 一起记下。 |
 | [`test_project_folders.py`](test_project_folders.py) | 本地项目目录迁移、绑定、安全浏览与有界预览的真实 HTTP 验证；缺失目录、越界、秘密文件、符号链接、硬链接和非本地访问拒绝。 |
-| [`test_project_history.py`](test_project_history.py) | 真实 Store 验证可迁移历史、文件版本、分支投影、安全元数据写入、遗漏清单、完整性校验、历史线性增长、内容未变不写入，以及读取不等待保存。共用一个文件夹的项目依次保存。 |
+| [`test_project_history.py`](test_project_history.py) | 真实 Store 验证可迁移历史、文件版本、分支投影、安全元数据写入、遗漏清单、完整性校验、历史线性增长、内容未变不写入，以及读取不等待保存。上一次保存无论停在哪一步，下一次都能接着存完，旧版本留下的残留也会修好；共用一个文件夹的项目依次保存。 |
 | [`test_project_history_autosave.py`](test_project_history_autosave.py) | 无浏览器时在持久边界保存（每次执行一次，而非每个代码单元）、重试与失败状态保留、重启补存、先归档后删除顺序，以及文件夹没有响应时只拖住它自己的项目。 |
 | [`test_project_history_routes.py`](test_project_history_routes.py) | 真实 HTTP 验证历史查看、不可变文件下载、本地绑定门禁以及删除并重新绑定项目后保留存档。 |
 | [`browser_project_folders.mjs`](browser_project_folders.mjs) | 独立真实浏览器验证项目目录选择、预览，以及导入源文件后的 Python 分析。 |

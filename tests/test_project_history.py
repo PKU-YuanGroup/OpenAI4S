@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
+import shutil
 import stat
 import threading
 import time
@@ -805,6 +807,153 @@ def test_partial_unlisted_revision_does_not_hide_readable_ones(tmp_path):
     assert [row["revision_id"] for row in snapshot["revisions"]] == [
         saved["revision_id"]
     ]
+
+
+class Ended(BaseException):
+    """The process is gone: nothing catches this, and nothing is cleaned up."""
+
+
+class EndingProcess:
+    """``os`` for a process that ends when it has made ``left`` changes in a folder."""
+
+    def __init__(self, left):
+        self.left = left
+
+    def __getattr__(self, name):
+        call = getattr(os, name)
+
+        def change(*args, **kwargs):
+            if name == "open" and not args[1] & os.O_CREAT:
+                return call(*args, **kwargs)
+            if not self.left:
+                raise Ended
+            result = call(*args, **kwargs)
+            self.left -= 1
+            return result
+
+        if name in {"open", "mkdir", "link", "replace", "unlink"}:
+            return change
+        # The next process sees what this one wrote, on disk or not.
+        return (lambda _descriptor: None) if name == "fsync" else call
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["first save", "later save"])
+def test_the_next_save_finishes_one_that_ended_anywhere(tmp_path, monkeypatch, again):
+    """A crash, or a stop while a drive is slow, can come between any two changes."""
+    source, cfg, store, pid, sid, workspace, _service = _setup(tmp_path)
+
+    def save(left):
+        # The daemon has been started again.
+        service = ProjectHistoryService(store, cfg)
+        with monkeypatch.context() as patch:
+            patch.setattr(history, "os", EndingProcess(left))
+            for result in (service.sync_project(pid), service.sync_session(sid)):
+                assert result["state"] in {"saved", "unchanged"}, (left, result)
+        return service
+
+    if again:
+        save(-1)
+        store.update_project(pid, context="Keep the units")
+        store.add_message(root_frame_id=sid, role="user", content="Once more")
+        (workspace / "second.csv").write_text("value\n7\n")
+    for left in range(1000):
+        folder = tmp_path / f"ended-{left}"
+        shutil.copytree(source, folder)
+        store.update_project(pid, folder_path=str(folder.resolve()))
+        try:
+            save(left)
+            break  # It made fewer changes than that.
+        except Ended:
+            pass
+        snapshot = save(-1).read_session(pid, sid)
+        assert snapshot["state"] == "ready", (left, snapshot)
+        assert len(snapshot["messages"]) == (3 if again else 2)
+        for path in (folder / ".openai4s").rglob("*"):
+            assert not path.name.startswith(".pending-"), (left, path)
+            assert path.is_dir() or path.stat().st_nlink == 1, (left, path)
+        shutil.rmtree(folder)
+    assert left > 20
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_the_next_save_repairs_what_an_older_version_left(tmp_path, changed):
+    """Up to 1.0.4 a file that never changes was linked to its name, and kept the
+    first one too if the process ended just then: nothing was saved after that."""
+    source, cfg, store, pid, sid, workspace, service = _setup(tmp_path)
+    assert service.sync_project(pid)["state"] == "saved"
+    assert service.sync_session(sid)["state"] == "saved"
+    archive = source / ".openai4s"
+    linked = [archive / ".gitignore", *archive.rglob("manifest.json")]
+    for name in ("objects", "settings-revisions"):
+        linked.extend((archive / name).iterdir())
+    if changed:
+        store.add_message(root_frame_id=sid, role="user", content="Next")
+    for number, path in enumerate(linked):
+        folder = tmp_path.resolve() / f"damaged-{number}"
+        shutil.copytree(source, folder)
+        damaged = folder / path.relative_to(source)
+        os.link(damaged, damaged.with_name(f".pending-{number:032x}"))
+        # The clock of a network drive can be ahead of this one.
+        os.utime(damaged, (time.time() + 600, time.time() + 600))
+        store.update_project(pid, folder_path=str(folder))
+        service = ProjectHistoryService(store, cfg)
+        # Nothing keeps a save away while it is only read.
+        service.read_session(pid, sid)
+        assert damaged.stat().st_nlink == 2, path
+        assert service.sync_project(pid)["state"] == "saved", path
+        saved = service.sync_session(sid)
+        assert saved["state"] == ("saved" if changed else "unchanged"), (path, saved)
+        assert service.read_session(pid, sid)["state"] == "ready", path
+        if changed:
+            assert damaged.stat().st_nlink == 1, path
+    assert len(linked) > 5
+
+
+def test_a_drive_without_hard_links_is_saved_to(tmp_path, monkeypatch):
+    source, cfg, store, pid, sid, workspace, service = _setup(tmp_path)
+
+    def link(*_args, **_kwargs):
+        raise OSError(errno.ENOTSUP, "Operation not supported")
+
+    monkeypatch.setattr(os, "link", link)
+    result = service.sync_session(sid)
+    assert result["state"] == "saved", result
+
+
+@pytest.mark.parametrize(
+    "name", [".pending-" + digits for digits in ("0" * 31, "0" * 33, "A" * 32)] + ["b"]
+)
+def test_a_second_name_that_no_save_gave_is_refused_and_kept(tmp_path, name):
+    source, cfg, store, pid, sid, workspace, service = _setup(tmp_path)
+    assert service.sync_session(sid)["state"] == "saved"
+    objects = source / ".openai4s/objects"
+    archived = min(objects.iterdir())
+    os.link(archived, objects / name)
+    store.add_message(root_frame_id=sid, role="user", content="Next")
+    refused = ProjectHistoryService(store, cfg).sync_session(sid)
+    assert refused["state"] == "error", refused
+    assert archived.samefile(objects / name)
+
+
+@pytest.mark.parametrize("kind", ["link", "directory", "of a running save"])
+def test_only_what_an_ended_save_left_behind_is_removed(tmp_path, kind):
+    source, cfg, store, pid, sid, workspace, service = _setup(tmp_path)
+    assert service.sync_session(sid)["state"] == "saved"
+    pending = source / ".openai4s/objects" / (".pending-" + "0" * 32)
+    if kind == "link":
+        pending.symlink_to(workspace / "result.csv")
+    elif kind == "directory":
+        pending.mkdir()
+        (pending / "mine.txt").write_text("keep")
+    else:
+        # Of another daemon that saves here, since this one was started.
+        pending.write_text("half")
+        os.utime(pending, (time.time() + 60, time.time() + 60))
+    store.add_message(root_frame_id=sid, role="user", content="Next")
+    result = ProjectHistoryService(store, cfg).sync_session(sid)
+    assert result["state"] == ("error" if kind == "link" else "saved"), result
+    assert os.path.lexists(pending)
+    assert (workspace / "result.csv").read_text() == "value\n3\n5\n"
 
 
 def test_user_edited_gitignore_and_corrupt_index_do_not_block_saving(tmp_path):
