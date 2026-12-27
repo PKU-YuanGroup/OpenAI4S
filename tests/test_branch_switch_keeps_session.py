@@ -955,6 +955,23 @@ def test_a_look_at_another_branch_leaves_no_checkpoint(two_branches):
     assert body["dimensions"]["namespace"]["status"] == "active", body
 
 
+def test_every_switch_is_in_the_timeline(two_branches):
+    """Also one back to a branch that is as its last checkpoint has it."""
+
+    daemon, branch = two_branches
+
+    def entries(opened):
+        url = f"/frames/{daemon.frame_id}/action-timeline?branch_id={opened}"
+        groups = daemon.ok("GET", url)["groups"]
+        return [group["kind"] for group in groups].count("branch")
+
+    before = [entries(branch), entries(daemon.frame_id)]
+    for _ in range(3):
+        _there_and_back(daemon, branch)
+    after = [entries(branch), entries(daemon.frame_id)]
+    assert after == [count + 3 for count in before]
+
+
 def test_a_review_that_ran_on_while_its_branch_was_left_does_not_run_for_good(
     two_branches,
 ):

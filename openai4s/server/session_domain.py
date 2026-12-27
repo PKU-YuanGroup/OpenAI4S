@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 import stat
 import time
+import uuid
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -820,6 +821,8 @@ class SessionDomainService:
                 "root_frame_id": root_frame_id,
                 "branch_id": branch_id,
                 "checkpoint_id": checkpoint_id,
+                # Going back to a branch that has not changed is a switch as well.
+                "operation_id": f"switch-{uuid.uuid4().hex}",
                 "ok": True,
             }
         )
