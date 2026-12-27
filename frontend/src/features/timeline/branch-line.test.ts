@@ -19,6 +19,7 @@ import { project, sessions } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
 import { activeTab } from "../../stores/ui";
 import { loadArtifacts } from "../artifacts/load";
+import { forkFromCell } from "../execution/branch";
 import { branchT } from "../execution/copy";
 import { historyT } from "../messages/copy";
 import { FakeDoc, type FakeEl } from "../messages/fakeDom.testkit";
@@ -28,7 +29,7 @@ import { exportSessionPackage } from "../sessions/package";
 import { clearWsDebouncers, registerBuiltinHandlers } from "../ws/handlers";
 import { onEvent, resetWsHandlers } from "../ws/registry";
 import { actionErrorText, timelineT as t } from "./copy";
-import { installTimeline } from "./index";
+import { installTimeline, loadWorkbenchState, renderActionTimeline } from "./index";
 
 const ALT = "br-alt";
 const QUESTION = "Which dose fits best?";
@@ -132,6 +133,13 @@ async function revert(): Promise<void> {
 }
 const deleted = (...names: string[]) => branchT("branch.deletedFiles", names.join(", "));
 
+async function openTimeline(fid: string): Promise<void> {
+  void openConversation(fid, "p");
+  await settle();
+  activeTab.value = "timeline";
+  renderActionTimeline();
+}
+
 /** Whether a screen reader is told when this text changes (the nearest live region decides). */
 function announced(node: FakeEl | null): boolean {
   for (let at = node; at; at = at.parentNode) {
@@ -172,12 +180,9 @@ beforeEach(async () => {
   registerBuiltinHandlers();
   installTimeline();
   unbind = bindTranscriptLanguage();
-  sessions.value = [{ id: "f-1", name: "Assay", project_id: "p" }];
+  sessions.value = ["f-1", "f-2"].map((id) => ({ id, name: "Assay", project_id: "p" }));
   project.value = "p";
-  void openConversation("f-1", "p");
-  await settle();
-  activeTab.value = "timeline";
-  (globalThis as unknown as { renderActionTimeline: () => void }).renderActionTimeline();
+  await openTimeline("f-1");
 });
 
 afterEach(async () => {
@@ -241,6 +246,21 @@ describe("a line about a branch goes when it is no longer so", () => {
     await settle();
     expect(shown()).toBe(t("branch.undone"));
   });
+
+  it("is said of a branch that was open before as well, when the answer is faster than the event", async () => {
+    await press(t("branch.activate"));
+    switched("f-1"); // another window goes back
+    await settle();
+    answers["/activate"] = () => {
+      resetWsHandlers();
+      const own = switched(ALT);
+      registerBuiltinHandlers();
+      installTimeline();
+      return own;
+    };
+    await press(t("branch.activate"));
+    expect(shown()).toBe(branchT("branch.switched", "Fit"));
+  });
 });
 
 describe("why a branch action failed goes when the next one is started", () => {
@@ -268,6 +288,46 @@ describe("why a branch action failed goes when the next one is started", () => {
     answer(await serve("/frames/f-1/branches" + (path === "/activate" ? "/" + ALT : "") + path, "POST"));
     await settle();
     expect(shown()).not.toContain(why());
+  });
+
+  /** Asked for in the conversation or in the Notebook, beside the open panel. */
+  it.each([
+    ["a branch from a question", () => click(doc.querySelector("#messages .msg-fork-btn")!), () => historyT("history.forkMessage.busy")],
+    ["a branch from a Cell", () => void forkFromCell("f-1", "c-1"), () => ""],
+  ])("%s, in the panel as well", async (_what, fork, meanwhile) => {
+    const both = () => [shown().trim(), panelSays("timeline-error")];
+    answers["/branches/fork"] = () => cancelled;
+    fork();
+    await settle();
+    expect(both()).toEqual([refusal(), t("branch.actionFailed", why())]);
+    let answer: (value: Answer) => void = () => {};
+    answers["/branches/fork"] = () => new Promise((resolve) => (answer = resolve));
+    fork();
+    await settle();
+    expect(both()).toEqual([meanwhile(), ""]);
+    answer(ok({ branch_id: ALT, name: "Fit" }));
+    await settle();
+  });
+
+  it("and so does why a recovery action failed", async () => {
+    const actions = [{ id: "retry", enabled: true }];
+    answers["/recovery/actions"] = () => ok({ root_frame_id: "f-1", branch_id: "f-1", state: "failed", actions });
+    await loadWorkbenchState("f-1", true);
+    await settle();
+    const card = () => doc.querySelector("#dock-timeline .kind-recovery")!;
+    const retry = async () => {
+      click(card().querySelectorAll("button").find((node) => node.textContent === t("recovery.action.retry"))!);
+      await settle();
+      return [shown(), card().querySelector(".timeline-error")?.textContent || ""];
+    };
+    const failed = t("recovery.action.failed", why());
+    answers["/recovery/actions/retry"] = () => cancelled;
+    expect(await retry()).toEqual([line.errorPrefix() + failed, failed]);
+    let answer: (value: Answer) => void = () => {};
+    answers["/recovery/actions/retry"] = () => new Promise((resolve) => (answer = resolve));
+    expect(await retry()).toEqual(["", ""]);
+    answer(ok({ ok: true }));
+    await settle();
   });
 
   it("but not a line that somebody else wrote since", async () => {
@@ -333,6 +393,34 @@ describe("files that were deleted", () => {
     await settle();
     expect([shown(), panelSays("branch-files-gone")]).toEqual(["", ""]);
   });
+
+  it("are not named by either when another window was faster than the answer", async () => {
+    answers["/branches/revert"] = () => {
+      const own = reverted();
+      lost = [];
+      reverted();
+      return own;
+    };
+    await revert();
+    expect([shown(), panelSays("branch-files-gone")]).toEqual(["", ""]);
+  });
+
+  it("are not named again when they were back and are deleted once more", async () => {
+    await press(t("branch.activate"));
+    files = ["a.csv", "b.csv"];
+    await loadArtifacts("f-1");
+    files = [];
+    await loadArtifacts("f-1");
+    await settle();
+    expect([shown(), panelSays("branch-files-gone")]).toEqual([branchT("branch.switched", "Fit"), ""]);
+  });
+
+  it("are no longer named by either after a visit to another session, where nothing is told of this one", async () => {
+    await press(t("branch.activate"));
+    await openTimeline("f-2");
+    await openTimeline("f-1");
+    expect([shown(), panelSays("branch-files-gone")]).toEqual(["", ""]);
+  });
 });
 
 describe("the words follow the language as a whole", () => {
@@ -356,6 +444,18 @@ describe("the words follow the language as a whole", () => {
     expect(shown()).toBe(line.errorPrefix("zh") + says);
     await vi.advanceTimersByTimeAsync(8000);
     expect(shown()).toBe("");
+  });
+
+  it("in why the kernel was not restored", async () => {
+    answers["/activate"] = () => switched(ALT, "partial", { issues: [{ type: "missing_symbols", names: ["df"] }] });
+    await press(t("branch.activate"));
+    answers["/recovery/actions/restore"] = () => cancelled;
+    await press(branchT("branch.restoreKernel"));
+    await setLang("zh");
+    await settle();
+    const says = branchT("branch.restoreFailed", why());
+    expect(says).not.toMatch(/[A-Za-z]{3}/);
+    expect([shown(), panelSays("branch-kernel-gap")]).toEqual([line.errorPrefix("zh") + says, says + branchT("branch.restoreKernel")]);
   });
 
   it("and in the name of the main line", async () => {
@@ -405,6 +505,7 @@ describe("while the kernel is restored after a switch", () => {
     await press(branchT("branch.restoreKernel"));
     expect(!!button(branchT("branch.restoreKernel"))).toBe(false);
     expect(button(branchT("branch.restoring"))?.disabled).toBe(true);
+    expect(shown()).toBe(""); // not what the switch said
     answer({ status: 409, body: { ok: false, status: "partial", results: [{ issues: [{ type: "missing_symbols", names: ["model"] }] }] } });
     await settle();
     expect(button(branchT("branch.restoreKernel"))?.disabled).toBe(false);

@@ -18,7 +18,7 @@ import { askConfirm } from "../chrome/dialog";
 import { queueRefusalText } from "../chrome/queue-refusal";
 import { historyT } from "../messages/copy";
 import { publicText } from "../scrub/scrub";
-import { dropHint, hintRefusal, hintThroughReread } from "../timeline/api";
+import { dropHint, hintRefusal, hintThroughReread, laneCall } from "../timeline/api";
 import { actionErrorText, timelineT } from "../timeline/copy";
 import { api, ApiError } from "./api";
 import { branchT } from "./copy";
@@ -29,9 +29,13 @@ import {
   type ForkPresentation,
 } from "./conflict";
 
-/** The Timeline's branch-error banner: how to say it, or null for none. A new object, so a subscriber sees it change. */
+/**
+ * The Timeline's branch-error banner: how to say it, or null for none. A new
+ * object, so a subscriber sees it change; an open panel is drawn again.
+ */
 function setBranchError(say: (() => string) | null): void {
   workbenchErrors.value = { ...(workbenchErrors.value || {}), branchAction: say };
+  laneCall("renderActionTimeline");
 }
 
 /** A fork goes out: what the last branch action said goes, from the banner and from the status line. */

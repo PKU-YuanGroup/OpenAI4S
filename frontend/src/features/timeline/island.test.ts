@@ -1860,12 +1860,10 @@ describe("switching to another branch", () => {
     return { hints, asked };
   }
 
-  // The answer of a switch outlives a test: one that lost nothing takes its place, or
-  // the next test would begin with a repaint, when the list of files is emptied.
-  afterEach(async () => {
-    S.currentId = "frame-b";
-    stubApi(() => ({ ok: true, status: "active" }));
-    await activateSessionBranch("frame-b", { confirmed: true });
+  // What a switch lost goes with the session, or the next test would begin with
+  // a repaint, when the list of files is emptied.
+  afterEach(() => {
+    S.currentId = null;
   });
 
   it("asks first, saying the kernel's variables will be lost", async () => {
@@ -2016,10 +2014,10 @@ describe("switching to another branch", () => {
     artifacts.value = [{ filename: "again.csv" }, { filename: "gone.csv" }];
     frames.run();
     expect(gone()).toBeNull();
-    // Deleted once more: true again.
+    // Deleted once more, by somebody who knows it.
     artifacts.value = [{ filename: "gone.csv" }];
     frames.run();
-    expect(gone()).toBe(branchT("branch.deletedFiles", "again.csv"));
+    expect(gone()).toBeNull();
   });
 
   it("says something of the branch only until the next switch, whoever makes it", async () => {

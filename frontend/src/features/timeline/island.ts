@@ -27,7 +27,7 @@ import { branchT, provenanceT } from "../execution/copy";
 import { publicText } from "../scrub/scrub";
 import { artifacts, artifactsFrameGeneration, artifactsFrameId } from "../../stores/artifacts";
 import { pendingReplIdentity } from "../../stores/notebook";
-import { _openGen } from "../../stores/session";
+import { _openGen, currentId } from "../../stores/session";
 import { nbFindCell } from "../notebook/cells";
 import {
   invalidateKernelCache,
@@ -3266,7 +3266,7 @@ let branchAt = "";
 const toldMoves = new Set<string>();
 
 /** The answer of this window's last switch, revert or undo, while it names files that were deleted. */
-let branchDeleted: { frameId: string; branchId: string; at: string; since: number; result: unknown } | null = null;
+let branchDeleted: { branchId: string; at: string; since: number; result: unknown } | null = null;
 
 /** What is said of the open branch may have changed: on the status line, and in the panel. */
 function sayBranchAgain(): void {
@@ -3275,9 +3275,16 @@ function sayBranchAgain(): void {
 }
 [artifacts, artifactsFrameGeneration].forEach((list) =>
   (list as { subscribe(changed: () => void): unknown }).subscribe(() => {
-    if (branchDeleted) sayBranchAgain();
+    if (!branchDeleted) return;
+    // Once all are back the sentence is over: who deletes one of them again knows that.
+    if (!branchDeletedText(1)) branchDeleted = null;
+    sayBranchAgain();
   }),
 );
+// It goes with the session, like the line: what is done to the branch meanwhile is not told here.
+currentId.subscribe(() => {
+  branchDeleted = null;
+});
 
 /** The server says that the branch was switched or reverted, here or in another window. */
 export function noteBranchMove(branchId: string, checkpointId: string): void {
@@ -3293,7 +3300,7 @@ function ownBranchMove(branchId: string, checkpointId: string, result: unknown):
   const at = branchId + "/" + checkpointId;
   if (!toldMoves.has(at)) branchAt = at;
   branchDeleted = deletedFilesText(result, 1)
-    ? { frameId: S.currentId, branchId, at, since: _openGen.value, result }
+    ? { branchId, at, since: _openGen.value, result }
     : null;
   return at;
 }
@@ -3309,8 +3316,8 @@ const PANEL_DELETED_FILES = 8;
  */
 function branchDeletedText(most: number): string {
   const gone = branchDeleted;
-  if (!gone || gone.frameId !== S.currentId || gone.at !== branchAt) return "";
-  const read = artifactsFrameId.value === gone.frameId && artifactsFrameGeneration.value > gone.since;
+  if (!gone || gone.at !== branchAt) return "";
+  const read = artifactsFrameId.value === S.currentId && artifactsFrameGeneration.value > gone.since;
   const listed = read ? (artifacts.value as any[]) : [];
   return deletedFilesText(gone.result, most, listed.map((row) => row && row.filename));
 }
