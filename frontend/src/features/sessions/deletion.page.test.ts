@@ -27,6 +27,7 @@ import { clearWsDebouncers, registerBuiltinHandlers } from "../ws/handlers";
 import { onEvent, resetWsHandlers } from "../ws/registry";
 import { deleteSession } from "./actions";
 import { dropHint, hint } from "./chrome";
+import { openConversation as openNext } from "./conversation";
 import { forgetOwnDeletion, sessionDeletedElsewhereText } from "./deleted";
 import { loadSessions, renderSessions } from "./load";
 import { flash } from "./package";
@@ -85,7 +86,8 @@ beforeEach(async () => {
   rows = ["a", "b", "c"].map((id) => ({ id, project_id: "p", name: "Session " + id }));
   projectList = () => ({ projects: [{ project_id: "p", name: "Research" }] });
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
-    const reply = (httpStatus: number, body: object) => new Response(JSON.stringify(body), { status: httpStatus });
+    const reply = (httpStatus: number, body: object) =>
+      httpStatus ? new Response(JSON.stringify(body), { status: httpStatus }) : Promise.reject(new TypeError("Failed to fetch"));
     if (/\/projects(\?|$)/.test(String(url))) return reply(200, await projectList());
     if (init?.method !== "DELETE") return reply(200, { frames: rows, folders: folders.value, has_more: false });
     const id = /\/frames\/([^?]*)/.exec(String(url))![1]!;
@@ -287,42 +289,83 @@ describe("the status line of the open session", () => {
 });
 
 describe("why a session could not be deleted", () => {
-  const reason = () => "Error: " + t("toast.deleteFailed", refused.error);
+  const reason = () => t("toast.deleteFailed", refused.error);
 
   it("goes when the deletion is sent again, and stays away once it has worked", async () => {
-    void deleteSession("b");
-    await answer("b", 500, refused);
-    expect(line()).toBe(reason());
-    void deleteSession("b");
+    void deleteSession("a");
+    await answer("a", 500, refused);
+    expect(line()).toBe("Error: " + reason());
+    void deleteSession("a");
     expect(line()).toBe("");
-    await answer("b");
-    expect(inList()).toEqual(["a", "c"]);
+    await answer("a");
+    expect(inList()).toEqual(["b", "c"]);
     expect(line()).toBe("");
   });
 
   it("goes for the deletion of another session too, but not in place of a line that came since", async () => {
-    void deleteSession("b");
-    await answer("b", 500, refused);
+    void deleteSession("a");
+    await answer("a", 500, refused);
     void deleteSession("c");
     expect(line()).toBe("");
-    await answer("c", 500, refused);
-    expect(line()).toBe(reason());
+    void deleteSession("a");
+    await answer("a", 500, refused);
+    expect(line()).toBe("Error: " + reason());
     hint("Uploaded a.csv.");
-    void deleteSession("c");
-    await answer("c");
+    void deleteSession("a");
+    await answer("a", 409, jobs);
     expect(line()).toBe("Uploaded a.csv.");
   });
 
-  it("is a notice under the open sidebar of a narrow window, and the line below stays as it was", async () => {
-    narrow = true;
-    hint("Running…", false, true);
-    void deleteSession("b");
+  // It took the place of "Waiting for your approval…" on the line of the open one.
+  it.each([
+    ["another session", "b", false],
+    ["the open one, under the sidebar of a narrow window", "a", true],
+  ])("is a notice for %s, and the line stays as it was", async (_what, id, sidebar) => {
+    narrow = sidebar;
+    hint("Uploaded a.csv.");
+    void deleteSession(id);
+    await answer(id, 500, refused);
+    expect(dialogs.notices).toEqual([reason()]);
+    expect(line()).toBe("Uploaded a.csv.");
+  });
+});
+
+// "Delete failed: Failed to fetch" was said of a session that was gone, and the page stayed in it.
+describe("a deletion that worked, though its answer was lost", () => {
+  const lost = async (id: string) => {
+    void deleteSession(id);
     await seconds(2);
-    expect(line()).toBe(" Running…");
-    expect(shows("b")).toEqual(deleting(says.en));
-    await answer("b", 500, refused);
-    expect(dialogs.notices).toEqual([t("toast.deleteFailed", refused.error)]);
-    expect(line()).toBe(" Running…");
+    onEvent({ type: "session_status", frame_id: id, project_id: "p", status: "deleted" });
+    rows = rows.filter((one) => one.id !== id);
+    await answer(id, 0);
+  };
+  beforeEach(() => {
+    resetWsHandlers();
+    registerBuiltinHandlers();
+    vi.mocked(openNext).mockClear();
+  });
+  afterEach(() => {
+    clearWsDebouncers();
+    resetWsHandlers();
+  });
+
+  it("is reported as no failure", async () => {
+    await lost("b");
+    expect([dialogs.notices, line(), inList()]).toEqual([[], "", ["a", "c"]]);
+    expect(openNext).not.toHaveBeenCalled();
+  });
+
+  it("leaves the session when it was the open one", async () => {
+    await lost("a");
+    expect([dialogs.notices, line(), inList()]).toEqual([[], "", ["b", "c"]]);
+    expect(openNext).toHaveBeenCalledExactlyOnceWith("b", "p");
+  });
+
+  it("is a failure when nothing says that it is gone", async () => {
+    void deleteSession("b");
+    await answer("b", 0);
+    expect(dialogs.notices).toEqual([t("toast.deleteFailed", "Failed to fetch")]);
+    expect(inList()).toEqual(["a", "b", "c"]);
   });
 });
 

@@ -21,7 +21,7 @@ vi.mock("./load", () => ({
 }));
 vi.mock("./chrome", () => {
   const hint = vi.fn();
-  return { hint, dropHint: vi.fn(), hintRefusal: vi.fn((say: () => string) => hint(say(), true)), reportFailure: vi.fn() };
+  return { hint, dropHint: vi.fn(), reportFailure: vi.fn() };
 });
 vi.mock("../chrome/dialog", async (original) => ({ ...(await original<object>()), showNotice: vi.fn(async () => undefined) }));
 vi.mock("../messages/open", () => ({ openConversation: vi.fn(), recoverConversation: vi.fn(async () => undefined) }));
@@ -50,7 +50,7 @@ import { loadProjects, loadSessions, loadSessionsForScope } from "./load";
 import { beginNavigation } from "./navigation";
 import { _openGen, currentId, folders, openedFrameId, project, projects, sessions } from "../../stores/session";
 import { recoverConversation } from "../messages/open";
-import { hint, hintRefusal } from "./chrome";
+import { hint } from "./chrome";
 import { showNotice } from "../chrome/dialog";
 import { showDashboard } from "./dashboard";
 import { newSession } from "./conversation";
@@ -1343,30 +1343,20 @@ describe("deleting a project from its settings", () => {
     expect(button().focus).toHaveBeenCalledTimes(calls);
   });
 
+  // Saving the history can take ten seconds. The start page hides the status line,
+  // and in a session it tells of that one: that it waits for an approval, for one.
   it.each([
     ["Escape, which only hides it", () => dialog().classList.add("hidden")],
     ["Cancel", () => closeProjectModal()],
-  ])("reports a refusal on the status line after the dialog was closed with %s", async (_how, close) => {
+  ])("reports a refusal in a dialog of its own after this one was closed with %s", async (_how, close) => {
     const { answer, deleting } = holdDeletion();
     close();
     answer.reject(other());
     await deleting;
-    expect(hint).toHaveBeenCalledExactlyOnceWith(otherText(), true);
-    expect(reason().textContent).toBe("");
-    expect(button().focus).not.toHaveBeenCalled();
-  });
-
-  // Saving the history can take ten seconds, which is time enough to go home.
-  it("reports a refusal in a dialog of its own on the start page, which hides the status line", async () => {
-    const { answer, deleting } = holdDeletion();
-    closeProjectModal();
-    nodes["#workspace"]!.classList.add("hidden");
-    const { hintRefusal: real } = await vi.importActual<typeof import("./chrome")>("./chrome");
-    vi.mocked(hintRefusal).mockImplementationOnce(real);
-    answer.reject(other());
-    await deleting;
     expect(showNotice).toHaveBeenCalledExactlyOnceWith(otherText());
     expect(hint).not.toHaveBeenCalled();
+    expect(reason().textContent).toBe("");
+    expect(button().focus).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -1378,7 +1368,7 @@ describe("deleting a project from its settings", () => {
     refused.answer.reject(other());
     await refused.deleting;
     expect(reason().textContent).toBe("");
-    expect(hint).toHaveBeenCalledExactlyOnceWith(otherText(), true);
+    expect(showNotice).toHaveBeenCalledExactlyOnceWith(otherText());
     expect(isOpen()).toBe(true);
 
     openProjectModal({ project_id: "p", name: "Research", folder_path: "/research" });

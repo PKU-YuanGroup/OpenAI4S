@@ -139,8 +139,9 @@ export async function sendDeletion(path: string, kind: DeletedKind, own = ""): P
       await api(path + query, { method: "DELETE" });
       gone = true;
     } catch (error) {
-      if (own) forgetOwnDeletion(own);
-      throw error;
+      // When its event has come, it is gone, and only the answer was lost.
+      gone = forgetOwnDeletion(own);
+      if (!gone) throw error;
     } finally {
       answered?.(gone);
     }

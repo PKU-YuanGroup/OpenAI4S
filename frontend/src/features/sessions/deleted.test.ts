@@ -62,10 +62,6 @@ describe("SYNC-17: a session deleted in another tab", () => {
     await settle();
     expect(open).not.toHaveBeenCalled();
     expect(hint).not.toHaveBeenCalled();
-    // The mark is spent: a later deletion of the same id elsewhere is news.
-    onEvent({ type: "session_status", frame_id: "f-open", project_id: "p", status: "deleted" });
-    await settle();
-    expect(open).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the notice off once the user has moved on", async () => {

@@ -14,7 +14,7 @@ import { _openGen, _titleName, currentId, folders, project, sessions } from "../
 import { exploreMode, pendingExecutionId, planMode, running } from "../../stores/stream";
 import { API, api, apiErrorText } from "./api";
 import { hint, hintRefusal, openMenu, reportFailure, type MenuItem } from "./chrome";
-import { askConfirm, askText } from "../chrome/dialog";
+import { askConfirm, askText, showNotice } from "../chrome/dialog";
 import { deletionRefusalText, sendDeletion } from "./deletion";
 import { isChildFrame } from "./frameKind";
 import { buildSkillBody, procedureSteps } from "./skill-draft";
@@ -736,7 +736,10 @@ export async function deleteSession(fid: string): Promise<void> {
     if (!(await sendDeletion("/frames/" + fid, "session", fid))) return;
   } catch (e) {
     const row = (sessions.value as SessionLike[]).find((f) => f.id === fid);
-    hintRefusal(() => deletionRefusalText("session", row?.project_id || project.value, e), "deletion");
+    const why = () => deletionRefusalText("session", row?.project_id || project.value, e);
+    // The status line is the open session's.
+    if (fid === currentId.value) hintRefusal(why, "deletion");
+    else void showNotice(why());
     return;
   }
   // Its row goes at once, also where it is pinned: a refresh takes its time, one
@@ -744,19 +747,18 @@ export async function deleteSession(fid: string): Promise<void> {
   const others = (rows: SessionLike[]) => rows.filter((f) => f.id !== fid);
   sessions.value = others(sessions.value as SessionLike[]);
   pinnedRows.value = others(pinnedRows.value);
-  await loadSessions();
-  // Not when another session or the start page was opened while the list was read:
-  // that is where the person is now.
+  // It is left at once as well, for the first one that is there: nothing can be sent
+  // to it any more. Not when the person has opened something else meanwhile.
   if (fid === currentId.value) {
-    let ss = (sessions.value as SessionLike[]).filter((f) => f.id !== fid);
-    if (project.value) ss = ss.filter((f) => f.project_id === project.value);
-    if (ss.length && ss[0]?.id) void openConversation(ss[0].id, ss[0].project_id);
+    const next = (sessions.value as SessionLike[]).find((f) => !project.value || f.project_id === project.value);
+    if (next?.id) void openConversation(next.id, next.project_id);
     else {
       clearConversationChrome();
       artifacts.value = [];
       callLane("renderFilesGrid");
     }
   }
+  await loadSessions();
 }
 
 export async function duplicateSession(fid: string): Promise<void> {

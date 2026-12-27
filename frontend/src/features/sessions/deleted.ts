@@ -22,18 +22,22 @@ export function sessionDeletedElsewhereText(): string {
 }
 
 /**
- * Deletions this tab started, of a session or of a project with its sessions.
- * It moves on by itself, and the events for that deletion -- which can arrive
- * before the DELETE's response -- must not also say it happened somewhere else.
+ * Deletions this tab started, of a session or of a project with its sessions,
+ * and whether an event has said that it is gone. The tab moves on by itself,
+ * and those events -- which can arrive before the DELETE's response -- must not
+ * also say it happened somewhere else.
  */
-const ownDeletions = new Set<string>();
+const ownDeletions = new Map<string, boolean>();
 
 export function expectOwnDeletion(id: string): void {
-  ownDeletions.add(id);
+  ownDeletions.set(id, false);
 }
 
-export function forgetOwnDeletion(id: string): void {
+/** Its request has failed. True when it is gone all the same: the server sends the event after that. */
+export function forgetOwnDeletion(id: string): boolean {
+  const gone = ownDeletions.get(id) === true;
   ownDeletions.delete(id);
+  return gone;
 }
 
 type OpenConversation = (fid: string, pid: string | null, options: { gone: true }) => unknown;
@@ -44,10 +48,9 @@ type OpenConversation = (fid: string, pid: string | null, options: { gone: true 
  * composer without clearing it and offers the way back; the hint says why.
  */
 export async function leaveDeletedSession(fid: string, projectId?: string | null): Promise<void> {
-  if (!fid || ownDeletions.delete(fid)) return;
-  // One event for each session of a project, so its id stays for the next.
-  if (projectId && ownDeletions.has(projectId)) return;
-  if (currentId.value !== fid) return;
+  const own = [fid, projectId || ""].find((id) => ownDeletions.has(id));
+  if (own) ownDeletions.set(own, true);
+  if (!fid || own || currentId.value !== fid) return;
   // Out of the list, which the open draws again: the next reading of it is not there yet.
   const rows = sessions.value as Array<{ id?: unknown }>;
   if (Array.isArray(rows) && rows.some((row) => row?.id === fid)) {
