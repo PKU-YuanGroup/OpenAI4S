@@ -429,6 +429,9 @@ async function runEngine(engineName) {
         await dialog.waitFor({ state: "hidden" });
         await remove();
         await dialog.waitFor({ state: "hidden" });
+        // Its session was open, so the page goes home when it has read the list
+        // again. Until then it is not ready for the check below, which opens one.
+        await page.locator("#dashboard").waitFor();
         const listed = await api("/projects");
         if (listed.body.projects.some((row) => row.project_id === project)) throw new Error("the project is still listed");
         return "refused, unlinked, deleted";

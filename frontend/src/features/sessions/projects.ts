@@ -613,11 +613,14 @@ export async function deleteProject(id: string): Promise<void> {
   try {
     await api("/projects/" + id, { method: "DELETE" });
     if (editingProject.value === id) closeProjectModal();
+    const gen = _openGen.value;
     await loadProjects();
-    if (project.value === id) {
+    if (project.value !== id) renderProjMenu();
+    else if (_openGen.value === gen) {
+      // Not when a session was opened meanwhile: that is where the person is now.
       project.value = null;
       showDashboard();
-    } else renderProjMenu();
+    }
   } catch (e) {
     const text = deletionRefusalText(id, e);
     if (shown()) showProjectModalError(text);

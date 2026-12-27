@@ -42,7 +42,8 @@ import {
   renderProjMenu,
   submitProjectModal,
 } from "./projects";
-import { loadSessions, loadSessionsForScope } from "./load";
+import { loadProjects, loadSessions, loadSessionsForScope } from "./load";
+import { beginNavigation } from "./navigation";
 import { _openGen, currentId, folders, openedFrameId, project, projects, sessions } from "../../stores/session";
 import { recoverConversation } from "../messages/open";
 import { hint } from "./chrome";
@@ -1368,6 +1369,20 @@ describe("deleting a project from its settings", () => {
     await deleted.deleting;
     expect(isOpen()).toBe(true);
     expect(showDashboard).toHaveBeenCalledOnce();
+  });
+
+  // The page goes home when the list of projects has been read again. A session
+  // that was opened meanwhile stayed hidden behind the start page.
+  it("stays with a session that was opened while the list was read again", async () => {
+    const read = deferred();
+    vi.mocked(loadProjects).mockImplementationOnce(async () => { await read.promise; });
+    vi.mocked(api).mockResolvedValueOnce({ ok: true });
+    const deleting = deleteProject("p");
+    await vi.waitFor(() => expect(loadProjects).toHaveBeenCalled());
+    beginNavigation();
+    read.resolve(undefined);
+    await deleting;
+    expect(showDashboard).not.toHaveBeenCalled();
   });
 
   it("closes the dialog and says nothing once the project is deleted", async () => {
