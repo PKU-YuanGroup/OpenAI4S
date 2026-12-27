@@ -968,6 +968,45 @@ def test_what_was_added_beside_the_files_is_there_again(two_branches, add):
         assert seen() == left
 
 
+def test_a_step_is_on_the_branch_that_was_open(two_branches):
+    """A review and a Notebook Cell need no question on their branch."""
+
+    daemon, branch = two_branches
+    store, main_line = daemon.store, daemon.frame_id
+
+    def step(name):
+        time.sleep(0.002)  # They go by the millisecond.
+        store.add_step(step_id=name, frame_id=main_line, kind="review", status="done")
+
+    def question(text):
+        time.sleep(0.002)
+        store.add_message(
+            root_frame_id=main_line,
+            branch_id=store.active_session_branch(main_line),
+            role="user",
+            content=text,
+        )
+
+    def seen():
+        rows = daemon.ok("GET", f"/frames/{main_line}/steps")["steps"]
+        return [row["step_id"] for row in rows]
+
+    question("on the main line")
+    step("main-1")
+    for turn in (1, 2):
+        assert daemon.open(branch)[0] == 200
+        step(f"branch-{turn}")
+        question("on the branch")
+        assert daemon.open(main_line)[0] == 200
+        step(f"main-{turn + 1}")
+
+    for _ in range(2):
+        assert seen() == ["main-1", "main-2", "main-3"]
+        assert daemon.open(branch)[0] == 200
+        assert seen() == ["branch-1", "branch-2"]
+        assert daemon.open(main_line)[0] == 200
+
+
 def test_a_look_at_another_branch_leaves_no_checkpoint(two_branches):
     """The list has an end, and these would push out the person's own ones."""
 

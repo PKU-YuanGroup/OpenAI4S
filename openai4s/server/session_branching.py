@@ -1755,11 +1755,12 @@ def project_branch_steps(
 
     Steps carry no branch and no cursor, so activating a branch forked at the
     second question still showed every step card the original branch wrote
-    after that point. A step belongs to the branch of the latest user message
-    written before it (turns run one at a time per session, and every turn
-    starts with one), and it is part of a checkpoint's history when it was
-    written no later than that checkpoint: the same append-only projection the
-    messages and cells use, with the checkpoint's own time as the cursor.
+    after that point. A step belongs to the branch that was open when it was
+    written: that of the latest user message before it, or the one that a later
+    switch opened. A review and a Notebook Cell need no message. A step is part
+    of a checkpoint's history when it was written no later than that checkpoint:
+    the same append-only projection the messages and cells use, with the
+    checkpoint's own time as the cursor.
     """
 
     import bisect
@@ -1767,16 +1768,28 @@ def project_branch_steps(
     from openai4s.storage.branch_projection import project_branch_records
 
     selected = branch_id or store.active_session_branch(root_frame_id)
-    users = sorted(
+    opened = [
         (int(message.get("created_at") or 0), str(message.get("branch_id") or ""))
         for message in store.list_message_boundaries(root_frame_id, limit=None)
         if message.get("role") == "user"
-    )
-    times = [at for at, _branch in users]
+    ]
+    for branch in store.list_session_branches(root_frame_id):
+        name = str(branch["branch_id"])
+        for group in store.list_action_groups(
+            root_frame_id, branch_id=name, kind="branch"
+        ):
+            if any(
+                (event.get("canonical_arguments") or {}).get("type")
+                == "branch_activated"
+                for event in group.get("events") or ()
+            ):
+                opened.append((int(group.get("created_at") or 0), name))
+    opened.sort(key=lambda item: item[0])
+    times = [at for at, _branch in opened]
     local: dict[str, list[dict[str, Any]]] = {}
     for step in steps:
         index = bisect.bisect_right(times, int(step.get("created_at") or 0)) - 1
-        owner = (users[index][1] if index >= 0 else "") or root_frame_id
+        owner = (opened[index][1] if index >= 0 else "") or root_frame_id
         local.setdefault(owner, []).append(step)
     return project_branch_records(
         store,

@@ -577,7 +577,9 @@ What else changes:
   Cell that was running when OpenAI4S was stopped or crashed, or when its kernel
   was stopped or died, no longer keeps the variables of the session from being
   restored. A review that had not ended when you left its branch no longer looks as
-  if it ran for good when you come back.
+  if it ran for good when you come back. A review that you ask for right after a
+  switch, before any new message, is shown on that branch; in 1.0.4 no branch showed
+  it.
 - **Going back to a checkpoint with a file that you have deleted since.** In 1.0.4
   this failed with `internal error`, and the session then refused every message, Cell
   and upload (`423`), also after a restart. It works now, and the page names the file
