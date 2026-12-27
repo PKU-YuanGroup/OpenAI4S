@@ -452,15 +452,21 @@ What else changes:
   Save, then delete. The files in the folder are kept. In 1.0.4 the dialog covered
   the reason, so Delete seemed to do nothing.
 - **A project folder that does not answer.** From 0.3.1 to 1.0.4, one project
-  folder that did not answer, such as one on a network drive that was cut off,
-  held up every project: nothing more was saved to the other folders, and each
-  deletion of a session or a project waited ten seconds and was refused, also
-  where no folder was linked. Removing the path of that folder did not help
-  while another project had one. Now it holds up only its own project. Its
-  sessions are still kept while they cannot be saved, and are deleted at once
-  when the path has been removed. One limit is left: for the ten seconds that a
-  deletion of that project waits for the folder, no other project can be
-  deleted, because only one is deleted at a time.
+  folder that did not answer, such as one on a network drive that was cut off, held
+  up every project: nothing more was saved to the other folders, and each deletion
+  of a session or a project waited ten seconds and was refused, also where no
+  folder was linked. Removing the path of that folder did not help while another
+  project had one. Now it holds up only its own project. Its sessions are still
+  kept while they cannot be saved, and are deleted at once when the path has been
+  removed. One limit is left: for the ten seconds that a deletion of that project
+  waits for the folder, no other project can be deleted, because only one is
+  deleted at a time. A crash, or a stop while a slow drive was being written to,
+  could also leave a folder in a state in which nothing more was saved to it and
+  nothing in its project could be deleted. A save that is cut off no longer does
+  that, and a folder that 1.0.4 has left like this is saved to again. A session in
+  such a project that you delete while OpenAI4S is stopping is now kept, and the
+  page says why, if it can no longer be saved. 1.0.4 deleted it, and its last
+  messages and files were missing from the folder.
 - **What a stop cancels.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
