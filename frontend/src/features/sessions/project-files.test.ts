@@ -19,7 +19,10 @@ vi.mock("./load", () => ({
   loadSessionsForScope: vi.fn(async () => ({ status: "loaded", rows: [] })),
   normalizeProjectQuery: (q: string) => q, sessionListScope: vi.fn(),
 }));
-vi.mock("./chrome", () => ({ hint: vi.fn(), reportFailure: vi.fn() }));
+vi.mock("./chrome", () => {
+  const hint = vi.fn();
+  return { hint, hintLine: () => null, hintRefusal: vi.fn((say: () => string) => hint(say(), true)), reportFailure: vi.fn() };
+});
 vi.mock("../chrome/dialog", async (original) => ({ ...(await original<object>()), showNotice: vi.fn(async () => undefined) }));
 vi.mock("../messages/open", () => ({ openConversation: vi.fn(), recoverConversation: vi.fn(async () => undefined) }));
 
@@ -47,7 +50,7 @@ import { loadProjects, loadSessions, loadSessionsForScope } from "./load";
 import { beginNavigation } from "./navigation";
 import { _openGen, currentId, folders, openedFrameId, project, projects, sessions } from "../../stores/session";
 import { recoverConversation } from "../messages/open";
-import { hint } from "./chrome";
+import { hint, hintRefusal } from "./chrome";
 import { showNotice } from "../chrome/dialog";
 import { showDashboard } from "./dashboard";
 import { newSession } from "./conversation";
@@ -1358,6 +1361,8 @@ describe("deleting a project from its settings", () => {
     const { answer, deleting } = holdDeletion();
     closeProjectModal();
     nodes["#workspace"]!.classList.add("hidden");
+    const { hintRefusal: real } = await vi.importActual<typeof import("./chrome")>("./chrome");
+    vi.mocked(hintRefusal).mockImplementationOnce(real);
     answer.reject(other());
     await deleting;
     expect(showNotice).toHaveBeenCalledExactlyOnceWith(otherText());

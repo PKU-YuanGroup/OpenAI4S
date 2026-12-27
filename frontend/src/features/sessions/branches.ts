@@ -22,7 +22,7 @@ import { askConfirm } from "../chrome/dialog";
 import { branchDisplayName } from "../execution/branch";
 import { branchT } from "../execution/copy";
 import { ApiError, apiErrorText } from "./api";
-import { hint } from "./chrome";
+import { hint, hintRefusal } from "./chrome";
 import { branchDeleteCopy } from "./copy";
 import { sendDeletion } from "./deletion";
 import { $, el } from "./dom";
@@ -128,7 +128,7 @@ export async function deleteSessionBranch(fid: string, branchId: string, name: s
     if (currentId.value === fid) hint(branchDeleteCopy("branchDelete.done", name));
   } catch (error) {
     stale = error instanceof ApiError && error.code === "branch_not_found";
-    if (currentId.value === fid) hint(deleteRefusal(error, name), true);
+    if (currentId.value === fid) hintRefusal(() => deleteRefusal(error, name));
   } finally {
     deleting.delete(key);
   }

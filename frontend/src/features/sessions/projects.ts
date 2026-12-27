@@ -1,6 +1,5 @@
 /** Projects: menu, modal, research view. app.js:6767-6913, 6840-6861. */
 
-import { showNotice } from "../chrome/dialog";
 import { publicText } from "../scrub/scrub";
 import { actionTimelineCard } from "../timeline/island";
 import type { TimelineGroup } from "../timeline/types";
@@ -15,11 +14,11 @@ import {
 } from "../../stores/session";
 import { _modalMode } from "../../stores/ui";
 import { API } from "../../base-path";
-import { api, apiErrorText } from "./api";
+import { api } from "./api";
 import { binds } from "./binds";
-import { hint, reportFailure } from "./chrome";
+import { hint, hintRefusal, reportFailure } from "./chrome";
 import { showDashboard, showWorkspace } from "./dashboard";
-import { sendDeletion } from "./deletion";
+import { deletionRefusalText, sendDeletion } from "./deletion";
 import { $, closeModalEl, el, openModalEl } from "./dom";
 import { iconEl } from "./icon";
 import { callLane } from "./lane";
@@ -588,19 +587,6 @@ export async function submitProjectModal(): Promise<void> {
 }
 
 /**
- * Before it deletes a linked project, the server saves the local history into
- * the folder once more, and keeps the project when it cannot. Unlinking the
- * folder drops that save. A project with no folder can get the same refusal,
- * while another project's folder does not answer: it has nothing to unlink.
- */
-function deletionRefusalText(id: string, error: unknown): string {
-  const detail = apiErrorText(error);
-  const unsaved = (error as { code?: unknown } | null)?.code === "project_history_save_failed";
-  const linked = (projects.value as ProjectLike[]).some((p) => (p.project_id || p.id) === id && p.folder_path);
-  return t("toast.deleteFailed", unsaved && linked ? projectFilesCopy("deleteHistoryUnsaved", detail) : detail);
-}
-
-/**
  * A refusal is shown inside the dialog, which stays open and covers the status
  * line. Stopping what the project still runs can take seconds, so the button
  * takes no second click meanwhile. The person may also have left the dialog by
@@ -613,7 +599,7 @@ export async function deleteProject(id: string): Promise<void> {
   if (btn) btn.disabled = true;
   showProjectModalError("");
   try {
-    if (!(await sendDeletion("/projects/" + id, "project"))) return;
+    if (!(await sendDeletion("/projects/" + id, "project", id))) return;
     if (editingProject.value === id) closeProjectModal();
     const gen = _openGen.value;
     await loadProjects();
@@ -624,11 +610,8 @@ export async function deleteProject(id: string): Promise<void> {
       showDashboard();
     }
   } catch (e) {
-    const text = deletionRefusalText(id, e);
-    if (shown()) showProjectModalError(text);
-    // The status line belongs to a session, and the start page hides it.
-    else if ($("#workspace")?.classList.contains("hidden")) void showNotice(text);
-    else hint(text, true);
+    if (shown()) showProjectModalError(deletionRefusalText("project", id, e));
+    else hintRefusal(() => deletionRefusalText("project", id, e));
   } finally {
     if (btn) {
       btn.disabled = false;

@@ -11,6 +11,7 @@
 import { LANG } from "../../i18n/runtime";
 import { currentId, project, sessions } from "../../stores/session";
 import { hint } from "./chrome";
+import { loadProjects } from "./load";
 
 const COPY: Record<"en" | "zh", string> = {
   en: "This session was deleted in another window or tab. Nothing more can be sent to it; anything you typed is still in the message box.",
@@ -22,18 +23,18 @@ export function sessionDeletedElsewhereText(): string {
 }
 
 /**
- * Deletions this tab started. Its own `deleteSession` moves on to the next
- * session, and the event for that deletion -- which can arrive before the
- * DELETE's response -- must not also say it happened somewhere else.
+ * Deletions this tab started, of a session or of a project with its sessions.
+ * It moves on by itself, and the events for that deletion -- which can arrive
+ * before the DELETE's response -- must not also say it happened somewhere else.
  */
 const ownDeletions = new Set<string>();
 
-export function expectOwnDeletion(fid: string): void {
-  ownDeletions.add(fid);
+export function expectOwnDeletion(id: string): void {
+  ownDeletions.add(id);
 }
 
-export function forgetOwnDeletion(fid: string): void {
-  ownDeletions.delete(fid);
+export function forgetOwnDeletion(id: string): void {
+  ownDeletions.delete(id);
 }
 
 type OpenConversation = (fid: string, pid?: string | null) => unknown;
@@ -45,6 +46,8 @@ type OpenConversation = (fid: string, pid?: string | null) => unknown;
  */
 export async function leaveDeletedSession(fid: string, projectId?: string | null): Promise<void> {
   if (!fid || ownDeletions.delete(fid)) return;
+  // One event for each session of a project, so its id stays for the next.
+  if (projectId && ownDeletions.has(projectId)) return;
   if (currentId.value !== fid) return;
   // Out of the list first: an open finds the row there and would read the
   // deleted session's (empty) history instead of asking whether it exists.
@@ -52,6 +55,9 @@ export async function leaveDeletedSession(fid: string, projectId?: string | null
   if (Array.isArray(rows) && rows.some((row) => row?.id === fid)) {
     sessions.value = rows.filter((row) => row?.id !== fid);
   }
+  // Its project may be gone too: the not-found view offers one that is listed.
+  await loadProjects();
+  if (currentId.value !== fid) return;
   const open = (globalThis as Record<string, unknown>).openConversation;
   if (typeof open !== "function") return;
   try {

@@ -19979,15 +19979,17 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 pid = m.group(1)
                 if method == "DELETE":
                     caller = getattr(self, "_team_identity", None)
-                    self._json(
-                        runner.delete_project(
-                            pid,
-                            leave_remote_jobs=leaves_remote_jobs(q),
-                            may_name=lambda root: team_policy.may_use_session(
-                                store, caller, root
-                            ),
-                        )
+                    sessions = store.project_session_ids(pid)
+                    result = runner.delete_project(
+                        pid,
+                        leave_remote_jobs=leaves_remote_jobs(q),
+                        may_name=lambda root: team_policy.may_use_session(
+                            store, caller, root
+                        ),
                     )
+                    # Another window may be showing one of them.
+                    _announce_deleted(hub, sessions, pid)
+                    self._json(result)
                     return
                 if method in ("PUT", "PATCH"):
                     # An UPDATE naming no row succeeds, and `_project_json({})`
@@ -20332,14 +20334,8 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     deleted = store.get_frame(fid) or {}
                     runner.delete_session(fid, leave_remote_jobs=leaves_remote_jobs(q))
                     # Other tabs' sidebars drop the row without a reload.
-                    notify = getattr(hub, "notify_directory", None)
-                    if callable(notify) and deleted:
-                        project_id = deleted.get("project_id")
-                        notify(
-                            fid,
-                            project_id,
-                            _session_status_event(fid, project_id, "deleted"),
-                        )
+                    if deleted:
+                        _announce_deleted(hub, [fid], deleted.get("project_id"))
                     self._json({"ok": True})
                     return
             m = re.fullmatch(r"/frames/([^/]+)/messages", sub)
@@ -24501,6 +24497,16 @@ def _session_status_event(
         "project_id": project_id,
         "status": status,
     }
+
+
+def _announce_deleted(
+    hub: Any, root_frame_ids: list[str], project_id: str | None
+) -> None:
+    """Tell the other windows: a sidebar drops the row, an open session is left."""
+    notify = getattr(hub, "notify_directory", None)
+    if callable(notify):
+        for fid in root_frame_ids:
+            notify(fid, project_id, _session_status_event(fid, project_id, "deleted"))
 
 
 def _session_is_unused(store: Store, fj: dict) -> bool:

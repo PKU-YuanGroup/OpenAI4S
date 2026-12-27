@@ -13,9 +13,9 @@ import { defaultModelName, models } from "../../stores/customize";
 import { _openGen, _titleName, currentId, folders, project, sessions } from "../../stores/session";
 import { exploreMode, pendingExecutionId, planMode, running } from "../../stores/stream";
 import { API, api, apiErrorText } from "./api";
-import { hint, openMenu, reportFailure, type MenuItem } from "./chrome";
+import { hint, hintRefusal, openMenu, reportFailure, type MenuItem } from "./chrome";
 import { askConfirm, askText } from "../chrome/dialog";
-import { sendDeletion } from "./deletion";
+import { deletionRefusalText, sendDeletion } from "./deletion";
 import { isChildFrame } from "./frameKind";
 import { buildSkillBody, procedureSteps } from "./skill-draft";
 import { openRunLocationDialog } from "./compute";
@@ -615,6 +615,7 @@ export function sessionMenu(anchor: Element, fid: string): void {
       icon: "trash-2",
       danger: true,
       onClick: async () => {
+        if (deleting.has(fid)) return;
         if (await askConfirm(t("confirm.deleteSession"), { danger: true, okLabel: t("common.delete") }))
           void deleteSession(fid);
       },
@@ -729,12 +730,20 @@ export async function renameFrame(fid: string): Promise<void> {
   ct?.select();
 }
 
+/** Sessions whose deletion was sent and is not answered yet: it can take a minute. */
+const deleting = new Set<string>();
+
 export async function deleteSession(fid: string): Promise<void> {
+  if (deleting.has(fid)) return;
+  deleting.add(fid);
   try {
     if (!(await sendDeletion("/frames/" + fid, "session", fid))) return;
   } catch (e) {
-    hint(t("toast.deleteFailed", apiErrorText(e)), true);
+    const row = (sessions.value as SessionLike[]).find((f) => f.id === fid);
+    hintRefusal(() => deletionRefusalText("session", row?.project_id || project.value, e));
     return;
+  } finally {
+    deleting.delete(fid);
   }
   const read = await loadSessions();
   if (read.status !== "loaded") {

@@ -12,17 +12,31 @@ vi.mock("../chrome/dialog", () => ({
   askText: vi.fn(),
   showNotice: vi.fn(),
 }));
-vi.mock("./chrome", () => ({ hint: vi.fn(), openMenu: vi.fn(), ensureActivateKeys: vi.fn(), reportFailure: vi.fn() }));
+const status = vi.hoisted(() => ({ line: null as null | { text: string } }));
+vi.mock("./chrome", () => {
+  const hint = vi.fn((text?: string | null, _err?: boolean, _spin?: boolean) => {
+    status.line = text ? { text } : null;
+  });
+  return {
+    hint,
+    hintLine: () => status.line,
+    hintRefusal: vi.fn((say: () => string) => hint(say(), true)),
+    openMenu: vi.fn(),
+    ensureActivateKeys: vi.fn(),
+    reportFailure: vi.fn(),
+  };
+});
 vi.mock("./conversation", () => ({ openConversation: vi.fn(), resumeWatch: vi.fn() }));
 vi.mock("./dashboard", () => ({ showDashboard: vi.fn(), showWorkspace: vi.fn() }));
 
-import { setLang } from "../../i18n";
-import { currentId, editingProject, project, sessions } from "../../stores/session";
+import { setLang, t } from "../../i18n";
+import { currentId, editingProject, project, projects, sessions } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
-import { deleteSession } from "./actions";
+import { deleteSession, sessionMenu } from "./actions";
 import { deleteSessionBranch } from "./branches";
-import { hint } from "./chrome";
+import { hint, hintRefusal, openMenu } from "./chrome";
 import { leaveDeletedSession } from "./deleted";
+import { DELETING_HINT_MS } from "./deletion";
 import { deleteProject } from "./projects";
 
 const LEAVE = "?leave_remote_jobs=1";
@@ -47,7 +61,9 @@ beforeEach(async () => {
   resetStoreFields();
   await setLang("en");
   askConfirm.mockReset().mockResolvedValue(false);
-  vi.mocked(hint).mockReset();
+  vi.mocked(hint).mockClear();
+  vi.mocked(hintRefusal).mockClear();
+  status.line = null;
   sent = [];
   reads = [];
   whileDeleting = () => undefined;
@@ -138,6 +154,8 @@ describe.each(ways)("deleting a $kind in which remote jobs may run", ({ kind, pa
     expect(askConfirm).toHaveBeenCalledTimes(asked + 1);
     expect(hint).toHaveBeenCalledTimes(2);
     expect(vi.mocked(hint).mock.calls.every(([, isError]) => isError)).toBe(true);
+    // Also where the status line is out of sight, as under the sidebar of a narrow window. A project's stands in its dialog.
+    expect(hintRefusal).toHaveBeenCalledTimes(kind === "project" ? 0 : 2);
   });
 
   it("asks as well when the record of the jobs could not be read", async () => {
@@ -232,6 +250,150 @@ describe("what the second question says", () => {
   });
 });
 
+// It saves the local history, waits for the save under way and stops the kernel:
+// for up to a minute the page showed nothing, and a second Delete was refused.
+describe("the deletion of a session that takes a while", () => {
+  let answer: (httpStatus: number, body?: object) => void;
+  const shown = () => status.line?.text ?? "";
+  const seconds = (n: number) => vi.advanceTimersByTimeAsync(n * 1000);
+  const busyAgain = { code: "conflict", error: "session deletion is already in progress" };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    const others = globalThis.fetch;
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      if (init?.method !== "DELETE") return others(url, init);
+      sent.push(String(url).replace(/^.*\/api\/v1/, ""));
+      return new Promise<Response>((resolve) => {
+        answer = (httpStatus, body = { ok: true }) => resolve(new Response(JSON.stringify(body), { status: httpStatus }));
+      });
+    });
+    sessions.value = [{ id: "f", project_id: "p", name: "Docking" }, { id: "g", project_id: "p", name: "Old trial" }];
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it.each([
+    ["en", "Deleting the session “Old trial”…"],
+    ["zh", "正在删除会话「Old trial」…"],
+  ] as const)("is told on the status line until the answer comes (%s)", async (lang, line) => {
+    await setLang(lang);
+    const deleting = deleteSession("g");
+    await vi.advanceTimersByTimeAsync(DELETING_HINT_MS - 1);
+    expect(hint).not.toHaveBeenCalled();
+    await seconds(60);
+    expect(hint).toHaveBeenCalledExactlyOnceWith(line, false, true);
+    answer(200);
+    await deleting;
+    expect(shown()).toBe("");
+  });
+
+  it("is not told when it is answered at once", async () => {
+    const deleting = deleteSession("g");
+    await vi.advanceTimersByTimeAsync(DELETING_HINT_MS / 2);
+    answer(200);
+    await deleting;
+    await seconds(60);
+    expect(hint).not.toHaveBeenCalled();
+  });
+
+  it("gives its line to the reason when it is refused, and can be tried again", async () => {
+    const deleting = deleteSession("g");
+    await seconds(2);
+    answer(409, busyAgain);
+    await deleting;
+    expect(shown()).toBe(t("toast.deleteFailed", "session deletion is already in progress"));
+    const again = deleteSession("g");
+    expect(sent).toEqual(["/frames/g", "/frames/g"]);
+    answer(200);
+    await again;
+  });
+
+  it("leaves a line that was written meanwhile", async () => {
+    const deleting = deleteSession("g");
+    await seconds(2);
+    hint("Uploaded a.csv.");
+    answer(200);
+    await deleting;
+    expect(shown()).toBe("Uploaded a.csv.");
+  });
+
+  it("says nothing in a session that was opened meanwhile", async () => {
+    const deleting = deleteSession("f");
+    currentId.value = "g";
+    await seconds(2);
+    expect(hint).not.toHaveBeenCalled();
+    hint("A line of the other session.");
+    answer(200);
+    await deleting;
+    expect(shown()).toBe("A line of the other session.");
+  });
+
+  it("says nothing while the question about remote jobs is open", async () => {
+    let decide: (leave: boolean) => void = () => undefined;
+    askConfirm.mockImplementationOnce(() => new Promise((resolve) => { decide = resolve; }));
+    const deleting = deleteSession("g");
+    await seconds(2);
+    answer(409, running(1, [main]));
+    await seconds(60);
+    expect(askConfirm).toHaveBeenCalledTimes(1);
+    expect(shown()).toBe("");
+    decide(true);
+    await seconds(2);
+    expect(shown()).toBe("Deleting the session “Old trial”…");
+    answer(200);
+    await deleting;
+    expect(shown()).toBe("");
+  });
+
+  it("takes no second Delete, neither from the menu nor from a question that was still open", async () => {
+    const pressDelete = async () => {
+      sessionMenu({} as Element, "g");
+      const items = vi.mocked(openMenu).mock.calls.at(-1)![1];
+      await items.find((item) => item.label === t("common.delete"))!.onClick!();
+    };
+    askConfirm.mockResolvedValue(true);
+    await pressDelete();
+    expect(askConfirm).toHaveBeenCalledTimes(1);
+    await pressDelete();
+    expect(askConfirm).toHaveBeenCalledTimes(1);
+    await deleteSession("g");
+    expect(sent).toEqual(["/frames/g"]);
+    // Another session is not held up.
+    const other = deleteSession("f");
+    expect(sent).toEqual(["/frames/g", "/frames/f"]);
+    answer(200);
+    await other;
+  });
+});
+
+// The project's folder is gone, so its local history cannot be saved once more.
+describe("a session whose local history cannot be saved", () => {
+  beforeEach(() => {
+    answers.first = {
+      code: "project_history_save_failed",
+      error: "Project history could not be saved; the session and its runtime were retained. project folder not found",
+    };
+    projects.value = [{ project_id: "p", name: "Research", folder_path: "/research" }];
+  });
+
+  it.each([
+    ["zh", ["删除失败：本地历史没能存进项目文件夹，所以什么都没有删除", "删掉「项目文件夹」一栏里的路径并点「保存」，再删除会话", "文件夹里的文件都会保留"]],
+    ["en", ["Delete failed: the local history could not be saved to the project folder, so nothing was deleted", "first remove the path from the “Project folder” field in Project settings and press Save", "The files in the folder are kept"]],
+  ] as const)("is not deleted, and the line says how to delete it all the same (%s)", async (lang, says) => {
+    await setLang(lang);
+    await deleteSession("f");
+    for (const part of [...says, "project folder not found"]) expect(status.line!.text).toContain(part);
+    expect(sessions.value).toHaveLength(1);
+  });
+
+  it("is not told to remove a path that its project does not have", async () => {
+    // Every deletion waits for the saves under way, those of other projects too.
+    projects.value = [{ project_id: "p", name: "Research", folder_path: null }];
+    await deleteSession("f");
+    expect(status.line!.text).toBe(t("toast.deleteFailed", (answers.first as { error: string }).error));
+  });
+});
+
 describe("another window deletes the session as well", () => {
   let open: ReturnType<typeof vi.fn>;
 
@@ -252,12 +414,15 @@ describe("another window deletes the session as well", () => {
     expect(open).toHaveBeenCalledTimes(2);
   });
 
-  it("is this window's own while a deletion is on its way", async () => {
+  it.each([
+    ["the session", () => deleteSession("f")],
+    ["its project", () => deleteProject("p")],
+  ])("is this window's own while its deletion of %s is on its way", async (_what, press) => {
     askConfirm.mockResolvedValueOnce(true);
     whileDeleting = () => {
       if (sent.length === 2) void leaveDeletedSession("f", "p");
     };
-    await deleteSession("f");
+    await press();
     expect(sent).toHaveLength(2);
     expect(open).not.toHaveBeenCalled();
     expect(hint).not.toHaveBeenCalled();

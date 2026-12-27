@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const hint = vi.fn();
 vi.mock("./chrome", () => ({ hint: (...args: unknown[]) => hint(...args) }));
+const loadProjects = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock("./load", () => ({ loadProjects }));
 
 import { currentId, project, sessions } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
@@ -23,6 +25,7 @@ describe("SYNC-17: a session deleted in another tab", () => {
     registerBuiltinHandlers();
     setLoadSessionsImpl(vi.fn());
     hint.mockReset();
+    loadProjects.mockReset().mockResolvedValue(undefined);
     open = vi.fn(async () => undefined);
     vi.stubGlobal("openConversation", open);
     project.value = "p";
@@ -36,6 +39,7 @@ describe("SYNC-17: a session deleted in another tab", () => {
     resetWsHandlers();
     vi.unstubAllGlobals();
     forgetOwnDeletion("f-open");
+    forgetOwnDeletion("p");
   });
 
   it("leaves the session on screen and says why", async () => {
@@ -74,5 +78,39 @@ describe("SYNC-17: a session deleted in another tab", () => {
     onEvent({ type: "session_status", frame_id: "f-open", project_id: "p", status: "deleted" });
     await settle();
     expect(hint).not.toHaveBeenCalled();
+  });
+
+  // Deleting a project says so for each of its sessions.
+  it("reads the list of projects first, so the way back is not to a project that is gone as well", async () => {
+    const steps: string[] = [];
+    loadProjects.mockImplementation(async () => { steps.push("projects"); });
+    open.mockImplementation(async () => { steps.push("open"); });
+    onEvent({ type: "session_status", frame_id: "f-open", project_id: "p", status: "deleted" });
+    await settle();
+    expect(steps).toEqual(["projects", "open"]);
+    expect(hint).toHaveBeenCalledWith(sessionDeletedElsewhereText(), true);
+  });
+
+  it("stays with a session that was opened while that list was read", async () => {
+    loadProjects.mockImplementation(async () => { currentId.value = "f-other"; });
+    onEvent({ type: "session_status", frame_id: "f-open", project_id: "p", status: "deleted" });
+    await settle();
+    expect(open).not.toHaveBeenCalled();
+    expect(hint).not.toHaveBeenCalled();
+  });
+
+  it("does not call this tab's own deletion of the project one made elsewhere, however many sessions it had", async () => {
+    expectOwnDeletion("p");
+    for (const frame_id of ["f-other", "f-open", "f-open"]) {
+      onEvent({ type: "session_status", frame_id, project_id: "p", status: "deleted" });
+    }
+    await settle();
+    expect(open).not.toHaveBeenCalled();
+    expect(hint).not.toHaveBeenCalled();
+    // A deletion that was refused is over: another tab may still delete it.
+    forgetOwnDeletion("p");
+    onEvent({ type: "session_status", frame_id: "f-open", project_id: "p", status: "deleted" });
+    await settle();
+    expect(open).toHaveBeenCalledTimes(1);
   });
 });
