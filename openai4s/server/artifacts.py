@@ -1683,7 +1683,9 @@ class ArtifactManager:
             if descriptor is not None:
                 os.close(descriptor)
 
-    def _validated_upload_journal(self, journal: Path, payload: Any) -> dict[str, Any]:
+    def _parsed_upload_journal(self, journal: Path, payload: Any) -> dict[str, Any]:
+        """The journal, if it is one that an upload writes. Not yet: where it points."""
+
         if journal.is_symlink() or not journal.is_file():
             raise ValueError("upload journal is not a regular file")
         if not isinstance(payload, dict) or payload.get("schema_version") != 4:
@@ -1717,7 +1719,6 @@ class ArtifactManager:
         ):
             raise ValueError("invalid upload journal identity")
 
-        data_root = self.data_dir.expanduser().resolve()
         versions_root = self.data_dir.expanduser().resolve() / "artifact-versions"
         if versions_root.is_symlink() or journal.parent != versions_root:
             raise ValueError("upload journal directory is unsafe")
@@ -1801,10 +1802,15 @@ class ArtifactManager:
             not isinstance(workspace_frame_id, str) or not workspace_frame_id
         ):
             raise ValueError("invalid upload journal workspace frame")
+        return {**payload, **paths, "journal": journal}
+
+    def _validated_upload_journal(self, journal: Path, payload: Any) -> dict[str, Any]:
+        payload = self._parsed_upload_journal(journal, payload)
+        workspace_frame_id = payload.get("workspace_frame_id", payload.get("frame_id"))
         expected_root = (
             self._upload_workspace_root(workspace_frame_id)
             if workspace_frame_id is not None
-            else data_root / "uploads"
+            else self.data_dir.expanduser().resolve() / "uploads"
         )
         # Keep this comparison lexical. The recovery caller subsequently opens
         # every target-parent component from the trusted root by no-follow
@@ -1817,14 +1823,14 @@ class ArtifactManager:
         # symlink is transaction state that publication replaces without
         # following, so resolving it would inspect an unrelated target.
         try:
-            paths["target"].relative_to(expected_root)
+            payload["target"].relative_to(expected_root)
         except ValueError as error:
             raise ValueError(
                 "upload journal target does not match its frame"
             ) from error
-        if paths["target"] == expected_root:
+        if payload["target"] == expected_root:
             raise ValueError("upload journal target does not match its frame")
-        return {**payload, **paths, "journal": journal}
+        return payload
 
     def _upload_path_matches_previous(
         self,
@@ -2080,19 +2086,20 @@ class ArtifactManager:
         )
 
     def _recover_upload_journal(self, journal: Path) -> None:
-        payload = self._validated_upload_journal(
-            journal, self._read_upload_journal(journal)
-        )
+        raw_payload = self._read_upload_journal(journal)
+        payload = self._parsed_upload_journal(journal, raw_payload)
         if self.store.version_meta(payload["version_id"]) is None and not any(
             self._upload_path_exists(payload[key])
             for key in ("staged", "pending", "final", "backup")
         ):
             # The snapshot is published first and removed last, so without it the
             # live file was never touched, or is as it was. Whatever has that name
-            # by now belongs to somebody else, and its folder may be gone.
+            # by now belongs to somebody else. The daemon may have gone on for long:
+            # another branch is open, or the session is gone with its folder.
             journal.unlink(missing_ok=True)
             self._fsync_directory(journal.parent)
             return
+        payload = self._validated_upload_journal(journal, raw_payload)
         with self._open_journal_upload_parent(payload) as live_parent:
             meta = self.store.version_meta(payload["version_id"])
             artifact = self.store.get_artifact(payload["artifact_id"])

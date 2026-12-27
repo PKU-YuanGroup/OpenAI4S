@@ -1117,7 +1117,15 @@ def test_startup_recovers_every_durable_upload_journal_stage(
 
 
 @pytest.mark.parametrize(
-    "since", ["nothing", "its version is back", "a new file", "its folder is gone"]
+    "since",
+    [
+        "nothing",
+        "its version is back",
+        "a new file",
+        "another branch is open",
+        "the session is deleted",
+        "its folder is gone",
+    ],
 )
 def test_a_refused_upload_does_not_keep_the_daemon_from_starting(runner, since):
     """Up to 1.0.4 an upload of a name without a current version wrote its journal,
@@ -1140,6 +1148,15 @@ def test_a_refused_upload_does_not_keep_the_daemon_from_starting(runner, since):
         runner.store._conn.commit()
     elif since == "a new file":
         target.write_bytes(b"of a Cell\n")
+    elif since == "another branch is open":
+        checkpoint = runner.session_domain.create_checkpoint(frame_id, reason="manual")
+        branch = runner.session_domain.fork_branch(
+            root_frame_id=frame_id, from_checkpoint_id=checkpoint["checkpoint_id"]
+        )
+        runner.activate_session_branch(frame_id, "default", branch["branch_id"])
+        assert not target.is_relative_to(runner.artifacts.workspace_for(frame_id))
+    elif since == "the session is deleted":
+        runner.delete_session(frame_id)
     elif since == "its folder is gone":
         shutil.rmtree(target.parent)
     before = _records(runner, frame_id, prior)
