@@ -16,4 +16,4 @@
 | [`index.ts`](index.ts) | `installWs` / `bootWs`（连接并开始跟踪侧栏目录）与对外 re-export。 |
 | [`registry.test.ts`](registry.test.ts) | 重复注册 throw；handler 抛异常时游标不推进。 |
 | [`handlers.test.ts`](handlers.test.ts) | epoch 失配、gap 重载（游标保留）、未查看会话的 `session_status`、mine / isStaleTurnEvent、会话 patch、产物 upsert、防抖。 |
-| [`connect.test.ts`](connect.test.ts) | URL、open 时订阅、open 与切换项目时的侧栏目录、ping、无应答的 ping 显示横幅并重连（迟到的真实关闭不再触发任何操作）、offline/online 事件、重连、onmessage 游标顺序、重复/旧事件丢弃、epoch 重置、待审批重发、非有限序号。 |
+| [`connect.test.ts`](connect.test.ts) | URL、open 时订阅、open 与切换项目时的侧栏目录、ping、无应答的 ping 显示横幅并重连（迟到的真实关闭不再触发任何操作）、offline/online 事件、重连（以及连接恢复的通知）、onmessage 游标顺序、重复/旧事件丢弃、epoch 重置、待审批重发、非有限序号。 |

@@ -10,6 +10,7 @@
 
 import { LANG } from "../../i18n/runtime";
 import { currentId, project, sessions } from "../../stores/session";
+import { teamUser } from "../chrome/team-identity";
 import { hintThroughReread } from "./chrome";
 
 const COPY: Record<"en" | "zh", string> = {
@@ -46,8 +47,9 @@ type OpenConversation = (fid: string, pid: string | null, options: { gone: true 
  * Leave a session another tab deleted. Re-opening it lands on the "Session
  * not found" view, at once because nobody has to be asked, which disables the
  * composer without clearing it and offers the way back; the hint says why.
+ * `told` is false when the server only does not find it any more.
  */
-export async function leaveDeletedSession(fid: string, projectId?: string | null): Promise<void> {
+export async function leaveDeletedSession(fid: string, projectId?: string | null, told = true): Promise<void> {
   const own = [fid, projectId || ""].find((id) => ownDeletions.has(id));
   if (own) ownDeletions.set(own, true);
   if (!fid || own || currentId.value !== fid) return;
@@ -63,6 +65,7 @@ export async function leaveDeletedSession(fid: string, projectId?: string | null
   } catch {
     /* the notice below is still the one thing worth showing */
   }
-  // Unless another one was opened meanwhile.
-  if (!currentId.value) hintThroughReread(sessionDeletedElsewhereText, true, null);
+  if (currentId.value) return; // another one was opened meanwhile
+  // For a member of a team "not found" can also mean that its owner keeps it private now: the view names both.
+  if (told || !teamUser.value) hintThroughReread(sessionDeletedElsewhereText, true, null);
 }

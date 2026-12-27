@@ -23,7 +23,7 @@ import { askConfirm } from "../chrome/dialog";
 import { _resetDrafts, bootDrafts } from "../chrome/drafts";
 import { approvalCopy, approvalPendingFor } from "../messages/approval";
 import { FakeDoc, type FakeEl } from "../messages/fakeDom.testkit";
-import { bindTranscriptLanguage, openConversation } from "../messages/open";
+import { bindTranscriptLanguage, leaveIfGone, openConversation } from "../messages/open";
 import { clearWsDebouncers, registerBuiltinHandlers } from "../ws/handlers";
 import { onEvent, resetWsHandlers } from "../ws/registry";
 import { commitTitle, deleteSession } from "./actions";
@@ -470,5 +470,29 @@ describe("the open session when another window deletes it", () => {
     } finally {
       stop();
     }
+  });
+
+  it("is left after a loss of the connection as well, when nobody tells it again", async () => {
+    await leaveIfGone();
+    expect([currentId.value, view()]).toEqual(["a", null]);
+    rows = rows.filter((one) => one.id !== "a");
+    await leaveIfGone();
+    await seconds(0);
+    expect([currentId.value, waysBack()]).toEqual([null, ["Back to the project", "Back to Home"]]);
+    expect(line()).toBe("Error: " + sessionDeletedElsewhereText());
+    expect(inList()).toEqual(["b", "c"]);
+  });
+
+  it("stays when the server cannot be asked, or another one was opened meanwhile", async () => {
+    rows = rows.filter((one) => one.id !== "a");
+    const server = fetch;
+    vi.stubGlobal("fetch", async () => { throw new TypeError("Failed to fetch"); });
+    await leaveIfGone();
+    expect([currentId.value, view()]).toEqual(["a", null]);
+    vi.stubGlobal("fetch", server);
+    const asking = leaveIfGone();
+    await openConversation("b", "p");
+    await asking;
+    expect([currentId.value, view()]).toEqual(["b", null]);
   });
 });

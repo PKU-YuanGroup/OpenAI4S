@@ -487,12 +487,14 @@ type SocketLike = {
   onclose: ((ev?: unknown) => void) | null;
 };
 
-function wrapSocket(socket: SocketLike): void {
+function wrapSocket(socket: SocketLike, back?: () => void): void {
   const prevOpen = socket.onopen;
   const prevClose = socket.onclose;
   socket.onopen = (ev?: unknown) => {
+    const wasLost = !!reconnected;
     hideDisconnectBanner();
     if (prevOpen) prevOpen(ev);
+    if (wasLost) back?.();
   };
   socket.onclose = (ev?: unknown) => {
     showDisconnectBanner();
@@ -500,14 +502,17 @@ function wrapSocket(socket: SocketLike): void {
   };
 }
 
-/** Wrap F-06's socket handlers after they are assigned (ws signal fires first). */
-export function watchDisconnect(): void {
+/**
+ * Wrap F-06's socket handlers after they are assigned (ws signal fires first).
+ * `back` is called when a connection that was lost is there again.
+ */
+export function watchDisconnect(back?: () => void): void {
   if (disconnectWatchStarted) return;
   disconnectWatchStarted = true;
   effect(() => {
     const socket = wsSignal.value as SocketLike | null;
     if (!socket || socket === watchingSocket) return;
     watchingSocket = socket;
-    queueMicrotask(() => wrapSocket(socket));
+    queueMicrotask(() => wrapSocket(socket, back));
   });
 }

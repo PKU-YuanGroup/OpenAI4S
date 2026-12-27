@@ -5,9 +5,10 @@ vi.mock("./chrome", () => ({ hintThroughReread: (...args: unknown[]) => hint(...
 
 import { currentId, project, sessions } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
+import { teamUser } from "../chrome/team-identity";
 import { onEvent, resetWsHandlers } from "../ws/registry";
 import { clearWsDebouncers, registerBuiltinHandlers, setLoadSessionsImpl } from "../ws/handlers";
-import { expectOwnDeletion, forgetOwnDeletion, sessionDeletedElsewhereText } from "./deleted";
+import { expectOwnDeletion, forgetOwnDeletion, leaveDeletedSession, sessionDeletedElsewhereText } from "./deleted";
 
 /** Let the handler's async leave run to its notice. */
 async function settle(): Promise<void> {
@@ -48,6 +49,21 @@ describe("SYNC-17: a session deleted in another tab", () => {
     expect(open).toHaveBeenCalledWith("f-open", "p", { gone: true });
     expect((sessions.value as Array<{ id: string }>).map((row) => row.id)).toEqual(["f-other"]);
     expect(hint).toHaveBeenCalledWith(sessionDeletedElsewhereText, true, null);
+  });
+
+  it("does not say so to a member of a team when the session is only not found any more", async () => {
+    // Its owner may keep it private now. The view that it lands on names both.
+    teamUser.value = { username: "bob", role: "member" };
+    try {
+      await leaveDeletedSession("f-open", "p", false);
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(hint).not.toHaveBeenCalled();
+    } finally {
+      teamUser.value = null;
+    }
+    currentId.value = "f-open";
+    await leaveDeletedSession("f-open", "p", false);
+    expect(hint).toHaveBeenCalledTimes(1);
   });
 
   it("leaves a session this tab is not showing alone", async () => {

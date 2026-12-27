@@ -151,7 +151,8 @@ describe("connectWS", () => {
       createElement: () => fakeNode(),
       createTextNode: () => fakeNode(),
     });
-    watchDisconnect();
+    const back = vi.fn();
+    watchDisconnect(back);
     connectWS();
     const socket = FakeWebSocket.instances[0]!;
     await Promise.resolve(); // the banner wraps the new socket in a microtask
@@ -175,8 +176,11 @@ describe("connectWS", () => {
     vi.advanceTimersByTime(WS_RECONNECT_MS);
     expect(FakeWebSocket.instances).toHaveLength(2);
     await Promise.resolve();
+    expect(back).not.toHaveBeenCalled();
     FakeWebSocket.instances[1]!.open();
     expect(banner.visible).toBe(false);
+    // The connection was lost and is there again: what was missed can be asked for.
+    expect(back).toHaveBeenCalledTimes(1);
   });
 
   it("follows the browser's offline and online events", () => {

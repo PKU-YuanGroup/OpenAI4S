@@ -49,11 +49,12 @@ vi.mock("../messages/list", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../messages/list")>()),
   renderEmptySession: lists.renderEmptySession,
 }));
+const watchDisconnect = vi.hoisted(() => vi.fn((_back: () => void): void => undefined));
 vi.mock("./chrome", () => ({
   hint: vi.fn(),
   watchActivateKeys: vi.fn(),
   watchCoveredHint: vi.fn(),
-  watchDisconnect: vi.fn(),
+  watchDisconnect,
 }));
 vi.mock("./icon", () => ({ paintIcons: vi.fn(), icon: () => "", iconEl: vi.fn() }));
 vi.mock("../theme/theme", () => ({ cycleTheme: vi.fn(), refreshThemeToggle: vi.fn() }));
@@ -199,6 +200,24 @@ describe("bindWorkbench and the locale chunks", () => {
     expect(missing.remove).not.toHaveBeenCalled();
     expect(lists.renderEmptySession).not.toHaveBeenCalled();
     await i18n.setLang("en");
+  });
+
+  it("reads the list again and asks for the open session when a lost connection is back", async () => {
+    watchDisconnect.mockClear();
+    const { bindWorkbench } = await import("./boot");
+    const ready = bindWorkbench();
+    gate.release();
+    await ready;
+    const { currentId, project } = await import("../../stores/session");
+    project.value = null;
+    currentId.value = "f-open";
+    const asked = vi.fn((_path: unknown) => new Promise<Response>(() => undefined));
+    vi.stubGlobal("fetch", asked);
+    watchDisconnect.mock.calls[0]![0]();
+    expect(asked.mock.calls.map(([path]) => String(path))).toEqual([
+      "/api/v1/frames?limit=100",
+      "/api/v1/frames/f-open",
+    ]);
   });
 
   it("a language switch while a turn runs keeps the composer's queueing placeholder", async () => {

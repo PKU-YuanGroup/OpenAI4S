@@ -32,6 +32,7 @@ import { watchSessionBranches } from "./branches";
 import { bindReadCursor } from "./read-cursor";
 import { loadPins } from "./pins";
 import { bootNotifications } from "./notify";
+import { leaveIfGone } from "../messages/open";
 import { newSession, routeInitialView } from "./conversation";
 import { bootDocumentTitle } from "./doc-title";
 import { setScopedExecutionRequest } from "../notebook/kernel";
@@ -217,7 +218,11 @@ export function bindWorkbench(): Promise<void> {
   applyStaticI18n(document);
   watchActivateKeys(document);
   watchCoveredHint();
-  watchDisconnect();
+  // What was deleted, added or renamed meanwhile was told to the others only.
+  watchDisconnect(() => {
+    void loadSessions();
+    void leaveIfGone();
+  });
   watchImportedSession();
   // H-74: a sub-agent's frame opens its own read-only page.
   watchSubagentPage();

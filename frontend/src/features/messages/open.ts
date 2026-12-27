@@ -98,6 +98,7 @@ import { holdDraft } from "../chrome/drafts";
 import { closeMenu, hint, keepLastingHint, underWayText } from "../sessions/chrome";
 import { refreshComputeStatus } from "../sessions/compute";
 import { showDashboard, showWorkspace } from "../sessions/dashboard";
+import { leaveDeletedSession } from "../sessions/deleted";
 import {
   enableComposer,
   framePath,
@@ -688,6 +689,15 @@ function showMissingSession(pid: string | null): void {
   };
   missing();
   setSending(false);
+}
+
+/**
+ * After a loss of the connection. What was deleted meanwhile is not told again,
+ * so the page asks whether the open session is still there.
+ */
+export async function leaveIfGone(): Promise<void> {
+  const fid = currentId.value;
+  if (fid && (await locateSession(fid)) === null) await leaveDeletedSession(fid, project.value, false);
 }
 
 /**
