@@ -257,7 +257,7 @@ What else changes:
   running until a cancel is confirmed, because it may have finished its work.
   A job that its sandbox reports as over without an exit code gets a note as
   well, because the sandbox may still be billing. A refresh also lists only
-  the files that it brought back. 1.0.4 listed whatever had changed in the
+  files that have come back from the job. 1.0.4 listed whatever had changed in the
   workspace meanwhile, such as a file that a Cell was still writing. And when
   a Cell that was running at the time ended, 1.0.4 listed the job's files
   again, as that Cell's own. Now a Cell lists them only if it wrote to them
