@@ -28,6 +28,7 @@ import openai4s.compute.manager as manager_mod
 from openai4s.compute import registry
 from openai4s.compute.manager import ComputeError, ComputeManager
 from openai4s.compute.safe_archive import UnsafeArchiveError, safe_extract_tar
+from tests.test_compute_cancel_ended_job import _in_tenths
 
 
 @pytest.fixture
@@ -477,7 +478,8 @@ class TestAgainstRealBash:
                 # correctly signals the job's group takes the test runner with
                 # it — which is exactly the blast radius this whole mechanism
                 # is about, observed on the wrong process.
-                return real_popen([shell, "-c", argv[2]], start_new_session=True, **kw)
+                script = _in_tenths(argv[2])
+                return real_popen([shell, "-c", script], start_new_session=True, **kw)
             if argv[0] == "scp":
                 # A copy that copies. Stubbing scp to a bare success meant the
                 # harvest was never exercised at all — the archive the remote

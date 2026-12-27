@@ -73,6 +73,21 @@ def _is_transfer(script: str) -> bool:
     return "cat -- " in script
 
 
+def _in_tenths(script: str) -> str:
+    """The same script, which looks every tenth of a second, for as long as before.
+
+    A submit and a stop look, wait a second if it is too early, and look again, ten
+    times at most. Here it is too early for some hundredths of a second, so the tests
+    would spend most of their time on that wait. The limit stays: a slow machine needs it.
+    """
+    script = re.sub(
+        r"for _ in ([0-9 ]+); do (.+?); sleep 1; done",
+        lambda loop: f"for _ in {' '.join([loop[1]] * 10)}; do {loop[2]}; sleep 0.1; done",
+        script,
+    )
+    return script.replace("-lt 10 ]; do sleep 1; ", "-lt 100 ]; do sleep 0.1; ")
+
+
 class _Failed:
     """An ssh that ended without the remote's answer."""
 
@@ -116,7 +131,7 @@ class _Lab:
             # sshd gives a remote command a session of its own. Without that the
             # job would share pytest's process group, and a stop would reach it.
             return self._popen(
-                [self.shell, "-c", self.login + script],
+                [self.shell, "-c", self.login + _in_tenths(script)],
                 cwd=self.home,
                 env={**os.environ, "HOME": str(self.home)},
                 start_new_session=True,

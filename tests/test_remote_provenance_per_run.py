@@ -819,7 +819,9 @@ def test_what_a_cell_asks_for_after_its_reader_left_is_nobodys(session):
 
 def test_an_answer_that_comes_after_the_stop_is_nobodys(session, monkeypatch):
     """A person stops the Cell while the machine is still computing for it."""
+    # The call waits for the machine until the test lets it go, however long this is.
     monkeypatch.setattr(gateway_mod, "_WATCHDOG_INTERRUPT_GRACE_S", 0.1)
+    monkeypatch.setattr(gateway_mod, "_WATCHDOG_KILL_GRACE_S", 0.1)
     noted = threading.Event()
     note = RemoteScienceService._record_provenance
 
