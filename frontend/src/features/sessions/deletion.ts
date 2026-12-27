@@ -16,10 +16,11 @@ import { askConfirm } from "../chrome/dialog";
 import { branchDisplayName } from "../execution/branch";
 import { workbenchT } from "../timeline/copy";
 import { ApiError, api, apiErrorText } from "./api";
-import { hint, hintLine } from "./chrome";
+import { dropHint, hintMeanwhile } from "./chrome";
 import { jobsLeftCopy, projectFilesCopy } from "./copy";
 import { expectOwnDeletion, forgetOwnDeletion } from "./deleted";
 import { clipTitle } from "./dom";
+import { markDeleting } from "./load";
 import type { SessionLike } from "./paging";
 
 export type DeletedKind = "session" | "branch" | "project";
@@ -98,22 +99,26 @@ const deletingT = copyLookup({
 });
 
 /** Most deletions are answered sooner, and a line that comes and goes at once is noise. */
-export const DELETING_HINT_MS = 1000;
+const DELETING_HINT_MS = 1000;
 
-/** Say that `fid` is being deleted, if that takes a while; the function that it returns takes the line away. */
-function sayWhileDeleting(fid: string): () => void {
-  const open = currentId.value;
-  let line: ChildNode | null = null;
+/**
+ * Show that the session `fid` is being deleted: on its row, and when that takes a
+ * while also on the status line, but only on its own one. What the line says of
+ * another session stays true meanwhile. The function that it returns ends both.
+ */
+function showDeleting(fid: string): (gone: boolean) => void {
+  // Its name as it is now: when another window deletes it too, its row goes meanwhile.
+  const row = (sessions.value as SessionLike[]).find((f) => f.id === fid);
+  const name = clipTitle(row?.name || row?.task_summary || t("session.untitled"));
+  markDeleting(fid, true);
+  let answered: ((over: boolean) => void) | undefined;
   const timer = setTimeout(() => {
-    // Not over what is said in a session that was opened meanwhile.
-    if (currentId.value !== open) return;
-    const row = (sessions.value as SessionLike[]).find((f) => f.id === fid);
-    hint(deletingT("deleting", clipTitle(row?.name || row?.task_summary || t("session.untitled"))), false, true);
-    line = hintLine();
+    if (currentId.value === fid) answered = hintMeanwhile(deletingT("deleting", name));
   }, DELETING_HINT_MS);
-  return () => {
+  return (gone) => {
     clearTimeout(timer);
-    if (line && hintLine() === line) hint("");
+    markDeleting(fid, false);
+    answered?.(gone);
   };
 }
 
@@ -124,17 +129,20 @@ function sayWhileDeleting(fid: string): () => void {
  * question is.
  */
 export async function sendDeletion(path: string, kind: DeletedKind, own = ""): Promise<boolean> {
+  dropHint("deletion");
   const send = async (query: string): Promise<void> => {
     if (own) expectOwnDeletion(own);
     // A project is deleted from a dialog, whose button waits meanwhile.
-    const answered = kind === "session" ? sayWhileDeleting(own) : null;
+    const answered = kind === "session" ? showDeleting(own) : null;
+    let gone = false;
     try {
       await api(path + query, { method: "DELETE" });
+      gone = true;
     } catch (error) {
       if (own) forgetOwnDeletion(own);
       throw error;
     } finally {
-      answered?.();
+      answered?.(gone);
     }
   };
   try {

@@ -37,10 +37,10 @@ import { latestPromptTokens } from "../send/progress";
 import { queuedFollowUpCount } from "../timeline/queue";
 import { $, clearConversationChrome, el, enableComposer, setTitle } from "./dom";
 import { callLane } from "./lane";
-import { assignFolder, invalidateFolders, loadSessions, renderSessions } from "./load";
+import { assignFolder, invalidateFolders, isDeleting, loadSessions, renderSessions } from "./load";
 import { fetchAllMessages, fetchRecentMessages } from "./messages";
 import { openShareDialog, shareNeedsSetup } from "./share";
-import { isPinned, pinsT, setPinned } from "./pins";
+import { isPinned, pinnedRows, pinsT, setPinned } from "./pins";
 import { subagentPageShown } from "./subagent";
 import {
   downloadSessionArtifacts,
@@ -615,7 +615,7 @@ export function sessionMenu(anchor: Element, fid: string): void {
       icon: "trash-2",
       danger: true,
       onClick: async () => {
-        if (deleting.has(fid)) return;
+        if (isDeleting(fid)) return;
         if (await askConfirm(t("confirm.deleteSession"), { danger: true, okLabel: t("common.delete") }))
           void deleteSession(fid);
       },
@@ -730,28 +730,21 @@ export async function renameFrame(fid: string): Promise<void> {
   ct?.select();
 }
 
-/** Sessions whose deletion was sent and is not answered yet: it can take a minute. */
-const deleting = new Set<string>();
-
 export async function deleteSession(fid: string): Promise<void> {
-  if (deleting.has(fid)) return;
-  deleting.add(fid);
+  if (isDeleting(fid)) return;
   try {
     if (!(await sendDeletion("/frames/" + fid, "session", fid))) return;
   } catch (e) {
     const row = (sessions.value as SessionLike[]).find((f) => f.id === fid);
     hintRefusal(() => deletionRefusalText("session", row?.project_id || project.value, e), "deletion");
     return;
-  } finally {
-    deleting.delete(fid);
   }
-  const read = await loadSessions();
-  if (read.status !== "loaded") {
-    // A failed or superseded refresh keeps the rows it had, the deleted one
-    // among them, and that row usually sorts first. It is gone either way.
-    sessions.value = (sessions.value as SessionLike[]).filter((f) => f.id !== fid);
-    renderSessions();
-  }
+  // Its row goes at once, also where it is pinned: a refresh takes its time, one
+  // that failed or was superseded keeps the rows it had, and none reads the pins.
+  const others = (rows: SessionLike[]) => rows.filter((f) => f.id !== fid);
+  sessions.value = others(sessions.value as SessionLike[]);
+  pinnedRows.value = others(pinnedRows.value);
+  await loadSessions();
   // Not when another session or the start page was opened while the list was read:
   // that is where the person is now.
   if (fid === currentId.value) {

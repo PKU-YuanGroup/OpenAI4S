@@ -1,0 +1,271 @@
+/**
+ * What the page shows while a session is deleted and after a refusal, with the
+ * real list and status line: only the server, the dialogs and the DOM are
+ * stand-ins.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const dialogs = vi.hoisted(() => ({ leave: false as boolean | Promise<boolean>, notices: [] as string[] }));
+vi.mock("../chrome/dialog", () => ({
+  askConfirm: vi.fn(async () => dialogs.leave),
+  askText: vi.fn(),
+  showNotice: async (text: string) => void dialogs.notices.push(text),
+}));
+vi.mock("./conversation", () => ({ openConversation: vi.fn(), resumeWatch: vi.fn() }));
+vi.mock("./dashboard", () => ({ showDashboard: vi.fn(), showWorkspace: vi.fn() }));
+
+import { setLang, t } from "../../i18n";
+import { _foldersFor, currentId, folders, project } from "../../stores/session";
+import { resetStoreFields } from "../../stores/signal-field";
+import { askConfirm } from "../chrome/dialog";
+import { FakeDoc, type FakeEl } from "../messages/fakeDom.testkit";
+import { deleteSession } from "./actions";
+import { hint } from "./chrome";
+import { loadSessions, renderSessions } from "./load";
+import { pinnedRows } from "./pins";
+
+type Row = { id: string; project_id: string; name: string; folder_id?: string };
+
+/** The sessions as the server has them, and the deletions that it has not answered. */
+let rows: Row[];
+let open: Record<string, (httpStatus: number, body?: object) => void>;
+let doc: FakeDoc;
+let narrow: boolean;
+
+const says = { en: "Deleting…", zh: "正在删除…" };
+const refused = { error: "internal error" };
+const jobs = { code: "remote_jobs_running", error: "nothing was deleted", live_jobs: 1, places: [] };
+const seconds = (n: number) => vi.advanceTimersByTimeAsync(n * 1000);
+const line = () => doc.querySelector("#composer-hint")!.textContent;
+const row = (id: string): FakeEl | undefined =>
+  doc.querySelectorAll("#session-list .session").find((node) => node.dataset.frameId === id);
+/** What a row shows of a deletion: by its look, to a screen reader, and in words. */
+const shows = (id: string) => ({
+  busy: !!row(id)?.classList.contains("deleting"),
+  aria: row(id)?.getAttribute("aria-busy") ?? null,
+  words: row(id)?.querySelectorAll(".s-badge.deleting").map((node) => node.textContent).join("|") ?? null,
+});
+const deleting = (words: string) => ({ busy: true, aria: "true", words });
+const usual = { busy: false, aria: null, words: "" };
+const inList = () => doc.querySelectorAll("#session-list .session").map((node) => node.dataset.frameId);
+
+function answer(id: string, httpStatus = 200, body: object = { ok: true }): Promise<unknown> {
+  if (httpStatus === 200) rows = rows.filter((one) => one.id !== id);
+  open[id]!(httpStatus, body);
+  return vi.advanceTimersByTimeAsync(0);
+}
+
+beforeEach(async () => {
+  vi.useFakeTimers();
+  resetStoreFields();
+  await setLang("en");
+  vi.mocked(askConfirm).mockClear();
+  dialogs.leave = false;
+  dialogs.notices = [];
+  narrow = false;
+  doc = new FakeDoc();
+  for (const id of ["session-list", "composer-hint", "messages", "workspace", "conv-title", "composer"]) {
+    const node = doc.createElement("div");
+    node.id = id;
+    doc.body.appendChild(node);
+  }
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("window", Object.assign(globalThis, { matchMedia: () => ({ matches: narrow }) }));
+  open = {};
+  rows = ["a", "b", "c"].map((id) => ({ id, project_id: "p", name: "Session " + id }));
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const reply = (httpStatus: number, body: object) => new Response(JSON.stringify(body), { status: httpStatus });
+    if (init?.method !== "DELETE") return reply(200, { frames: rows, folders: folders.value, has_more: false });
+    const id = /\/frames\/([^?]*)/.exec(String(url))![1]!;
+    return new Promise<Response>((resolve) => {
+      open[id] = (httpStatus, body = {}) => resolve(reply(httpStatus, body));
+    });
+  });
+  currentId.value = "a";
+  project.value = "p";
+  pinnedRows.value = [];
+  await loadSessions();
+});
+
+afterEach(async () => {
+  // A deletion that is still out would hold up the same one in the next test.
+  for (const id of Object.keys(open)) await answer(id);
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("a session that is being deleted", () => {
+  it.each(["en", "zh"] as const)("says so on its row from the start until the answer (%s)", async (lang) => {
+    await setLang(lang);
+    void deleteSession("b");
+    expect(shows("b")).toEqual(deleting(says[lang]));
+    expect([shows("a"), shows("c")]).toEqual([usual, usual]);
+    // Another session's event draws the whole list again.
+    renderSessions();
+    await seconds(60);
+    expect(shows("b")).toEqual(deleting(says[lang]));
+    await answer("b");
+    expect(inList()).toEqual(["a", "c"]);
+  });
+
+  it.each([
+    ["at the top, where it is pinned", () => { pinnedRows.value = [rows[1]!]; }],
+    ["in a folder of its project", () => { rows[1]!.folder_id = "d"; }],
+    ["in the list of all projects", () => { project.value = null; }],
+  ])("says so %s", async (_where, scope) => {
+    folders.value = [{ folder_id: "d", name: "Trials" }];
+    _foldersFor.value = "p";
+    scope();
+    await loadSessions();
+    void deleteSession("b");
+    expect(shows("b")).toEqual(deleting(says.en));
+    await answer("b", 500, refused);
+    expect(shows("b")).toEqual(usual);
+  });
+
+  it("is one of several, and each row goes by its own answer", async () => {
+    void deleteSession("b");
+    void deleteSession("c");
+    await seconds(5);
+    expect([shows("b"), shows("c")]).toEqual([deleting(says.en), deleting(says.en)]);
+    await answer("b");
+    expect(inList()).toEqual(["a", "c"]);
+    expect(shows("c")).toEqual(deleting(says.en));
+    await answer("c", 500, refused);
+    expect(shows("c")).toEqual(usual);
+  });
+
+  it.each([["", []], [", also where it is pinned", [1]]])("goes from the list with the answer, not with the next reading of the list%s", async (_where, pins) => {
+    pinnedRows.value = pins.map((at) => rows[at]!);
+    renderSessions();
+    expect(inList().sort()).toEqual(["a", "b", "c"]);
+    const answered = globalThis.fetch;
+    void deleteSession("b");
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
+      init?.method === "DELETE" ? answered(url, init) : new Promise(() => undefined));
+    await answer("b");
+    expect(inList()).toEqual(["a", "c"]);
+  });
+
+  it("is not being deleted while the question about its remote jobs is open", async () => {
+    let decide = (_leave: boolean): void => undefined;
+    dialogs.leave = new Promise((resolve) => { decide = resolve; });
+    void deleteSession("b");
+    await answer("b", 409, jobs);
+    expect(askConfirm).toHaveBeenCalledTimes(1);
+    expect(shows("b")).toEqual(usual);
+    decide(true);
+    await seconds(0);
+    expect(shows("b")).toEqual(deleting(says.en));
+    await answer("b");
+    expect(inList()).toEqual(["a", "c"]);
+  });
+});
+
+describe("the status line of the open session", () => {
+  it.each([
+    ["that it waits for an approval", "Waiting for your approval…", false],
+    ["that it runs", "Running…", false],
+    ["why its turn failed", "This turn failed. Please try again.", true],
+  ])("goes on saying %s while another session is deleted", async (_what, text, failed) => {
+    hint(text, failed, !failed);
+    const before = line();
+    void deleteSession("b");
+    await seconds(12);
+    expect(line()).toBe(before);
+    await answer("b");
+    expect(line()).toBe(before);
+  });
+
+  it.each([
+    ["en", " Deleting the session “Session a”…"],
+    ["zh", " 正在删除会话「Session a」…"],
+  ] as const)("says that the open one is being deleted when that takes a while, and then what it said before (%s)", async (lang, text) => {
+    await setLang(lang);
+    hint("Waiting for your approval…", false, true);
+    void deleteSession("a");
+    await seconds(0.9);
+    expect(line()).toBe(" Waiting for your approval…");
+    await seconds(0.2);
+    expect(line()).toBe(text);
+    await answer("a", 409, jobs); // the person keeps the session
+    expect(line()).toBe(" Waiting for your approval…");
+    expect(dialogs.notices).toEqual([]);
+  });
+
+  it("names the open one also when another window deletes it too, and its row is gone by then", async () => {
+    void deleteSession("a");
+    rows = rows.filter((one) => one.id !== "a");
+    await loadSessions();
+    expect(inList()).toEqual(["b", "c"]);
+    await seconds(2);
+    expect(line()).toBe(" Deleting the session “Session a”…");
+  });
+
+  it("has nothing left to say of the open one when it is gone", async () => {
+    hint("Running…", false, true);
+    void deleteSession("a");
+    await seconds(2);
+    await answer("a");
+    expect(line()).toBe("");
+  });
+
+  it("leaves a line that was written meanwhile", async () => {
+    void deleteSession("a");
+    await seconds(2);
+    hint("Uploaded a.csv.");
+    await answer("a", 409, jobs);
+    expect(line()).toBe("Uploaded a.csv.");
+  });
+
+  it("speaks of no other session that was opened meanwhile", async () => {
+    void deleteSession("a");
+    currentId.value = "b";
+    hint("Running…", false, true);
+    await seconds(2);
+    expect(line()).toBe(" Running…");
+    await answer("a");
+    expect(line()).toBe(" Running…");
+  });
+});
+
+describe("why a session could not be deleted", () => {
+  const reason = () => "Error: " + t("toast.deleteFailed", refused.error);
+
+  it("goes when the deletion is sent again, and stays away once it has worked", async () => {
+    void deleteSession("b");
+    await answer("b", 500, refused);
+    expect(line()).toBe(reason());
+    void deleteSession("b");
+    expect(line()).toBe("");
+    await answer("b");
+    expect(inList()).toEqual(["a", "c"]);
+    expect(line()).toBe("");
+  });
+
+  it("goes for the deletion of another session too, but not in place of a line that came since", async () => {
+    void deleteSession("b");
+    await answer("b", 500, refused);
+    void deleteSession("c");
+    expect(line()).toBe("");
+    await answer("c", 500, refused);
+    expect(line()).toBe(reason());
+    hint("Uploaded a.csv.");
+    void deleteSession("c");
+    await answer("c");
+    expect(line()).toBe("Uploaded a.csv.");
+  });
+
+  it("is a notice under the open sidebar of a narrow window, and the line below stays as it was", async () => {
+    narrow = true;
+    hint("Running…", false, true);
+    void deleteSession("b");
+    await seconds(2);
+    expect(line()).toBe(" Running…");
+    expect(shows("b")).toEqual(deleting(says.en));
+    await answer("b", 500, refused);
+    expect(dialogs.notices).toEqual([t("toast.deleteFailed", refused.error)]);
+    expect(line()).toBe(" Running…");
+  });
+});

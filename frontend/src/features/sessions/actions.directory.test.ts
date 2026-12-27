@@ -8,7 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./api", () => ({ api: vi.fn(), apiErrorText: String, API: "/api/v1", ApiError: Error }));
-vi.mock("./chrome", () => ({ hint: vi.fn(), openMenu: vi.fn(), ensureActivateKeys: vi.fn() }));
+vi.mock("./chrome", () => ({ hint: vi.fn(), dropHint: vi.fn(), openMenu: vi.fn(), ensureActivateKeys: vi.fn() }));
 vi.mock("./conversation", () => ({ openConversation: vi.fn(), resumeWatch: vi.fn() }));
 vi.mock("../chrome/dialog", () => ({ askConfirm: vi.fn(), askText: vi.fn(), showNotice: vi.fn() }));
 

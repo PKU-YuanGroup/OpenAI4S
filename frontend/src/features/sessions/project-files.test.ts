@@ -21,7 +21,7 @@ vi.mock("./load", () => ({
 }));
 vi.mock("./chrome", () => {
   const hint = vi.fn();
-  return { hint, hintLine: () => null, hintRefusal: vi.fn((say: () => string) => hint(say(), true)), reportFailure: vi.fn() };
+  return { hint, dropHint: vi.fn(), hintRefusal: vi.fn((say: () => string) => hint(say(), true)), reportFailure: vi.fn() };
 });
 vi.mock("../chrome/dialog", async (original) => ({ ...(await original<object>()), showNotice: vi.fn(async () => undefined) }));
 vi.mock("../messages/open", () => ({ openConversation: vi.fn(), recoverConversation: vi.fn(async () => undefined) }));
