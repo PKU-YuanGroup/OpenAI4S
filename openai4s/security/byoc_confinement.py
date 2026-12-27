@@ -16,7 +16,12 @@ this module has to produce.
 
 ## Why an unreadable home is not enough on macOS
 
-Twice over, for unrelated reasons.
+For three unrelated reasons.
+
+**Another process may read it for the helper.** Docker mounts the home folder for
+whoever talks to it. So the profile refuses connections to unix sockets, where
+Docker listens, except to the one provider that the host gives Docker to. On Linux
+a tmpfs over `/run` hides Docker's default socket.
 
 **The credential is not, in general, a file.** The secret broker stores it in
 the login keychain, and `security find-generic-password -w` does not read
@@ -120,7 +125,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from openai4s.security.sandbox import _PROCESS_INFO_DENIES
+from openai4s.security.sandbox import _PROCESS_INFO_DENIES, exchange_directories_rule
 
 #: Where the sandbox binary lives on macOS. Probed rather than assumed so a
 #: stripped system reports unavailable instead of failing at exec time.
@@ -275,6 +280,15 @@ def traversal_metadata_paths(
     return sorted(found)
 
 
+def hides(path: str | os.PathLike[str]) -> bool:
+    """Whether the way to ``path``, links included, leads through the home folder.
+
+    A helper gets no further there, except in the folders it needs to run.
+    """
+    way = str(path)
+    return bool(traversal_metadata_paths((way,), executable=way))
+
+
 def _walk_route(seeds: list[str]) -> dict[str, str | None]:
     """Each path component the loader walks from ``seeds``, with its link text.
 
@@ -319,8 +333,11 @@ def build_profile(
     *,
     home: str | os.PathLike[str] | None = None,
     read_paths: tuple[str, ...] = (),
+    docker: bool = False,
 ) -> str:
     """The Seatbelt profile for one helper invocation.
+
+    ``docker`` leaves the way to Docker open, and with it a way past the rest.
 
     Order is load-bearing — SBPL takes the *last* matching rule — so the home
     denial comes after `allow default`, and the runtime read allowances come
@@ -447,11 +464,22 @@ def build_profile(
         '    (subpath "/Network/Library/Keychains")',
         '    (subpath "/private/var/db/SystemKey"))',
     ]
+    if not docker:
+        # Docker listens on a unix socket, and it mounts the home folder for whoever
+        # connects. The API of a provider is reached over TCP. Two things are left: where
+        # the system asks for the address of a host, and where the helper itself listens.
+        lines += [
+            "(deny network-outbound (remote unix-socket))",
+            '(allow network-outbound (literal "/private/var/run/mDNSResponder")',
+            f"    (subpath {_quote(stage_dir)}))",
+        ]
     allowed = list(read_paths) or runtime_read_paths()
     # The route to those trees, as distinct from the trees themselves. `literal`
     # and not `subpath`: metadata on `$HOME` must not become metadata on
     # everything under it, which is the disclosure the deny above exists to end.
-    traversal = traversal_metadata_paths(tuple(allowed), home=home_dir)
+    # The route to the stage too, for a daemon that keeps its temporary files in
+    # `$HOME`: sqlite, tar and `cd` look at each folder on their way.
+    traversal = traversal_metadata_paths((*allowed, stage_dir), home=home_dir)
     if traversal:
         entries = [f"    (literal {_quote(path)})" for path in traversal]
         entries[-1] += ")"
@@ -460,7 +488,11 @@ def build_profile(
     if allowed:
         lines.append("(allow file-read*")
         lines.extend(f"    (subpath {_quote(path)})" for path in allowed)
-        lines.append(f"    (subpath {_quote(stage_dir)}))")
+        lines[-1] += ")"
+    # What other operations exchange with their helpers, even if the daemon's temporary
+    # folder is in one of the trees above. Its own directory comes after that.
+    lines.append(exchange_directories_rule("file-read*"))
+    lines.append(f"(allow file-read* (subpath {_quote(stage_dir)}))")
     # Other processes' argument and environment blocks. `allow default` let the
     # helper call `sysctl(KERN_PROCARGS2, <daemon pid>)` and read the daemon's
     # exec-time environment -- where an LLM key configured by environment
@@ -977,6 +1009,7 @@ def posture(mode: str) -> dict:
     ok, reason = available()
     if ok:
         isolated = network_isolated()
+        docker = ", except through Docker for the nvidia provider"
         return {
             "mode": normalised,
             "enforced": True,
@@ -990,7 +1023,8 @@ def posture(mode: str) -> dict:
             "detail": (
                 f"the provider helper runs under {reason}: writes confined to "
                 f"its stage directory and the user's home replaced, so "
-                f"credentials, keys and history are not reachable. The helper "
+                f"credentials, keys and history are not reachable"
+                f"{docker if sys.platform == 'darwin' else ''}. The helper "
                 f"verifies this from inside before it reads a credential and "
                 f"exits without acting if it does not hold. "
                 + (
@@ -1037,8 +1071,13 @@ def wrap(
     stage: str | os.PathLike[str],
     *,
     read_paths: tuple[str, ...] = (),
+    docker: bool = False,
 ) -> list[str]:
-    """Return ``argv`` wrapped in the boundary, or raise if there is none."""
+    """Return ``argv`` wrapped in the boundary, or raise if there is none.
+
+    ``docker`` makes a difference on macOS only. The boundary on Linux hides the
+    folder of Docker's socket from every helper.
+    """
     ok, reason = available()
     if not ok:
         raise ConfinementUnavailable(reason)
@@ -1052,7 +1091,7 @@ def wrap(
     executable = shutil.which(_SEATBELT)
     if not executable:  # pragma: no cover - available() already checked
         raise ConfinementUnavailable(f"{_SEATBELT} is not on PATH")
-    profile = build_profile(stage, read_paths=read_paths)
+    profile = build_profile(stage, read_paths=read_paths, docker=docker)
     return [executable, "-p", profile, *[str(part) for part in argv]]
 
 

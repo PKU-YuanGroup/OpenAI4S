@@ -380,6 +380,11 @@ class _Proc:
         self.returncode = -9
 
 
+#: What the stop script prints once nothing of the job is left. That ssh exits 0
+#: is not enough, because something else may have run in its place.
+_STOPPED = b"OPENAI4S_CANCEL stopped\n"
+
+
 def _submit_ssh_job(client, frame, monkeypatch):
     """A live ssh job owned by this session, so the Web cancel path can find it."""
     registry.add_host("lab", data_dir=client.cfg.data_dir)
@@ -478,7 +483,7 @@ def test_confirmed_cancel_writes_cancelled_and_contacts_the_remote(client, monke
 
     def fake_run(argv, **kw):
         seen.append(argv)
-        return _Proc(0)
+        return _Proc(0, _STOPPED)
 
     monkeypatch.setattr(
         "openai4s.compute.manager.subprocess.Popen", fake_run, raising=True
@@ -757,7 +762,7 @@ def test_a_second_confirmed_cancel_reports_the_first_and_starts_no_process(
 
     def fake_run(argv, **kw):
         started.append(argv)
-        return _Proc(0)
+        return _Proc(0, _STOPPED)
 
     monkeypatch.setattr("openai4s.compute.manager.subprocess.Popen", fake_run)
     status, body = _cancel(client, frame, job_id)
@@ -962,7 +967,7 @@ def test_cancel_after_restart_still_requires_an_explicit_confirm(
 
     def fake_run(argv, **kw):
         seen.append(argv)
-        return _Proc(0)
+        return _Proc(0, _STOPPED)
 
     monkeypatch.setattr(
         "openai4s.compute.manager.subprocess.Popen", fake_run, raising=True
@@ -1072,7 +1077,7 @@ def test_a_confirmed_cancel_clears_the_earlier_unconfirmed_note(client, monkeypa
 
     monkeypatch.setattr(
         "openai4s.compute.manager.subprocess.Popen",
-        lambda *a, **k: _Proc(0),
+        lambda *a, **k: _Proc(0, _STOPPED),
         raising=True,
     )
     status, body = client.post(

@@ -25,6 +25,7 @@ from openai4s.execution.attempts import (
     attempt_state_for_exception,
     attempt_state_for_result,
 )
+from openai4s.host.run_evidence import RUN_EVIDENCE, RunEvidence
 from openai4s.llm.client import request_capabilities
 from openai4s.llm.images import drop_old_images
 from openai4s.llm.images import materialize as materialize_viewed_images
@@ -1671,10 +1672,17 @@ class LocalActionExecutor:
             live.begin()
             live_kwargs["on_chunk"] = live.chunk
         receipt_binder = getattr(self.dispatcher, "bind_artifact_receipt_scope", None)
+        evidence_binder = getattr(self.dispatcher, "bind_run_evidence", None)
+        evidence: RunEvidence | None = None
         try:
             with (
-                receipt_binder() if callable(receipt_binder) else nullcontext([])
-            ) as artifact_receipts:
+                (
+                    receipt_binder() if callable(receipt_binder) else nullcontext([])
+                ) as artifact_receipts,
+                (
+                    evidence_binder() if callable(evidence_binder) else nullcontext()
+                ) as evidence,
+            ):
                 if action.language == "r":
                     if attempt is None:
                         result = self.execute_r(action.code, **live_kwargs)
@@ -1725,6 +1733,8 @@ class LocalActionExecutor:
                     attempt[0].mark_execution_attempt_response(attempt[1])
             if result is not None and artifact_receipts:
                 result["_openai4s_artifact_receipts"] = list(artifact_receipts)
+            if result is not None and evidence is not None:
+                evidence.accompany(result)
         except BaseException as exc:
             from openai4s.egress import is_boundary_refusal
             from openai4s.kernel.errors import KernelWorkerExited
@@ -1743,6 +1753,8 @@ class LocalActionExecutor:
                             if attempt is not None
                             else None
                         )
+                        if failed_result is not None and evidence is not None:
+                            evidence.accompany(failed_result)
                         hooks.after(action, token, failed_result)
                 finally:
                     if attempt is not None:
@@ -1774,6 +1786,8 @@ class LocalActionExecutor:
                                 else {}
                             ),
                         }
+                    if failed_result is not None and evidence is not None:
+                        evidence.accompany(failed_result)
                     hooks.after(action, token, failed_result)
             finally:
                 if attempt is not None:
@@ -1802,6 +1816,7 @@ class LocalActionExecutor:
         # projection. A headless CLI has no Artifact capture and discards it;
         # the private receipt must never enter the model transcript.
         result.pop("_openai4s_artifact_receipts", None)
+        result.pop(RUN_EVIDENCE, None)
         # Recorded here, after the kernel ran — a safety-gate refusal above
         # returned already and must never count as finalize-time evidence.
         # The same goes for the R runner's spawn-failure / pre-execution

@@ -20,8 +20,10 @@ therefore *cannot* advance a job's state however it is called — the guarantee
 is structural rather than a promise about call order. Advancing state is a
 separate, explicit action.
 
-Scoping is by `owner_key`, which is the session's workspace path. A job that
-belongs to another session is not listed, not counted, and not reported as
+Scoping is by `owner_key`, which is the session's workspace path. The path on
+record and the one asked for may be written differently; whether they are one
+workspace is for the repository to say (`ComputeJobRepository._owned_by`). A job
+that belongs to another session is not listed, not counted, and not reported as
 hidden: the count itself would tell one session how much remote work another
 is doing.
 """
@@ -31,6 +33,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 from typing import Any, Mapping, Sequence
 
 import openai4s.compute.states as compute_states
@@ -189,6 +192,79 @@ def already_terminal(task: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+#: Why a cancel left the sandbox of a job that was over: for the files of other jobs,
+#: whose ids follow, or because another request was at work there. Whoever stops it by hand
+#: loses those files. The page looks these up.
+SANDBOX_KEPT = (
+    "the sandbox may still be billing: it was kept, because another job in it has "
+    "finished and its files could not be collected; refresh that one to try again, or "
+    "cancel it to give its files up: "
+)
+SANDBOX_IN_USE = (
+    "the sandbox may still be billing: it was not destroyed, because another request is "
+    "still at work on it; read the list of jobs again in a few minutes"
+)
+
+
+def sandbox_unconfirmed(
+    task: dict[str, Any], *, unknown: bool = False, error: BaseException | None = None
+) -> dict[str, Any]:
+    """What a cancel answers when the job is over, and it could not be confirmed
+    that its sandbox is gone: a 202 body.
+
+    ``task`` says how the job ended. The sandbox may go on billing, and no other
+    record tells of it. ``unknown`` says that the provider does not know it. This
+    cancel may have ended the job then, but on record only. ``error`` is what the
+    cancel ended with.
+    """
+    hint = (
+        "the job had already ended, but the end of its sandbox could not be "
+        "confirmed; the sandbox may still be billing"
+    )
+    if waiting := getattr(error, "waiting", ()):
+        hint = SANDBOX_KEPT + ", ".join(waiting)
+    elif getattr(error, "busy", False):
+        hint = SANDBOX_IN_USE
+    if unknown:
+        hint = (
+            "the provider does not know the sandbox of this job, so that could not be "
+            "destroyed; it may still be running and billing"
+        )
+    return {
+        "outcome": "cancel_indeterminate",
+        "reason": compute_states.REASON_SANDBOX_UNCONFIRMED,
+        "hint": hint,
+        "task": task,
+    }
+
+
+def collected_files(
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    outcome: Mapping[str, Any] | None,
+    *,
+    published: bool = True,
+) -> list[str]:
+    """What one poll of a job brought into the job's own folder.
+
+    ``before`` and ``after`` are the files in that folder around the poll, each
+    with its identity. A Cell can write in there too, so when the poll says what
+    it collected, nothing else counts, and a poll that collected nothing has no
+    files. One that failed (``outcome`` is None) says nothing. Whatever arrived
+    before it failed is taken then, or no list a person sees would have it. If it
+    failed before it had ``published`` anything, what is new there is a Cell's.
+    """
+    arrived = [path for path, identity in after.items() if before.get(path) != identity]
+    if outcome is None:
+        return arrived if published else []
+    if outcome.get("cached") or not compute_states.is_terminal(outcome.get("status")):
+        return []
+    if outcome.get("output_files") is None:
+        return arrived
+    named = {os.path.realpath(path) for path in outcome["output_files"]}
+    return [path for path in arrived if os.path.realpath(path) in named]
+
+
 def _first(q: Mapping[str, Any], name: str) -> str | None:
     raw = q.get(name)
     if isinstance(raw, (list, tuple)):
@@ -291,7 +367,7 @@ def owner_tasks(
 
     Nothing here contacts a remote, so calling it costs nothing and changes
     nothing. `refreshed_at` is deliberately absent: the record's own
-    `updated_at` is when the state was last *established*, and stamping a read
+    `updated_at` is when it last changed, a note on it included, and stamping a read
     time next to it would let a stale row look freshly confirmed.
 
     `live_count` keeps its original meaning — live jobs *on this page* — so a
@@ -374,8 +450,10 @@ __all__ = [
     "STATE_LIVE",
     "TASK_STATES",
     "already_terminal",
+    "collected_files",
     "ended_task",
     "owner_tasks",
     "parse_options",
     "public_task",
+    "sandbox_unconfirmed",
 ]

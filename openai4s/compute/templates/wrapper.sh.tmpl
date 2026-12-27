@@ -13,7 +13,9 @@ mkdir out
 # fallback for a host a release behind. The watchdog TERMs the workload at
 # DEADLINE - MARGIN so tar->.phase staging always has MARGIN to run.
 # Read BEFORE sourcing .job_env AND made readonly: agent-supplied job env
-# must not be able to override the deadline-control plane.
+# must not be able to override the deadline-control plane. Nor the name of the
+# job. It is in every mark by which a poll judges it, because a command may
+# copy the whole directory of an earlier job into this one, marks included.
 OSW_JOB_TIMEOUT=${OPENAI4S_JOB_TIMEOUT_S:-259200}
 OSW_MARGIN=${OPENAI4S_HARVEST_MARGIN_S:-600}
 OSW_GRACE=${OPENAI4S_TERM_GRACE_S:-60}
@@ -27,7 +29,8 @@ if [ "$OSW_REMAINING" -gt 0 ] 2>/dev/null; then
 else
   OSW_DEADLINE=$OSW_EPOCH
 fi
-readonly OSW_JOB_TIMEOUT OSW_DEADLINE OSW_MARGIN OSW_GRACE
+OSW_JOB=${PWD##*/}
+readonly OSW_JOB_TIMEOUT OSW_DEADLINE OSW_MARGIN OSW_GRACE OSW_JOB
 set -a; source .job_env 2>/dev/null || true; set +a
 
 wpid=
@@ -40,9 +43,16 @@ t0=${EPOCHSECONDS:-$(date +%s)}
 # keeps timeout, run.sh, and every backgrounded descendant in the ONE group
 # whose id we know a priori ($wpid). rc 124 = job timeout fired; a received
 # TERM exits 143.
-setsid timeout --foreground --kill-after="$OSW_GRACE" "$OSW_JOB_TIMEOUT" bash run.sh \
-  > stdout.log 2> stderr.log &
+#
+# `.` reads the whole script before it starts. `bash run.sh` reads it bit by
+# bit, and would go on in the middle of the run.sh of an earlier job once the
+# command has copied that over it.
+setsid timeout --foreground --kill-after="$OSW_GRACE" "$OSW_JOB_TIMEOUT" \
+  bash -c '. ./run.sh' ./run.sh > stdout.log 2> stderr.log &
 wpid=$!
+# If this wrapper is killed, the job is over when its command is, and a poll of
+# the job looks for that. The launch made the directory.
+echo "$wpid" 2>/dev/null > ".launched/command.$OSW_JOB"
 
 wd_pid=
 if [ "$OSW_DEADLINE" -gt 0 ] 2>/dev/null; then
@@ -145,7 +155,8 @@ fi
 # check below must compare against the time staging STARTED, not ended.
 now_end=${EPOCHSECONDS:-$(date +%s)}
 # Staging is UNCONDITIONAL — the deadline ends the run, never the results.
-# Marker grammar is load-bearing: done:$rc:$wall / harvest_failed:$rc:$wall.
+# Marker grammar is load-bearing: done:$rc:$wall:$job, or harvest_failed: with
+# the same three.
 # env -u: GNU tar honors TAR_OPTIONS and tar -z's gzip honors GZIP — both
 # could ride in from the sourced .job_env, so strip them here as the in-sandbox
 # belt.
@@ -154,6 +165,10 @@ if env -u TAR_OPTIONS -u GZIP tar -czf out.tar.gz.tmp out stdout.log stderr.log 
   staged=0
 else
   staged=1
+  # The disk may be full: make room for .phase, and for a job that comes to
+  # fetch what is in here. An archive that is there now came with the files of
+  # another job.
+  rm -f out.tar.gz.tmp out.tar.gz
 fi
 # Sentinel derivation/scrub runs AFTER staging so the forgeable window is the
 # two adjacent statements below (anything written after .phase reads as newer
@@ -171,8 +186,8 @@ if [ -f .deadline_fired ]; then
   fi
 fi
 if [ "$staged" -eq 0 ]; then
-  echo "done:$rc:$job_wall" > .phase
+  echo "done:$rc:$job_wall:$OSW_JOB" > .phase
 else
-  echo "harvest_failed:$rc:$job_wall" > .phase
+  echo "harvest_failed:$rc:$job_wall:$OSW_JOB" > .phase
 fi
 exit $rc

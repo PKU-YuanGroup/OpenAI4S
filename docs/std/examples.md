@@ -840,10 +840,11 @@ with host.compute.create("ssh:hpc") as c:
 ```python
 # Control-plane (repl) kernel only.
 c = host.compute.create("ssh:hpc")
+c.upload("run_star.sh", "/scratch/star/run_star.sh")
+c.upload("data/samples.tsv", "/scratch/star/samples.tsv")
 job = c.submit_job(
-    command="bash run_star.sh samples.tsv",
+    command="bash /scratch/star/run_star.sh /scratch/star/samples.tsv",
     intent="align 24 RNA-seq samples with STAR (32 cores, ~1 h)",
-    inputs=["run_star.sh", {"src": "data/samples.tsv", "dst_filename": "samples.tsv"}],
     outputs=["*.bam", "logs/*.txt"],
     idempotency_key="star-align-batch1",
 )

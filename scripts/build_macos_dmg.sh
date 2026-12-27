@@ -235,8 +235,9 @@ export MPLBACKEND="Agg"
 # resolve at all inside a shipped app and `python3` is Apple's 3.9.6 with no
 # science stack, even though the system prompt tells the model to shell out to
 # them. A selected conda env still prepends its own bin/ ahead of this.
-# Homebrew/local are kept last so a user-installed Rscript stays discoverable.
-export PATH="$RES/runtime/bin:/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin${PATH:+:$PATH}"
+# Homebrew/local are kept last so a user-installed Rscript stays discoverable, and
+# after them the folder of a Docker Desktop that was installed for one user.
+export PATH="$RES/runtime/bin:/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin:$HOME/.docker/bin${PATH:+:$PATH}"
 
 # On-demand installs must not write into the signed bundle: /Applications is not
 # writable for a non-admin user, a build run straight from the DMG is read-only,

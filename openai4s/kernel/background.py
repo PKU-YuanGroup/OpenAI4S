@@ -23,6 +23,7 @@ from __future__ import annotations
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 from threading import Event
 from typing import Any
 
@@ -455,13 +456,18 @@ class BackgroundExecutor:
             terminal_error: str | None = None
             terminal_interrupted = False
             terminal_result: dict | None = None
+            # What the job's host calls leave for its files; this thread serves
+            # them, and the session's other Cells use the same dispatcher.
+            binder = getattr(self._dispatcher, "bind_run_evidence", None)
+            evidence: Any = None
 
             def _chunk(text: str) -> None:
                 job._on_chunk(text)
                 self._maybe_flush(job)
 
             try:
-                res = job._kernel.execute(code, origin=origin, on_chunk=_chunk)
+                with binder() if callable(binder) else nullcontext() as evidence:
+                    res = job._kernel.execute(code, origin=origin, on_chunk=_chunk)
                 terminal_result = res
                 if res.get("interrupted"):
                     terminal_status = "interrupted"
@@ -507,6 +513,7 @@ class BackgroundExecutor:
                         error=terminal_error,
                         interrupted=terminal_interrupted,
                         result=terminal_result,
+                        evidence=evidence,
                     )
                     try:
                         self._exit_lifetime(job)
@@ -586,13 +593,15 @@ class BackgroundExecutor:
         error: str | None,
         interrupted: bool,
         result: dict | None,
+        evidence: Any = None,
     ) -> None:
         """Hand the finished job to a lifetime that records it (TEAM-11).
 
         The Web session's lifetime writes the job into the Notebook as a
         background cell -- its source and what it printed -- so the code that
         made a figure is in the Notebook, the .ipynb and the session package.
-        Called before the lifetime exits, which is where its capture runs. A
+        Called before the lifetime exits, which is where its capture runs. That
+        also gets the job's ``evidence`` and which ``kernel`` it ran in. A
         lifetime without the hook (CLI, tests) records nothing; a failure
         never changes the job's outcome.
         """
@@ -602,22 +611,28 @@ class BackgroundExecutor:
             return
         usage = result.get("usage") if isinstance(result, dict) else None
         try:
-            note(
-                {
-                    "exec_id": job.exec_id,
-                    "started_at": job.started_at,
-                    # A person's Stop (the turn's, or the strip's), as opposed
-                    # to the agent's own exec_interrupt (H-86).
-                    "stop_requested": bool(job.stop_requested),
-                    "code": job.code,
-                    "origin": job.origin,
-                    "status": status,
-                    "stdout": job.stdout_so_far(),
-                    "error": error,
-                    "interrupted": bool(interrupted),
-                    "usage": usage if isinstance(usage, dict) else {},
-                }
-            )
+            outcome = {
+                "exec_id": job.exec_id,
+                "started_at": job.started_at,
+                # A person's Stop (the turn's, or the strip's), as opposed
+                # to the agent's own exec_interrupt (H-86).
+                "stop_requested": bool(job.stop_requested),
+                "code": job.code,
+                "origin": job.origin,
+                "status": status,
+                "stdout": job.stdout_so_far(),
+                "error": error,
+                "interrupted": bool(interrupted),
+                "usage": usage if isinstance(usage, dict) else {},
+                "files_written": (result or {}).get("files_written"),
+                "kernel": {
+                    "interpreter": getattr(job._kernel, "python", None),
+                    "environment_name": getattr(job._kernel, "env_name", None),
+                },
+            }
+            if evidence is not None:
+                evidence.accompany(outcome)
+            note(outcome)
         except Exception:  # noqa: BLE001 - recording is best effort
             pass
 
@@ -981,6 +996,19 @@ class BackgroundExecutor:
             daemon=True,
         ).start()
         return {"ok": True, "exec_id": job.exec_id, "status": "stopping"}
+
+    def this_cell_stopped(self) -> bool | None:
+        """Whether the cell that this thread runs has been told to stop.
+
+        Asked while one of its Host calls is served, which happens on the thread
+        that runs the cell. None on any other thread.
+        """
+        here = threading.current_thread()
+        with self._lock:
+            for job in self._jobs.values():
+                if job._thread is here:
+                    return job.stop_requested or self._closed
+        return None
 
     @staticmethod
     def _stop_job(job: _BackgroundJob, grace_s: float) -> None:

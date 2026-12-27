@@ -17,9 +17,20 @@ IDLE_TIMEOUT_S = 15 * 60
 # doesn't). Intentionally 2x the host's 5 GiB decompressed cap.
 COMPRESSED_CAP_DEFAULT = 10 * 2**30
 
+# ── the exchange directory ───────────────────────────────────────────────────
+# How the name of the directory begins through which the host and the helper
+# exchange files. It is not a path: the host decides where to make the directory
+# (`_exchange_dir` in `openai4s/compute/manager.py`) and starts the helper on it.
+#
+# The files of an install can be replaced while its host goes on running. A helper of
+# 1.0.4 or before must not serve a host of now: it knows of no directory for each job,
+# would run them all in `/work` itself, and the host would take what the last one left
+# there for the results of each. It takes only a directory with the former name.
+STAGE_PREFIX = "openai4s-byoc-exchange-"
+# A host of that time is still served. Its requests are for `/work` itself.
+FORMER_STAGE_PREFIX = "openai4s-byoc-stage-"
+
 # ── sandbox paths ────────────────────────────────────────────────────────────
-# Paired with the host's BYOC stage-prefix (its transport's mkStage()).
-STAGE_PREFIX = "/tmp/openai4s-byoc-stage-"
 # Remote workdir under the provider sandbox; the wrapper + harvest paths are
 # all relative to this. A local-subprocess simulator may rewrite it for tests.
 WORK = "/work"
@@ -91,3 +102,9 @@ BASE_ERROR_KINDS = frozenset(
         "result_rejected",
     }
 )
+# How a submit is refused because the sandbox it names is not there, or is not
+# ours. To the host every kind but `transient` means that nothing of the job has
+# started, and these two that it may send it to a new sandbox. To a poll or a stop
+# `not_found` says that the provider does not know the sandbox, and no more: asked
+# with other credentials, or as another Docker, it would not know one that runs.
+SANDBOX_GONE_KINDS = frozenset({"not_found", "ownership_mismatch"})

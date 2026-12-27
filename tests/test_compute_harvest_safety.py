@@ -214,7 +214,7 @@ def test_a_failed_reharvest_does_not_destroy_previously_published_outputs(
     (tmp_path / "remote").mkdir()
 
     def probe_says_exit_zero(argv, *a, **k):
-        return _ProbeProc(0, b"RC 0 -\n")
+        return _ProbeProc(0, b"OPENAI4S_PROBE RC 0 -\n")
 
     import openai4s.compute.manager as mod
 
@@ -275,7 +275,7 @@ def test_a_failed_harvest_does_not_leak_its_staging_directory(cfg, tmp_path):
     before = set(stage_root.iterdir())
 
     def probe_says_exit_zero(argv, *a, **k):
-        return _ProbeProc(0, b"RC 0 -\n")
+        return _ProbeProc(0, b"OPENAI4S_PROBE RC 0 -\n")
 
     import openai4s.compute.manager as mod
 
@@ -318,7 +318,7 @@ def test_a_terminal_job_repolled_returns_stored_evidence_not_a_reharvest(cfg, tm
     (tmp_path / "remote").mkdir()
 
     def probe_says_exit_zero(argv, *a, **k):
-        return _ProbeProc(0, b"RC 0 -\n")
+        return _ProbeProc(0, b"OPENAI4S_PROBE RC 0 -\n")
 
     import openai4s.compute.manager as mod
 
@@ -359,6 +359,12 @@ def test_a_terminal_job_repolled_returns_stored_evidence_not_a_reharvest(cfg, tm
     assert row2["terminal_at"] == terminal_at1
 
 
+def _announced(archive: bytes, size: int | None = None) -> bytes:
+    """An archive as the remote sends it: behind a line that says how long it is."""
+    length = len(archive) if size is None else size
+    return f"\nOPENAI4S_ARCHIVE {length}\n".encode() + archive
+
+
 class _CatStub:
     """Stand in for the `ssh cat` process the capped transfer streams from."""
 
@@ -379,7 +385,7 @@ class _StallCatStub:
     half-open connection to a dead remote. Backed by a real pipe whose write end
     stays open, so `read(256K)` genuinely blocks (BytesIO would return EOF)."""
 
-    def __init__(self, prefix: bytes = b"partial-then-stall"):
+    def __init__(self, prefix: bytes):
         self.returncode = 0
         out_r, self._out_w = os.pipe()
         err_r, err_w = os.pipe()
@@ -398,7 +404,14 @@ class _StallCatStub:
             pass
 
 
-def test_the_capped_transfer_times_out_on_a_stalled_stream(cfg, tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "sent",
+    [b"", b"Welcome to lab", _announced(b"partial-then-stall", 1000)],
+    ids=["at once", "in a login banner", "in the archive"],
+)
+def test_the_capped_transfer_times_out_on_a_stalled_stream(
+    cfg, tmp_path, monkeypatch, sent
+):
     """Independent P2: a mid-transfer stall must abort at the deadline, not hang.
     A blocking read(n) waits for n bytes or EOF, so the deadline has to be
     enforced by a watchdog that kills the process, not merely checked between
@@ -408,7 +421,7 @@ def test_the_capped_transfer_times_out_on_a_stalled_stream(cfg, tmp_path, monkey
     import openai4s.compute.manager as mod
 
     manager = _manager(cfg, tmp_path / "ws")
-    stub = _StallCatStub()
+    stub = _StallCatStub(sent)
     monkeypatch.setattr(mod.subprocess, "Popen", lambda *a, **k: stub, raising=True)
 
     local = tmp_path / "out.tar.gz"
@@ -422,42 +435,80 @@ def test_the_capped_transfer_times_out_on_a_stalled_stream(cfg, tmp_path, monkey
     assert elapsed < 5, "the transfer hung well past its deadline"
 
 
+@pytest.mark.parametrize("announced", [None, 10], ids=["honest", "too small"])
 def test_the_capped_transfer_aborts_on_the_actual_bytes_not_the_ack(
-    cfg, tmp_path, monkeypatch
+    cfg, tmp_path, monkeypatch, announced
 ):
     """Codex P1: the ack-reported size is a TOCTOU — a detached remote process
     can enlarge or replace the archive after the acknowledgement but before the
     transfer. The cap must bind to the *transferred* bytes and abort mid-stream
-    before it can exhaust local disk."""
+    before it can exhaust local disk. The size that comes with the archive is the
+    remote's own word as well, so it must not hide what follows it."""
     import openai4s.compute.manager as mod
 
     manager = _manager(cfg, tmp_path / "ws")
     huge = b"x" * (2 * 1024 * 1024)  # far more than the cap streams down
-    monkeypatch.setattr(
-        mod.subprocess, "Popen", lambda *a, **k: _CatStub(huge), raising=True
-    )
+    stub = _CatStub(_announced(huge, announced))
+    monkeypatch.setattr(mod.subprocess, "Popen", lambda *a, **k: stub, raising=True)
 
     local = tmp_path / "out.tar.gz"
     with pytest.raises(ComputeError) as error:
         manager._fetch_archive_capped("lab", "/remote/work", local, cap=64 * 1024)
     assert "cap" in str(error.value).lower()
+    assert error.value.error_kind == "unsafe_archive"
+    assert stub.returncode == -9, "the transfer was left running"
     # Nothing over the cap was allowed to land on disk.
     assert not local.exists() or local.stat().st_size <= 64 * 1024
 
 
-def test_the_capped_transfer_delivers_a_within_cap_archive(cfg, tmp_path, monkeypatch):
-    """The cap must not break the normal case: a within-cap archive lands whole."""
+@pytest.mark.parametrize(
+    "before, after",
+    [(b"", b""), (b"Welcome to lab", b"Goodbye\n"), (b"Welcome\n" * 9999, b"")],
+    ids=["alone", "in a greeting", "behind more text than the cap"],
+)
+def test_the_capped_transfer_delivers_a_within_cap_archive(
+    cfg, tmp_path, monkeypatch, before, after
+):
+    """The cap must not break the normal case: a within-cap archive lands whole.
+    What the host prints of its own is not a part of it, and none of it lands."""
     import openai4s.compute.manager as mod
 
     manager = _manager(cfg, tmp_path / "ws")
     payload = b"a-legitimate-within-cap-archive"
+    sent = before + _announced(payload) + after
     monkeypatch.setattr(
-        mod.subprocess, "Popen", lambda *a, **k: _CatStub(payload), raising=True
+        mod.subprocess, "Popen", lambda *a, **k: _CatStub(sent), raising=True
     )
 
     local = tmp_path / "out.tar.gz"
     manager._fetch_archive_capped("lab", "/remote/work", local, cap=1024)
     assert local.read_bytes() == payload
+
+
+@pytest.mark.parametrize(
+    "sent, why, stopped",
+    [
+        (_announced(b"only-the-beginning", 1000), "18 of 1000 bytes", False),
+        (b"Welcome to lab\n", "no archive", False),
+        (b"Welcome to lab\n" * 99999, "more than 65536 bytes of its own", True),
+    ],
+    ids=["a part", "none", "text without end"],
+)
+def test_a_transfer_without_the_whole_archive_can_be_tried_again(
+    cfg, tmp_path, monkeypatch, sent, why, stopped
+):
+    """ssh ended well each time. What did not arrive is no verdict on the job: its
+    files are still on the remote, and `transient` is what asks for them again."""
+    import openai4s.compute.manager as mod
+
+    manager = _manager(cfg, tmp_path / "ws")
+    monkeypatch.setattr(mod, "_REMOTE_STDOUT_CAP", 64 * 1024)
+    stub = _CatStub(sent)
+    monkeypatch.setattr(mod.subprocess, "Popen", lambda *a, **k: stub, raising=True)
+    with pytest.raises(ComputeError, match=why) as error:
+        manager._fetch_archive_capped("lab", "/w", tmp_path / "out", cap=1024)
+    assert error.value.error_kind == "transient"
+    assert (stub.returncode == -9) is stopped, "a host that goes on is not waited for"
 
 
 # --------------------------------------------------------------------------
@@ -572,7 +623,7 @@ class _ChattyCatStub:
 
     def __init__(self, payload: bytes, noise: bytes):
         self.returncode = 0
-        self.stdout = io.BytesIO(payload)
+        self.stdout = io.BytesIO(_announced(payload))
         err_r, err_w = os.pipe()
         self.stderr = os.fdopen(err_r, "rb")
         writer = os.fdopen(err_w, "wb")
@@ -671,7 +722,7 @@ def test_a_planted_output_is_not_counted_as_produced(cfg, tmp_path):
     manager._harvest_ssh = fake_harvest_ssh
 
     def probe_says_exit_zero(argv, *a, **k):
-        return _ProbeProc(0, b"RC 0 -\n")
+        return _ProbeProc(0, b"OPENAI4S_PROBE RC 0 -\n")
 
     import openai4s.compute.manager as mod
 

@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
@@ -51,6 +51,7 @@ from openai4s.host.remote_capabilities import (
     normalize_remote_capability_probe as _normalize_remote_capability_probe,
 )
 from openai4s.host.remote_science import RemoteScienceService
+from openai4s.host.run_evidence import RunEvidence, RunEvidenceScope
 from openai4s.host.session import SessionControlService
 from openai4s.host.skills import SkillService
 from openai4s.llm import chat
@@ -642,6 +643,8 @@ NATIVE_ARTIFACT_RECEIPT_METHODS = frozenset(
     {
         "science_search",
         "compute_result",
+        "compute_cancel",
+        "compute_close",
         "science_import_dataset",
         "project_import_file",
     }
@@ -1710,6 +1713,7 @@ class HostDispatcher:
         # scope and therefore cannot leave receipts for a later Cell to drain.
         self._native_artifact_local = threading.local()
         self._artifact_receipt_local = threading.local()
+        self._run_evidence = RunEvidenceScope()
         self._download_cancellation_local = threading.local()
         self._bash_authorization = BashAuthorizationService(
             workspace=lambda: self._files.workspace(),
@@ -1779,6 +1783,7 @@ class HostDispatcher:
         self._remote_science_service = RemoteScienceService(
             registry_factory=self._compute_registry,
             provenance_recorder=lambda *args: self._record_remote_prov(*args),
+            current_run=self._run_evidence.current,
         )
         # App tiles rendered this session, most recent last.
         #
@@ -1808,7 +1813,8 @@ class HostDispatcher:
         )
         # H-84: the session's reason to end an ``exec_wait`` early ("stopped",
         # "user_message"), or None. The Web session installs it; a CLI wait
-        # ends on the job, the timeout, or nothing else.
+        # ends on the job, the timeout, or nothing else. "stopped" also gives up
+        # a remote job that is on no record yet (``_turn_stopped``).
         self.background_wait_interrupt: Callable[[], str | None] | None = None
         # optional replay recorder: if set, every host_call is taped.
         self.recorder: Any | None = None
@@ -1901,12 +1907,27 @@ class HostDispatcher:
                 self.cfg,
                 workspace=workspace,
                 resource_admission=self._resource_admission,
+                turn_stopped=self._turn_stopped,
+                delegated=lambda: self._child_execution_policy is not None,
             )
             from openai4s.compute.stage11 import official_stage11_enabled
 
             if official_stage11_enabled(self.cfg):
                 self._compute.reconcile()
         return self._compute
+
+    def _turn_stopped(self) -> bool:
+        """Whether somebody has stopped what makes the Host call being served.
+
+        A background Cell has a stop of its own. The turn's says nothing about
+        it: that is set until the next turn begins, whichever turn it ended.
+        """
+        executor = self._bg_executor
+        stopped = executor.this_cell_stopped() if executor is not None else None
+        if stopped is not None:
+            return stopped
+        probe = self.background_wait_interrupt
+        return probe is not None and probe() == "stopped"
 
     @property
     def last_output(self) -> dict | None:
@@ -2045,6 +2066,7 @@ class HostDispatcher:
         had bound), and it starts no background work: nobody reads what it
         returns, and a Stop that made its reader leave has already stopped
         what its turn had launched, so a launch made now would outlive it.
+        What it leaves for its files is not the next Cell's either.
         """
 
         local = getattr(self, "_cell_origin_local", None)
@@ -2053,7 +2075,7 @@ class HostDispatcher:
         previous = getattr(local, "reader_left", False)
         local.reader_left = True
         try:
-            with self.bind_cell_origin(origin):
+            with self.bind_cell_origin(origin), self.bind_run_evidence():
                 yield
         finally:
             local.reader_left = previous
@@ -2395,6 +2417,11 @@ class HostDispatcher:
                     pass
             else:
                 self._artifact_receipt_local.receipts = previous
+
+    def bind_run_evidence(self) -> AbstractContextManager[RunEvidence]:
+        """Collect what this thread's Host calls leave for one run's files."""
+
+        return self._run_evidence.bind()
 
     def _serving_agent_cell(self) -> bool:
         """G-98: a foreground Agent Cell is making the Host call being served.
@@ -3388,6 +3415,8 @@ class HostDispatcher:
                 ),
             ):
                 result = handler(*args)
+            if control_tool is not None and control_tool.writes_files:
+                self._run_evidence.note_written(result)
             if method in NATIVE_ARTIFACT_RECEIPT_METHODS:
                 result = self._commit_or_queue_artifact_receipt(result)
             if (
@@ -4487,10 +4516,41 @@ class HostDispatcher:
         return result
 
     def _m_compute_cancel(self, kw: dict) -> Any:
-        return self._compute_guard(lambda: self.compute.cancel(kw))
+        return self._with_stop_receipts(
+            self._compute_guard(lambda: self.compute.cancel(kw))
+        )
 
     def _m_compute_close(self, kw: dict) -> Any:
-        return self._compute_guard(lambda: self.compute.close(kw))
+        return self._with_stop_receipts(
+            self._compute_guard(lambda: self.compute.close(kw))
+        )
+
+    def _with_stop_receipts(self, result: dict) -> dict:
+        """Attach the receipts of what a stop collected, as `compute_result` does.
+
+        A stop collects a job only when that turns out to have ended before it.
+        Unlike a harvest it is never refused for want of a capture scope. Without
+        one, the gateway has registered what the agent's own call collected, and
+        what a background Cell collected is registered when that Cell ends.
+        """
+        if not self._artifact_capture_bound():
+            return result
+        harvests = self.compute.take_stop_harvests()
+        if not self.cfg.roadmap_features.stage11_durable_remote_compute:
+            return result
+        from openai4s.compute.stage11 import harvest_artifact_receipts
+
+        receipts: list[dict[str, Any]] = []
+        for harvest in harvests:
+            try:
+                receipts += harvest_artifact_receipts(
+                    harvest, workspace=self._workspace()
+                )
+            except ValueError:
+                continue  # a file nobody could verify: no origin to claim
+        if not receipts:
+            return result
+        return {**result, "_openai4s_artifact_captures": receipts}
 
     def _m_compute_reconcile(self, kw: dict) -> Any:
         return self._compute_guard(lambda: self.compute.reconcile(kw))

@@ -22,6 +22,12 @@ left, otherwise ``None`` and the parent keeps it.
 Not attributed, and left with the parent: files written by a subprocess, an R
 Cell, ``host.write_file``, or a thread the child left running; a file two
 children both wrote; a file changed again after the child wrote it.
+
+The registry also keeps, for each file that a child Cell surely wrote
+(``host.write_file`` counts), where the results of that Cell were computed. A
+child's own tool that wrote a file computed nothing elsewhere. The sweep asks
+:meth:`remote_for`: the file must not name a machine that only the parent had
+asked, whoever it is listed under.
 """
 
 from __future__ import annotations
@@ -33,8 +39,12 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
+from openai4s.host.run_evidence import run_evidence
+
 FILES_WRITTEN_LIMIT = 50
 _REGISTRY_LIMIT = 2000
+#: The tools whose ``path`` is the file that they write.
+_WRITING_TOOLS = frozenset({"write_file", "edit_file", "web_download"})
 
 _Fingerprint = tuple[int, int, int]
 
@@ -64,6 +74,11 @@ class ChildWriteRegistry:
         # resolved path -> (child frame, or None once two children wrote it;
         # the file's identity right after that child's Cell)
         self._writers: OrderedDict[str, tuple[str | None, _Fingerprint]] = OrderedDict()
+        # resolved path -> (the file's identity right after the last child Cell
+        # that wrote it; what that Cell had computed on another machine)
+        self._remote: OrderedDict[str, tuple[_Fingerprint, list[dict[str, Any]]]] = (
+            OrderedDict()
+        )
 
     def record(self, frame_id: str, path: str) -> bool:
         """Remember that ``frame_id`` wrote ``path``; False when not a file."""
@@ -96,9 +111,39 @@ class ChildWriteRegistry:
             return None
         return entry[0]
 
+    def record_remote(self, path: str, remote: list[dict[str, Any]]) -> None:
+        """Remember what the child Cell that wrote ``path`` computed elsewhere.
+
+        ``remote`` is empty when it computed nothing elsewhere, or when a tool of
+        the child's wrote the file. A file that still is as another child Cell
+        left it may be the work of either: then nothing is known.
+        """
+        resolved = _resolved(path)
+        fingerprint = _fingerprint(resolved) if resolved is not None else None
+        if resolved is None or fingerprint is None:
+            return
+        with self._lock:
+            previous = self._remote.pop(resolved, None)
+            either = previous is not None and previous[0] == fingerprint
+            self._remote[resolved] = (fingerprint, [] if either else list(remote))
+            while len(self._remote) > _REGISTRY_LIMIT:
+                self._remote.popitem(last=False)
+
+    def remote_for(self, path: str | os.PathLike[str]) -> list[dict[str, Any]] | None:
+        """What the child Cell that wrote ``path`` computed elsewhere.
+
+        ``None`` when no child wrote it, or when it has changed since.
+        """
+        resolved = _resolved(path)
+        with self._lock:
+            entry = self._remote.get(resolved) if resolved is not None else None
+        if resolved is None or entry is None or _fingerprint(resolved) != entry[0]:
+            return None
+        return list(entry[1])
+
 
 class ChildWriteCollector:
-    """Cell hook: read the worker's ``files_written`` after each child Cell."""
+    """Cell hook: read what each child Cell or tool wrote when it is over."""
 
     def __init__(
         self,
@@ -118,6 +163,12 @@ class ChildWriteCollector:
     def after(self, _action: object, _token: object, result: object) -> None:
         if not isinstance(result, dict):
             return
+        evidence = run_evidence(result)
+        if evidence is not None:
+            for path in evidence.written:
+                self._registry.record_remote(
+                    str(self._workspace / path), evidence.remote
+                )
         written = result.get("files_written")
         if not isinstance(written, list):
             return
@@ -133,6 +184,15 @@ class ChildWriteCollector:
                     continue
                 if len(self._files) < FILES_WRITTEN_LIMIT:
                     self._files.append(relative)
+
+    def after_native(self, call: object, _token: object, result: object) -> None:
+        """``result`` is the tool's answer, and whether it did what it was asked."""
+        done = isinstance(result, tuple) and result[1:] == (True,)
+        if not done or getattr(call, "name", None) not in _WRITING_TOOLS:
+            return
+        path = (getattr(call, "arguments", None) or {}).get("path")
+        if isinstance(path, str) and path:
+            self._registry.record_remote(str(self._workspace / path), [])
 
     def files(self) -> list[str]:
         """The files this child wrote that still exist, in first-write order."""

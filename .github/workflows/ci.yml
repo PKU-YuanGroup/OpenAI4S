@@ -289,7 +289,10 @@ jobs:
 
   test:
     name: Offline tests (py${{ matrix.python-version }})
-    timeout-minutes: 45
+    # The hosted runners differ by almost two to one: the same row of the same commit
+    # took 18 minutes on one and 30 on another. The limit was 45, from a time when the
+    # suite took 5 to 13, and a slow runner was cancelled at 98% with every test green.
+    timeout-minutes: 60
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -473,7 +476,8 @@ jobs:
   # in tests/test_response_capture_assembly.py, not assumed.
   response-schemas:
     name: Frozen response shapes
-    timeout-minutes: 45
+    # As for the tests: it runs all of them too.
+    timeout-minutes: 60
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -914,6 +918,15 @@ jobs:
         env:
           OPENAI4S_KERNEL_SANDBOX: enforce
         run: uv run python -m harness.smoke.linux_sandbox
+      # The remote-compute helper runs in a bubblewrap of its own. The runners of
+      # the offline suite have none, so there these tests see only the mount list
+      # it would be given. They come after the smoke because without a boundary
+      # they have nothing to say, and the first line fails where there is none:
+      # the tests themselves would go on without it, as `auto` does.
+      - name: Run sandbox jobs through the helper inside a real boundary
+        run: |
+          uv run python -c 'from openai4s.security import byoc_confinement as b; ok, how = b.available(); print(how); raise SystemExit(not ok)'
+          uv run python -m pytest tests/test_byoc_confinement.py tests/test_compute_exchange_dir.py
 
   linux-bundle-smoke:
     name: Linux app bundle builds and imports (nightly)

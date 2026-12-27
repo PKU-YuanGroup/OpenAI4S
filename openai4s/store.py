@@ -6347,6 +6347,12 @@ class Store:
         """One owner's remote jobs, live and finished. Never installation-wide."""
         return self._compute_jobs.for_owner(owner_key, limit)
 
+    def compute_jobs_in_sandbox(
+        self, owner_key: str | None, provider: str, sandbox_id: str
+    ) -> list[dict]:
+        """One owner's jobs that went, or may have gone, into one sandbox."""
+        return self._compute_jobs.in_sandbox(owner_key, provider, sandbox_id)
+
     def compute_jobs_page_for_owner(
         self,
         owner_key: str | None,

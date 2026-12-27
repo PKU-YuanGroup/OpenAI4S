@@ -9,10 +9,11 @@ never written to ``os.environ``, and nothing here reads ``MODAL_*`` variables.
 
 A handle's "sandbox" is a Modal Sandbox on the user's own Modal account: a
 container whose main process sleeps until its lifetime runs out or the handle
-is closed. The base ``ByocResident`` untars inputs into ``/work`` through
-``exec``, launches the job wrapper detached, polls ``.phase`` and harvests
-``/work/out.tar.gz``, exactly as for every other byoc provider. Ownership rides
-Modal sandbox tags, applied at create time with the install-id tag merged last.
+is closed. The base ``ByocResident`` untars inputs through ``exec`` into a
+directory under ``/work``, one for each job, launches the job wrapper there
+detached, polls its ``.phase`` and harvests its ``out.tar.gz``, exactly as for
+every other byoc provider. Ownership rides Modal sandbox tags, applied at create
+time with the install-id tag merged last.
 
 No sandbox has been created on a live Modal account. The offline suite drives
 this file through a fake ``modal`` module that implements only the calls below.
@@ -26,7 +27,7 @@ back ``unauthorized``); a maintainer with an account should still run one job:
   modal.Sandbox.create(*cmd, app=, image=, timeout=, tags=, gpu=, cpu=, memory=, client=)
   modal.Sandbox.from_id(sandbox_id, client=...)
   modal.Sandbox.list(app_id=..., tags=..., client=...)
-  Sandbox.object_id · Sandbox.get_tags() · Sandbox.terminate()
+  Sandbox.object_id · Sandbox.get_tags() · Sandbox.poll() · Sandbox.terminate()
   Sandbox.exec(*argv, text=False, timeout=, env=) -> ContainerProcess
   ContainerProcess.stdout / .stderr (iterated for bytes) · .stdin.write/.drain/.write_eof · .wait()
   modal.exception.{AuthError, PermissionDeniedError, NotFoundError,
@@ -155,12 +156,16 @@ class ModalProvider:
         # Owner stamped LAST so an incoming tag can never override it.
         merged[OWNER_TAG] = install_id
         modal = self._sdk()
-        app = self._call(
-            modal.App.lookup,
-            self._app_name,
-            create_if_missing=True,
-            client=self._client,
-        )
+        try:
+            app = self._call(
+                modal.App.lookup,
+                self._app_name,
+                create_if_missing=True,
+                client=self._client,
+            )
+        except ByocError as e:
+            e.may_have_started = False  # no sandbox was asked for yet
+            raise
         if "image" in opts:
             image_kwargs = {}
             if "add_python" in opts:
@@ -280,6 +285,16 @@ class ModalProvider:
             raise
         finally:
             self._handles.pop(sandbox_id, None)
+
+    def sandbox_state(self, sandbox_id: str) -> str:
+        """``ended`` when its lifetime ran out, or something terminated it.
+
+        Its tags can still be read then, and `exec` is refused as a conflict,
+        which Modal also answers for other reasons. The exit status is what
+        tells: there is none while the sandbox runs. A token of another workspace
+        does not see the sandbox, and gets ``not_found``."""
+        running = self._call(self._sandbox(sandbox_id).poll) is None
+        return "running" if running else "ended"
 
     # ── internals ─────────────────────────────────────────────────────────
     def _sdk(self) -> Any:

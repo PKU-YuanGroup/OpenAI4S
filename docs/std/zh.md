@@ -795,7 +795,7 @@ JSON 响应会被完整解析后放在 `result["json"]` 下（响应体最多 2 
 用 `create()` 绑定一次即可；每个方法的审批弹窗仍会把关实际的远程执行。对 `byoc:*` 提供方，请向 `create()` 传入 `provider_params`，例如 `create('byoc:nvidia', provider_params={'nvidia': {'model': 'boltz2', 'gpu': 'A100'}})`。`timeout`（容器存活时间，单位秒）可选；省略时取该提供方在设置中的默认值。
 
 ## host.ComputeInstance.submit_job
-<!-- en: d5fe8e6fca -->
+<!-- en: 488d306cac -->
 
 暂存输入、写出作业脚本并分派作业。
 
@@ -803,11 +803,11 @@ JSON 响应会被完整解析后放在 `result["json"]` 下（响应体最多 2 
 
 打印返回的 Job（它的 repr 就是恢复用的句柄），然后结束该 Cell。在之后的 Cell 中调用 `.result()` 轮询；正是这次调用去探查远端并收取输出。Host 不会在后台代为执行任何操作，所以从未被轮询的作业永远不会被收取。
 
-对 byoc 提供方，同一句柄上的第一次 `submit_job()` 会创建容器，之后的调用复用该容器（权重和缓存保持预热）。只能顺序提交：必须等 `.result()` 报告作业 N 已到终态后，再提交作业 N+1，因为每次提交都会清空 `/work`。
+对 byoc 提供方，第一次 `submit_job()` 会创建容器，之后的调用复用该容器（权重和缓存保持预热），换一个句柄也一样。每个作业都从容器里自己的新目录开始，只收取其中的 `./out/` 和日志。同时运行的作业共用 GPU 和内存，所以作业 N+1 如果需要独占，就等 `.result()` 报告作业 N 已到终态后再提交。要留给后面作业用的东西放在 `/work/cache`。
 
 - `intent` —— 必填，审批弹窗中的一行标题；写明工具、目标和规模，例如 `intent='run boltz2 on 3 seqs (A100, ~8min)'`。
-- `command` —— 作业脚本。调度器指令写在开头；当前目录是为每个作业新建的工作目录；用 `'./<dst_filename>'` 引用输入。
-- `inputs` —— 列表，元素可以是 `{src, dst_filename}`（工作区相对路径或 `{{artifact:ID}}`，从本机暂存）、`{version_id, dst_filename}`（按版本 id 指定的产物，会被暂存）或 `{remote_path, dst_filename}`（远程主机上已有的绝对路径，以符号链接接入）。裸字符串元素 `'path/to/file'` 会被转换为 `{'src': 'path/to/file'}`。`dst_filename` 是纯文件名（不含 `'/'`）；输入以平铺方式暂存到工作目录根下。
+- `command` —— 作业脚本，由 bash 运行。不会经过调度器：`#SBATCH` 之类的指令只是注释。当前目录是为每个作业新建的工作目录；用 `'./<dst_filename>'` 引用输入。
+- `inputs` —— 仅限 byoc。ssh 会拒绝它：请先用 `upload()` 逐个上传文件，再按它在主机上的路径读取。列表，元素可以是 `{src, dst_filename}`（工作区相对路径）或 `{version_id, dst_filename}`（按版本 id 指定的产物），都从本机暂存。裸字符串元素 `'path/to/file'` 会被转换为 `{'src': 'path/to/file'}`。`dst_filename` 是纯文件名（不含 `'/'`）；输入以平铺方式暂存到工作目录根下。
 - `outputs` —— glob 列表。裸字符串表示重点文件（featured）；`{glob, visibility: 'hidden'}` 表示诊断文件；`{glob, residency:'remote'}` 表示留在远程主机上（仅限 SSH 提供方）。
 - `harvest` —— `{exclude:['work/**'], max_file_mb, max_total_mb}`。
 - `timeout_seconds` —— 可选，单个作业的失控保护（别名：`timeout=`、`timeout_s=`）。
@@ -832,18 +832,18 @@ JSON 响应会被完整解析后放在 `result["json"]` 下（响应体最多 2 
 `remote` 可以是远程主机上任意可读的绝对路径。位于 `scratch_root`/`data_roots` 之内的路径直接传输；其他路径会弹出审批卡片，由用户点击允许或拒绝。`local=None` 时以文件的 basename 保存。
 
 ## host.ComputeInstance.upload
-<!-- en: f2ff886b6b -->
+<!-- en: 5a6722c95d -->
 
-把工作区中的一个文件复制到远程主机的 scratch 目录树（上限 512MB）。
+把工作区中的一个文件复制到远程主机上的某个路径（仅限 ssh，上限 512MB）。
 
-两端的路径都被限制在各自的根目录内。作业输入不要先上传——`submit_job(inputs=[...])` 会替你暂存。本方法用于一次性放置文件。
+ssh 主机上的作业就是这样得到输入的；对 byoc，由 `submit_job(inputs=[...])` 暂存。
 
 ## host.ComputeInstance.close
-<!-- en: 1655d9a355 -->
+<!-- en: b434fc7903 -->
 
-终止该句柄的容器（byoc），取消仍在运行的作业，然后删除它们的工作目录（ssh）。
+终止该句柄的容器（byoc），取消仍在运行的作业。它们在 ssh 主机上的工作目录会留下。
 
-每个句柄都应以 `close()` 结束，并在其最后一个作业之后调用。对 byoc，容器会一直计费，直到 `close()`、空闲约 30 分钟或容器超时，以先到者为准。请在 `.result()` 报告作业已到终态、确认已收取输出，并且保存了 glob 未覆盖的内容之后再关闭。
+每个句柄都应以 `close()` 结束，并在其最后一个作业之后调用。对 byoc，容器由各个句柄共用，别的句柄仍在里面运行的作业也会随之结束。容器不论空闲多久都会一直计费，直到 `close()`；只有 Modal 会在它的寿命结束时自行终止它。请在 `.result()` 报告作业已到终态、确认已收取输出，并且保存了 glob 未覆盖的内容之后再关闭。已经结束却没有被轮询过的作业会先收取输出，再列在 `already_terminal` 下。沙箱已停止、或提供方不认识它，因而无从询问的作业，不会由此结束：只有 `job.cancel()` 才会放弃它。
 
 ## host.ComputeInstance.attach_job
 <!-- en: ef925a6b14 -->
@@ -891,11 +891,17 @@ JSON 响应会被完整解析后放在 `result["json"]` 下（响应体最多 2 
 作业仍在运行时返回 `{'status': 'running', ...}`。到达终态后返回 `{status, exit_code, output_files, featured_files, left_on_remote, left_on_remote_files?, remote_workdir, stdout_tail?, stderr_tail?, job_wall_s?, ...}`。在 `status='failed'` 或 `status='timed_out'` 时不会抛出异常——请读取 `exit_code` / `error_kind`。
 
 ## host.ComputeJob.cancel
-<!-- en: 6146d3c199 -->
+<!-- en: 467d759e2a -->
 
-终止正在运行的作业（调度器取消 / 进程组 `SIGTERM` / 沙箱终止）。
+终止正在运行的作业（在 ssh 主机上，先向它的进程发 `SIGTERM`，再发 `SIGKILL`；对 byoc，是销毁它的沙箱）。
 
-这是唯一能杀掉作业的操作——用户的 Stop 按钮、内核崩溃或退出 `repl` Cell 都不会自动取消作业；远程工作会继续运行并持续计费，直到你轮询到它的终态或取消它。当你确实想停止远程工作并释放资源分配时，调用它（或 `c.close()`）。
+这是唯一能杀掉作业的操作——用户的 Stop 按钮、内核崩溃或退出 `repl` Cell 都不会自动取消作业；远程工作会继续运行并持续计费，直到你轮询到它的终态或取消它。当你确实想停止远程工作时，调用它（或 `c.close()`）。
+
+已经结束的作业不会被取消，而是先收取它的输出：`status` 是它的真实结局，并带有 `conflict`，之后 `.result()` 会返回这些文件。没有留下退出码的作业记为 `failed`，结局未知。
+
+对 byoc，取消会销毁沙箱，其中的作业全部随之结束：`released` 列出一起停止的其他作业，`already_terminal` 列出此前已经结束、先收取了输出的作业。下一次 `submit_job()` 会在新的沙箱里运行。
+
+如果那个沙箱已停止，或提供方不认识它，就无从询问里面的作业，`reason` 会说明这一点。只有在这之后的取消才会放弃它们，而且是一次全部放弃。
 
 抛出的错误若带有 `.indeterminate is True`（或其 `error_kind` 属于封闭的“取消结果不确定”集合），表示远端没有确认已停止。不要把这种情况当作已取消。
 
@@ -1337,9 +1343,9 @@ Web 会话在工作进程启动前写入一条持久回执（记录代码的 SHA
 读取一个远程作业当前或最终的结果，并收取已就绪的输出。
 
 ## tools.compute_cancel
-<!-- en: 9ee9ae24c6 -->
+<!-- en: beded124f1 -->
 
-取消一个指定的、正在运行的远程计算作业。
+取消一个指定的、正在运行的远程计算作业。对沙箱类提供方（`byoc:*`），这会销毁沙箱，其中的其他作业也全部随之结束。
 
 ## tools.compute_close
 <!-- en: 66bb92d6cf -->

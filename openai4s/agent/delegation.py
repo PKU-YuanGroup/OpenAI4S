@@ -504,6 +504,7 @@ class _Child:
         self.created_at = clock()
         self.started_at: float | None = None
         self.finished_at: float | None = None
+        self._through_at: float | None = None  # when it let go of its runtime
         self.turn_boundary = 0
         self.max_turns: int | None = None
         self.last_progress_at: float | None = None
@@ -538,6 +539,16 @@ class _Child:
         with self._lock:
             if self.agent is agent:
                 self.agent = None
+                self._through_at = self._clock()
+
+    def ran_since(self, moment: float) -> bool:
+        """A stopped child has a finish time before its runtime is through."""
+
+        with self._lock:
+            if self.status == "running" or self.agent is not None:
+                return True
+            ends = (self.finished_at, self._through_at)
+            return any(end is not None and end >= moment for end in ends)
 
     def set_frame(self, frame_id: str) -> None:
         with self._lock:
@@ -1847,6 +1858,7 @@ class DelegationRunner:
         finally:
             if agent is not None:
                 background_stopped += _stop_child_background(agent)
+                _leave_sandboxes_to_session(agent)
                 child.detach_agent(agent)
             if step_forwarder is not None:
                 step_forwarder.flush()
@@ -2396,6 +2408,18 @@ class DelegationRunner:
         """H-76: the child frame whose kernel wrote ``path``, if unchanged since."""
 
         return self._tree.written_files.producer_for(path)
+
+    def remote_for(self, path: str | os.PathLike[str]) -> list[dict[str, Any]] | None:
+        """What the child Cell that wrote ``path`` had computed elsewhere, if any."""
+
+        return self._tree.written_files.remote_for(path)
+
+    def ran_since(self, moment: float) -> bool:
+        """Whether any child of the tree could write files at ``moment`` or later."""
+
+        with self._tree.lock:
+            children = list(self._tree.children.values())
+        return any(child.ran_since(moment) for child in children)
 
     def collect(self, spec: dict[str, Any]) -> list[dict[str, Any]]:
         """Wait within one call-wide budget, then snapshot every target."""
@@ -3315,6 +3339,16 @@ def _stop_child_background(agent: Any) -> list[str]:
         except Exception:  # noqa: BLE001 - the stop is already under way
             pass
     return stopped
+
+
+def _leave_sandboxes_to_session(agent: Any) -> None:
+    """Say that nobody uses what the sub-agent has rented and not released.
+
+    Until then the session's own agent leaves it alone when it closes a handle.
+    """
+    compute = getattr(getattr(agent, "dispatcher", None), "_compute", None)
+    if compute is not None:
+        compute.retire()
 
 
 def _background_stopped_field(stopped: list[str]) -> dict[str, Any]:

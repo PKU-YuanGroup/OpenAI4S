@@ -517,6 +517,20 @@ def _credential_location_holding(workspace: str | os.PathLike[str]) -> str | Non
     return None
 
 
+def exchange_directories_rule(operations: str) -> str:
+    """The deny of ``operations`` in the directories through which a daemon and the
+    helper of a compute provider exchange files. On macOS a ``docker login`` saves its
+    password in one until the helper ends.
+
+    It goes by the name of the directory and not by where that is. Two daemons can
+    have a temporary folder each, and one can lie in the workspace of a Cell, which may
+    rename it.
+    """
+    from openai4s_compute_provider._constants import STAGE_PREFIX
+
+    return f'(deny {operations} (regex #"/{STAGE_PREFIX}"))'
+
+
 def _default_secret_read_denials(
     workspace: str | os.PathLike[str],
 ) -> tuple[tuple[str, str], ...]:
@@ -657,6 +671,8 @@ def build_seatbelt_profile(
         if kind not in _DENY_READ_KINDS:
             raise SandboxConfigurationError(f"unknown deny-read kind: {kind!r}")
         lines.append(f"(deny file-read* ({kind} {_seatbelt_string(path)}))")
+    # Without the right to write, a Cell cannot give one of them another name either.
+    lines.append(exchange_directories_rule("file-read* file-write*"))
     lines.extend(_KEYCHAIN_DENIES)
     lines.extend(_PROCESS_INFO_DENIES)
     return "\n".join(lines) + "\n"

@@ -600,7 +600,7 @@ def test_cancel_after_restart_hits_the_exact_job(tmp_path, monkeypatch):
 
     def fake_run(argv, **kw):
         seen["cmd"] = argv[2]
-        return _Proc(0)
+        return _Proc(0, b"OPENAI4S_CANCEL stopped\n")
 
     monkeypatch.setattr(subprocess, "Popen", fake_run, raising=True)
     out = ComputeManager(cfg).cancel({"job_id": job_id})

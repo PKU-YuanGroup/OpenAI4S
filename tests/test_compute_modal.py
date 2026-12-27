@@ -46,6 +46,7 @@ import pytest
 
 from openai4s.compute import credentials
 from openai4s.compute.manager import (
+    ComputeError,
     ComputeManager,
     _discover_providers,
     _helper_exec_env,
@@ -336,6 +337,8 @@ class Sandbox:
             "cpu": cpu,
             "memory": memory,
             "terminated": False,
+            "expired": False,
+            "exited": None,
         }
         _save(state)
         if _load()["config"].get("no_id"):
@@ -364,7 +367,7 @@ class Sandbox:
             )
         _record("sandbox_list", app_id=app_id)
         for sid, row in _load()["sandboxes"].items():
-            if row["terminated"] or "ap-" + row["app"] != app_id:
+            if row["terminated"] or row["expired"] or "ap-" + row["app"] != app_id:
                 continue
             if all(row["tags"].get(k) == v for k, v in (tags or {}).items()):
                 yield Sandbox(sid)
@@ -378,6 +381,14 @@ class Sandbox:
 
     def get_tags(self):
         return dict(self._row()[2]["tags"])
+
+    def poll(self):
+        _fail("poll")
+        return self._exit_status()
+
+    def _exit_status(self):
+        row = self._row()[2]
+        return 137 if row["terminated"] else 124 if row["expired"] else row["exited"]
 
     def terminate(self, *, wait=False):
         _fail("terminate")
@@ -400,12 +411,16 @@ class Sandbox:
         pty=False,
     ):
         state, sid, row = self._row()
-        if row["terminated"]:
-            raise exception.SandboxTerminatedError("Sandbox has terminated")
+        if self._exit_status() is not None:
+            # What 1.7.0 raises, whichever way the sandbox ended.
+            raise exception.ConflictError("Sandbox already finished")
         joined = " ".join(args)
         rule = next(
-            (r for r in state["config"].get("exec", []) if r["match"] in joined), {}
+            (r for r in state["config"].get("exec", []) if r["match"] in joined),
+            {"stdout": "openai4s-unpacked"} if "tar -x" in joined else {},
         )
+        if "raises" in rule:
+            raise getattr(exception, rule["raises"])("refused by the stand-in")
         return _Process(sid, args, rule, text, env, timeout)
 '''
 
@@ -430,6 +445,20 @@ class FakeModal:
     def configure(self, **config) -> None:
         state = self.state()
         state["config"].update(config)
+        self.state_path.write_text(json.dumps(state), encoding="utf-8")
+
+    def expire(self) -> None:
+        """The lifetime of every sandbox runs out."""
+        self._mark("expired", True)
+
+    def exit(self, status: int) -> None:
+        """The main process of every sandbox ends by itself."""
+        self._mark("exited", status)
+
+    def _mark(self, what: str, value: object) -> None:
+        state = self.state()
+        for row in state["sandboxes"].values():
+            row[what] = value
         self.state_path.write_text(json.dumps(state), encoding="utf-8")
 
     def calls(self, name: str) -> list[dict]:
@@ -731,13 +760,42 @@ def test_exec_passes_env_and_timeout_and_returns_the_exit_code(provider):
     assert call["env"] == {"A": "1"} and call["timeout"] == 30
 
 
-def test_exec_on_an_ended_sandbox_is_not_found(provider):
-    p, _mod, _fake = provider
+@pytest.mark.parametrize("how", ["terminated", "expired", "exited"])
+def test_only_its_exit_status_says_that_a_sandbox_has_ended(provider, how):
+    """An exec in it is refused with the conflict error that Modal uses for
+    other refusals too, and its tags still name the owner. Status 0 is one too."""
+    p, _mod, fake = provider
     sid = p.create_sandbox({}, install_id="inst-1")
-    p.terminate(sid)
+    assert p.sandbox_state(sid) == "running"
+    if how == "terminated":
+        p.terminate(sid)
+    elif how == "expired":
+        fake.expire()
+    else:
+        fake.exit(0)
     with pytest.raises(ByocError) as err:
         p.exec(sid, ["true"])
+    assert err.value.kind == "invalid_request"
+    assert p.read_owner(sid) == "inst-1"
+    assert p.sandbox_state(sid) == "ended"
+
+
+def test_a_sandbox_modal_does_not_know_may_not_have_ended(provider):
+    """A token of another workspace gets the same answer while it runs."""
+    p, _mod, _fake = provider
+    with pytest.raises(ByocError) as err:
+        p.sandbox_state("sb-doesnotexist")
     assert err.value.kind == "not_found"
+
+
+def test_a_modal_that_cannot_be_asked_does_not_say_that_it_ended(provider):
+    """The next job would then go to a second sandbox, beside this one."""
+    p, _mod, fake = provider
+    sid = p.create_sandbox({}, install_id="inst-1")
+    fake.configure(fail={"poll": "ConnectionError"})
+    with pytest.raises(ByocError) as err:
+        p.sandbox_state(sid)
+    assert err.value.kind == "transient"
 
 
 # ── list / owner / terminate ────────────────────────────────────────────────
@@ -809,6 +867,7 @@ def test_a_terminate_modal_refuses_is_not_swallowed(provider):
         ("ConflictError", "invalid_request"),
         ("ConnectionError", "transient"),
         ("SandboxTimeoutError", "not_found"),
+        ("SandboxTerminatedError", "not_found"),
         ("Error", "transient"),
     ],
 )
@@ -819,6 +878,21 @@ def test_modal_exceptions_map_onto_structured_kinds(provider, name, kind):
         p.create_sandbox({}, install_id="inst-1")
     assert err.value.kind == kind
     assert "refused by the stand-in" in err.value.msg
+
+
+@pytest.mark.parametrize(
+    "point, may_have_started", [("lookup", False), ("create", True)]
+)
+def test_a_create_says_whether_it_may_have_started_a_sandbox(
+    provider, point, may_have_started
+):
+    """Modal gives no answer to either. Before the App is found, none was asked for."""
+    p, _mod, fake = provider
+    fake.configure(fail={point: "ConnectionError"})
+    with pytest.raises(ByocError) as lost:
+        p.create_sandbox({}, "inst-1")
+    assert lost.value.kind == "transient"
+    assert lost.value.may_have_started is may_have_started
 
 
 def test_a_rate_limit_is_told_apart_from_a_quota(provider):
@@ -868,12 +942,7 @@ class _Helper:
         self.home.mkdir()
 
     def run(self, op: str, req: dict, *, token_secret: str = TOKEN_SECRET) -> dict:
-        stage = Path(
-            tempfile.mkdtemp(
-                prefix=os.path.basename(STAGE_PREFIX),
-                dir=os.path.dirname(STAGE_PREFIX),
-            )
-        )
+        stage = Path(tempfile.mkdtemp(prefix=STAGE_PREFIX))
         try:
             req = dict(req)
             for name, data in req.pop("_files", {}).items():
@@ -921,7 +990,8 @@ class _Helper:
             out_tgz = stage / "out.tar.gz"
             if out_tgz.exists():
                 reply["_out"] = out_tgz.read_bytes()
-            reply["_sandbox_id_file"] = (stage / "sandbox_id").exists()
+            noted = stage / "sandbox_id"
+            reply["_sandbox_id_file"] = noted.exists() and noted.read_text("utf-8")
             for secret in (TOKEN_SECRET, token_secret):
                 assert secret not in stderr
                 assert secret not in proc.stdout.decode("utf-8", "replace")
@@ -957,7 +1027,7 @@ def test_a_job_runs_through_the_real_helper_entrypoint(tmp_path):
     assert created["ok"] is True, created
     sid = created["sandbox_id"]
     assert fake.state()["sandboxes"][sid]["tags"]["openai4s-install-id"] == "inst-e2e"
-    assert created["_sandbox_id_file"] is True  # orphan protection still works
+    assert created["_sandbox_id_file"] == sid  # orphan protection still works
 
     # The SDK was imported, and the client opened, with no credential-shaped
     # or MODAL_ variable in the environment, and with the stdin token.
@@ -986,21 +1056,22 @@ def test_a_job_runs_through_the_real_helper_entrypoint(tmp_path):
     }, submitted
     untar, launch = fake.calls("exec")
     assert untar["stdin_len"] == len(tarball) and untar["stdin_eof"] is True
-    assert untar["argv"][-1].endswith("tar -xzf -")
-    assert "bash _openai4s_wrapper.sh" in launch["argv"][-1]
+    assert "&& tar -xzf - && " in untar["argv"][-1]
+    assert "bash -c '. ./_openai4s_wrapper.sh'" in launch["argv"][-1]
 
     fake.configure(
         exec=[
             {"match": "seq", "rc": 0},
             {"match": ".job_env", "stdout": "HF_TOKEN=hf_forwardedSecret123\0"},
             {"match": "cat /work/.phase", "stdout": "done:0:42\n"},
-            {"match": ".deadline_fired", "stdout": ""},
+            {"match": ".deadline_fired", "stdout": "."},
             {
                 "match": "tail -c",
                 "stdout": f"used {TOKEN_ID} and hf_forwardedSecret123"
                 "\0---SEP---\0all good",
             },
             {"match": "cat /work/out.tar.gz", "stdout": "OUTPUT-BYTES" * 100},
+            {"match": "wc -c", "stdout": f"{len('OUTPUT-BYTES' * 100)}\n"},
         ]
     )
     waited = helper.run(
@@ -1026,6 +1097,98 @@ def test_a_job_runs_through_the_real_helper_entrypoint(tmp_path):
     assert helper.run("terminate", {"sandbox_id": sid, "install_id": "inst-e2e"})["ok"]
     assert fake.state()["sandboxes"][sid]["terminated"] is True
     assert helper.run("reconcile", {"install_id": "inst-e2e"})["sandboxes"] == []
+
+
+@pytest.fixture
+def modal_jobs(tmp_path, monkeypatch):
+    """A session's manager and the stand-in's cloud. The manager, the helper and
+    the provider are the shipped ones."""
+    fake = FakeModal(tmp_path / "fake")
+    helper = tmp_path / "helper.py"
+    helper.write_text(
+        "import runpy, sys\n"
+        "sys.dont_write_bytecode = True\n"
+        f"sys.path.insert(0, {str(fake.root)!r})\n"
+        f"runpy.run_path({str(_HELPER_MAIN)!r}, run_name='__main__')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("openai4s.compute.manager._HELPER_MAIN", str(helper))
+    monkeypatch.setenv("OPENAI4S_COMPUTE_CONFINEMENT", "off")
+    monkeypatch.setenv("MODAL_TOKEN_ID", TOKEN_ID)
+    monkeypatch.setenv("MODAL_TOKEN_SECRET", TOKEN_SECRET)
+    (tmp_path / "ws").mkdir()
+    manager = ComputeManager(
+        SimpleNamespace(
+            data_dir=tmp_path, skills_dir=_SKILLS, db_path=tmp_path / "compute.db"
+        ),
+        workspace=tmp_path / "ws",
+    )
+    return manager, fake
+
+
+@pytest.mark.parametrize("declared", [False, True])
+def test_a_job_after_the_lifetime_ran_out_gets_a_new_sandbox(modal_jobs, declared):
+    """The old sandbox refuses the upload in words that say nothing about its
+    having ended. With a declared lifetime the host knows that it is over, and that
+    nobody has polled the first job. Then it asks what is still there."""
+    manager, fake = modal_jobs
+    job = {"provider": "byoc:modal", "command": "true"}
+    if declared:
+        job["provider_params"] = {"modal": {"timeout": 3600}}
+    first = manager.submit(job)["job_id"]
+    [old] = fake.state()["sandboxes"]
+    fake.expire()
+    if declared:
+        manager._sandbox_deadlines["modal"] -= 7200
+
+    reply = manager.submit(job)
+
+    assert reply["status"] == "running"
+    [new] = set(fake.state()["sandboxes"]) - {old}
+    assert manager._jobs[reply["job_id"]]["sandbox_id"] == new
+    launched = [c for c in fake.calls("exec") if "_openai4s_wrapper" in c["argv"][-1]]
+    assert [c["sandbox"] for c in launched] == [old, new], "once each, never twice"
+    # Nobody cancelled the job in the old one, and Modal lets that be terminated.
+    assert manager.cancel({"job_id": first})["status"] == "failed"
+    assert manager.status({})["live"] == 1
+
+
+def test_a_job_whose_sandbox_ran_out_of_time_is_over(modal_jobs):
+    """Every poll of it was refused, in the same words as if it were at fault."""
+    manager, fake = modal_jobs
+    job_id = manager.submit({"provider": "byoc:modal", "command": "true"})["job_id"]
+    fake.expire()
+
+    reply = manager.result({"job_id": job_id})
+
+    assert (reply["status"], reply["exit_code"]) == ("failed", None)
+    assert "its sandbox ended" in reply["reason"]
+    assert manager.status({})["live"] == 0
+
+
+@pytest.mark.parametrize("asked", ["it runs", "no answer"])
+def test_a_job_that_a_running_sandbox_turned_away_gets_no_second_one(modal_jobs, asked):
+    """Modal answers "not found" for more than a sandbox. This one was given up
+    for gone, and went on running and billing beside a new one."""
+    manager, fake = modal_jobs
+    job = {"provider": "byoc:modal", "command": "true"}
+    manager.submit(job)
+    fake.configure(
+        exec=[{"match": "tar -x", "raises": "NotFoundError"}],
+        fail={"poll": "ConnectionError"} if asked == "no answer" else {},
+    )
+
+    with pytest.raises(ComputeError, match="NotFoundError") as refused:
+        manager.submit(job)
+
+    assert len(fake.state()["sandboxes"]) == 1
+    assert refused.value.error_kind == "transient"
+    assert refused.value.indeterminate is False, "it was not launched"
+    assert manager.status({})["live"] == 1
+    fake.configure(exec=[], fail={})
+    reply = manager.submit(job)
+    assert (reply["status"], "system_note" in reply) == ("running", False)
+    assert len(fake.state()["sandboxes"]) == 1
 
 
 def test_a_refused_token_comes_back_unauthorized_through_the_helper(tmp_path):

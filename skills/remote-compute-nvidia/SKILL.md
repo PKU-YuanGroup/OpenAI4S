@@ -26,10 +26,11 @@ forms that share ONE job contract, chosen per handle by
   local accelerator or just want the managed API.
 
 Both forms create a Docker container that plays the "sandbox" role: inputs are
-untarred into `/work`, the job wrapper runs, and `/work/out.tar.gz` is
-harvested back into your workspace under `hpc/<jobId>/` — identical to every
-other `byoc:` provider. The only prerequisite the open-source install needs is
-Docker (and, for `self_hosted`, the NVIDIA Container Toolkit for `--gpus`).
+untarred into the job's own directory there, `/work/<jobId>`, the job wrapper
+runs in it, and its `out.tar.gz` is harvested back into your workspace under
+`hpc/<jobId>/` — identical to every other `byoc:` provider. The only
+prerequisite the open-source install needs is Docker (and, for `self_hosted`,
+the NVIDIA Container Toolkit for `--gpus`).
 
 If `compute.create('byoc:nvidia', …)` returns `unknown provider 'byoc:nvidia'`,
 the provider isn't discoverable in this install — confirm
@@ -44,6 +45,9 @@ the provider isn't discoverable in this install — confirm
 
 `self_hosted` keeps weights and traffic on your machine and needs no per-request
 egress; `hosted` needs no GPU but every job request leaves for NVIDIA's gateway.
+The form belongs to the container, and all handles share that one. **Call `close()`
+before you switch**: as long as a `hosted` container runs, the jobs of a handle
+that asks for `self_hosted` still go into it, and their requests to NVIDIA.
 Set the key in the environment before you submit — the host forwards only the
 declared vars (`NGC_API_KEY`, `NVIDIA_API_KEY`) to the confined helper, never
 the whole environment, and both are scrubbed from every log tail that leaves the
@@ -163,14 +167,15 @@ if r['status'] == 'succeeded':
 ## `submit_job` details
 
 `inputs=` stage **flat** into the workdir root — `dst_filename` is a bare
-filename (a `/` is rejected at submit). `src` can be a path or the literal
-`{{artifact:ID}}` marker. Need a dir layout? `mkdir -p` it inside `command=`.
+filename (a `/` is rejected at submit). `src` is a path in the workspace; a saved
+Artifact is `{version_id, dst_filename}` instead. Need a dir layout? `mkdir -p` it
+inside `command=`.
 
 Only `./out/` (plus `stdout.log`/`stderr.log`) is harvested. If your tool
 writes elsewhere, end `command=` with `cp -r <results> out/`. `outputs=` globs
 are a post-harvest featured/hidden filter, not a what-to-collect directive.
 
-`command=` is interpolated into a `run.sh` and run via `bash run.sh`. For
+`command=` is interpolated into a `run.sh`, which `bash` runs. For
 anything beyond a single program-with-args — nested quotes, heredocs,
 pipelines — write the script to a workspace file, ship it via `inputs=`, and
 use `command='bash script.sh'`. Multi-layer shell escaping inside `command=`
@@ -181,13 +186,13 @@ partial outputs staged, and it lands as `status: 'timed_out'` (not a generic
 failure). Keep `./out/` checkpoints small — the harvest stream runs in a
 bounded window, so a multi-GB `out/` risks `harvest_failed`.
 
-The container has its own, separate clock: `provider_params={'nvidia':
-{'timeout': N}}` on `create` sets how long the sandbox itself lives. When you
-set it, the job is stopped with a harvest margin to spare rather than the
-container being reclaimed mid-run and taking the outputs with it — and because
-the first `submit_job` creates the container and later ones reuse it warm, a
-second job inherits the time already spent. Size the container lifetime for
-the whole sequence you intend to run through it, not for one job.
+The sandbox has its own clock, `provider_params={'nvidia': {'timeout': N}}` on
+`create`. Its last 600 s are kept for the harvest: a job still running then is
+stopped, and lands as `timed_out` with `termination_reason: 'sandbox_deadline'`.
+A longer `timeout_seconds` does not help that job, a larger N does. The first
+`submit_job` creates the container and later ones reuse it warm, so a second job
+inherits the time already spent. Size N for the whole sequence you intend to run
+through it, plus the 600 s, not for one job.
 
 ## When the user gives you a budget
 
@@ -217,8 +222,23 @@ GPU needed).
 throttle. Back off ~60s and stagger fan-out submissions; closing containers
 frees nothing here.
 
-`not_found` — the container was already gone (a preemption or a prior
-terminate). The submit cold-starts a fresh one; nothing to do beyond noting it.
+`not_found` — from `submit_job()`: the container it had just created exited
+before the job could start. For `self_hosted` that is the NIM server failing to
+start, and its log says why (`docker logs`, with the id in the message). A
+resubmit runs into the same thing. A container that ended after earlier jobs
+ran in it is no error: the submit replaces it, see "Warm reuse and `close()`".
+
+A job that is `failed` without an `exit_code` will never report one, and
+`r['reason']` says why, for instance because its processes were killed. Resubmit it
+if its results are still wanted.
+
+An `unknown` job may only be out of reach, and `r['reason']` says how. If its
+container was stopped, as it is when Docker is restarted, everything is still in
+there: once the user has started it again (`docker start`), `.result()` collects a
+job that had finished. If `docker` does not know the container, it was removed, or
+`docker` leads to another Docker than before, where the job may still run. Tell the
+user, and do not cancel just to free the slot: once `r['reason']` says this,
+`job.cancel()` gives up every job in that container. `c.close()` does not.
 
 A plain non-zero `exit_code` with logs is the NIM tool failing on inputs —
 inspect `stdout_tail`/`stderr_tail`. A `4xx`/`5xx` in the curl output means the
@@ -236,10 +256,31 @@ a warmed container rather than a fetch inside every job.
 
 ## Warm reuse and `close()`
 
-One handle = one container. The first `submit_job()` creates it; subsequent
-calls reuse it warm (weights stay hot in the NIM server). A `.result()` harvest
-does **not** terminate the container — it runs until `c.close()`. Every handle
-ends with `c.close()` after its last job, which is what tears the container
-down (`docker rm -f`). **Sequential only**: each submit wipes `/work`, so call
-job N+1's `submit_job()` only after `.result()` has reported job N terminal;
-for parallel jobs use separate handles.
+The first `submit_job()` creates a container; subsequent calls reuse it warm
+(weights stay hot in the NIM server), from another handle too. A `.result()`
+harvest does **not** terminate the container — it runs until `c.close()`. Call
+that after the last job: it tears the container down (`docker rm -f`), and
+whatever still runs in there ends. A second handle does not get a container of
+its own.
+
+Every job starts in a fresh directory of its own, `/work/<jobId>`, so a second
+one can be submitted before the first is harvested. **Jobs that overlap run at
+the same time** and share the GPU and the NIM server. If that is too much, call
+the next `submit_job()` after `.result()` has reported the last job terminal.
+Use relative paths (`out/…`); nothing is harvested from `/work/out`. Leave what
+later jobs should find, such as a venv or downloads, in `/work/cache`: a job's
+own directory is removed by the next submit once the job has been harvested.
+If its files did not arrive, for instance because a link in `out/` made the
+harvest refuse all of it, or if a time limit stopped the job, the directory stays.
+`r['hint']` names it and says how to fetch what is in there. Mostly another job
+can: `cp -rL ../<jobId>/out/. out/`. Do not copy the whole directory, because its
+logs would take the place of the new ones. Read the hint first, because sometimes
+the next job would destroy it.
+
+`job.cancel()` removes the container as well, and every job in it ends. The next
+`submit_job()` creates a new one, as it does when the container was removed, has
+stopped, or has under a minute of N left beside the 600 s. The NIM server starts
+cold there, and nothing that earlier jobs installed is in it. Unless you
+cancelled yourself, a `[note]` says so. A container near its end that holds a job
+you have not polled to its end is not replaced: the submit fails with
+`reuse_window_exhausted` and names the job. Poll or cancel that, then resubmit.

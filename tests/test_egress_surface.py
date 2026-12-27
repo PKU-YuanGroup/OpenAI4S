@@ -352,8 +352,17 @@ _SKILLS = Path(__file__).resolve().parent.parent / "skills"
 #: Re-pinned again when the generator gained its manifest-schema declaration:
 #: that constant sits above the probe, so its single site moved from 225 to
 #: 262. Same file, same client, same one site; nothing entered or left.
+#: Re-pinned when `remote-compute-nvidia/SKILL.md` said what `not_found` means
+#: now that a submit replaces a container that is gone: three more lines above
+#: its last `curl` mention, which moved from 224 to 227. Nothing else changed.
+#: Re-pinned when each job in a sandbox got a directory of its own: to say so takes
+#: one more line near the top of that file and of the `provider.py` beside it, and
+#: the seven sites below moved down by it. Nothing entered or left.
+#: Re-pinned when that `SKILL.md` said what to do about a container that was stopped
+#: or that `docker` does not know: its last `curl` mention moved from 235 to 243.
+#: Nothing else changed.
 _PINNED_SKILL_EGRESS_FINGERPRINT = (
-    "36e2ed60ce8ee5fd33fc4c11ac1c03d0e8d794ca021a0ae177a8f5dcb4267e78"
+    "c0dae1452c4ac16e175b527cb735a1108b59ef11cfe721c589a142a2aebc5ca1"
 )
 
 _SKILL_EGRESS_PATTERNS = (

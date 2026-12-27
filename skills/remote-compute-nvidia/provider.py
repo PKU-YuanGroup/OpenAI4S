@@ -15,12 +15,13 @@ speaks two forms that share ONE JSON schema and ONE exec contract, selected by
     ``https://integrate.api.nvidia.com`` with a ``Bearer nvapi-…`` key
     (``NVIDIA_API_KEY``).
 
-Both forms create a Docker container that plays the role of the byoc
-"sandbox": the base ``ByocResident`` untars inputs into ``/work``, launches the
-job wrapper, and harvests ``/work/out.tar.gz`` — identical to every other byoc
-provider. Ownership + reconciliation ride Docker labels. Stdlib + the ``docker``
-CLI only; no third-party SDK, so the open-source install needs nothing beyond
-Docker (and the NVIDIA Container Toolkit for the self-hosted GPU form).
+Both forms create a Docker container that plays the role of the byoc "sandbox":
+the base ``ByocResident`` untars inputs into a directory under ``/work``, one
+for each job, launches the job wrapper there, and harvests its ``out.tar.gz`` —
+identical to every other byoc provider. Ownership + reconciliation ride Docker
+labels. Stdlib + the ``docker`` CLI only; no third-party SDK, so the
+open-source install needs nothing beyond Docker (and the NVIDIA Container
+Toolkit for the self-hosted GPU form).
 """
 
 from __future__ import annotations
@@ -42,6 +43,9 @@ SESSION_LABEL = "openai4s-session"
 JOB_LABEL = "openai4s-job"
 # Marks every container we manage, so list_owned can filter cheaply.
 MANAGED_LABEL = "openai4s-managed=nvidia"
+# Which form a container is. Each op runs in a process of its own, so the one that
+# launches a job has not seen the create and has to ask the container.
+MODE_LABEL = "openai4s-nvidia-mode"
 
 # Managed endpoints (both forms). The self-hosted server always listens here
 # inside its own container; the hosted API is NVIDIA's fully-managed gateway.
@@ -68,7 +72,7 @@ class NvidiaProvider:
     def __init__(self, *, repl: bool = False):
         self._repl = repl
         self._creds: dict[str, str] = {}
-        self._mode = "hosted"
+        self._mode = ""  # not asked yet, see `exec`
 
     # ── auth + import ─────────────────────────────────────────────────────
     def apply_auth(self, creds: dict[str, str]) -> None:
@@ -85,15 +89,22 @@ class NvidiaProvider:
         """No third-party SDK to import — the provider shells out to the
         ``docker`` CLI. Verify it's on PATH so a missing-Docker install fails
         with a clear, structured error instead of a bare FileNotFoundError
-        mid-op."""
-        if not self._docker_available():
+        mid-op. A daemon that does not run shows here too, before the op has
+        started anything."""
+        try:
+            probe = subprocess.run(
+                ["docker", "version"], capture_output=True, timeout=30
+            )
+        except (OSError, subprocess.SubprocessError):
             raise ByocError(
                 "provider_degraded",
                 "the `docker` CLI is not available — the NVIDIA byoc provider "
                 "runs NIM microservices in Docker (self-hosted needs the "
                 "NVIDIA Container Toolkit for --gpus). Install Docker and, for "
                 "the self-hosted GPU form, the NVIDIA Container Toolkit.",
-            )
+            ) from None
+        if probe.returncode != 0:
+            raise self._map_err_output(probe.stderr.decode("utf-8", "replace"))
 
     def install_unauth_hook(self, on_expired: Callable[[], NoReturn]) -> None:
         # REST auth is per-request (the job script carries the key); there is
@@ -105,6 +116,12 @@ class NvidiaProvider:
     def create_sandbox(
         self, spec: dict[str, Any], install_id: str, tags: dict[str, str] | None = None
     ) -> str:
+        for key in ("mode", "image", "keepalive_image"):
+            if not isinstance(spec.get(key) or "", str):
+                raise ByocError(
+                    "invalid_request",
+                    f"nvidia {key} must be a string; got {spec[key]!r}",
+                )
         mode = (spec.get("mode") or "hosted").replace("-", "_")
         if mode not in ("hosted", "self_hosted"):
             raise ByocError(
@@ -117,15 +134,25 @@ class NvidiaProvider:
         labels = self._label_args(
             {
                 **{k: v for k, v in (tags or {}).items() if k != OWNER_LABEL},
+                MODE_LABEL: mode,
                 # owner stamped LAST so an incoming tag can never override it.
                 OWNER_LABEL: install_id,
             }
         )
-        if mode == "self_hosted":
-            cid = self._create_self_hosted(spec, name, labels)
-        else:
-            cid = self._create_hosted(spec, name, labels)
-        return cid
+        try:
+            if mode == "self_hosted":
+                return self._create_self_hosted(spec, name, labels)
+            return self._create_hosted(spec, name, labels)
+        except ByocError as e:
+            # An image that does not exist, say. `docker run` can also fail, or
+            # give no answer, once the container is there. So it is removed by its
+            # name, and Docker's word that it is not there leaves nothing open.
+            try:
+                self.terminate(name)
+                e.may_have_started = False
+            except ByocError:
+                pass
+            raise
 
     def _create_self_hosted(self, spec: dict, name: str, labels: list[str]) -> str:
         image = spec.get("image")
@@ -197,6 +224,8 @@ class NvidiaProvider:
         endpoint URL and the hosted API key are injected as env so the job's
         run.sh is provider-agnostic: it curls ``$OPENAI4S_NIM_URL`` with
         ``$NVIDIA_API_KEY`` and never hard-codes hosted vs self-hosted."""
+        # A container from before the label says nothing, and is taken for hosted.
+        self._mode = self._mode or self._label(sandbox_id, MODE_LABEL) or "hosted"
         cmd = ["exec", "-i"]
         # Inject the endpoint + key the job script reads.
         exec_env = {
@@ -256,21 +285,19 @@ class NvidiaProvider:
         return sandboxes
 
     def read_owner(self, sandbox_id: str) -> str | None:
+        return self._label(sandbox_id, OWNER_LABEL)
+
+    def _label(self, sandbox_id: str, name: str) -> str | None:
+        """One label of a container, or None if it has none or is gone."""
         try:
             out = self._docker(
-                [
-                    "inspect",
-                    "-f",
-                    '{{index .Config.Labels "' + OWNER_LABEL + '"}}',
-                    sandbox_id,
-                ]
+                ["inspect", "-f", '{{index .Config.Labels "' + name + '"}}', sandbox_id]
             )
         except ByocError as e:
             if e.kind == "not_found":
                 return None
             raise
-        owner = out.strip()
-        return owner or None
+        return out.strip() or None
 
     def terminate(self, sandbox_id: str) -> None:
         try:
@@ -280,15 +307,16 @@ class NvidiaProvider:
                 return  # already gone — terminate is idempotent
             raise
 
-    # ── internals ─────────────────────────────────────────────────────────
-    @staticmethod
-    def _docker_available() -> bool:
-        try:
-            subprocess.run(["docker", "version"], capture_output=True, timeout=30)
-            return True
-        except (OSError, subprocess.SubprocessError):
-            return False
+    def sandbox_state(self, sandbox_id: str) -> str:
+        """``stopped`` when its server has exited, or Docker or the computer was
+        restarted. The container is still there then, and `docker start` brings it
+        back with its files. Until that, running anything in it only exits 1. One
+        that this Docker does not have is ``not_found``: it was removed, or
+        `docker context use` or ``DOCKER_HOST`` now leads to another Docker."""
+        running = self._docker(["inspect", "-f", "{{.State.Running}}", sandbox_id])
+        return "stopped" if running.strip() == "false" else "running"
 
+    # ── internals ─────────────────────────────────────────────────────────
     def _docker(
         self, args: list[str], *, stdin: bytes | None = None, env: dict | None = None
     ) -> str:

@@ -2180,7 +2180,7 @@
     }
   },
   {
-    "description": "Cancel one exact running remote-compute job.",
+    "description": "Cancel one exact running remote-compute job. On a sandbox provider (byoc:*) this destroys the sandbox, so every other job in it ends too.",
     "name": "compute_cancel",
     "parameters": {
       "properties": {

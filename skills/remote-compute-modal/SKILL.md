@@ -12,13 +12,13 @@ capabilities:
 
 ---
 
-You're dispatching to **Modal**: each handle is one Modal Sandbox, a
-container on the user's own Modal account, created on the first
-`submit_job()` and torn down by `c.close()`. Inputs are untarred into
-`/work`, the job wrapper runs there, and `/work/out.tar.gz` is harvested
-back into the workspace under `hpc/<jobId>/`, the same as every other
-`byoc:` provider. Every submit puts an approval card in front of the user and,
-once approved, spends their Modal credit.
+You're dispatching to **Modal**: the jobs run in one Modal Sandbox, a
+container on the user's own Modal account, created on the first `submit_job()`
+and torn down by `c.close()`. Inputs are untarred into the job's own
+directory, `/work/<jobId>`, the job wrapper runs there, and its `out.tar.gz`
+is harvested back into the workspace under `hpc/<jobId>/`, the same as every
+other `byoc:` provider. Every submit puts an approval card in front of the
+user and, once approved, spends their Modal credit.
 
 **This provider has not been exercised against the live Modal service yet.**
 It was built from Modal's public SDK reference and tested offline against a
@@ -48,7 +48,7 @@ list, `modal` included. If a provider that worked yesterday now fails with
 
 | key | meaning | default |
 |---|---|---|
-| `timeout` | the sandbox's lifetime in seconds, at most 86400 | 3600 |
+| `timeout` | the sandbox's lifetime in seconds, 660 to 86400; the last 600 are kept for the harvest | 3600 |
 | `gpu` | a Modal GPU string such as `'T4'`, `'A10G'`, `'A100'`, `'H100:2'`, or a list of fallbacks | none (CPU only) |
 | `cpu` | CPU cores to reserve (a number) | Modal's default |
 | `memory` | memory to reserve, in MiB (an int) | Modal's default |
@@ -59,8 +59,10 @@ Any other key is refused, so a misspelt `gpu` fails at create instead of
 running your job on a CPU.
 
 **Always pass `timeout`.** Modal ends a sandbox when its lifetime runs out,
-whatever is running in it. When you declare the lifetime, the host also stops
-the job with a harvest margin to spare, so its outputs survive. Without one the
+whatever is running in it. When you declare the lifetime, the host stops a job
+that still runs 600 s before the end, so its outputs survive. That job is
+`timed_out` with `termination_reason: 'sandbox_deadline'`: a longer
+`timeout_seconds` does not help it, a longer `timeout` does. Without one the
 sandbox lives 3600 s and nothing stops the job before Modal reclaims the
 container and its outputs with it. Size it for every job you will run through
 the handle, not for one: later jobs reuse the warm sandbox and inherit the time
@@ -106,11 +108,12 @@ if r['status'] == 'succeeded':
 # `unknown` is not a finished job: poll again rather than closing over it.
 ```
 
-`command=` is interpolated into a `run.sh` and run with `bash run.sh`. For
+`command=` is interpolated into a `run.sh`, which `bash` runs. For
 anything beyond one program with arguments, ship a script through `inputs=`
-and run it. `inputs=` stage flat into `/work`; only `./out/` plus
-`stdout.log`/`stderr.log` is harvested, so end the script by copying results
-into `out/`. Keep `out/` small: the harvest runs in a bounded window.
+and run it. `inputs=` stage flat into the directory in which the command
+starts; only `./out/` plus `stdout.log`/`stderr.log` in there is harvested, so
+end the script by copying results into `out/`, not into `/work/out`. Keep
+`out/` small: the harvest runs in a bounded window.
 
 The default image is Debian slim with Python 3.11 and nothing else. Install
 what the job needs at the top of `run.sh` (`pip install -q …`), or pass an
@@ -131,17 +134,44 @@ back as `kind` instead:
   The message names it.
 - `image_build_failed`: Modal could not build or pull the `image`.
 - `quota_exhausted` / `rate_limited`: the workspace is out of credit, at a
-  concurrency limit, or throttled. Close handles you no longer need and tell
-  the user; do not loop on resubmits.
-- `not_found`: the sandbox has ended, usually because its lifetime ran out.
-  Its outputs are gone with it. Resubmit with a longer `timeout`.
+  concurrency limit, or throttled. Tell the user; do not loop on resubmits.
+
+A job that is `failed` without an `exit_code` will never report one, and
+`r['reason']` says why. If its sandbox has ended, usually because its lifetime
+ran out, the outputs are gone with it: resubmit with a longer `timeout`.
+
+If a job is `unknown` and `r['reason']` says that the provider does not know its
+sandbox, it may still run and bill: Modal answers the same to a token of another
+workspace. Tell the user, and do not cancel just to free the slot: `job.cancel()`
+then ends every job in that sandbox, on record only. `c.close()` does not.
 
 ## Warm reuse and `close()`
 
-One handle = one sandbox. The first `submit_job()` creates it, later ones reuse
-it, and a harvest does not stop it: it runs, and bills, until `c.close()` or
-its lifetime ends. End every handle with `c.close()` after its last job.
-**Sequential only**: each submit wipes `/work`, so submit job N+1 only after
-`.result()` reported job N terminal; use separate handles for parallel jobs.
+The first `submit_job()` creates a sandbox, later ones reuse it, from another
+handle too, and a harvest does not stop it: it runs, and bills, until
+`c.close()` or its lifetime ends. Call `c.close()` after the last job; whatever
+still runs in there ends. A second handle does not get a sandbox of its own.
 `host.compute.set_concurrency_limit(k)` holds the whole session, sub-agents
 included, to the user's ceiling; this provider's own ceiling is 8 live jobs.
+
+Every job starts in a fresh directory of its own, `/work/<jobId>`, so a second
+one can be submitted before the first is harvested. **Jobs that overlap run at
+the same time** and share the GPU, the memory and the installed packages, so do
+not let two of them run `pip install` at once. If a job needs the sandbox to
+itself, submit it after `.result()` has reported the last one terminal. Leave
+what later jobs should find, such as a venv or weights, in `/work/cache`: a job's
+own directory is removed by the next submit once the job has been harvested.
+If its files did not arrive, for instance because a link in `out/` made the
+harvest refuse all of it, or if a time limit stopped the job, the directory stays.
+`r['hint']` names it and says how to fetch what is in there. Mostly another job
+can: `cp -rL ../<jobId>/out/. out/`. Do not copy the whole directory, because its
+logs would take the place of the new ones. Read the hint first, because sometimes
+the next job would destroy it.
+
+`job.cancel()` destroys the sandbox as well, and every job in it ends. The next
+`submit_job()` creates a new one, as it does when the lifetime of the old one ran
+out, or has under a minute left beside the 600 s. Nothing that earlier jobs
+installed is in it. Unless you cancelled yourself, a `[note]` says so. A sandbox
+near its end that holds a job you have not polled to its end is not replaced: the
+submit fails with `reuse_window_exhausted` and names the job. Poll or cancel
+that, then resubmit.
