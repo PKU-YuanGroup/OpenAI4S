@@ -74,6 +74,22 @@ def ignored_artifact_path(path: Path) -> bool:
     return path.name.endswith((".pyc", ".pyo"))
 
 
+def harvest_root_name(workspace: Path) -> str:
+    """What the folder ``hpc``, for the files of remote jobs, is called in there.
+
+    The capture sweep names files as the directory stores them. On a
+    case-insensitive filesystem (macOS and Windows defaults) ``hpc`` also opens
+    a folder that somebody has made as ``HPC``.
+    """
+    try:
+        names = os.listdir(workspace)
+    except OSError:
+        return "hpc"
+    if "hpc" in names or not os.path.lexists(workspace / "hpc"):
+        return "hpc"
+    return next((name for name in names if name.lower() == "hpc"), "hpc")
+
+
 def require_capturable_destination(workspace: Path, target: Path) -> None:
     """Refuse a destination the normal workspace sweep deliberately omits.
 

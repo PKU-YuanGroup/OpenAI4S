@@ -77,6 +77,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import IO, Any, Callable, Collection, Iterator, NamedTuple
 
+from openai4s.artifact_paths import harvest_root_name
 from openai4s.compute import manifest, registry, states
 from openai4s.compute.safe_archive import UnsafeArchiveError, safe_extract_tar
 
@@ -749,6 +750,11 @@ _HELD_BACK = (
 def harvest_dir_name(job_id: str) -> str:
     """The folder that a job's files are brought into, under the workspace's ``hpc``."""
     return re.sub(r"[^A-Za-z0-9._-]+", "_", str(job_id or "")).strip("._") or "job"
+
+
+def harvest_folder(workspace: Path, job_id: str) -> str:
+    """That folder's path in ``workspace``, by the names that a look through it finds."""
+    return f"{harvest_root_name(workspace)}/{harvest_dir_name(job_id)}"
 
 
 # How much of a remote command's stderr is ever kept. Only a tail is reported,
@@ -2562,6 +2568,9 @@ class ComputeManager:
         A symlink anywhere on the path is refused, and the resolved directory
         is re-checked for containment against the root resolved at construction
         — before any cell had run.
+
+        It is called what the workspace calls it, since the files are registered
+        by that name.
         """
         name = harvest_dir_name(job_id)
         if os.path.islink(self._hpc_root):
@@ -2583,7 +2592,8 @@ class ComputeManager:
                 f"the harvest directory for {name!r} escapes the hpc root",
                 "unsafe_archive",
             )
-        return dest
+        workspace = self._hpc_root.parent
+        return workspace / harvest_folder(workspace, job_id)
 
     def _host_staging_dir(self, job_id: str) -> Path:
         """A fresh, host-owned, unguessable directory to extract a harvest into.

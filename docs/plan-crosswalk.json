@@ -149,7 +149,7 @@
       "tests": "tests/test_compute_owner_and_harvest.py,tests/test_compute_harvest_safety.py,tests/test_compute_lifecycle.py,tests/test_compute_trust_boundary.py,tests/test_artifact_scope_closure.py,tests/test_materialisation_atomicity.py,tests/test_stage11_remote_compute.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "613d4171222051d9ce7f3a558a1015cd119c8eca89c5212620c20976fa026343"
+      "evidence_digest": "cac2aadf6abed99627953e93e203046cebaae07adb0e48db6180268d0471e124"
     },
     {
       "source": "R2",
@@ -314,7 +314,7 @@
       "tests": "tests/test_compute_owner_and_harvest.py,tests/test_compute_task_centre.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "e1fe4b040540174e87a71a6681bf7c707a51d98e2034addccc879a3cce893770"
+      "evidence_digest": "3501a3681e1500604418168e200ee6ca897ca427a3313c4903af2721efc4d8d6"
     },
     {
       "source": "R3",
@@ -606,7 +606,7 @@
       "tests": "tests/test_artifact_scope_closure.py,tests/test_artifact_mutation_service.py,tests/test_materialisation_atomicity.py,tests/test_model_profile_identity.py,tests/test_compute_owner_and_harvest.py,tests/test_upload_scope_resolution.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "eecd381340dc48d3b1d89ef19722dac4b10c4a367964c6feaa361901e34abb39"
+      "evidence_digest": "55ebe7e2d13e8fd405b546c44404d2515f24cae14fdde1fc20534fe76271c220"
     },
     {
       "source": "R6",

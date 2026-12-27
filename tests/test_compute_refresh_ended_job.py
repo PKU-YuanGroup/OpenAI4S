@@ -901,6 +901,7 @@ def _collect_under_a_poll(client, lab, monkeypatch, state, ask, run, broken=Fals
     _until((lab.own(job_id) / "rc").exists, "the job to end")
     collecting, polled, over = (threading.Event() for _ in range(3))
     result, collected = ComputeManager.result, ArtifactManager.capture_collected
+    asking = []
 
     def hold(script, _run):
         if _is_transfer(script):
@@ -909,17 +910,23 @@ def _collect_under_a_poll(client, lab, monkeypatch, state, ask, run, broken=Fals
         return None
 
     def poll(self, kw):
-        if self is manager:
+        if self is manager and threading.current_thread() not in asking:
             polled.set()
         return result(self, kw)
 
     def register(self, *args, **kwargs):
+        if threading.current_thread() not in asking:
+            return collected(self, *args, **kwargs)
         # Slower than any run, unless the run cannot end before this is done.
         over.wait(1)
         with monkeypatch.context() as patch:
             if broken:
                 patch.setattr(ArtifactManager, "register_file", _locked)
             return collected(self, *args, **kwargs)
+
+    def ask_for_it():
+        asking.append(threading.current_thread())
+        return ask(client, state.root_frame_id, job_id)
 
     def wait_for_it():
         try:
@@ -931,7 +938,7 @@ def _collect_under_a_poll(client, lab, monkeypatch, state, ask, run, broken=Fals
     lab.answer = hold
     monkeypatch.setattr(ComputeManager, "result", poll)
     monkeypatch.setattr(ArtifactManager, "capture_collected", register)
-    asked, ran = _at_once(lambda: ask(client, state.root_frame_id, job_id), wait_for_it)
+    asked, ran = _at_once(ask_for_it, wait_for_it)
     for answer in (asked, ran):
         assert not isinstance(answer, BaseException), answer
     assert lab.count(_is_transfer) == 1
