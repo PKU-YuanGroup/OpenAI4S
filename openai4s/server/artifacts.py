@@ -4199,19 +4199,24 @@ class ArtifactManager:
         return found
 
     def _changed_since(
-        self, before: WorkspaceSnapshot, after: WorkspaceSnapshot
+        self,
+        before: WorkspaceSnapshot,
+        after: WorkspaceSnapshot,
+        promised: Container[str] = (),
     ) -> list[str]:
         """What a run changed, by the workspace before and after it.
 
         A remote job's files that somebody else brought in meanwhile are theirs
-        to register, for as long as the run does not write to them.
+        to register, for as long as the run does not write to them. ``promised`` has
+        the files that the run brought in itself, and has a receipt for each.
         """
         with self._baseline_lock:
             collected = dict(getattr(before, "collected", {}))
         return [
             path
             for path, identity in after.items()
-            if identity not in (before.get(path), collected.get(path))
+            if identity != before.get(path)
+            and (path in promised or identity != collected.get(path))
         ]
 
     def expect_collected(self, workspace: Path, staging: Path, name: str) -> None:
@@ -4913,7 +4918,10 @@ class ArtifactManager:
             except Exception:  # noqa: BLE001 — capture is best-effort
                 figures = []
         after = self._file_identities(session.workspace)
-        changed_paths = self._changed_since(before, after)
+        run = before if isinstance(before, _Baseline) else None
+        jobs = session.workspace / harvest_root_name(session.workspace)
+        promised = {str(session.workspace / name) for name in receipt_map}
+        changed_paths = self._changed_since(before, after, promised)
         self._settle_run(
             session, before, after, changed_paths, (*figures, *receipt_map)
         )
@@ -5079,20 +5087,35 @@ class ArtifactManager:
                     env_snapshot_id = environment(child, "python", remote or [])
                 else:
                     env_snapshot_id = environment(root, language, remote or unasked)
-                metadata = self.register_file(
-                    session,
-                    path,
-                    cell_id,
-                    emit,
-                    env_snapshot_id=env_snapshot_id,
-                    producer_frame_id=producer,
-                    source=receipt.get("source"),
-                    input_version_ids=receipt_lineage.get(relative),
-                    expected_checksum=(
-                        str(receipt["checksum"]) if receipt.get("checksum") else None
-                    ),
-                    frozen_snapshot=frozen,
-                )
+                of_a_job = run is not None and path.is_relative_to(jobs)
+                with self._only_one_registers({raw} if of_a_job else set()):
+                    # Somebody who waited for the same remote job may have listed the
+                    # file since. They do not know where it is from, but a receipt does.
+                    listed = (
+                        run is not None
+                        and raw in run.collected
+                        and run.collected[raw] in (None, after[raw])
+                        and not self._unlisted(session, {raw}, ())
+                    )
+                    if listed and not receipt:
+                        continue
+                    metadata = self.register_file(
+                        session,
+                        path,
+                        cell_id,
+                        emit,
+                        env_snapshot_id=env_snapshot_id,
+                        producer_frame_id=producer,
+                        source=receipt.get("source"),
+                        input_version_ids=receipt_lineage.get(relative),
+                        expected_checksum=(
+                            str(receipt["checksum"])
+                            if receipt.get("checksum")
+                            else None
+                        ),
+                        frozen_snapshot=frozen,
+                        reuse_matching_head=not listed,
+                    )
                 if metadata is not None:
                     check = checks_by_file.get(relative)
                     if check is not None:

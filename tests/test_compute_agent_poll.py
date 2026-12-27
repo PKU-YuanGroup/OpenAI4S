@@ -21,6 +21,7 @@ import hashlib
 import json
 import sqlite3
 import threading
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -152,6 +153,19 @@ def _background_cell(client, state) -> BackgroundCaptureLifetime:
     cell = BackgroundCaptureLifetime(client.runner.artifacts, state, lease, _nothing)
     cell.bind_background_exec("exec-1")
     return cell
+
+
+def _sub_agent(client, state):
+    """Its frame, and a dispatcher of its own in the same workspace."""
+    frame = client.store.new_frame(
+        parent_id=state.root_frame_id,
+        kind="delegate",
+        project_id=state.project_id,
+        status="ready",
+    )
+    return frame, build_dispatcher(
+        client.cfg, frame_id=frame, workspace=state.workspace
+    )
 
 
 def _of(path: Path) -> str:
@@ -550,12 +564,7 @@ def test_what_a_sub_agent_has_brought_in_is_listed(
     state = _agent(client, frame)
     job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
     answer = Path(client.owner_key(frame)) / "hpc" / job_id / "answer.txt"
-    its_frame = client.store.new_frame(
-        parent_id=frame, kind="delegate", project_id=state.project_id, status="ready"
-    )
-    dispatcher = build_dispatcher(
-        client.cfg, frame_id=its_frame, workspace=state.workspace
-    )
+    _frame, dispatcher = _sub_agent(client, state)
     sub_agent = LocalActionExecutor(None, dispatcher, _no_cell, _no_cell)
 
     def ask_and_go_on():
@@ -836,6 +845,161 @@ def test_a_cell_that_is_over_by_then_lists_what_it_has_written(
     assert not end.is_alive()
     assert _registered(client, frame) == _results_of(job_id)
     assert _versions(client, frame, answer) == [("43", "exec-1")]
+
+
+@DEFAULT
+@pytest.mark.parametrize("fails", ["", "answer.txt", "stdout.log"])
+def test_a_cell_that_has_found_them_by_then_does_not_list_them_again(
+    client, lab, monkeypatch, fails
+):
+    """A foreground Cell has collected the job and is over. It has looked for its files
+    before the refresh says that it takes care of them, and comes to them later. What
+    the refresh could not list, because one ``fails``, is left to the Cell."""
+    frame = client.session()
+    state = _agent(client, frame)
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
+    artifacts, collect = client.runner.artifacts, state.dispatcher.compute.result
+    before = artifacts.snapshot(state.workspace)
+    look, settle, register = (
+        getattr(ArtifactManager, step)
+        for step in ("_freeze_as_they_came", "_settle_run", "register_file")
+    )
+    waited = threading.current_thread()
+    has_found_them, is_at_it = threading.Event(), threading.Event()
+    ended: list = []
+
+    def end():
+        client.runner._capture_artifacts(state, 1, "exec-1", before, _nothing, "python")
+
+    cell = threading.Thread(target=lambda: ended.extend(_at_once(end)), daemon=True)
+
+    def first_the_cell(self, *args):
+        cell.start()
+        assert has_found_them.wait(60), "the Cell did not end"
+        return look(self, *args)
+
+    def then_wait(self, session, run, *args):
+        settle(self, session, run, *args)
+        if run is before:
+            has_found_them.set()
+            assert is_at_it.wait(60), "the refresh has nothing to list"
+
+    def while_the_cell_goes_on(self, session, path, *args, **kwargs):
+        if threading.current_thread() is waited:
+            is_at_it.set()
+            cell.join(0.3)
+            if path.name == fails:
+                raise sqlite3.OperationalError("database is locked")
+        return register(self, session, path, *args, **kwargs)
+
+    monkeypatch.setattr(ArtifactManager, "_freeze_as_they_came", first_the_cell)
+    monkeypatch.setattr(ArtifactManager, "_settle_run", then_wait)
+    monkeypatch.setattr(ArtifactManager, "register_file", while_the_cell_goes_on)
+    happens = partial(collect, {"job_id": job_id})
+    _refresh_while(client, monkeypatch, frame, job_id, happens)
+    cell.join(60)
+
+    assert ended == [None]
+    assert _registered(client, frame) == _results_of(job_id)
+    by = {
+        Path(name).name: _history(client, frame, name)[0]["producing_cell_id"]
+        for name in _results_of(job_id)
+    }
+    in_order = ["answer.txt", "stderr.log", "stdout.log"]
+    first = in_order.index(fails) if fails else len(in_order)
+    assert by == dict.fromkeys(in_order[:first]) | dict.fromkeys(
+        in_order[first:], "exec-1"
+    )
+
+
+@DEFAULT
+def test_a_cell_that_has_written_the_same_again_lists_its_work(client, lab):
+    """The bytes are those that a refresh has listed, but the Cell wrote them since."""
+    frame = client.session()
+    state = _agent(client, frame)
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
+    before = client.runner.artifacts.snapshot(state.workspace)
+    assert _refresh(client, frame, job_id)[0] == 200
+    answer = state.workspace / f"hpc/{job_id}/answer.txt"
+
+    answer.write_text("42\n")
+    client.runner._capture_artifacts(state, 1, "exec-1", before, _nothing, "python")
+
+    assert _versions(client, frame, answer) == [("42\n", None), ("42\n", "exec-1")]
+    assert _registered(client, frame) == _results_of(job_id) | {_of(answer): 2}
+
+
+@pytest.fixture
+def whose(request, monkeypatch):
+    """Whose Cell it is. A sub-agent's lists its files where delivery is guaranteed."""
+    if request.param == "a sub-agent's":
+        monkeypatch.setenv(STAGE_1, "1")
+    return request.param
+
+
+@pytest.mark.parametrize("client", [STAGE_11], ids=["stage 11"], indirect=True)
+@pytest.mark.parametrize("whose", ["the agent's", "a sub-agent's"], indirect=True)
+@pytest.mark.parametrize("ends", ["later", "while they are being listed"])
+def test_a_cell_lists_the_files_that_it_has_receipts_for(
+    whose, client, lab, monkeypatch, ends
+):
+    """With Stage 11 a Cell that collects a job gets a receipt for each file, and fails
+    if one is left over. So it did when somebody who waited for the same job, a person
+    or the agent, had listed the files by then. They come without a word of where they
+    are from, and the Cell adds that."""
+    frame = client.session()
+    state = _agent(client, frame)
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
+    artifacts, receipts = client.runner.artifacts, []
+    of_a_sub_agent = whose == "a sub-agent's"
+    dispatcher = state.dispatcher
+    if of_a_sub_agent:
+        its_frame, dispatcher = _sub_agent(client, state)
+        hooks = artifacts.delegated_cell_hooks(state, its_frame, _nothing)
+        token = hooks.before(None)
+    else:
+        before = artifacts.snapshot(state.workspace)
+
+    def collect():
+        with dispatcher.bind_artifact_receipt_scope() as scope:
+            dispatcher("compute_result", [{"provider": "ssh:lab", "job_id": job_id}])
+        receipts.extend(scope)
+
+    def end():
+        (state.workspace / "notes.txt").write_text("It is 42.")
+        if of_a_sub_agent:
+            came = {"id": "exec-1", "_openai4s_artifact_receipts": receipts}
+            hooks.after(None, token, came)
+        else:
+            client.runner._capture_artifacts(
+                state, 1, "exec-1", before, _nothing, "python", receipts
+            )
+
+    register, waited = ArtifactManager.register_file, threading.current_thread()
+    ended: list = []
+    cell = threading.Thread(target=lambda: ended.extend(_at_once(end)), daemon=True)
+
+    def meanwhile(self, *args, **kwargs):
+        if ends != "later" and threading.current_thread() is waited and not cell.ident:
+            cell.start()
+            cell.join(1)
+        return register(self, *args, **kwargs)
+
+    monkeypatch.setattr(ArtifactManager, "register_file", meanwhile)
+    _ask_while(client, monkeypatch, state, job_id, not of_a_sub_agent, collect)
+    if ends == "later":
+        assert _registered(client, frame) == _results_of(job_id)
+        cell.start()
+    cell.join(60)
+
+    assert ended == [None]
+    files = _results_of(job_id)
+    assert _registered(client, frame) == dict.fromkeys(files, 2) | {"notes.txt": 1}
+    for name in files:
+        assert _history(client, frame, name)[0]["producing_cell_id"] == "exec-1"
+        source = _source(client, frame, name)
+        assert (source["kind"], source["job_id"]) == ("remote_compute", job_id)
+    assert _copies_without_a_version(client, frame) == set()
 
 
 @EVERY_FLAG
