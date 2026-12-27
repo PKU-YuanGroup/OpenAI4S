@@ -131,13 +131,44 @@ def test_in_turn_events_wait_for_the_execution_boundary():
 def test_dirty_update_during_save_gets_a_later_generation_and_no_parallel_writer():
     autosave, service, _store = fake_autosave()
     service.block_once = True
+    save, changed = service.sync_session, threading.Condition()
+    session, running, beside, saved, answers = ["first"], [], [], [], []
+
+    def record(root, **kwargs):
+        with changed:
+            beside.extend(running)
+            running.append(root)
+            changed.notify_all()
+        # A save reads the session as it is when it starts.
+        content = session[-1]
+        try:
+            return save(root, **kwargs)
+        finally:
+            saved.append(content)
+            running.remove(root)
+
+    service.sync_session = record
+    asking = threading.Thread(
+        target=lambda: answers.append(autosave.flush_session("one")["state"])
+    )
     try:
         autosave.schedule_session("one")
         assert service.started.wait(2)
+        session.append("second")
         autosave.schedule_session("one")
+        # A project that is waited for needs no turn: only the save that runs keeps
+        # the next one from starting.
+        asking.start()
+        with autosave._condition:
+            assert autosave._condition.wait_for(lambda: autosave._awaited, 10)
+        handed_over(autosave)
+        with changed:
+            assert not changed.wait_for(lambda: beside, 0.1)
         service.release.set()
-        assert autosave.flush_session("one")["state"] == "saved"
-        assert len(service.calls) == 2
+        asking.join(10)
+        assert answers == ["saved"]
+        assert saved == ["first", "second"]
+        assert not beside
     finally:
         service.release.set()
         autosave.close()
