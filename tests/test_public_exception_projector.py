@@ -248,13 +248,18 @@ def test_a_request_that_was_cancelled_in_the_queue_is_not_a_failure(capsys):
     from openai4s.execution import CoordinatorClosed, ExecutionCancelled
     from openai4s.execution.watchdog import KernelCancellation
 
-    for error in (ExecutionCancelled("kernel stopped"), CoordinatorClosed("closed")):
-        body, status = public_exception(error, surface="http", request_id="req-1")
+    for kind in (ExecutionCancelled, CoordinatorClosed):
+        try:
+            raise kind("kernel stopped")
+        except kind as error:
+            body, status = public_exception(error, surface="http", request_id="req-1")
+            capsys.readouterr()
+            log_turn_failure(error, surface="web:test")
         assert (status, body["code"]) == (409, "execution_cancelled")
         assert "cancelled before it began" in body["error"]
         assert body["request_id"] == "req-1"
-        log_turn_failure(error, surface="web:test")
-    assert "Traceback" not in capsys.readouterr().err
+        logged = capsys.readouterr().err
+        assert "409 execution_cancelled" in logged and "Traceback" not in logged
 
     # This one ends work that had begun: nothing may say that it had not.
     body, status = public_exception(KernelCancellation("hard stop"), surface="http")

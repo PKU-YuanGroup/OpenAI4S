@@ -6758,8 +6758,15 @@ class SessionRunner:
                 # An exact cancel may arrive after admission but before a
                 # legacy holder releases turn_lock.  execution_barrier clears
                 # the old Event on entry, so restore the ticket-owned signal.
-                if ticket.cancellation.is_set():
+                cancelled = ticket.cancellation.is_set()
+                if cancelled:
                     st.cancel.set()
+                # A message and a Cell look at that signal, and are recorded as
+                # stopped. Nothing else does: a Start would go on, and whoever
+                # cancelled it would wait for its kernel, or be gone by then.
+                records = ticket.owner.kind in ("agent", "user_repl")
+                if cancelled and not records:
+                    raise ExecutionCancelled(ticket.cancellation.reason or "stopped")
                 held.append(st.root_frame_id)
                 try:
                     yield

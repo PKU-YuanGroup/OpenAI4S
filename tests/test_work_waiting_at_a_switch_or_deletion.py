@@ -245,7 +245,7 @@ def test_a_deletion_waits_for_what_it_cancelled(session, monkeypatch, kind):
     asking.join(60)
     assert not asking.is_alive()
 
-    assert True not in spawned, "a kernel was started for a deleted session"
+    assert spawned == [], "a kernel was started for a deleted session"
     assert frame_id not in runner._sessions
     assert runner.store.get_frame(frame_id) is None
     assert runner.store.list_messages(frame_id) == []
