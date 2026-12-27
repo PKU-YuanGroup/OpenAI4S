@@ -467,8 +467,7 @@ def build_profile(
     if not docker:
         # Docker listens on a unix socket, and it mounts the home folder for whoever
         # connects. The API of a provider is reached over TCP. Two things are left: where
-        # the system asks for the address of a host, and where the helper itself listens,
-        # as `multiprocessing` does.
+        # the system asks for the address of a host, and where the helper itself listens.
         lines += [
             "(deny network-outbound (remote unix-socket))",
             '(allow network-outbound (literal "/private/var/run/mDNSResponder")',
@@ -478,7 +477,9 @@ def build_profile(
     # The route to those trees, as distinct from the trees themselves. `literal`
     # and not `subpath`: metadata on `$HOME` must not become metadata on
     # everything under it, which is the disclosure the deny above exists to end.
-    traversal = traversal_metadata_paths(tuple(allowed), home=home_dir)
+    # The route to the stage too, for a daemon that keeps its temporary files in
+    # `$HOME`: sqlite, tar and `cd` look at each folder on their way.
+    traversal = traversal_metadata_paths((*allowed, stage_dir), home=home_dir)
     if traversal:
         entries = [f"    (literal {_quote(path)})" for path in traversal]
         entries[-1] += ")"

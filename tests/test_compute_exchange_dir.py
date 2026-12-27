@@ -292,6 +292,44 @@ def test_sandbox_jobs_work_wherever_temporary_files_are_kept(
     assert list(temporary_files.iterdir()) == [], "something was left behind"
 
 
+#: What a provider may do with files of its own. All of it looks at each folder on the way
+#: to them. And then two looks at a file that is not its own.
+_OWN_FILES = """\
+import os, sqlite3, subprocess, sys
+
+stage, beside = sys.argv[1:]
+os.path.realpath(stage, strict=True)
+sqlite3.connect(f"{stage}/own.db").execute("create table t (c)")
+subprocess.run(["/bin/sh", "-c", 'cd "$1" && : > here', "sh", stage], check=True)
+print(*sorted(os.listdir(stage)))
+for look in (os.stat, open):
+    try:
+        look(beside)
+        print("seen")
+    except OSError:
+        print("hidden")
+"""
+
+
+@pytest.mark.parametrize(
+    "place, beside", [("elsewhere", "seen"), ("in the home folder", "hidden")]
+)
+def test_a_helper_can_use_its_own_directory(temporary_files, beside):
+    if not byoc_confinement.available()[0]:
+        pytest.skip("this machine has no boundary")
+    other = temporary_files / "a file of the user"
+    other.touch()
+    with _exchange_dir() as stage:
+        look = [sys.executable, "-I", "-c", _OWN_FILES, str(stage), str(other)]
+        done = subprocess.run(
+            byoc_confinement.wrap(look, stage),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    assert done.stdout.splitlines() == ["here own.db", beside, beside], done.stderr
+
+
 def test_no_directory_no_job(agent, docker, tmp_path, monkeypatch):
     """The folder of temporary files is gone, say. Nothing has begun yet, and there
     is no record that somebody would have to clear up."""

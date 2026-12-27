@@ -147,7 +147,7 @@ What else changes:
 - **Sandbox jobs on macOS.** 1.0.4 could not submit a job to a sandbox provider
   (`byoc:*`) on macOS, nor on Linux when `TMPDIR` was set to any folder but
   `/tmp` itself. Each attempt failed with `bad stage path`, but only after a
-  sandbox had been created for it, and left a record that said `unknown` and held
+  sandbox had been created, and left a record that said `unknown` and held
   a slot until `close()`. These jobs now run. What goes to a sandbox and what
   comes back from it passes through the daemon's temporary folder, so `TMPDIR`
   decides which disk needs the room. If that folder cannot be used, the submit
@@ -338,8 +338,8 @@ What else changes:
   runs beside a NIM server on your GPU. 1.0.4 started that server, but gave the
   job the address of NVIDIA's hosted service and your key for it, so the job sent
   its data there. `OPENAI4S_NIM_URL` is now `http://localhost:8000` in such a
-  job, and it gets no key. In a container that 1.0.4 started it is still the
-  hosted address, so cancel the jobs in there and submit them again.
+  job, and it no longer gets that key. In a container that 1.0.4 started it is
+  still the hosted address, so cancel the jobs in there and submit them again.
 - **Changing a file while the session is busy.** While a turn, a Cell or a
   background job runs, the server refuses to save an edit of a session's file, and
   to restore, rename or delete one. In 1.0.4 the text editor locked the draft after

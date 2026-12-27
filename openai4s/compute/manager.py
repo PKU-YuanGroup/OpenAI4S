@@ -221,7 +221,7 @@ _HELPER_ENV_ALLOWLIST = frozenset(
         "LC_TELEPHONE",
         "LC_TIME",
         "TZ",
-        # Temporary directories, passed unchanged.
+        # Temporary directories. A confined helper gets its exchange directory instead.
         "TMPDIR",
         "TMP",
         "TEMP",
@@ -314,9 +314,9 @@ def _helper_exec_env(
     drift), the provider's declared `secret_env`, whose values reach the helper
     on stdin instead, and the kernel environment's `name_can_carry_a_secret`,
     which also refuses loader and interpreter injection names. Nothing
-    synthesized is decided here: `_run_helper` adds the confinement anchor
-    afterwards, and what `docker_cli` has for a provider that needs Docker, and
-    only to a wrapped spawn.
+    synthesized is decided here: `_run_helper` adds to a wrapped spawn, and only to
+    that, the confinement anchor, the exchange directory as the place for temporary
+    files, and what `docker_cli` has for the provider that needs Docker.
 
     A provider that read any other variable from the daemon's environment no
     longer sees it. docs/security.md says which existing channel each kind of
