@@ -4034,13 +4034,26 @@ class ArtifactManager:
     def _listed_version(
         self, session: ArtifactSession, path: Path
     ) -> dict[str, Any] | None:
-        """The current version of a file, if the file still has its bytes."""
+        """The current version of a file, if the file still has its bytes.
+
+        Versions are current for the branch that is open. If it is not the one of
+        ``session``, nothing is known about that one, and None is the answer.
+        """
         artifact = self.store.artifact_by_filename(
             str(path.relative_to(session.workspace)), session.root_frame_id, strict=True
         )
         version_id = artifact.get("latest_version_id") if artifact else None
         head = self.store.version_meta(version_id) if version_id else None
-        return head if head and head.get("checksum") == self.checksum(path) else None
+        if not head or head.get("checksum") != self.checksum(path):
+            return None
+        # Asked last. If somebody switches meanwhile, the file gets a version too
+        # many, and not one too few.
+        branch_id = getattr(session, "branch_id", None)
+        if branch_id and branch_id != self.store.active_session_branch(
+            session.root_frame_id
+        ):
+            return None
+        return head
 
     def _listed_where(self, version: Mapping[str, Any]) -> _Remote:
         """Where a version says that it was computed."""

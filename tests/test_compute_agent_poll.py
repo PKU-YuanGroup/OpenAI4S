@@ -678,6 +678,26 @@ def test_files_that_arrive_when_their_branch_was_left_wait_for_it(client, lab):
     assert _listed(client, frame) == sorted(_results_of(job_id))
 
 
+def test_they_wait_for_it_also_when_the_open_branch_has_the_same(client, lab):
+    """The list is that of the open branch. A file on it with the same name and the
+    same bytes does not say that the branch which was left has one."""
+    frame = client.session()
+    left = _agent(client, frame)
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
+    opened = _open(client, frame, _another_branch(client, frame))
+    same = opened.workspace / "hpc" / job_id / "answer.txt"
+    same.parent.mkdir(parents=True)
+    same.write_text("42\n")
+    client.runner.artifacts.register_file(opened, same, None, _nothing)
+    assert _listed(client, frame) == [_of(same)]
+
+    _poll(client, left, job_id)
+
+    assert _listed(client, frame) == [_of(same)]
+    _open(client, frame, frame)
+    assert _listed(client, frame) == sorted(_results_of(job_id))
+
+
 @DEFAULT
 def test_a_poll_is_not_another_run_for_a_cell(client, lab):
     """A Cell that was alone names the machine on whatever has changed. A poll changes
