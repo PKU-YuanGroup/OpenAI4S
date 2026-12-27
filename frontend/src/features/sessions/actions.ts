@@ -739,7 +739,6 @@ export async function deleteSession(fid: string): Promise<void> {
     hint(t("toast.deleteFailed", apiErrorText(e)), true);
     return;
   }
-  const wasCurrent = fid === currentId.value;
   const read = await loadSessions();
   if (read.status !== "loaded") {
     // A failed or superseded refresh keeps the rows it had, the deleted one
@@ -747,7 +746,9 @@ export async function deleteSession(fid: string): Promise<void> {
     sessions.value = (sessions.value as SessionLike[]).filter((f) => f.id !== fid);
     renderSessions();
   }
-  if (wasCurrent) {
+  // Not when another session or the start page was opened while the list was read:
+  // that is where the person is now.
+  if (fid === currentId.value) {
     let ss = (sessions.value as SessionLike[]).filter((f) => f.id !== fid);
     if (project.value) ss = ss.filter((f) => f.project_id === project.value);
     if (ss.length && ss[0]?.id) void openConversation(ss[0].id, ss[0].project_id);
