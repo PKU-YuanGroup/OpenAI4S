@@ -544,7 +544,8 @@ What else changes:
   Cells read a file that was changed, renamed or deleted since, no variable is
   restored. In 1.0.4 one could come back with a value that it had never had, and it
   was reported as restored. The page names the variables and these files. Run the
-  Cells again to have them back.
+  Cells again to have them back. A Cell that was running when OpenAI4S was stopped
+  no longer keeps the variables of the session from being restored.
 - **Uploading a file whose name another branch has.** In 1.0.4 and earlier, the
   upload failed (`upload commit failed`) when another branch of the session had
   got a file of that name after the two had parted. So did uploading a file again

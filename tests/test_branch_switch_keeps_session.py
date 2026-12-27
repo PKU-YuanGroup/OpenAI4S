@@ -59,7 +59,7 @@ class _Hub:
 class _Daemon:
     """A real gateway on a loopback port, and one session in it."""
 
-    def __init__(self, tmp_path) -> None:
+    def __init__(self, tmp_path, frame_id=None) -> None:
         self.httpd, port = bound_gateway_server()
         self.port = port
         self.cfg = Config(
@@ -74,7 +74,7 @@ class _Daemon:
             self.cfg, self.hub, start_idle_sweeper=False
         )
         self.store = self.runner.store
-        self.frame_id = self.store.new_frame(
+        self.frame_id = frame_id or self.store.new_frame(
             kind="turn", project_id=PROJECT, status="ready"
         )
         self.store.update_frame(self.frame_id, name="branch switch")
@@ -88,6 +88,7 @@ class _Daemon:
         self.httpd.shutdown()
         self.httpd.server_close()
         self.runner.close()
+        self.store.close()  # or the next daemon of this process has the same one
 
     def request(self, method, path, body=None, *, raw=False):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
@@ -204,6 +205,14 @@ def two_branches(daemon):
     daemon.upload("mine.txt", "one\n")
     daemon.upload("other.txt", "other\n")
     return daemon, daemon.fork()
+
+
+def _there_and_back(daemon, branch):
+    code, body = daemon.open(branch)
+    assert code == 200, body
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    return body
 
 
 def _collect(daemon, session, name, text):
@@ -864,6 +873,51 @@ def test_variables_come_back_when_nothing_they_were_read_from_changed(daemon):
             assert code == 200, body
             assert _namespace(body) == ("active", True), body
             assert daemon.cell("print(x)")["stdout"].strip() == "42"
+
+
+def test_a_cell_that_ended_with_the_app_does_not_cost_the_variables(
+    tmp_path, monkeypatch
+):
+    """Its kernel ended with it, so nothing that it did is in a variable."""
+
+    home, as_it_was = tmp_path / "home", tmp_path / "as-it-was"
+    home.mkdir()
+    daemon = _Daemon(home)
+    try:
+        daemon.upload("mine.txt", "one\n")
+        daemon.cell("x = 41 + 1\n")
+        branch = daemon.fork()
+        daemon.ok(
+            "POST",
+            f"/frames/{daemon.frame_id}/kernel/execute",
+            {"language": "python", "code": "import time\nx = time.sleep(600)\n"},
+        )
+        deadline = time.monotonic() + 30
+        while not any(
+            attempt["started_at"] and not attempt["terminal_state"]
+            for attempt in daemon.store.list_execution_attempts(
+                root_frame_id=daemon.frame_id
+            )
+        ):
+            assert time.monotonic() < deadline, "the Cell never ran"
+            time.sleep(0.02)
+        # What the app leaves behind when it is killed now.
+        shutil.copytree(home, as_it_was, symlinks=True)
+    finally:
+        daemon.close()
+    shutil.rmtree(home)
+    as_it_was.rename(home)
+
+    monkeypatch.setattr(gateway_mod, "PROCESS_INSTANCE_ID", "the next one")
+    daemon = _Daemon(home, daemon.frame_id)
+    try:
+        cells = daemon.store.list_cells(daemon.frame_id)
+        assert [bool(cell["interrupted"]) for cell in cells] == [False, True]
+        body = _there_and_back(daemon, branch)
+        assert _namespace(body) == ("active", True), body
+        assert daemon.cell("print(x)")["stdout"].strip() == "42"
+    finally:
+        daemon.close()
 
 
 def test_variables_come_back_when_another_program_changed_the_folder(two_branches):

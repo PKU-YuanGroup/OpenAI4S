@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import hashlib
 
+import pytest
+
 from openai4s.execution.dependencies import analyze_code
 from openai4s.kernel.recovery import BootstrapManifest
 from openai4s.server.recovery_recipe import build_recovery_recipe
+from openai4s.server.session_recovery import RESTART_STEP_TEXT
 
 
 def _manifest(language: str = "python") -> dict:
@@ -104,6 +107,28 @@ def test_recipe_retains_external_and_unresolved_state_as_manual_steps():
         "random state" in reason
         for reason in recipe["steps"][2]["payload"]["manual_reasons"]
     )
+
+
+@pytest.mark.parametrize("language", sorted(RESTART_STEP_TEXT))
+def test_recipe_leaves_out_a_cell_that_ended_with_the_app(language):
+    """Its kernel is gone, and the next Cell ran in a new one."""
+
+    ended = {"error": RESTART_STEP_TEXT[language], "interrupted": True}
+    session = {
+        "generation_refs": {"python": {"bootstrap": _manifest()}},
+        "artifact_hashes": {},
+    }
+    cells = [_cell("x = 41", 1), _cell("x = fit(x)", 2, status="error", **ended)]
+    recipe = build_recovery_recipe(cells, **session)
+    assert recipe["namespace_coverage"] == "verified"
+    assert [step["payload"]["code"] for step in recipe["steps"]] == ["x = 41"]
+
+    # One that the person stopped may have changed them: that kernel went on.
+    # So it did when a Cell raised an error of its own with the same words.
+    for other in ({"error": "KeyboardInterrupt"}, {"interrupted": False}):
+        cells = [cells[0], {**cells[1], **ended, **other}]
+        recipe = build_recovery_recipe(cells, **session)
+        assert recipe["namespace_coverage"] == "unverified"
 
 
 def test_recipe_requires_exact_recorded_source_hash_and_r_bootstrap():

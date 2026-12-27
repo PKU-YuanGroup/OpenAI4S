@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
+import json
 import uuid
 
 import pytest
@@ -1020,3 +1022,191 @@ def test_first_message_checkpoint_does_not_repeat_the_action_history(tmp_path):
     groups = branch_action_groups(store, root, branch_id=root, include_events=False)
     assert [group["ordinal"] for group in groups] == [0, 1]
     store.close()
+
+
+# which kernel a checkpoint names ----------------------------------------------
+class _Kernels:
+    """A session whose kernels are only on record, and a clock that goes on."""
+
+    def __init__(self, tmp_path, monkeypatch):
+        self._ticks = itertools.count(1_000_000, 1000)
+        monkeypatch.setattr("openai4s.store._now_ms", self.clock)
+        self.store = Store(tmp_path / "openai4s.db")
+        self.root = self.store.new_frame(
+            project_id="default", kind="turn", status="ready"
+        )
+        self.workspace = tmp_path / "workspace"
+        self.workspace.mkdir()
+        self.service = SessionDomainService(
+            self.store,
+            data_dir=tmp_path,
+            workspace=lambda _root, branch: (
+                self.workspace if branch == self.root else tmp_path / branch
+            ),
+        )
+
+    def clock(self):
+        return next(self._ticks)
+
+    def set_the_clock_back(self):
+        self._ticks = itertools.count(1000, 1000)
+
+    def start(self, name, *, branch=None, bootstrap=None, **changed):
+        manifest = BootstrapManifest(
+            language="python",
+            interpreter=f"/envs/{name}/bin/python",
+            runtime_version="3.12",
+            working_directory=str(self.workspace),
+            environment={"environment_name": name},
+        ).record()
+        return self.store.create_kernel_generation(
+            root_frame_id=self.root,
+            branch_id=branch or self.root,
+            language="python",
+            environment={"environment_name": name},
+            bootstrap=bootstrap or {**manifest, "status": "active", **changed},
+            state="active",
+            started_at=self.clock(),
+        )["generation_id"]
+
+    def left_with(self, branch=None):
+        """The environment that a branch would be opened with again."""
+        checkpoint = self.service.create_checkpoint(self.root, branch_id=branch)
+        ref = checkpoint["generation_refs"]["python"]
+        return ref["environment"]["environment_name"]
+
+    def cell(self, generation_id=None):
+        """One that ran in a kernel, or before kernels were on record."""
+        index = len(self.store.list_cells(self.root)) + 1
+        self.store.log_cell(
+            frame_id=self.root,
+            root_frame_id=self.root,
+            code="x = 1",
+            result={"stdout": "", "stderr": "", "error": None},
+            cell_index=index,
+            state_revision=index,
+            generation_id=generation_id,
+        )
+
+    def forget_the_cursor(self):
+        """What a checkpoint of an older release does not have."""
+        rows = self.store._conn.execute(
+            "SELECT checkpoint_id,metadata FROM session_checkpoints"
+        ).fetchall()
+        for row in rows:
+            metadata = json.loads(row["metadata"])
+            metadata.pop("generation_cursor", None)
+            self.store._conn.execute(
+                "UPDATE session_checkpoints SET metadata=? WHERE checkpoint_id=?",
+                (json.dumps(metadata), row["checkpoint_id"]),
+            )
+
+
+@pytest.fixture
+def kernels(tmp_path, monkeypatch):
+    session = _Kernels(tmp_path, monkeypatch)
+    yield session
+    session.store.close()
+
+
+@pytest.mark.parametrize(
+    "older_release, clock_set_back", [(False, False), (False, True), (True, False)]
+)
+def test_a_checkpoint_names_the_kernel_that_a_revert_went_back_to(
+    kernels, older_release, clock_set_back
+):
+    """Not the last one that was started: its environment was taken back too."""
+
+    service, root = kernels.service, kernels.root
+    kernels.start("base")
+    target = service.create_checkpoint(root)
+    kernels.start("science")
+    service.create_checkpoint(root)
+    if clock_set_back:
+        kernels.set_the_clock_back()
+    reverted = service.revert_apply(root, target_checkpoint_id=target["checkpoint_id"])
+    if older_release:
+        kernels.forget_the_cursor()
+    assert service.leave_branch(root, root)["generation_refs"] == (
+        target["generation_refs"]
+    )
+
+    undone = service.revert_undo(
+        root, revert_checkpoint_id=reverted["checkpoint"]["checkpoint_id"]
+    )
+    assert undone["ok"] is True
+    if older_release:
+        kernels.forget_the_cursor()
+    assert kernels.left_with() == "science"
+    # One that is started from here on is the branch's again.
+    kernels.start("base")
+    assert kernels.left_with() == "base"
+
+
+def test_a_checkpoint_does_not_name_a_kernel_that_never_got_ready(kernels):
+    def named():
+        checkpoint = kernels.service.create_checkpoint(kernels.root)
+        return checkpoint["generation_refs"]["python"]["generation_id"]
+
+    first = kernels.start("base")
+    assert named() == first
+
+    # The app was closed meanwhile, or the start ran into an error.
+    kernels.start("base", bootstrap={"status": "pending", "loaded_sidecars": []})
+    assert named() == first
+    broken = kernels.start("base", status="failed", error="no such module")
+    assert named() == first
+
+    # Somebody used it all the same.
+    kernels.cell(broken)
+    assert named() == broken
+
+
+@pytest.mark.parametrize("record", [{"status": "agent_managed"}, {"view_only": True}])
+def test_a_kernel_that_was_used_is_named_whatever_is_known_of_it(kernels, record):
+    """Or nobody would hear that its variables cannot be restored."""
+
+    used = kernels.start("base", bootstrap=record)
+    kernels.cell(used)
+    named = kernels.service.create_checkpoint(kernels.root)["generation_refs"]
+    assert named["python"]["generation_id"] == used
+
+
+def test_a_kernel_that_nobody_has_used_yet_is_named_again(kernels):
+    """The second time it was not started since the last checkpoint."""
+
+    kernels.cell(kernels.start("base"))
+    kernels.start("science")
+    assert [kernels.left_with(), kernels.left_with()] == ["science", "science"]
+
+
+def test_an_environment_that_does_not_start_stays_chosen(kernels):
+    kernels.start("base")
+    assert kernels.left_with() == "base"
+    kernels.store.update_frame(kernels.root, runtime_env="science")
+    kernels.start("science", status="failed", error="no such module")
+    checkpoint = kernels.service.create_checkpoint(kernels.root)
+    assert checkpoint["environment_pins"]["python"] == "science"
+    assert "python" not in checkpoint["generation_refs"]
+
+
+def test_a_fork_counts_its_own_kernels(kernels):
+    """Its first checkpoint is the other branch's, with the kernels of that."""
+
+    for _ in range(3):
+        kernels.start("base")
+    source = kernels.service.create_checkpoint(kernels.root)
+    for branch in ("br-one", "br-two"):
+        kernels.service.fork_branch(
+            kernels.root,
+            from_checkpoint_id=source["checkpoint_id"],
+            branch_id=branch,
+            name=branch,
+        )
+    assert kernels.left_with("br-one") == "base"
+    # Before the branch has a checkpoint of its own, and after.
+    kernels.start("science", branch="br-two")
+    kernels.start("science", branch="br-one")
+    assert kernels.left_with("br-two") == "science"
+    assert kernels.left_with("br-one") == "science"
+    assert kernels.left_with() == "base"
