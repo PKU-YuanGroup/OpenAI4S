@@ -6310,6 +6310,8 @@ class SessionRunner:
                     "local kernel recovery is unavailable while a cluster "
                     "compute session is bound; release the allocation first"
                 )
+            if action_id in {"restore", "retry"}:
+                self.session_domain.keep_for_recovery(root_frame_id, branch_id)
             runtime = self._recovery_runtime(st, emit)
             fresh = runtime.fresh_manifests() if action_id == "restart_fresh" else ()
             # Re-check enabled/confirmation after FIFO admission, before

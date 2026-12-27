@@ -861,6 +861,18 @@ class SessionDomainService:
             return None
         return self._keep_branch(root_frame_id, branch_id, reason=BRANCH_LEFT)
 
+    def keep_for_recovery(self, root_frame_id: str, branch_id: str) -> dict | None:
+        """Keep the open branch as it is before its Cells run again.
+
+        What a person did to the files after the last Cell is in no checkpoint, and a
+        restore would take it for a conflict. Not after a revert that failed half way:
+        that folder is not the branch.
+        """
+
+        if self.store.get_setting(revert_recovery_setting_key(root_frame_id)):
+            return None
+        return self._keep_branch(root_frame_id, branch_id, reason=BRANCH_OPENED)
+
     def _keep_branch(
         self, root_frame_id: str, branch_id: str, *, reason: str
     ) -> dict | None:

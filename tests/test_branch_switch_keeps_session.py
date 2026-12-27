@@ -1521,6 +1521,76 @@ def test_variables_that_did_not_come_back_are_said_to_be_missing_every_time(daem
     assert restored["status"] == "partial", restored
 
 
+def _restarted(daemon):
+    daemon.close()
+    return _Daemon(daemon.cfg.data_dir, daemon.frame_id)
+
+
+def _restore(daemon):
+    return daemon.request(
+        "POST", f"/frames/{daemon.frame_id}/recovery/actions/restore", {}
+    )
+
+
+@pytest.mark.parametrize("change", ["came", "was edited", "was renamed", "was deleted"])
+def test_a_restore_goes_on_when_a_file_changed_after_the_last_cell(tmp_path, change):
+    """No checkpoint had what a person did after the last Cell: the restore after a
+    restart took it for a conflict, answered 409 and named no variable."""
+
+    daemon = _Daemon(tmp_path)
+    try:
+        daemon.upload("mine.txt", "one\n")
+        daemon.cell("x = 41 + 1\n")
+        if change == "came":
+            daemon.upload("late.txt", "two\n")
+        elif change == "was edited":
+            _edit(daemon)
+        elif change == "was renamed":
+            _rename(daemon)
+        else:
+            daemon.ok("DELETE", f"/artifacts/{daemon.artifact_id('mine.txt')}")
+        left = daemon.on_disk()
+        daemon = _restarted(daemon)
+        code, restored = _restore(daemon)
+        assert (code, restored.get("status")) == (200, "active"), restored
+        assert daemon.on_disk() == left
+        assert daemon.cell("print(x)")["stdout"].strip() == "42"
+    finally:
+        daemon.close()
+
+
+def test_a_restore_names_what_was_read_from_a_file_that_changed(tmp_path):
+    pytest.importorskip("pandas")
+    daemon = _Daemon(tmp_path)
+    try:
+        daemon.upload("mine.txt", "v\n1\n")
+        daemon.cell("import pandas as pd\nt = pd.read_csv('mine.txt')['v'].sum()\n")
+        _edit(daemon)
+        daemon = _restarted(daemon)
+        code, restored = _restore(daemon)
+        assert (code, restored["status"]) == (409, "partial"), restored
+        read, lost = restored["results"][0]["issues"]
+        assert read["files"] == ["mine.txt"], restored
+        assert lost["names"] == ["pd", "t"], restored
+    finally:
+        daemon.close()
+
+
+def test_a_restore_does_not_take_half_a_revert_for_the_branch(daemon):
+    daemon.upload("mine.txt", "one\n")
+    daemon.cell("x = 1\n")
+    head = daemon.store.get_session_branch(daemon.frame_id)["head_checkpoint_id"]
+    # What a revert leaves that could neither go on nor be taken back.
+    daemon.store.set_setting(
+        revert_recovery_setting_key(daemon.frame_id), json.dumps({"operation_id": "o"})
+    )
+    (daemon.workspace() / "mine.txt").write_text("half\n", encoding="utf-8")
+    assert _restore(daemon)[0] == 409
+    branch = daemon.store.get_session_branch(daemon.frame_id)
+    assert branch["head_checkpoint_id"] == head
+    assert daemon.store.get_setting(revert_recovery_setting_key(daemon.frame_id))
+
+
 def test_an_environment_chosen_where_no_kernel_runs_stays_chosen(daemon):
     daemon.cell("y = open('mine.txt', 'w').write('one')\n")
     branch = daemon.fork()
