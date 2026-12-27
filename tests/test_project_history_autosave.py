@@ -250,8 +250,12 @@ def test_startup_and_shutdown_sweep_all_sessions_with_actual_workspace():
     assert autosave.flush_project("project")["state"] == "saved"
     assert {root for root, _workspace in service.calls} == {"one", "two"}
     service.calls.clear()
-    autosave.close()
-    assert {root for root, _workspace in service.calls} == {"one", "two"}
+    # The daemon has stopped the sessions by now, and says where they were.
+    autosave.close(workspaces={"one": (Path("/live"), "one")})
+    assert set(service.calls) == {
+        ("one", Path("/live")),
+        ("two", Path("/workspace/two")),
+    }
 
 
 @pytest.mark.stubbed_backend
@@ -342,6 +346,42 @@ def test_delete_session_archives_last_bytes_before_private_workspace_cleanup(tmp
         assert any(row["content"] == "last reply" for row in archived["messages"])
         assert (folder / ".openai4s" / "sessions" / root / "index.json").is_file()
     finally:
+        runner.close()
+
+
+def test_a_session_is_deleted_as_another_branch_of_it_is_opened(tmp_path, monkeypatch):
+    """The deletion waits until that branch is open, and saves the session as it is."""
+    runner, _hub, _folder, pid, root = runner_with_project(tmp_path)
+    domain = runner.session_domain
+    point = domain.create_checkpoint(root)["checkpoint_id"]
+    branch = domain.fork_branch(root, from_checkpoint_id=point)["branch_id"]
+    opening, deleting = threading.Event(), threading.Event()
+    publish, drop = domain.publish_activation, runner.drop_session
+
+    def publish_while_deleting(*args, **kwargs):
+        opening.set()
+        assert deleting.wait(60)
+        return publish(*args, **kwargs)
+
+    def drop_session(*args, **kwargs):
+        deleting.set()
+        return drop(*args, **kwargs)
+
+    monkeypatch.setattr(domain, "publish_activation", publish_while_deleting)
+    monkeypatch.setattr(runner, "drop_session", drop_session)
+    switching = threading.Thread(
+        target=runner.activate_session_branch, args=(root, pid, branch)
+    )
+    switching.start()
+    try:
+        assert opening.wait(60)
+        runner.delete_session(root)
+        assert runner.store.get_frame(root) is None
+        archived = runner.project_history.read_session(pid, root)
+        assert archived["branch_id"] == branch
+    finally:
+        deleting.set()
+        switching.join(60)
         runner.close()
 
 
@@ -755,6 +795,8 @@ def test_what_a_request_waits_for_does_not_queue():
         assert autosave.flush_session("a-1", timeout=0)["state"] == "error"
         assert autosave.status("a")["state"] == "error"
         assert autosave.status("b")["state"] == "saved"
+        # Nobody waits any more, so the next one queues again.
+        assert autosave._awaited == []
     finally:
         service.answer.set()
         autosave.close()
@@ -891,23 +933,88 @@ def test_what_has_no_folder_is_neither_saved_nor_waited_for():
 @pytest.mark.stubbed_backend
 def test_what_timed_out_is_saved_when_the_folder_answers():
     autosave, service, _store = linked_autosave("a")
-    live = Path("/live"), "branch"
     try:
         autosave.schedule_session("a-2")
         assert service.reached.wait(10)
         assert autosave.flush_project("a", timeout=0)["state"] == "error"
-        # A deletion says where the files are: it has stopped the session.
-        autosave.flush_session("a-1", workspace=live[0], branch_id=live[1], timeout=0)
         assert "timed out" in autosave.status("a")["error"]
         handed_over(autosave)
-        # An event that comes late takes back neither of the two.
-        autosave.schedule_session("a-1")
+        # An event that comes late does not take back that all of it was asked for.
+        autosave.schedule_session("a-2")
         handed_over(autosave)
         service.answer.set()
         assert autosave._wait(autosave._issued, 10)
-        assert service.placements["a-1"] == live
+        assert ("/a", "a-1") in service.saves
         assert autosave.status("a")["state"] == "saved"
     finally:
+        service.answer.set()
+        autosave.close()
+
+
+def deletion(autosave, timeout):
+    """What a deletion asks for. It says where the files are."""
+    return threading.Thread(
+        target=lambda: autosave.flush_session(
+            "a-1", workspace=Path("/then"), branch_id="a-1", timeout=timeout
+        )
+    )
+
+
+@pytest.mark.stubbed_backend
+@pytest.mark.parametrize("switched", [False, True])
+def test_a_deletion_says_where_the_files_are(switched):
+    """As long as no other branch is opened: the session runs until it is stopped."""
+    autosave, service, store = linked_autosave("a")
+    deleting = deletion(autosave, 1000)
+    try:
+        autosave.schedule_session("a-2")
+        assert service.reached.wait(10)
+        deleting.start()
+        with autosave._condition:
+            assert autosave._condition.wait_for(lambda: autosave._awaited, 10)
+        handed_over(autosave)
+        if switched:
+            store.active_session_branch = lambda root: "other"
+        # What the session reports as it is stopped changes nothing.
+        autosave.schedule_session("a-1")
+        handed_over(autosave)
+        service.answer.set()
+        deleting.join(10)
+        place = ("/workspace/a-1", "other") if switched else ("/then", "a-1")
+        assert service.placements["a-1"] == (Path(place[0]), place[1])
+    finally:
+        service.answer.set()
+        autosave.close()
+
+
+@pytest.mark.stubbed_backend
+@pytest.mark.parametrize("gives_up", ["at once", "behind a save", "during its save"])
+def test_a_session_that_was_not_deleted_is_saved_where_it_is(monkeypatch, gives_up):
+    """It goes on after the deletion was refused, and may be on another branch."""
+    autosave, service, _store = linked_autosave("a")
+    clock = Clock(monkeypatch, autosave)
+    deleting = deletion(autosave, 0 if gives_up == "at once" else 10)
+    try:
+        if gives_up != "during its save":
+            autosave.schedule_session("a-2")
+            assert service.reached.wait(10)
+        deleting.start()
+        assert service.reached.wait(10)
+        if gives_up != "at once":
+            with autosave._condition:
+                assert autosave._condition.wait_for(lambda: autosave._awaited, 10)
+            handed_over(autosave)
+            clock.advance(10)
+        deleting.join(10)
+        assert "timed out" in autosave.status("a")["error"]
+        assert "a-1" not in service.placements
+        clock.run()
+        service.answer.set()
+        assert autosave._wait(autosave._issued, 10)
+        assert service.placements["a-1"] == (Path("/workspace/a-1"), "a-1")
+        assert autosave.status("a")["state"] == "saved"
+    finally:
+        clock.run()
         service.answer.set()
         autosave.close()
 

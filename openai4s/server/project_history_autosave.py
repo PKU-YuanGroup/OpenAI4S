@@ -17,8 +17,7 @@ class _Lane:
     def __init__(self, project_id: str, folder: str) -> None:
         self.project_id = project_id
         self.folder = folder
-        # The sessions to save next, each with the workspace a caller pinned.
-        self.roots: dict[str, tuple[Path, str] | None] = {}
+        self.roots: set[str] = set()  # The sessions to save next.
         self.complete = False
         # The newest change it was handed, and the newest one it has saved.
         self.handed = 0
@@ -79,7 +78,6 @@ class ProjectHistoryAutosave:
         # Store transaction.
         self._condition = threading.Condition()
         self._pending: dict[tuple[str, str], int] = {}
-        self._workspaces: dict[str, tuple[Path, str]] = {}
         self._issued = 0
         self._sorted = 0
         self._due = 0.0
@@ -91,7 +89,9 @@ class ProjectHistoryAutosave:
         self._lanes: dict[tuple[str, str], _Lane] = {}
         self._turn: _Lane | None = None
         self._turn_ends = 0.0
-        self._awaited: list[str] = []
+        # The requests that wait: the project each waits for ("" for all), and
+        # the workspace and the branch of every session that it stops.
+        self._awaited: list[tuple[str, dict[str, tuple[Path, str]]]] = []
         # Each outcome with the newest change it covers.
         self._results: dict[str, tuple[int, dict[str, Any]]] = {}
         self._project_results: dict[str, tuple[int, dict[str, Any]]] = {}
@@ -258,7 +258,6 @@ class ProjectHistoryAutosave:
         """Drop a deleted session's remembered outcome."""
         with self._condition:
             self._results.pop(root_frame_id, None)
-            self._workspaces.pop(root_frame_id, None)
 
     def forget_project(self, project_id: str, roots: tuple[str, ...] = ()) -> None:
         """Drop a deleted project's outcomes and its persisted status row."""
@@ -268,7 +267,6 @@ class ProjectHistoryAutosave:
                 table.pop(project_id, None)
             for root in roots:
                 self._results.pop(root, None)
-                self._workspaces.pop(root, None)
             self._condition.notify_all()
         try:
             self.store.delete_setting(self._STATUS_PREFIX + project_id)
@@ -339,12 +337,7 @@ class ProjectHistoryAutosave:
             self._lanes[project_id, folder] = lane
         return lane
 
-    def _hand_over(
-        self,
-        pending: dict[tuple[str, str], int],
-        workspaces: dict[str, tuple[Path, str]],
-        number: int,
-    ) -> None:
+    def _hand_over(self, pending: dict[tuple[str, str], int], number: int) -> None:
         """Sort what is pending into the lanes of its projects."""
         projects: dict[str, set[str]] = {}
         complete_projects: set[str] = set()
@@ -377,8 +370,7 @@ class ProjectHistoryAutosave:
                     sessions = [("session", root) for root in roots]
                     self._fail((pid,), sessions, number, error)
                     continue
-                for root in roots:
-                    lane.roots[root] = workspaces.get(root) or lane.roots.get(root)
+                lane.roots |= roots
                 lane.complete = lane.complete or pid in complete_projects
                 lane.handed = number
 
@@ -395,12 +387,10 @@ class ProjectHistoryAutosave:
                     continue
                 pending = self._pending
                 self._pending = {}
-                workspaces = self._workspaces
-                self._workspaces = {}
                 self._immediate = False
             number = max(pending.values())
             try:
-                self._hand_over(pending, workspaces, number)
+                self._hand_over(pending, number)
             except Exception as error:
                 # The DB could not be read to tell whose changes these are.
                 self._fail(tuple(self._enabled), pending, number, error)
@@ -416,7 +406,7 @@ class ProjectHistoryAutosave:
                     del self._lanes[lane.project_id, lane.folder]
                     return
                 number, roots, complete = lane.handed, lane.roots, lane.complete
-                lane.roots, lane.complete = {}, False
+                lane.roots, lane.complete = set(), False
             try:
                 self._save(lane, number, roots, complete)
             except Exception as error:
@@ -427,19 +417,13 @@ class ProjectHistoryAutosave:
                     lane.settled = number
                     self._condition.notify_all()
 
-    def _save(
-        self,
-        lane: _Lane,
-        number: int,
-        roots: dict[str, tuple[Path, str] | None],
-        complete: bool,
-    ) -> None:
+    def _save(self, lane: _Lane, number: int, roots: set[str], complete: bool) -> None:
         settings = self._step(lane, number)
         if settings is None:
             return
         outcomes = [settings]
         for root in sorted(roots):
-            saved = self._step(lane, number, root, roots[root])
+            saved = self._step(lane, number, root)
             if saved is not None:
                 outcomes.append(saved)
         failed = next((o for o in outcomes if o.get("state") == "error"), None)
@@ -458,13 +442,7 @@ class ProjectHistoryAutosave:
                     lane.project_id, settings, component="project", complete=True
                 )
 
-    def _step(
-        self,
-        lane: _Lane,
-        number: int,
-        root: str = "",
-        placement: tuple[Path, str] | None = None,
-    ) -> dict[str, Any] | None:
+    def _step(self, lane: _Lane, number: int, root: str = "") -> dict[str, Any] | None:
         """Save the settings, or one session; None if that is not wanted now.
 
         It can be unlinked, moved or deleted before its turn comes, and while
@@ -475,7 +453,7 @@ class ProjectHistoryAutosave:
             if not self._linked(lane, root):
                 return None
             if root:
-                result = dict(self._sync_session(root, placement))
+                result = dict(self._sync_session(root))
             else:
                 result = dict(self.service.sync_project(lane.project_id))
         except Exception as error:
@@ -501,7 +479,7 @@ class ProjectHistoryAutosave:
 
     def _take_turn(self, lane: _Lane) -> None:
         with self._condition:
-            while lane.project_id not in self._awaited:
+            while all(lane.project_id != pid for pid, _places in self._awaited):
                 remaining = self._turn_ends - time.monotonic()
                 if self._turn is None or remaining <= 0:
                     self._turn = lane
@@ -509,15 +487,20 @@ class ProjectHistoryAutosave:
                     return
                 self._condition.wait(remaining)
 
-    def _sync_session(
-        self, root: str, placement: tuple[Path, str] | None
-    ) -> dict[str, Any]:
-        if placement is not None:
-            workspace, branch_id = placement
+    def _sync_session(self, root: str) -> dict[str, Any]:
+        branch_id = self.store.active_session_branch(root)
+        with self._condition:
+            given = [
+                places[root][0]
+                for _pid, places in self._awaited
+                if root in places and places[root][1] == branch_id
+            ]
+        if given:
+            # The DB does not tell where a session on a cluster has its files.
+            workspace = given[0]
         elif self._placement_for is not None:
             workspace, branch_id = self._placement_for(root)
         else:
-            branch_id = self.store.active_session_branch(root)
             workspace = self._workspace_for(root)
         return self.service.sync_session(root, workspace=workspace, branch_id=branch_id)
 
@@ -531,11 +514,22 @@ class ProjectHistoryAutosave:
             ):
                 yield lane
 
-    def _wait(self, sequence: int, timeout: float, project_id: str = "") -> bool:
-        """Wait until a change is saved, and all before it: of one project, or of all."""
+    def _wait(
+        self,
+        sequence: int,
+        timeout: float,
+        project_id: str = "",
+        workspaces: dict[str, tuple[Path, str]] | None = None,
+    ) -> bool:
+        """Wait until a change is saved, and all before it: of one project, or of all.
+
+        While it waits, the sessions in ``workspaces`` are saved from there,
+        each for as long as it stays on the branch that is named with it.
+        """
         deadline = time.monotonic() + max(0.0, timeout)
+        request = project_id, workspaces or {}
         with self._condition:
-            self._awaited.append(project_id)
+            self._awaited.append(request)
             try:
                 while self._sorted < sequence or any(
                     self._unsaved(sequence, project_id)
@@ -545,7 +539,7 @@ class ProjectHistoryAutosave:
                         return False
                     self._condition.wait(remaining)
             finally:
-                self._awaited.remove(project_id)
+                self._awaited.remove(request)
         return True
 
     def _flush(
@@ -554,7 +548,7 @@ class ProjectHistoryAutosave:
         identity: str,
         project_id: str,
         timeout: float,
-        placement: tuple[Path, str] | None = None,
+        workspaces: dict[str, tuple[Path, str]] | None = None,
     ) -> dict[str, Any]:
         """Save now, and return what became of it.
 
@@ -568,10 +562,8 @@ class ProjectHistoryAutosave:
             "project": self._project_results,
         }[kind]
         with self._condition:
-            if placement is not None:
-                self._workspaces[identity] = placement
             sequence = self._enqueue(kind, identity, immediate=True)
-            finished = self._wait(sequence, timeout, project_id)
+            finished = self._wait(sequence, timeout, project_id, workspaces)
             covers, outcome = results.get(identity, (0, {}))
         if not sequence:
             return {"state": "skipped"}
@@ -605,12 +597,12 @@ class ProjectHistoryAutosave:
         timeout: float = 10.0,
     ) -> dict[str, Any]:
         frame = self.store.get_frame(root_frame_id) or {}
-        placement = None
+        workspaces = None
         if workspace is not None:
             branch_id = branch_id or self.store.active_session_branch(root_frame_id)
-            placement = workspace, branch_id
+            workspaces = {root_frame_id: (workspace, branch_id)}
         project_id = str(frame.get("project_id") or "")
-        return self._flush("session", root_frame_id, project_id, timeout, placement)
+        return self._flush("session", root_frame_id, project_id, timeout, workspaces)
 
     def close(
         self,
@@ -619,9 +611,8 @@ class ProjectHistoryAutosave:
         workspaces: dict[str, tuple[Path, str]] | None = None,
     ) -> None:
         with self._condition:
-            self._workspaces.update(workspaces or {})
             sequence = self._enqueue("all", "", immediate=True)
-            self._wait(sequence, timeout)
+            self._wait(sequence, timeout, workspaces=workspaces)
             self._stopping = True
             unsaved = {lane.project_id for lane in self._unsaved(sequence)}
             if self._sorted < sequence:
