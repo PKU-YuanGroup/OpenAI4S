@@ -49,6 +49,7 @@ from openai4s.security.fsprobe import (
     unlink_file_nofollow,
     write_file_nofollow,
 )
+from openai4s.server import compute_tasks
 from openai4s.server.errors import record_diagnostic
 from openai4s.storage.artifacts import (
     LEGACY_PYTHON_KERNEL_MODES,
@@ -4139,6 +4140,28 @@ class ArtifactManager:
             path
             for path, checksum in arrived.items()
             if path not in announced and self._has_checksum(Path(path), checksum)
+        ]
+
+    def brought_in(
+        self,
+        workspace: Path,
+        folder: str,
+        before: WorkspaceSnapshot,
+        outcome: Mapping[str, Any] | None,
+        *,
+        published: bool = True,
+    ) -> list[str]:
+        """The files to register after a poll of a job, which began with ``watch``.
+
+        Its own, and what somebody else brought in while it waited and does not
+        register now.
+        """
+        after = self.files_in(workspace, folder)
+        return [
+            *compute_tasks.collected_files(before, after, outcome, published=published),
+            *self.left_unregistered(
+                before, compute_tasks.files_of_another_poll(before, after, outcome)
+            ),
         ]
 
     def _has_checksum(self, path: Path, checksum: str | None) -> bool:

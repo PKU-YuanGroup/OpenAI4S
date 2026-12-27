@@ -110,6 +110,20 @@ def _poll_while(client, state, job_id, happens) -> tuple[str, bool]:
     return _poll(client, state, job_id)
 
 
+def _refresh_while(client, monkeypatch, frame, job_id, happens):
+    """A person refreshes, and before that is answered, something else ``happens``."""
+    result = ComputeManager.result
+
+    def answer_after_it(self, kw):
+        monkeypatch.setattr(ComputeManager, "result", result)
+        [failed] = _at_once(happens)
+        assert not isinstance(failed, BaseException), failed
+        return result(self, kw)
+
+    monkeypatch.setattr(ComputeManager, "result", answer_after_it)
+    return _refresh(client, frame, job_id)
+
+
 def _background_cell(client, state) -> BackgroundCaptureLifetime:
     """What lists the files of a background Cell when that is over."""
     lease = state.trusted_capture.background()
@@ -431,18 +445,31 @@ def test_a_folder_that_is_called_almost_the_same(client, lab, ask):
 # --------------------------------------------------------------------------
 
 
+WHO_WAITS = pytest.mark.parametrize("person", [False, True], ids=["agent", "person"])
+
+
+@WHO_WAITS
 @DEFAULT
-def test_what_a_background_cell_has_brought_in_is_listed_at_once(client, lab):
-    """The Cell would do it when it ends. That can be hours from now, and the agent
+def test_what_a_background_cell_has_brought_in_is_listed_at_once(
+    client, lab, monkeypatch, person
+):
+    """The Cell would do it when it ends. That can be hours from now, and whoever asks
     has just been told that the job is over."""
     frame = client.session()
     state = _agent(client, frame)
     job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
-    collect = state.dispatcher.compute.result
+    result, manager = ComputeManager.result, state.dispatcher.compute
+
+    def collect():
+        return result(manager, {"job_id": job_id})
 
     with _background_cell(client, state):
-        polled = _poll_while(client, state, job_id, lambda: collect({"job_id": job_id}))
-        assert polled == ("[Tool: compute_result]\nexit_code=0", True)
+        if person:
+            status, task = _refresh_while(client, monkeypatch, frame, job_id, collect)
+            assert (status, task["status"]) == (200, states.SUCCEEDED)
+        else:
+            polled = _poll_while(client, state, job_id, collect)
+            assert polled == ("[Tool: compute_result]\nexit_code=0", True)
         assert _registered(client, frame) == _results_of(job_id)
 
     assert lab.count(_is_transfer) == 1
@@ -467,10 +494,11 @@ def test_what_it_had_brought_in_before_is_left_to_the_cell(client, lab):
     assert only["producing_cell_id"] == "exec-1"
 
 
+@WHO_WAITS
 @pytest.mark.parametrize(
     "client", [None, STAGE_1], ids=["default", "stage 1"], indirect=True
 )
-def test_what_a_sub_agent_has_brought_in_is_listed(client, lab):
+def test_what_a_sub_agent_has_brought_in_is_listed(client, lab, monkeypatch, person):
     """It went on by itself, so nobody looks at what it leaves in the workspace. With
     Stage 11 a sub-agent is not allowed to collect anything."""
     frame = client.session()
@@ -485,7 +513,13 @@ def test_what_a_sub_agent_has_brought_in_is_listed(client, lab):
     arguments = {"provider": "ssh:lab", "job_id": job_id}
     call = {"name": "compute_result", "arguments": arguments}
 
-    _poll_while(client, state, job_id, lambda: execute_tool_call(sub_agent, call))
+    def collect():
+        return execute_tool_call(sub_agent, call)
+
+    if person:
+        assert _refresh_while(client, monkeypatch, frame, job_id, collect)[0] == 200
+    else:
+        _poll_while(client, state, job_id, collect)
 
     assert lab.count(_is_transfer) == 1
     assert _registered(client, frame) == _results_of(job_id)

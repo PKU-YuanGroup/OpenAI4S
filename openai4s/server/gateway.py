@@ -3839,9 +3839,10 @@ class SessionRunner:
         The manager does **not** register artifacts -- this docstring used to say
         it did, so a person clicking Refresh got the bytes published into
         `hpc/<job_id>/` and no Artifact version, no Timeline entry and no lineage.
-        The files are registered here, and only those that this call collected: a
-        Cell may be writing others meanwhile. A call that fails halfway does not
-        say which it had, so the job's folder is read before it as well.
+        The files are registered here, and only those that this call collected, or
+        that a Cell or a sub-agent did while it waited: a Cell may be writing others
+        meanwhile. A call that fails halfway does not say which it had, so the job's
+        folder is read before it as well.
 
         The manager is built with this session's workspace, so its owner scope
         is the same one the listing reads. A job id belonging to another
@@ -3876,7 +3877,7 @@ class SessionRunner:
 
         emit = self.hub.emitter(root_frame_id)
         folder = harvest_folder(workspace, job_id)
-        before = self.artifacts.files_in(workspace, folder)
+        before = self.artifacts.watch(workspace, folder)
         self.artifacts.protect_latest(st)
         outcome: dict[str, Any] | None = None
         recorded_row: dict[str, Any] | None = None
@@ -3981,9 +3982,10 @@ class SessionRunner:
                 try:
                     self.artifacts.capture_collected(
                         st,
-                        compute_tasks.collected_files(
+                        self.artifacts.brought_in(
+                            workspace,
+                            folder,
                             before,
-                            self.artifacts.files_in(workspace, folder),
                             outcome,
                             published=getattr(manager, "has_published", True),
                         ),
@@ -4226,8 +4228,8 @@ class SessionRunner:
         """For the agent's own poll of a job, which `arguments` names.
 
         Yields what tells, by the answer to the poll, which files to register: what
-        it brought in, as `refresh_compute_task` does for a person, and what somebody
-        else brought in meanwhile that is not taken care of.
+        it brought in, and what somebody else brought in meanwhile that is not taken
+        care of, as `refresh_compute_task` does for a person.
 
         Nobody else can collect the job until this is over. So its files are on the
         list before anybody that waits for the same job is answered, and takes them
@@ -4249,15 +4251,9 @@ class SessionRunner:
         def collected(answer: Any) -> list[str]:
             failed = not isinstance(answer, Mapping) or "error" in answer
             outcome = None if failed else answer
-            after = self.artifacts.files_in(workspace, folder)
-            return [
-                *compute_tasks.collected_files(
-                    before, after, outcome, published=published
-                ),
-                *self.artifacts.left_unregistered(
-                    before, compute_tasks.files_of_another_poll(before, after, outcome)
-                ),
-            ]
+            return self.artifacts.brought_in(
+                workspace, folder, before, outcome, published=published
+            )
 
         with hold_collected_jobs(), announce_collected_jobs(announce):
             yield collected
