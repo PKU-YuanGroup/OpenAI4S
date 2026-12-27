@@ -11,7 +11,6 @@
 import { LANG } from "../../i18n/runtime";
 import { currentId, project, sessions } from "../../stores/session";
 import { hint } from "./chrome";
-import { loadProjects } from "./load";
 
 const COPY: Record<"en" | "zh", string> = {
   en: "This session was deleted in another window or tab. Nothing more can be sent to it; anything you typed is still in the message box.",
@@ -37,31 +36,27 @@ export function forgetOwnDeletion(id: string): void {
   ownDeletions.delete(id);
 }
 
-type OpenConversation = (fid: string, pid?: string | null) => unknown;
+type OpenConversation = (fid: string, pid: string | null, options: { gone: true }) => unknown;
 
 /**
  * Leave a session another tab deleted. Re-opening it lands on the "Session
- * not found" view (its read is a 404 now), which disables the composer
- * without clearing it and offers the way back; the hint says why.
+ * not found" view, at once because nobody has to be asked, which disables the
+ * composer without clearing it and offers the way back; the hint says why.
  */
 export async function leaveDeletedSession(fid: string, projectId?: string | null): Promise<void> {
   if (!fid || ownDeletions.delete(fid)) return;
   // One event for each session of a project, so its id stays for the next.
   if (projectId && ownDeletions.has(projectId)) return;
   if (currentId.value !== fid) return;
-  // Out of the list first: an open finds the row there and would read the
-  // deleted session's (empty) history instead of asking whether it exists.
+  // Out of the list, which the open draws again: the next reading of it is not there yet.
   const rows = sessions.value as Array<{ id?: unknown }>;
   if (Array.isArray(rows) && rows.some((row) => row?.id === fid)) {
     sessions.value = rows.filter((row) => row?.id !== fid);
   }
-  // Its project may be gone too: the not-found view offers one that is listed.
-  await loadProjects();
-  if (currentId.value !== fid) return;
   const open = (globalThis as Record<string, unknown>).openConversation;
   if (typeof open !== "function") return;
   try {
-    await (open as OpenConversation)(fid, projectId || project.value || null);
+    await (open as OpenConversation)(fid, projectId || project.value || null, { gone: true });
   } catch {
     /* the notice below is still the one thing worth showing */
   }

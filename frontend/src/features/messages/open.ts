@@ -107,7 +107,7 @@ import {
   setTitle,
   showConv,
 } from "../sessions/dom";
-import { loadSessions, renderSessions } from "../sessions/load";
+import { loadProjects, loadSessions, renderSessions } from "../sessions/load";
 import { openProject, renderProjMenu } from "../sessions/projects";
 import { sub, unsub } from "../ws/connect";
 import { apiGet, fetchRecentMessages, recordRows, uniqueMessages, MESSAGE_PAGE_SIZE } from "./fetch";
@@ -646,10 +646,11 @@ async function locateSession(
 }
 
 /**
- * A link to a session that does not exist: say so, offer the way back, and
- * leave nothing usable that would act on a session that is not there.
+ * A link to a session that does not exist, or one that was just deleted in
+ * another window (`gone`): say so, offer the way back, and leave nothing usable
+ * that would act on a session that is not there.
  */
-function showMissingSession(pid: string | null): void {
+function showMissingSession(pid: string | null, gone = false): void {
   const host = messagesHost();
   if (host) host.innerHTML = "";
   historyLoad.value = null;
@@ -657,12 +658,15 @@ function showMissingSession(pid: string | null): void {
   setTitle(_titleName.value);
   hideCancel();
   hint("");
-  const knownProject = !!pid && (projects.value as Array<{ project_id?: string; id?: string }>)
+  const knownProject = () => !!pid && (projects.value as Array<{ project_id?: string; id?: string }>)
     .some((row) => (row?.project_id || row?.id) === pid);
-  renderMissingSession(host, {
-    project: knownProject ? () => { void openProject(pid as string).catch(() => showDashboard()); } : null,
+  const toProject = () => { void openProject(pid as string).catch(() => showDashboard()); };
+  const offerProject = renderMissingSession(host, {
+    project: !gone && knownProject() ? toProject : null,
     home: () => showDashboard(),
   });
+  // The project may have been deleted with it: the way back to it waits for a new list.
+  if (gone) void loadProjects().then(() => { if (knownProject()) offerProject(toProject); });
   // Re-enabled by the next open (`enableComposer`): there is nothing here to send to.
   const composer = typeof document !== "undefined" ? document.getElementById("composer") as HTMLTextAreaElement | null : null;
   if (composer) composer.disabled = true;
@@ -671,10 +675,11 @@ function showMissingSession(pid: string | null): void {
 /**
  * Open another conversation, or reload this one while preserving confirmed
  * content. `replaceUrl` is for routing: the address being resolved is
- * replaced rather than stacked under the one it resolves to.
+ * replaced rather than stacked under the one it resolves to. `gone`: it was
+ * deleted in another window, so nobody has to be asked whether it exists.
  */
 export async function openConversation(
-  fid: string, pid?: string | null, options?: { resetHistory?: boolean; replaceUrl?: boolean },
+  fid: string, pid?: string | null, options?: { resetHistory?: boolean; replaceUrl?: boolean; gone?: boolean },
 ): Promise<HistoryLoadResult> {
   if (_branchConversationTimer.value != null) clearTimeout(_branchConversationTimer.value as ReturnType<typeof setTimeout>);
   const previousFid = currentId.value;
@@ -759,6 +764,11 @@ export async function openConversation(
   openedFrameId.value = fid;
   // Deliberately not awaited: a session must open even where the route is missing.
   void refreshComputeStatus(fid);
+  if (options?.gone) {
+    renderSessions();
+    showMissingSession(pid || project.value || null, true);
+    return incomplete();
+  }
   if (!sessions.value.length || directoryPending) {
     try { await loadSessions(); } catch { /* history has its own independently reported reads */ }
     if (!current(fid, gen)) return obsolete();

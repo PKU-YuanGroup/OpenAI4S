@@ -1,7 +1,7 @@
 /**
- * What the page shows while a session is deleted and after a refusal, with the
- * real list and status line: only the server, the dialogs and the DOM are
- * stand-ins.
+ * What the page shows while a session is deleted, after a refusal, and when
+ * another window deletes the one that is open, with the real list, status line
+ * and views: only the server, the dialogs and the DOM are stand-ins.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,12 +16,16 @@ vi.mock("./conversation", () => ({ openConversation: vi.fn(), resumeWatch: vi.fn
 vi.mock("./dashboard", () => ({ showDashboard: vi.fn(), showWorkspace: vi.fn() }));
 
 import { setLang, t } from "../../i18n";
-import { _foldersFor, currentId, folders, project } from "../../stores/session";
+import { _foldersFor, currentId, folders, project, projects } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
 import { askConfirm } from "../chrome/dialog";
 import { FakeDoc, type FakeEl } from "../messages/fakeDom.testkit";
+import { openConversation } from "../messages/open";
+import { clearWsDebouncers, registerBuiltinHandlers } from "../ws/handlers";
+import { onEvent, resetWsHandlers } from "../ws/registry";
 import { deleteSession } from "./actions";
 import { hint } from "./chrome";
+import { forgetOwnDeletion, sessionDeletedElsewhereText } from "./deleted";
 import { loadSessions, renderSessions } from "./load";
 import { pinnedRows } from "./pins";
 
@@ -30,6 +34,8 @@ type Row = { id: string; project_id: string; name: string; folder_id?: string };
 /** The sessions as the server has them, and the deletions that it has not answered. */
 let rows: Row[];
 let open: Record<string, (httpStatus: number, body?: object) => void>;
+/** The answer to the list of projects. */
+let projectList: () => object | Promise<object>;
 let doc: FakeDoc;
 let narrow: boolean;
 
@@ -74,8 +80,10 @@ beforeEach(async () => {
   vi.stubGlobal("window", Object.assign(globalThis, { matchMedia: () => ({ matches: narrow }) }));
   open = {};
   rows = ["a", "b", "c"].map((id) => ({ id, project_id: "p", name: "Session " + id }));
+  projectList = () => ({ projects: [{ project_id: "p", name: "Research" }] });
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const reply = (httpStatus: number, body: object) => new Response(JSON.stringify(body), { status: httpStatus });
+    if (/\/projects(\?|$)/.test(String(url))) return reply(200, await projectList());
     if (init?.method !== "DELETE") return reply(200, { frames: rows, folders: folders.value, has_more: false });
     const id = /\/frames\/([^?]*)/.exec(String(url))![1]!;
     return new Promise<Response>((resolve) => {
@@ -267,5 +275,51 @@ describe("why a session could not be deleted", () => {
     await answer("b", 500, refused);
     expect(dialogs.notices).toEqual([t("toast.deleteFailed", refused.error)]);
     expect(line()).toBe(" Running…");
+  });
+});
+
+describe("the open session when another window deletes it", () => {
+  const composer = () => doc.querySelector("#composer")!;
+  const view = () => doc.querySelector(".missing-session");
+  const waysBack = () => view()!.querySelectorAll("button").map((node) => node.textContent);
+  const deletedElsewhere = () => {
+    rows = rows.filter((one) => one.id !== "a");
+    onEvent({ type: "session_status", frame_id: "a", project_id: "p", status: "deleted" });
+    return seconds(0);
+  };
+
+  beforeEach(async () => {
+    vi.stubGlobal("openConversation", openConversation);
+    resetWsHandlers();
+    registerBuiltinHandlers();
+    forgetOwnDeletion("a"); // the tests above deleted it from this window
+    await openConversation("a", "p");
+    expect([view(), composer().disabled]).toEqual([null, false]);
+  });
+  afterEach(() => {
+    clearWsDebouncers();
+    resetWsHandlers();
+  });
+
+  it("is left at once, with the reason, and the way to its project is there once that is known", async () => {
+    let read = (_body: object): void => undefined;
+    projectList = () => new Promise((resolve) => { read = resolve; });
+    await deletedElsewhere();
+    expect(composer().disabled).toBe(true);
+    expect(waysBack()).toEqual(["Back to Home"]);
+    expect(line()).toBe("Error: " + sessionDeletedElsewhereText());
+    expect(inList()).toEqual(["b", "c"]);
+    read({ projects: [{ project_id: "p", name: "Research" }] });
+    await seconds(0);
+    expect(waysBack()).toEqual(["Back to the project", "Back to Home"]);
+    expect(line()).toBe("Error: " + sessionDeletedElsewhereText());
+  });
+
+  it("offers no project that was deleted with it", async () => {
+    projects.value = [{ project_id: "p", name: "Research" }];
+    projectList = () => ({ projects: [] });
+    await deletedElsewhere();
+    await seconds(5);
+    expect(waysBack()).toEqual(["Back to Home"]);
   });
 });
