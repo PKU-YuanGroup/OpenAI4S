@@ -172,6 +172,7 @@ export function handleIncomingMessage(data: unknown): void {
   // One definition of a usable position for the gate and the writer alike: a
   // non-finite seq recorded as the cursor would drop every later event.
   const sq = typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : 0;
+  // The answer after a `startOver`: from here on it is the running turn from its start.
   if (rid && m.type === "replay_begin" && _seqSeen.value[rid] === Infinity) delete _seqSeen.value[rid];
   if (rid && sq && !UNSEQUENCED_TYPES.has(String(m.type)) && sq <= (_seqSeen.value[rid] || 0)) return;
   onEvent(m);
