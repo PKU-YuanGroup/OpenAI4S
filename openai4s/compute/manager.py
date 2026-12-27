@@ -1282,13 +1282,6 @@ def _parse_ssh_cancel_ack(stdout: str) -> _AlreadyOver | None:
 #: 0.2.0. The stop recognises the wrapper by it, so the two must not drift apart.
 _SSH_WRAPPER_MARK = "_o4s_pg="
 
-#: What a machine has only until it is started again. Containers on one machine have the
-#: same boot id, but each has a list of processes of its own.
-_SSH_BOOT = (
-    "$({ cat /proc/sys/kernel/random/boot_id && { readlink /proc/self/ns/pid; :; } || "
-    "sysctl -n kern.bootsessionuuid; } 2>/dev/null | tr -cd '0-9A-Za-z-')"
-)
-
 #: What is left of a job, for whatever login shell the account has: sh, dash, ash,
 #: bash, ksh or zsh. A refresh and a stop share it, so that they cannot disagree.
 #: `_ssh_job_vars` sets its variables in front of it. It also undoes what the account's
@@ -1665,13 +1658,29 @@ def _ssh_own_dir(workdir: str) -> str:
     return f"{jobs}/.state/{job_id}"
 
 
+def _ssh_boot(name: str) -> str:
+    """Set ``name`` to what a machine has only until it is started again.
+
+    Containers on one machine have the same boot id, but each has a list of processes of
+    its own. An account that may start no more processes can get the first and not the
+    second. That would look like another start of the machine, after which none of the
+    job's numbers is the job's any more. So half of it is nothing: then nobody knows.
+    """
+    return (
+        f"{name}=$({{ cat /proc/sys/kernel/random/boot_id && "
+        "{ readlink /proc/self/ns/pid; :; } || sysctl -n kern.bootsessionuuid; } "
+        "2>/dev/null | tr -cd '0-9A-Za-z-'); "
+        f"[ ! -L /proc/self/ns/pid ] || case ${name} in *pid*) ;; *) {name}= ;; esac; "
+    )
+
+
 def _ssh_job_vars(pgid: str, pid: str, workdir: str) -> str:
     """What the record has of a job, for the scripts above."""
     return (
         '[ -z "${ZSH_VERSION:-}" ] || emulate -R zsh; '
         "unset IFS GREP_OPTIONS; set +e +f +u; "
         f"pgid={shlex.quote(str(pgid or ''))}; pid={shlex.quote(str(pid or ''))}; "
-        f"dir={workdir}; own={_ssh_own_dir(workdir)}; boot={_SSH_BOOT}; "
+        f"dir={workdir}; own={_ssh_own_dir(workdir)}; {_ssh_boot('boot')}"
         f"mark={_SSH_WRAPPER_MARK}; tag={_SSH_CANCEL_TAG};"
     )
 
@@ -4580,7 +4589,7 @@ class ComputeManager:
             # Every process list shows it, so nobody takes this for another job's.
             f"{_SSH_WRAPPER_MARK}{job_id}; "
             f"{_SSH_WRAPPER_MARK}$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' \\t\\n'); "
-            f"_o4s_own={own}; _o4s_boot={_SSH_BOOT}; "
+            f"_o4s_own={own}; {_ssh_boot('_o4s_boot')}"
             # The machine, before anybody can learn that the job is there. In a
             # subshell, because bash 3.2 puts what it could not write, on a full disk,
             # into its next output.

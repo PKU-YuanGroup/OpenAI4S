@@ -1160,10 +1160,12 @@ def test_a_stop_notes_which_start_of_the_machine_it_was(client, lab, worker):
 
 
 def _started_as(file):
-    """What tells one start of the machine from the next is what is in `file`."""
+    """What tells one start of the machine from the next is what is in `file`, with the
+    list of processes behind it, as on Linux."""
 
     def change(script):
-        script, places = re.subn(r"boot=\$\([^)]*\)", f"boot=$(cat {file})", script)
+        told = f"boot=$(sed 's/$/pid1/' {file})"
+        script, places = re.subn(r"boot=\$\([^)]*\)", lambda _: told, script)
         assert places == 1 or "cat > run.sh" not in script
         return script
 
@@ -1188,6 +1190,32 @@ def test_a_note_counts_if_the_machine_does_not_tell_its_start(
 
     machine.write_text(now)
     assert _stop(client, frame, job_id) is False
+
+
+@pytest.mark.parametrize("lab", ["linux"], indirect=True)
+@pytest.mark.parametrize("when", ["at the submit", "later"])
+def test_half_of_what_tells_a_start_of_the_machine_is_no_other_start(
+    client, lab, worker, when
+):
+    """An account at its limit of processes may read the first half and not the second.
+    The numbers of a job that ran seemed to be from before a restart, so it was given
+    up, and ran on."""
+
+    def half(script):
+        script, places = re.subn(r"readlink \S+/self/ns/pid", "false", script)
+        assert places == 1 or "cat > run.sh" not in script
+        return script
+
+    frame = client.session()
+    if when == "at the submit":
+        lab.changes.append(half)
+    job_id, processes = _started(client, lab, frame, worker("one"), "one")
+    lab.changes.append(half) if when == "later" else lab.changes.pop()
+    task = _refresh(client, frame, job_id)[1]
+    assert (task["status"], task.get("reason")) == (states.RUNNING, None)
+    assert _stop(client, frame, job_id) is True
+    assert _still_there(processes) == set()
+    assert client.store.get_compute_job(job_id)["status"] == states.CANCELLED
 
 
 @pytest.mark.parametrize(
