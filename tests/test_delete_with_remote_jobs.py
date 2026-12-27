@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 
 import pytest
 
@@ -675,6 +676,30 @@ def test_a_session_whose_stop_breaks_off_has_its_background_cells_back(
     background.wait(launched, 60)
     assert background.peek(launched)["stdout"].strip() == "42"
     assert _delete(client, f"/frames/{frame}")[0] == 200
+
+
+def test_what_a_stopped_background_cell_had_asked_is_withdrawn(client, monkeypatch):
+    """Its card stayed for a quarter of an hour. The session went on saying that it
+    waited for an answer, "Allow" did nothing, and an idle release passed it over."""
+    frame = client.session()
+    background = _background(client, frame)
+    background.launch("host.bash('echo hello')")
+    asked = time.monotonic()
+    while not client.runner.approval_waiting(frame):
+        assert time.monotonic() < asked + 60, background.list_jobs()
+        time.sleep(0.02)
+
+    with monkeypatch.context() as patch:
+        _fails_once_stopped(client, patch, "one more job")
+        _refused(_delete(client, f"/frames/{frame}"), 1, [(frame, frame, None, 1)])
+
+    ended = time.monotonic()
+    while client.runner.approval_waiting(frame):
+        assert time.monotonic() < ended + 5, "nobody waits for the answer any more"
+        time.sleep(0.02)
+    status, body = client._call("GET", f"/frames/{frame}/approvals", None)
+    assert status == 200
+    assert [approval["state"] for approval in body["approvals"]] == ["cancelled"]
 
 
 def test_a_background_cell_that_an_interrupted_cell_starts_ends_with_it(client):

@@ -185,6 +185,32 @@ def test_idle_sweep_never_waits_behind_a_raced_turn_barrier(tmp_path):
     runner.close()
 
 
+def test_a_session_that_is_being_deleted_does_not_end_the_idle_sweep(tmp_path):
+    """Its queue is closed before the deletion waits for what still runs in it. The
+    sweep broke off there, and the sessions after it kept their kernels."""
+    now = {"s": 0.0}
+    runner = _runner(tmp_path, clock=lambda: now["s"])
+    kernels = [_Kernel(8127), _Kernel(8128)]
+    frames = []
+    for kernel in kernels:
+        frames.append(runner.store.new_frame(project_id="default", kind="turn"))
+        state = runner._state(frames[-1], "default")
+        state.kernels.ensure("python", "base", lambda kernel=kernel: kernel)
+    runner.recovery.ttl_s = 1
+    now["s"] = 2.0
+    with runner._session_execution(
+        runner._state(frames[0], "default"),
+        owner="lifecycle",
+        owner_id="its-last-work",
+        reason="test",
+    ):
+        runner.executions.close_session(frames[0], reason="frame_deleted")
+
+    assert runner.recovery.sweep_once() == [frames[1]]
+    assert [kernel.live for kernel in kernels] == [True, False]
+    runner.close()
+
+
 def test_runner_startup_marks_stale_generation_and_attempt_abandoned(tmp_path):
     cfg = Config(
         data_dir=tmp_path,

@@ -83,6 +83,7 @@ from openai4s.config import (
 from openai4s.execution import (
     CaptureResult,
     CellRequest,
+    CoordinatorClosed,
     QueueDepthExceeded,
     WatchdogPolicy,
     execute_with_watchdog,
@@ -2513,13 +2514,17 @@ class SessionState:
                 acquired = self.turn_lock.acquire(timeout=wait_s)
             if not acquired:
                 raise TimeoutError("timed out waiting for session execution barrier")
-            # Admission and cancellation reset are one critical section. If a
-            # Stop arrives after this clear, its newly-set signal survives; if
-            # it arrived before, stop_requested makes this entrant yield, unless
-            # it is an admitted one (see above).
-            self.cancel.clear()
+            # A Stop that is known already keeps its signal: the lock of a state
+            # that a switch has just made is free while the switch, which the
+            # Stop has cancelled, is still at work.
             if admitted or not self.stop_requested.is_set():
-                break
+                # Admission and cancellation reset are one critical section. If a
+                # Stop arrives after this clear, its newly-set signal survives; if
+                # it arrived before, stop_requested makes this entrant yield,
+                # unless it is an admitted one (see above).
+                self.cancel.clear()
+                if admitted or not self.stop_requested.is_set():
+                    break
             self.turn_lock.release()
             stop_wait_s = remaining()
             if stop_wait_s is not None and stop_wait_s <= 0:
@@ -4578,15 +4583,15 @@ class SessionRunner:
 
         emit = self.hub.emitter(st.root_frame_id)
         with st.stop_lock:
-            ticket = self.executions.submit(
-                st.root_frame_id,
-                owner="recovery",
-                owner_id=f"idle-{uuid.uuid4().hex[:12]}",
-                branch_id=st.branch_id,
-                resource_keys=("workspace", "kernel:python", "kernel:r"),
-                metadata={"reason": reason},
-            )
             try:
+                ticket = self.executions.submit(
+                    st.root_frame_id,
+                    owner="recovery",
+                    owner_id=f"idle-{uuid.uuid4().hex[:12]}",
+                    branch_id=st.branch_id,
+                    resource_keys=("workspace", "kernel:python", "kernel:r"),
+                    metadata={"reason": reason},
+                )
                 with self.executions.admitted(
                     ticket, cancel_event=st.cancel, timeout=0.0
                 ):
@@ -4648,7 +4653,8 @@ class SessionRunner:
                         }
                     )
                     return True
-            except (ExecutionCancelled, TimeoutError):
+            except (CoordinatorClosed, ExecutionCancelled, TimeoutError):
+                # Closed: this one is being deleted. The round goes on.
                 return False
 
     def drop_session(
@@ -4678,6 +4684,8 @@ class SessionRunner:
                     runner.close(cancel=True)
                     st.delegation_runner = None
                 closed = self._interrupt_background(st)
+                # Nobody waits any more for what a background Cell had asked.
+                self._deny_pending_approvals(root_frame_id)
                 # An execution that was given its turn a moment ago may not have
                 # ``turn_lock`` yet. It is cancelled, but it would still go on,
                 # and start a kernel or store a message for a session that is
@@ -4693,6 +4701,7 @@ class SessionRunner:
                         # The Cell that this waited for may have caught the interrupt
                         # and started the first one. Nothing would ever stop that.
                         self._interrupt_background(st)
+                        self._deny_pending_approvals(root_frame_id)
                     self._release_bound_compute_in_execution(
                         st, reason=Reason.USER_CANCELLED
                     )
@@ -4703,7 +4712,14 @@ class SessionRunner:
                 st.stop_requested.clear()
                 st.stop_finished.set()
         with self._lock:
-            self._sessions.pop(root_frame_id, None)
+            replaced = self._sessions.get(root_frame_id) is not st
+            if not replaced:
+                self._sessions.pop(root_frame_id)
+        if replaced:
+            # A switch of branches that had its turn before this has given the
+            # session another state meanwhile, maybe with a kernel.
+            self.drop_session(root_frame_id, reason=reason)
+            return True
         try:
             from openai4s.permissions import broker
 
@@ -5989,10 +6005,15 @@ class SessionRunner:
             candidate.model = old.model
             candidate.plan = old.plan
             candidate.explore = old.explore
-            # The session's signal, not one per branch. A message that waited for
-            # this switch was submitted with the old state, and it is cancelled
-            # and stopped through that one's event.
+            # The session's signals, not one set per branch. A message that waited
+            # for this switch was submitted with the old state, and it is cancelled
+            # and stopped through that one's event. A Stop that waits for this
+            # switch holds the others: what comes for the new state waits for it.
             candidate.cancel = old.cancel
+            candidate.stop_lock = old.stop_lock
+            candidate.stop_requested = old.stop_requested
+            candidate.stop_finished = old.stop_finished
+            candidate.admission_lock = old.admission_lock
             candidate.cell_index = self.store.latest_state_revision(root_frame_id)
             pins = checkpoint.get("environment_pins") or {}
             if isinstance(pins, Mapping):
@@ -6007,6 +6028,7 @@ class SessionRunner:
             if old.delegation_runner is not None:
                 old.delegation_runner.close(cancel=True)
                 old.delegation_runner = None
+            self._deny_pending_approvals(root_frame_id)
             from openai4s.orchestration.models import Reason
 
             self._release_bound_compute_in_execution(old, reason=Reason.USER_CANCELLED)
@@ -6682,11 +6704,14 @@ class SessionRunner:
             self.require_session_writable(root_frame_id, "starting a live runtime")
         project_id = scope["project_id"]
         with self._lock:
-            if root_frame_id in self._deleting_sessions:
-                raise GatewayError(409, "session deletion is in progress")
-            if project_id in self._deleting_projects:
-                raise GatewayError(409, "project deletion is in progress")
             st = self._sessions.get(root_frame_id)
+            # Not for work that had been given its turn before the deletion. The
+            # deletion ends it like any other, and it is kept if that is refused.
+            if st is None or self.executions.current(root_frame_id) is None:
+                if root_frame_id in self._deleting_sessions:
+                    raise GatewayError(409, "session deletion is in progress")
+                if project_id in self._deleting_projects:
+                    raise GatewayError(409, "project deletion is in progress")
             if st is None:
                 # A handful of in-process/compatibility callers intentionally
                 # exercise an ephemeral SessionState without first persisting a
@@ -8841,14 +8866,19 @@ class SessionRunner:
                     result = {**result, "background_stopped": stopped}
         with self._lock:
             self.reviews.cancel_locked(root_frame_id)
-        # Release any pending permission prompt for this conversation (deny).
+        self._deny_pending_approvals(root_frame_id)
+        return result
+
+    @staticmethod
+    def _deny_pending_approvals(root_frame_id: str) -> None:
+        """Release any pending permission prompt for this conversation (deny)."""
+
         try:
             from openai4s.permissions import broker
 
             broker().cancel_root(root_frame_id)
         except Exception:  # noqa: BLE001
             pass
-        return result
 
     def interrupt_kernel(
         self,
@@ -9367,9 +9397,12 @@ class SessionRunner:
                         if lease is not None:
                             st.kernels.interrupt_if_current(lease)
                 with self.executions.admitted(ticket, cancel_event=st.cancel):
+                    # A switch of branches that was ahead of this has given the
+                    # session another state, and that one has the kernel now.
+                    live = self._sessions.get(root_frame_id) or st
                     # Wait for the single protocol reader to leave before
                     # detaching and shutting down its exact worker slots.
-                    with st.turn_lock:
+                    with live.turn_lock:
                         manager = getattr(self, "compute_sessions", None)
                         if (
                             manager is not None
@@ -9378,10 +9411,10 @@ class SessionRunner:
                             from openai4s.orchestration.models import Reason
 
                             manager.release(root_frame_id, reason=Reason.USER_CANCELLED)
-                            self._sync_placement_workspace(st, None)
-                        st.kernels.stop("python", manual=True, reason="manual_stop")
-                        st.kernels.stop("r", manual=True, reason="manual_stop")
-                    stopped_status = st.kernels.status("python")
+                            self._sync_placement_workspace(live, None)
+                        live.kernels.stop("python", manual=True, reason="manual_stop")
+                        live.kernels.stop("r", manual=True, reason="manual_stop")
+                    stopped_status = live.kernels.status("python")
                     self.executions.mark_finalizing(
                         ticket, reason="publishing stopped kernel state"
                     )
