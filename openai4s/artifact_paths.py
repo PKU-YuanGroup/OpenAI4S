@@ -27,6 +27,9 @@ _SCRATCH_TOP_DIR = re.compile(r"(?:(?:scratch|tmp)(?:[_-][^/]*)?|temp)/")
 UPLOAD_COPY_NAME = re.compile(
     r"\.upload-(?:[0-9a-f]{32}\.part|v-[A-Za-z0-9_-]+\.backup)"
 )
+#: The folder that holds a remote job's files while they are copied from another
+#: disk, relative to the session's (`compute/manager.py`, `_publish_harvest`).
+ARRIVING_DIR = re.compile(r"hpc/\.[^/]+\.arriving")
 #: H-24: the top-level folder the after-Cell capture saves figures a Cell left
 #: open and unsaved into (`server/artifacts.py`, `_capture_snippet`). They are
 #: intermediate drawings, not deliverables: the files the Cell wrote itself

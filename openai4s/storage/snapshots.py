@@ -28,7 +28,7 @@ from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Mapping, TypedDict
 
-from openai4s.artifact_paths import UPLOAD_COPY_NAME
+from openai4s.artifact_paths import ARRIVING_DIR, UPLOAD_COPY_NAME
 from openai4s.security.fsprobe import unlink_file_nofollow, write_file_nofollow
 
 SNAPSHOT_SCHEMA = """
@@ -255,6 +255,8 @@ class WorkspaceCAS:
             for name in sorted(dirnames):
                 candidate = current / name
                 rel = candidate.relative_to(base).as_posix()
+                if ARRIVING_DIR.fullmatch(rel):
+                    continue  # copies that get their names when all have arrived
                 if (
                     name in _DEFAULT_EXCLUDED_DIRS
                     or rel in extra
