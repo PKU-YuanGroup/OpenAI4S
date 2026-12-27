@@ -316,10 +316,11 @@ What else changes:
   that it shares with you. None of this happens now. A checkpoint that an earlier
   release made still has the old steps, so the variables can be lost once more after
   the upgrade. The next Cell or message on a branch makes a new checkpoint, and so
-  does a switch away from it. One thing is as before: a Cell that keeps what a
-  `host` call answered, such as `job = host.exec_background(...)`, is not run again,
-  and a branch with such a Cell does not get its variables back. Print the id
-  instead: `print(host.exec_background(...)["exec_id"])`.
+  does a switch away from it. One thing is as before: a Cell that calls
+  `host.exec_background` and also assigns a variable, such as `job = ...` or
+  `code = ...`, is not run again, and a branch with such a Cell does not get its
+  variables back. Print the id instead of keeping it, and write the code inside the
+  call or assign it in a Cell of its own: `print(host.exec_background(code)["exec_id"])`.
 - **A remote job whose host does not answer.** When a refresh cannot ask the
   host, because the network is down, the sign-in is refused or the machine is
   off, the page now says so, and the job carries a note until its host answers
@@ -469,7 +470,9 @@ What else changes:
   more than a second says that it is under way. A session whose history cannot be
   saved, because its project folder is gone, is still kept, but the page now says
   how to delete it all the same. When a project is deleted in one window, the other
-  ones leave its sessions; in 1.0.4 they went on showing them.
+  ones leave its sessions; in 1.0.4 they went on showing them. On a team server,
+  the windows of everybody who could see a deleted session are told. In 1.0.4 only
+  those of an administrator were.
 - **Narrow windows.** Where the window is 900 px wide or less, the panel on the
   right covers the whole page. The status line under the composer, which says
   what a stop, a cancel or a refresh achieved, is now repeated at the foot of

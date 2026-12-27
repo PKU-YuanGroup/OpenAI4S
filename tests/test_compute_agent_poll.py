@@ -29,6 +29,7 @@ import pytest
 from openai4s.agent.actions import NativeToolBatch, NativeToolCall
 from openai4s.agent.engine import ModelReply, RunState
 from openai4s.agent.runtime import LocalActionExecutor
+from openai4s.compute import manager as compute
 from openai4s.compute import states
 from openai4s.compute.manager import ComputeError, ComputeManager
 from openai4s.host_dispatch import build_dispatcher
@@ -461,6 +462,44 @@ def test_a_background_cell_that_ends_before_they_are_registered_leaves_them_alon
 
     assert took == [[]]
     assert _registered(client, frame) == _listed_as(client, frame, job_id)
+
+
+@pytest.mark.parametrize("person", [False, True], ids=["agent", "person"])
+def test_files_that_are_copied_from_another_disk_are_not_the_cells_either(
+    client, lab, monkeypatch, person
+):
+    """A copy takes a while, and what arrives are other files than the first ones."""
+    frame = client.session()
+    state = _agent(client, frame)
+    artifacts = client.runner.artifacts
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
+    refresh_tests._on_another_disk(monkeypatch)
+    first, second = (artifacts.snapshot(state.workspace) for _ in range(2))
+    copy, register = compute._copytree_at, ArtifactManager.capture_collected
+    took = []
+
+    def ends(cell, before):
+        took.append(artifacts.capture_background(state, cell, before, _nothing))
+
+    def end_during_the_copy(staging, parent_fd, name):
+        monkeypatch.setattr(compute, "_copytree_at", copy)
+        copy(staging, parent_fd, name)
+        ends("exec-1", first)
+
+    def end_after_it(self, *args, **kwargs):
+        assert len(_collected(client, frame, job_id)) == 3
+        ends("exec-2", second)
+        return register(self, *args, **kwargs)
+
+    monkeypatch.setattr(compute, "_copytree_at", end_during_the_copy)
+    monkeypatch.setattr(ArtifactManager, "capture_collected", end_after_it)
+    if person:
+        assert _refresh(client, frame, job_id)[0] == 200
+    else:
+        assert _poll(client, state, job_id)[1] is True
+
+    assert took == [[], []]
+    assert _registered(client, frame) == _results_of(job_id)
 
 
 def _listed_as(client, frame, job_id) -> dict[str, int]:
