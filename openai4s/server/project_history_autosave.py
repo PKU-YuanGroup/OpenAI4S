@@ -123,6 +123,16 @@ class ProjectHistoryAutosave:
         if folder_path and schedule:
             self._enqueue("project", project_id)
 
+    def _has_folder(self, project_id: Any) -> bool:
+        """Whether there is anywhere to save this project to.
+
+        A flush asks before it queues. One writer serves every project, so
+        without a folder there would be nothing to save and still the folder
+        of another project to wait for, which may not answer.
+        """
+        project = self.store.get_project(str(project_id or ""))
+        return bool(project and project.get("folder_path"))
+
     def schedule_session(self, root_frame_id: str) -> None:
         if root_frame_id:
             self._enqueue("session", root_frame_id)
@@ -164,6 +174,9 @@ class ProjectHistoryAutosave:
             # turn's next checkpoint) and that event already queued a resave.
             return
         with self._condition:
+            if project_id not in self._enabled:
+                # Unlinked, or deleted, while it was being saved.
+                return
             previous = self._errors.get(project_id)
             if previous is None:
                 try:
@@ -286,8 +299,7 @@ class ProjectHistoryAutosave:
                     with self._condition:
                         self._results[identity] = {"state": "skipped"}
         for pid, roots in projects.items():
-            project = self.store.get_project(pid)
-            if project is None or not project.get("folder_path"):
+            if not self._has_folder(pid):
                 with self._condition:
                     self._project_results[pid] = {"state": "skipped"}
                     self._settings_results[pid] = {"state": "skipped"}
@@ -393,6 +405,9 @@ class ProjectHistoryAutosave:
         branch_id: str | None = None,
         timeout: float = 10.0,
     ) -> dict[str, Any]:
+        frame = self.store.get_frame(root_frame_id) or {}
+        if not self._has_folder(frame.get("project_id")):
+            return {"state": "skipped"}
         with self._condition:
             if workspace is not None:
                 self._workspaces[root_frame_id] = (
@@ -407,13 +422,11 @@ class ProjectHistoryAutosave:
                 "state": "error",
                 "error": "Project history autosave timed out; changes are still pending",
             }
-            frame = self.store.get_frame(root_frame_id)
-            if frame:
-                self._remember(
-                    str(frame.get("project_id") or ""),
-                    failure,
-                    component="session:" + root_frame_id,
-                )
+            self._remember(
+                str(frame.get("project_id") or ""),
+                failure,
+                component="session:" + root_frame_id,
+            )
             return failure
         with self._condition:
             return dict(self._results.get(root_frame_id) or {"state": "skipped"})
@@ -446,6 +459,8 @@ class ProjectHistoryAutosave:
     def flush_project_settings(
         self, project_id: str, *, timeout: float = 10.0
     ) -> dict[str, Any]:
+        if not self._has_folder(project_id):
+            return {"state": "skipped"}
         sequence = self._enqueue("settings", project_id, immediate=True)
         if not sequence:
             return {"state": "skipped"}

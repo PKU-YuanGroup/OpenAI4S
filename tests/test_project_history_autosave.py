@@ -403,6 +403,49 @@ def test_unsaveable_folder_refuses_delete_before_dropping_the_runtime(
         runner.close()
 
 
+def test_a_folder_that_does_not_answer_holds_up_no_project_without_one(
+    tmp_path, monkeypatch
+):
+    """One writer serves every project, so a deletion waited for the folder of another.
+
+    A refused deletion says to remove the path and delete again, and that was refused
+    as well while a second project had a folder.
+    """
+
+    runner, _hub, _folder, stuck, root = runner_with_project(tmp_path)
+    autosave = runner.project_history_autosave
+    linked = runner.store.create_project(name="Linked", folder_path=str(tmp_path))
+    autosave.project_changed(linked["project_id"], str(tmp_path), schedule=False)
+    plain = runner.store.create_project(name="No folder")["project_id"]
+    session, _other = runner.create_session(plain), runner.create_session(plain)
+    reached, answer = threading.Event(), threading.Event()
+    save = runner.project_history.sync_project
+
+    def no_answer(pid, **kwargs):
+        reached.set()
+        assert answer.wait(60)
+        return save(pid, **kwargs)
+
+    monkeypatch.setattr(runner.project_history, "sync_project", no_answer)
+    try:
+        autosave.schedule_session(root)
+        assert reached.wait(10)
+        runner.delete_session(session)
+        runner.delete_project(plain)
+        assert runner.store.get_project(plain) is None
+
+        # The project whose own folder it is, once the path has been removed.
+        runner.store.update_project(stuck, folder_path=None)
+        autosave.project_changed(stuck, None)
+        runner.delete_project(stuck)
+        assert runner.store.get_frame(root) is runner.store.get_project(stuck) is None
+    finally:
+        answer.set()
+        runner.close()
+    # The save that was under way ended after its project was gone.
+    assert runner.store.get_setting(autosave._STATUS_PREFIX + stuck) is None
+
+
 def test_archive_limit_refusal_names_the_way_out(tmp_path, monkeypatch):
     from openai4s import project_history
 
