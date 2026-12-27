@@ -366,8 +366,8 @@ class _Baseline(dict[str, WorkspaceFileState]):
     another one surely wrote before it ended: the identity of a file then, and where
     that run had its results computed.
 
-    ``evidence`` is what is known of this run, and ``wrote`` has the files that it
-    surely wrote, once it is ``over``.
+    ``evidence`` is what is known of this run. Once it is ``over``, ``lists`` has the
+    files that it puts on the list, and ``wrote`` the ones that it surely wrote.
     """
 
     __slots__ = (
@@ -376,6 +376,7 @@ class _Baseline(dict[str, WorkspaceFileState]):
         "collected",
         "evidence",
         "left",
+        "lists",
         "over",
         "started",
         "workspace",
@@ -391,6 +392,7 @@ class _Baseline(dict[str, WorkspaceFileState]):
         self.over = False
         self.left: dict[str, dict[WorkspaceFileState, _Remote]] = {}
         self.evidence: RunEvidence | None = None
+        self.lists: set[str] = set()
         self.wrote: set[str] = set()
 
     @property
@@ -3983,6 +3985,7 @@ class ArtifactManager:
         names = {*produced, *(before.evidence.written if before.evidence else ())}
         wrote = {str(session.workspace / os.path.normpath(name)) for name in names}
         with self._baseline_lock:
+            before.lists = set(changed)
             before.wrote = wrote.intersection(changed)
             before.over = True
             for run in self._open_baselines.values():
@@ -4123,7 +4126,7 @@ class ArtifactManager:
 
     def left_unregistered(
         self, before: WorkspaceSnapshot, arrived: Mapping[str, str | None]
-    ) -> list[str]:
+    ) -> dict[str, str | None]:
         """The files that somebody else brought in since, and that nobody lists now.
 
         A refresh, a cancel and the agent's own calls say what they bring in, and
@@ -4131,16 +4134,16 @@ class ArtifactManager:
         nothing: the Cell would list the files when it ends, which can be hours from
         now, and a sub-agent that goes on by itself never does. ``arrived`` has what
         came in while the agent waited, with the checksums on the job's record. One
-        that has other bytes by now was written to, and is left to whoever did that.
+        that has none there could not be read.
         """
         with self._baseline_lock:
             announced = dict(getattr(before, "collected", {}))
         failed = [path for path, identity in announced.items() if identity is None]
-        return failed + [
-            path
+        return {path: arrived.get(path) for path in failed} | {
+            path: checksum
             for path, checksum in arrived.items()
-            if path not in announced and self._has_checksum(Path(path), checksum)
-        ]
+            if path not in announced and checksum is not None
+        }
 
     def brought_in(
         self,
@@ -4150,25 +4153,32 @@ class ArtifactManager:
         outcome: Mapping[str, Any] | None,
         *,
         published: bool = True,
-    ) -> list[str]:
+    ) -> dict[str, str | None]:
         """The files to register after a poll of a job, which began with ``watch``.
 
         Its own, and what somebody else brought in while it waited and does not
-        register now.
+        register now, with the checksum that it came with.
         """
         after = self.files_in(workspace, folder)
-        return [
-            *compute_tasks.collected_files(before, after, outcome, published=published),
-            *self.left_unregistered(
-                before, compute_tasks.files_of_another_poll(before, after, outcome)
-            ),
-        ]
+        mine = compute_tasks.collected_files(
+            before, after, outcome, published=published
+        )
+        others = compute_tasks.files_of_another_poll(before, after, outcome)
+        return {**dict.fromkeys(mine), **self.left_unregistered(before, others)}
 
-    def _has_checksum(self, path: Path, checksum: str | None) -> bool:
-        try:
-            return checksum is not None and self.checksum(path) == checksum
-        except OSError:
-            return False
+    def _a_run_will_list(self, workspace: Path, path: str) -> bool:
+        """Whether a run puts this file on the list, as it is now, when it ends."""
+        key = self._claim_workspace_key(workspace)
+        identity = self._live_fingerprint(Path(path))
+        now = {path: identity} if identity is not None else {}
+        with self._baseline_lock:
+            runs = [
+                run for run in self._open_baselines.values() if run.workspace == key
+            ]
+        return any(
+            path in (run.lists if run.over else self._changed_since(run, now))
+            for run in runs
+        )
 
     def files_in(self, workspace: Path, folder: str) -> WorkspaceSnapshot:
         """The identity of every file in one folder of the workspace.
@@ -4227,7 +4237,9 @@ class ArtifactManager:
                     run.collected.update(arriving)
 
     @contextmanager
-    def _kept_from_runs(self, workspace: Path, paths: Iterable[str]) -> Iterator[None]:
+    def _kept_from_runs(
+        self, workspace: Path, collected: WorkspaceSnapshot
+    ) -> Iterator[None]:
         """Keep the runs under way from registering these files as their own.
 
         They are told first, since registering a large file takes seconds and a
@@ -4235,11 +4247,6 @@ class ArtifactManager:
         run is then the last one that can put the files on the list.
         """
         key = self._claim_workspace_key(workspace)
-        collected = {
-            path: identity
-            for path in paths
-            if (identity := self._live_fingerprint(Path(path))) is not None
-        }
         with self._baseline_lock:
             runs = [
                 run for run in self._open_baselines.values() if run.workspace == key
@@ -4859,8 +4866,12 @@ class ArtifactManager:
         cell_failed: bool = False,
         producer_for_path: Callable[[Path], str | None] | None = None,
         only: Container[str] | None = None,
+        frozen_files: dict[str, FrozenCaptureSnapshot] | None = None,
     ) -> CaptureResult:
         """Register the files a Cell changed, or ``only`` the ones named.
+
+        ``frozen_files`` has the bytes to register for some of them, by file name.
+        Each is taken out when it is registered.
 
         ``producer_for_path`` (H-76) names, per changed file, a delegated
         child frame whose own kernel wrote it; that file is registered under
@@ -4944,7 +4955,7 @@ class ArtifactManager:
         # an exact-evidence failure into a partially published Cell.  This is
         # independent of Stage 1 trusted delivery; Stage 10/11 receipts must
         # never fall back to a mutable live-path snapshot when that flag is off.
-        frozen_receipts: dict[str, FrozenCaptureSnapshot] = {}
+        frozen_receipts = {} if frozen_files is None else frozen_files
         try:
             for filename, receipt in receipt_map.items():
                 try:
@@ -5125,7 +5136,7 @@ class ArtifactManager:
     def capture_collected(
         self,
         session: ArtifactSession,
-        paths: Iterable[str],
+        paths: Iterable[str] | Mapping[str, str | None],
         emit: EventSink,
         *,
         artifact_receipts: Mapping[str, Mapping[str, Any]] | None = None,
@@ -5149,6 +5160,12 @@ class ArtifactManager:
         A file that the list has already, with the bytes that it has now, gets no other
         version. Only a receipt has something to add to it.
 
+        For what somebody else brought in, ``paths`` has the checksum that each file
+        came with. A Cell may be writing to them by now, so the bytes are taken first
+        and compared then. If they are the job's, they are registered, whatever is
+        written to the file afterwards. If not, the file is left to the run that will
+        list it, and registered as it is when there is none.
+
         Nothing is registered for a session that was deleted while they were on their
         way. They would be on its project's list without a session to belong to. They
         are deleted as well, because nothing else would ever do it. If it is deleted
@@ -5160,14 +5177,20 @@ class ArtifactManager:
                 self._delete_arrived(path, session.workspace)
             return CaptureResult([], [], [])
         home = os.path.realpath(session.workspace)
+        came = paths if isinstance(paths, Mapping) else dict.fromkeys(paths)
         collected = {
-            str(session.workspace / os.path.relpath(os.path.realpath(path), home))
-            for path in paths
+            str(session.workspace / os.path.relpath(os.path.realpath(path), home)): was
+            for path, was in came.items()
         }
         if not (collected or artifact_receipts):
             # Most polls find that the job is still running. Finding nothing in a
             # large workspace takes as long as finding something.
             return CaptureResult([], [], [])
+        frozen: dict[str, FrozenCaptureSnapshot] = {}
+
+        def discard_frozen() -> None:
+            while frozen:
+                frozen.popitem()[1].path.unlink(missing_ok=True)
 
         def register(receipts: Mapping[str, Mapping[str, Any]]) -> CaptureResult:
             return self.capture(
@@ -5177,29 +5200,68 @@ class ArtifactManager:
                 {},
                 emit,
                 language="native",
-                only=self._unlisted(session, collected, receipts),
+                only=self._unlisted(session, mine.keys() - listed, receipts),
                 artifact_receipts=receipts,
+                frozen_files=frozen,
             )
 
         try:
-            with (
-                self._only_one_registers(collected),
-                self._kept_from_runs(session.workspace, collected),
-            ):
-                try:
-                    return register(artifact_receipts or {})
-                except ArtifactOperationError as error:
-                    if not artifact_receipts:
-                        raise
-                    unproven = error
-                    register({})
+            with self._only_one_registers(set(collected)):
+                # What a run writes to one of them after this is its own work.
+                there = {path: self._live_fingerprint(Path(path)) for path in collected}
+                listed, left = self._freeze_as_they_came(session, collected, frozen)
+                mine = {
+                    path: identity
+                    for path, identity in there.items()
+                    if identity is not None and path not in left
+                }
+                with self._kept_from_runs(session.workspace, mine):
+                    try:
+                        return register(artifact_receipts or {})
+                    except ArtifactOperationError as error:
+                        if not artifact_receipts:
+                            raise
+                        unproven = error
+                        discard_frozen()
+                        register({})
         finally:
+            discard_frozen()
             if self.store.get_frame(session.root_frame_id) is None:
                 self._unregister_deleted(session.root_frame_id)
         raise unproven
 
+    def _freeze_as_they_came(
+        self,
+        session: ArtifactSession,
+        collected: Mapping[str, str | None],
+        frozen: dict[str, FrozenCaptureSnapshot],
+    ) -> tuple[set[str], set[str]]:
+        """Take the bytes of the files that came with a checksum, into ``frozen``.
+
+        Returns the ones not to register: those that the list has already, and those
+        that have other bytes by now and that a run will list.
+        """
+        listed: set[str] = set()
+        left: set[str] = set()
+        for path in sorted(collected):
+            if collected[path] is None:
+                continue
+            if not self._unlisted(session, {path}, ()):
+                listed.add(path)
+                continue
+            name = os.path.relpath(path, session.workspace)
+            try:
+                frozen[name] = self.freeze_capture_snapshot(name, Path(path))
+            except OSError:  # it is gone, or somebody is writing to it right now
+                as_it_came = False
+            else:
+                as_it_came = frozen[name].checksum == collected[path]
+            if not as_it_came and self._a_run_will_list(session.workspace, path):
+                left.add(path)
+        return listed, left
+
     def _unlisted(
-        self, session: ArtifactSession, paths: set[str], receipts: Container[str]
+        self, session: ArtifactSession, paths: Iterable[str], receipts: Container[str]
     ) -> set[str]:
         """The ones that the list does not have, or that a receipt says more about."""
 

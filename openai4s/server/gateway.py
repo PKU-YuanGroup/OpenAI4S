@@ -4224,7 +4224,7 @@ class SessionRunner:
     @contextmanager
     def _names_what_a_poll_collects(
         self, workspace: Path, arguments: Any
-    ) -> Iterator[Callable[[Any], list[str]]]:
+    ) -> Iterator[Callable[[Any], dict[str, str | None]]]:
         """For the agent's own poll of a job, which `arguments` names.
 
         Yields what tells, by the answer to the poll, which files to register: what
@@ -4248,7 +4248,7 @@ class SessionRunner:
             published = True
             self.artifacts.expect_collected(workspace, staging, name)
 
-        def collected(answer: Any) -> list[str]:
+        def collected(answer: Any) -> dict[str, str | None]:
             failed = not isinstance(answer, Mapping) or "error" in answer
             outcome = None if failed else answer
             return self.artifacts.brought_in(
@@ -10575,7 +10575,7 @@ class SessionRunner:
         *,
         tool_name: str,
         call: Any = None,
-        collected: Callable[[Any], list[str]] | None = None,
+        collected: Callable[[Any], dict[str, str | None]] | None = None,
     ):
         """Run one declared writing action inside its capture lease.
 
