@@ -665,3 +665,62 @@ def test_a_right_script_of_the_nearest_cells_only_is_not_marked(notebook):
     assert _picked(notebook, made) == nearest
     assert _marked(notebook, made, nearest, 1) is False
     assert _marked(notebook, made, [1, *nearest[1:]], 1) is True
+
+
+def _lose(store, checkpoint):
+    """Take a checkpoint out of the database. The app itself never does that."""
+
+    store._conn.execute("PRAGMA foreign_keys=OFF")
+    store._conn.execute(
+        "DELETE FROM session_checkpoints WHERE checkpoint_id=?",
+        (checkpoint["checkpoint_id"],),
+    )
+    store._conn.commit()
+    store._conn.execute("PRAGMA foreign_keys=ON")
+
+
+@pytest.mark.stubbed_backend
+def test_damaged_branch_records_are_named_and_the_stored_script_stays(
+    monkeypatch, notebook
+):
+    """No Cells are better than wrong ones, and a script that is there is shown."""
+
+    monkeypatch.setattr(
+        llm, "chat", lambda *a, **k: pytest.fail("no model call expected")
+    )
+    runner = notebook.runner
+    notebook.run("x = 1")
+    _, start = _fork(notebook, "second")
+    notebook.run("print(x)")
+    made = _made_by(notebook, 2)
+    stored = {"code": "print(1)\n", "cell_indices": [1, 2], "prompt_version": 1}
+    runner.store.set_setting(repro.KEY_PREFIX + made["version_id"], json.dumps(stored))
+    _lose(runner.store, start)
+    handler, replies = _handler(runner.cfg, runner, {"version": [made["version_id"]]})
+    route = f"/artifacts/{made['artifact_id']}/reproduction"
+
+    handler._api("GET", route)
+    status, body = replies[-1]
+    assert (status, body["reason"]) == (200, "history_damaged")
+    assert (body["available"], body["cells"]) == (False, [])
+    assert (body["script"], body["script_outdated"]) == (stored, False)
+
+    with pytest.raises(GatewayError) as refused:
+        handler._api("POST", route)
+    assert (refused.value.code, refused.value.error_code) == (
+        409,
+        "reproduction_history_damaged",
+    )
+
+
+def test_a_background_cell_needs_no_branch_records(notebook):
+    """Its file has its Cell still. A script from other Cells cannot be judged."""
+
+    notebook.run("x = 1")
+    _, start = _fork(notebook, "second")
+    notebook.job("x = 7\nprint(x)")()
+    made = _made_by(notebook, 2)
+    _lose(notebook.runner.store, start)
+    assert _picked(notebook, made) == [2]
+    assert _marked(notebook, made, [2], 1) is False
+    assert _marked(notebook, made, [1, 2], 1) is True

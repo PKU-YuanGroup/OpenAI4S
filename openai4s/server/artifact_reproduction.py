@@ -82,6 +82,10 @@ class ReproductionError(Exception):
         self.message = message
 
 
+class HistoryDamaged(Exception):
+    """A checkpoint that the branch of a Cell stands on is not there."""
+
+
 # --------------------------------------------------------------------------
 # Cell selection
 # --------------------------------------------------------------------------
@@ -166,15 +170,18 @@ def cells_before(store: Any, root_frame_id: str) -> CellsBefore:
     def before(cell: Mapping[str, Any]) -> Sequence[Mapping[str, Any]]:
         key = _key(cell)
         if key not in known and key in ran_on:
-            history = project_branch_records(
-                checkpoints,
-                root_frame_id,
-                ran_on[key],
-                list_local=on_branch,
-                record_position=_position,
-                cursor_key="cell_cursor",
-                as_of=_position(cell),
-            )
+            try:
+                history = project_branch_records(
+                    checkpoints,
+                    root_frame_id,
+                    ran_on[key],
+                    list_local=on_branch,
+                    record_position=_position,
+                    cursor_key="cell_cursor",
+                    as_of=_position(cell),
+                )
+            except ValueError as error:
+                raise HistoryDamaged(str(error)) from error
             for place, row in enumerate(history):
                 known.setdefault(_key(row), (history, place))
         history, place = known.get(key, ([], 0))
@@ -469,9 +476,12 @@ class Plan:
     inputs: list[str]
     truncated: bool
     notes: list[str] = dataclasses.field(default_factory=list)
+    damaged: bool = False
 
     @property
     def reason(self) -> str | None:
+        if self.damaged:
+            return "history_damaged"
         if not self.cells:
             return "no_cell"
         if self.language not in _LANGUAGES:
@@ -507,9 +517,15 @@ def plan(store: Any, artifact_id: str, version_id: str | None) -> Plan:
         )
     producers, external = lineage_cells(store, vid, root)
     before = cells_before(store, root)
-    selected, truncated = select_cells(
-        store.list_cells(root), target_id, producers, before
-    )
+    damaged = False
+    try:
+        selected, truncated = select_cells(
+            store.list_cells(root), target_id, producers, before
+        )
+        notes = kernel_notes(selected, before)
+    except HistoryDamaged:
+        # The order of the whole session gives Cells too, but maybe the wrong ones.
+        selected, truncated, notes, damaged = [], False, [], True
     return Plan(
         artifact_id,
         vid,
@@ -520,7 +536,8 @@ def plan(store: Any, artifact_id: str, version_id: str | None) -> Plan:
         selected,
         input_files(selected, external),
         truncated,
-        kernel_notes(selected, before),
+        notes,
+        damaged,
     )
 
 
@@ -531,10 +548,10 @@ def _outdated(store: Any, p: Plan, script: Mapping[str, Any] | None) -> bool:
     wrote it, whatever its kernel, and the prompt had no notes. The script's own
     Cells are judged, not whether they are those of ``p``: when an input file has
     been deleted, ``p`` no longer has the Cell that wrote it, and the script is as
-    right as it was.
+    right as it was. Without Cells in ``p`` there are no right ones to name.
     """
 
-    if script is None or script.get("prompt_version") != 1:
+    if p.reason or script is None or script.get("prompt_version") != 1:
         return False
     cells = store.list_cells(p.root_frame_id)
     numbers = script.get("cell_indices") or []
@@ -542,8 +559,12 @@ def _outdated(store: Any, p: Plan, script: Mapping[str, Any] | None) -> bool:
     if not used:
         return False
     before = cells_before(store, p.root_frame_id)
-    needed, _truncated = select_cells(cells, _key(used[-1]), map(_key, used), before)
-    return needed != used or bool(kernel_notes(used, before))
+    try:
+        needed, _ = select_cells(cells, _key(used[-1]), map(_key, used), before)
+        return needed != used or bool(kernel_notes(used, before))
+    except HistoryDamaged:
+        # Nothing shows that it is right, and ``p`` has the right Cells to name.
+        return True
 
 
 def view(store: Any, p: Plan, *, model_ready: bool) -> dict[str, Any]:
@@ -590,6 +611,13 @@ def generate(
 ) -> dict[str, Any]:
     """One metered model call; the result cached with the version."""
 
+    if p.damaged:
+        raise ReproductionError(
+            409,
+            "reproduction_history_damaged",
+            "the branch records of this session are damaged, so it cannot be told "
+            "which Cells this version depends on",
+        )
     if p.reason:
         raise ReproductionError(
             409,

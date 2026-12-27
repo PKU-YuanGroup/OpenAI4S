@@ -104,6 +104,9 @@ export function reproReasonText(code: string | null | undefined, detail = ""): s
     case "unsupported_language":
     case "reproduction_unavailable":
       return filesT("repro.reason.noCell");
+    case "history_damaged":
+    case "reproduction_history_damaged":
+      return filesT("repro.reason.damaged");
     case "reproduction_in_progress":
       return filesT("repro.reason.busy");
     case "reproduction_too_long":
