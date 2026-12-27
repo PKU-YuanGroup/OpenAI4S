@@ -984,7 +984,13 @@ def test_a_step_is_on_the_branch_that_was_open(two_branches):
 
     def step(name):
         time.sleep(0.002)  # They go by the millisecond.
-        store.add_step(step_id=name, frame_id=main_line, kind="review", status="done")
+        store.add_step(
+            step_id=name,
+            frame_id=main_line,
+            kind="review",
+            title="Reviewer",
+            status="done",
+        )
 
     def question(text):
         time.sleep(0.002)
