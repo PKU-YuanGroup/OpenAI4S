@@ -4679,10 +4679,7 @@ class SessionRunner:
                 )
                 self.cancel_review(root_frame_id)
                 self.executions.close_session(root_frame_id, reason=reason)
-                runner = st.delegation_runner
-                if runner is not None:
-                    runner.close(cancel=True)
-                    st.delegation_runner = None
+                self._close_delegation_runner(st)
                 closed = self._interrupt_background(st)
                 # Nobody waits any more for what a background Cell had asked.
                 self._deny_pending_approvals(root_frame_id)
@@ -5912,9 +5909,7 @@ class SessionRunner:
             "python", manual=False, reason="branch_revert_requires_recovery"
         )
         st.kernels.stop("r", manual=False, reason="branch_revert_requires_recovery")
-        if st.delegation_runner is not None:
-            st.delegation_runner.close(cancel=True)
-            st.delegation_runner = None
+        self._close_delegation_runner(st)
         st.runtime = SessionRuntime()
         st.messages = []
         st.env_name = None
@@ -6025,9 +6020,7 @@ class SessionRunner:
             # The admitted lifecycle ticket guarantees there is no protocol
             # reader left in either old slot before detachment.
             self._interrupt_background(old)
-            if old.delegation_runner is not None:
-                old.delegation_runner.close(cancel=True)
-                old.delegation_runner = None
+            self._close_delegation_runner(old)
             self._deny_pending_approvals(root_frame_id)
             from openai4s.orchestration.models import Reason
 
@@ -8868,6 +8861,14 @@ class SessionRunner:
             self.reviews.cancel_locked(root_frame_id)
         self._deny_pending_approvals(root_frame_id)
         return result
+
+    @staticmethod
+    def _close_delegation_runner(st: SessionState) -> None:
+        """End the sub-agents. A deletion may do the same in the same moment."""
+
+        runner, st.delegation_runner = st.delegation_runner, None
+        if runner is not None:
+            runner.close(cancel=True)
 
     @staticmethod
     def _deny_pending_approvals(root_frame_id: str) -> None:
