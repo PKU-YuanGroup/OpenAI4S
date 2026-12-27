@@ -19,8 +19,10 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import os
 import sqlite3
 import threading
+from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
 
@@ -32,11 +34,16 @@ from openai4s.agent.runtime import LocalActionExecutor
 from openai4s.compute import manager as compute
 from openai4s.compute import states
 from openai4s.compute.manager import ComputeError, ComputeManager
+from openai4s.host.run_evidence import RUN_EVIDENCE, RunEvidence
 from openai4s.host_dispatch import build_dispatcher
 from openai4s.server.artifacts import (
+    PAGE_PREVIEW_STAGING,
+    VECTOR_TWIN_STAGING,
     ArtifactManager,
     ArtifactOperationError,
     BackgroundCaptureLifetime,
+    page_preview_staged_name,
+    vector_twin_staged_name,
 )
 from openai4s.tools.registry import execute_tool_call
 from tests import test_compute_cancel_ended_job as cancel_tests
@@ -148,11 +155,23 @@ def _ask_while(client, monkeypatch, state, job_id, person, happens) -> None:
         assert _poll_while(client, state, job_id, happens)[1] is True
 
 
-def _background_cell(client, state) -> BackgroundCaptureLifetime:
+def _when_it_comes_to(monkeypatch, step, name, happens) -> None:
+    """Something ``happens``, once, right before this ``step`` is taken with a file."""
+    take, yet_to_come = getattr(ArtifactManager, step), [happens]
+
+    def first(self, *args, **kwargs):
+        if yet_to_come and any(Path(str(one)).name == name for one in args):
+            yet_to_come.pop()()
+        return take(self, *args, **kwargs)
+
+    monkeypatch.setattr(ArtifactManager, step, first)
+
+
+def _background_cell(client, state, exec_id="exec-1") -> BackgroundCaptureLifetime:
     """What lists the files of a background Cell when that is over."""
     lease = state.trusted_capture.background()
     cell = BackgroundCaptureLifetime(client.runner.artifacts, state, lease, _nothing)
-    cell.bind_background_exec("exec-1")
+    cell.bind_background_exec(exec_id)
     return cell
 
 
@@ -700,47 +719,210 @@ def test_a_file_that_the_cell_has_written_to_since_is_left_to_it(
 @WHO_WAITS
 @DEFAULT
 @pytest.mark.parametrize(
-    "step, at, to, came_first",
+    "step, at, to, was_taken",
     [
-        ("register_file", "a.csv", "b.csv", True),
-        ("freeze_capture_snapshot", "b.csv", "a.csv", True),
-        ("freeze_capture_snapshot", "a.csv", "b.csv", False),
+        ("register_file", "a.csv", "b.csv", False),
+        ("freeze_capture_snapshot", "b.csv", "b.csv", False),
+        ("register_file", "b.csv", "b.csv", True),
+        ("register_file", "b.csv", "a.csv", True),
     ],
-    ids=["when it registers them", "after it has looked", "before it looks"],
+    ids=["at the one before", "about to take it", "has taken it", "at the next one"],
 )
 def test_what_the_cell_writes_while_the_poll_is_at_it_is_the_cells(
-    client, lab, monkeypatch, person, step, at, to, came_first
+    client, lab, monkeypatch, person, step, at, to, was_taken
 ):
     """A poll takes seconds over many files, and the Cell goes on. What it had only
     half written got on the list, and as nobody's work.
 
-    The poll is at this ``step`` with one table when the Cell writes to the other. What
-    the job had left there is listed if the poll has come across it.
+    What the job had left there is listed if the poll has taken it by then.
     """
     frame = client.session()
     state = _agent(client, frame)
     job_id = _ended(client, lab, frame, "echo 1 > a.csv; echo 1 > b.csv")
     table = Path(client.owner_key(frame)) / "hpc" / job_id / to
-    collect, take = state.dispatcher.compute.result, getattr(ArtifactManager, step)
-
-    def go_on(self, *args, **kwargs):
-        if any(str(argument).endswith(at) for argument in args):
-            table.write_text("2")
-        return take(self, *args, **kwargs)
-
-    def happens():
-        return collect({"job_id": job_id})
+    collect = partial(state.dispatcher.compute.result, {"job_id": job_id})
 
     with _background_cell(client, state):
         with monkeypatch.context() as meanwhile:
-            meanwhile.setattr(ArtifactManager, step, go_on)
-            _ask_while(client, meanwhile, state, job_id, person, happens)
+            _when_it_comes_to(meanwhile, step, at, lambda: table.write_text("2"))
+            _ask_while(client, meanwhile, state, job_id, person, collect)
         assert table.read_text() == "2"
-        of_the_job = [("1\n", None)] if came_first else []
+        of_the_job = [("1\n", None)] if was_taken else []
         assert _versions(client, frame, table) == of_the_job
 
     assert _versions(client, frame, table) == [*of_the_job, ("2", "exec-1")]
     assert _copies_without_a_version(client, frame) == set()
+
+
+@WHO_WAITS
+@DEFAULT
+@pytest.mark.parametrize("who", ["the Cell", "a sub-agent"])
+def test_what_somebody_saves_while_the_poll_is_at_another_file_stays_current(
+    client, lab, monkeypatch, person, who
+):
+    """The poll had taken the bytes of all files first. So those that the job had left
+    in this one came on top of the newer ones."""
+    frame = client.session()
+    state = _agent(client, frame)
+    job_id = _ended(client, lab, frame, "echo 1 > a.csv; echo 1 > b.csv")
+    table = Path(client.owner_key(frame)) / "hpc" / job_id / "b.csv"
+    dispatcher, under_way = state.dispatcher, _background_cell(client, state)
+    if who == "a sub-agent":
+        dispatcher, under_way = _sub_agent(client, state)[1], nullcontext()
+
+    def save():
+        table.write_text("2")
+        dispatcher("save_artifact", [{"path": _of(table), "filename": _of(table)}])
+
+    collect = partial(dispatcher.compute.result, {"job_id": job_id})
+    with under_way:
+        with monkeypatch.context() as meanwhile:
+            _when_it_comes_to(meanwhile, "register_file", "a.csv", save)
+            _ask_while(client, meanwhile, state, job_id, person, collect)
+        assert _versions(client, frame, table) == [("2", None)]
+
+    assert _registered(client, frame) == _results_of(
+        job_id, ["a.csv", "b.csv", "stderr.log", "stdout.log"]
+    )
+    assert _versions(client, frame, table) == [("2", None)]
+    assert _copies_without_a_version(client, frame) == set()
+
+
+@DEFAULT
+@pytest.mark.parametrize(
+    "name, folder, staged_name, beside, found",
+    [
+        (
+            *("plot.png", VECTOR_TWIN_STAGING, vector_twin_staged_name),
+            *(b"%PDF-1.4", "vector_twin_file"),
+        ),
+        (
+            *("plot.pdf", PAGE_PREVIEW_STAGING, page_preview_staged_name),
+            *(b"\x89PNG\r\n\x1a\n", "page_preview_file"),
+        ),
+    ],
+    ids=["a picture", "a PDF"],
+)
+def test_the_jobs_figure_does_not_get_what_belongs_to_a_later_one(
+    client, lab, monkeypatch, name, folder, staged_name, beside, found
+):
+    """A kernel puts a PDF beside a picture that it saves, and a picture beside a PDF.
+    It waits there for the version. When the Cell draws the job's figure anew while the
+    refresh lists the job's own, that got it."""
+    frame = client.session()
+    state = _agent(client, frame)
+    job_id = _ended(client, lab, frame, f"echo 1 > {name}")
+    figure = state.workspace / "hpc" / job_id / name
+    staged = state.workspace.joinpath(*folder, staged_name(_of(figure)))
+    artifacts = client.runner.artifacts
+    before = artifacts.snapshot(state.workspace)
+
+    def draw():
+        figure.write_text("2")
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        staged.write_bytes(beside)
+
+    collect = partial(state.dispatcher.compute.result, {"job_id": job_id})
+    with monkeypatch.context() as meanwhile:
+        _when_it_comes_to(meanwhile, "register_file", name, draw)
+        _refresh_while(client, meanwhile, frame, job_id, collect)
+    client.runner._capture_artifacts(state, 1, "exec-1", before, _nothing, "python")
+
+    assert _versions(client, frame, figure) == [("1\n", None), ("2", "exec-1")]
+    of_the_cell, of_the_job = _history(client, frame, _of(figure))
+    has = getattr(artifacts, found)
+    assert has(client.store.version_meta(of_the_job["version_id"])) is None
+    kept = has(client.store.version_meta(of_the_cell["version_id"]))
+    assert kept.read_bytes() == beside
+
+
+@DEFAULT
+def test_a_file_names_the_machine_that_its_own_bytes_are_from(client, lab, monkeypatch):
+    """A sub-agent folds, and writes that over the job's file while the poll is at
+    another one. The bytes of the job were listed, and with the name of the machine."""
+    frame = client.session()
+    state = _agent(client, frame)
+    job_id = _ended(client, lab, frame, "echo 1 > a.pdb; echo 1 > b.pdb")
+    model = Path(client.owner_key(frame)) / "hpc" / job_id / "b.pdb"
+    client.runner._wire_delegation(state)
+    written = state.delegation_runner._tree.written_files
+    _its_frame, dispatcher = _sub_agent(client, state)
+
+    def fold():
+        model.write_text("2")
+        written.record_remote(str(model), [{"host": "gpu-box", "service": "esmfold"}])
+
+    _when_it_comes_to(monkeypatch, "register_file", "a.pdb", fold)
+    collect = partial(dispatcher.compute.result, {"job_id": job_id})
+    _poll_while(client, state, job_id, collect)
+
+    assert _versions(client, frame, model) == [("2", None)]
+    assert _machines(client, frame, _of(model)) == ["gpu-box"]
+    assert _machines(client, frame, _of(model.with_name("a.pdb"))) == []
+
+
+@DEFAULT
+def test_a_cell_that_folded_a_file_can_still_say_so(client, lab, monkeypatch):
+    """Another Cell has ended first and listed the file, without a machine. That is
+    neither what the job had left there, nor the poll's to take care of."""
+    frame = client.session()
+    state = _agent(client, frame)
+    job_id = _ended(client, lab, frame, "echo 1 > model.pdb")
+    model = Path(client.owner_key(frame)) / "hpc" / job_id / "model.pdb"
+    collect = state.dispatcher.compute.result
+    folds = _background_cell(client, state)
+    other = _background_cell(client, state, "exec-2")
+    evidence = RunEvidence()
+    evidence.remote.append({"host": "gpu-box", "service": "esmfold"})
+    evidence.written.add(_of(model))
+
+    def fold_and_the_other_ends():
+        collect({"job_id": job_id})
+        model.write_text("2")
+        other.__exit__(None, None, None)
+
+    with folds:
+        other.__enter__()
+        _poll_while(client, state, job_id, fold_and_the_other_ends)
+        assert _versions(client, frame, model) == [("2", "exec-2")]
+        folds.record_background_outcome({RUN_EVIDENCE: evidence, "code": "fold()"})
+
+    assert _versions(client, frame, model) == [("2", "exec-2"), ("2", "exec-1")]
+    assert _machines(client, frame, _of(model)) == ["gpu-box"]
+
+
+@DEFAULT
+@pytest.mark.parametrize("cell", [True, False], ids=["a Cell is at it", "nobody is"])
+def test_what_could_not_be_listed_of_another_job_is_left_to_the_cell_at_it(
+    client, lab, monkeypatch, cell
+):
+    """A refresh has brought it in while the agent waits for a job of its own. If no
+    run will list those files, the poll is the last one that can. If a Cell will, one
+    of them got a version of what that had written so far."""
+    frame = client.session()
+    state = _agent(client, frame)
+    other_job = _ended(client, lab, frame, "echo 42 > answer.txt")
+    job_id = _ended(client, lab, frame, "echo 42 > answer.txt")
+    answer = Path(client.owner_key(frame)) / "hpc" / other_job / "answer.txt"
+    both = _results_of(job_id) | _results_of(other_job)
+
+    def the_other_one_comes():
+        with monkeypatch.context() as broken:
+            broken.setattr(ArtifactManager, "register_file", _locked)
+            _refresh(client, frame, other_job)
+        if cell:
+            answer.write_text("42 and still counting")
+
+    with _background_cell(client, state) if cell else nullcontext():
+        _poll_while(client, state, job_id, the_other_one_comes)
+        listed = _results_of(job_id) if cell else both
+        assert _registered(client, frame) == listed
+        if cell:
+            answer.write_text("43")
+
+    assert _registered(client, frame) == both
+    last = ("43", "exec-1") if cell else ("42\n", None)
+    assert _versions(client, frame, answer) == [last]
 
 
 def _files_of_a_job(state, *names) -> list[Path]:
@@ -756,16 +938,29 @@ def _as_it_came(path: Path) -> dict[str, str]:
     return {str(path): hashlib.sha256(b"1").hexdigest()}
 
 
+def _write_on(monkeypatch, path, times) -> None:
+    """Somebody adds to a file so many times, always when a copy is being made of it."""
+    fsync, left = os.fsync, iter(range(times))
+
+    def meanwhile(descriptor):
+        if next(left, None) is not None:
+            with path.open("a") as file:
+                file.write("2")
+        fsync(descriptor)
+
+    monkeypatch.setattr(os, "fsync", meanwhile)
+
+
 @DEFAULT
-@pytest.mark.parametrize("taken", [True, False], ids=["changed", "changing"])
+@pytest.mark.parametrize("changing", [False, True], ids=["changed", "changing"])
 @pytest.mark.parametrize(
     "run", ["began before", "began since", "of another session", "over since"]
 )
 def test_a_changed_file_is_left_to_a_run_only_if_that_lists_it(
-    client, monkeypatch, run, taken
+    client, monkeypatch, run, changing
 ):
-    """If nobody does, the file is listed as it is. That is so as well when somebody is
-    writing to it, and its bytes cannot be ``taken``."""
+    """If nobody does, the file is listed as it is. That is so as well when it changes
+    in the middle of being copied."""
     frame = client.session()
     state = _agent(client, frame)
     artifacts = client.runner.artifacts
@@ -773,24 +968,104 @@ def test_a_changed_file_is_left_to_a_run_only_if_that_lists_it(
     came = _as_it_came(answer)
     elsewhere = _agent(client, client.session()).workspace
 
-    def changing(*_args):
-        raise OSError("artifact source changed during snapshot freeze")
-
-    if run == "began since":
-        answer.write_text("2")
+    if run == "began since" and not changing:
+        answer.write_text("12")
     under_way = artifacts.snapshot(
         elsewhere if run == "of another session" else state.workspace
     )
     if run == "over since":
         artifacts.capture_background(state, "exec-1", under_way, _nothing)
-    if run != "began since":
-        answer.write_text("2")
-    if not taken:
-        monkeypatch.setattr(artifacts, "freeze_capture_snapshot", changing)
+    if changing:
+        _write_on(monkeypatch, answer, 1)
+    elif run != "began since":
+        answer.write_text("12")
     artifacts.capture_collected(state, came, _nothing)
 
-    left = run == "began before"
-    assert _versions(client, frame, answer) == ([] if left else [("2", None)])
+    assert answer.read_text() == "12"
+    left = run == "began before" or (run == "began since" and changing)
+    assert _versions(client, frame, answer) == ([] if left else [("12", None)])
+    assert _copies_without_a_version(client, frame) == set()
+
+
+@DEFAULT
+def test_a_file_that_somebody_goes_on_writing_to_gets_no_version(client, monkeypatch):
+    """The copy that a version keeps was made in the middle of it, and did not fit the
+    checksum of that version. The other files are listed all the same."""
+    frame = client.session()
+    state = _agent(client, frame)
+    restless, other = _files_of_a_job(state, "a.csv", "b.csv")
+    came = _as_it_came(restless) | _as_it_came(other)
+
+    _write_on(monkeypatch, restless, 1000)
+    client.runner.artifacts.capture_collected(state, came, _nothing)
+
+    assert _registered(client, frame) == {_of(other): 1}
+    assert _copies_without_a_version(client, frame) == set()
+
+
+@DEFAULT
+def test_a_file_of_which_no_copy_can_be_made_is_listed_as_any_other(
+    client, monkeypatch
+):
+    """Nobody writes to it, but there is no room for the copy, for one."""
+    frame = client.session()
+    state = _agent(client, frame)
+    artifacts = client.runner.artifacts
+    [table] = _files_of_a_job(state, "a.csv")
+
+    def full(*_args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(artifacts, "freeze_capture_snapshot", full)
+    artifacts.capture_collected(state, _as_it_came(table), _nothing)
+
+    assert _versions(client, frame, table) == [("1", None)]
+
+
+@DEFAULT
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="needs a file it cannot read",
+)
+def test_a_file_that_cannot_be_read_by_then_is_left_to_the_cell(client):
+    """The others are listed all the same."""
+    frame = client.session()
+    state = _agent(client, frame)
+    under_way = client.runner.artifacts.snapshot(state.workspace)
+    closed, other = _files_of_a_job(state, "a.csv", "b.csv")
+    came = _as_it_came(closed) | _as_it_came(other)
+
+    closed.chmod(0)
+    client.runner.artifacts.capture_collected(state, came, _nothing)
+    closed.chmod(0o600)
+
+    assert _registered(client, frame) == {_of(other): 1}
+    client.runner.artifacts.capture_background(state, "exec-1", under_way, _nothing)
+    assert _versions(client, frame, closed) == [("1", "exec-1")]
+    assert _versions(client, frame, other) == [("1", None)]
+
+
+@DEFAULT
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+def test_a_pipe_in_the_place_of_a_file_does_not_hold_up_the_poll(client, monkeypatch):
+    """Opening one for reading takes until somebody writes to it."""
+    frame = client.session()
+    state = _agent(client, frame)
+    table, other = _files_of_a_job(state, "a.csv", "b.csv")
+    came = _as_it_came(table) | _as_it_came(other)
+
+    def put_a_pipe_there():
+        table.unlink()
+        os.mkfifo(table)
+
+    _when_it_comes_to(monkeypatch, "freeze_capture_snapshot", "a.csv", put_a_pipe_there)
+    register = partial(client.runner.artifacts.capture_collected, state, came, _nothing)
+    poll = threading.Thread(target=register, daemon=True)
+    poll.start()
+    poll.join(30)
+
+    assert not poll.is_alive()
+    assert _registered(client, frame) == {_of(other): 1}
 
 
 @DEFAULT
@@ -819,8 +1094,8 @@ def test_a_file_that_the_list_has_by_then_is_done_with(client, monkeypatch):
 
 @DEFAULT
 def test_a_receipt_that_does_not_fit_keeps_no_file_off_the_list(client):
-    """It is for a file of the poll's own. All the same, what somebody else brought in
-    meanwhile is listed with the bytes that were taken."""
+    """It is for a file of the poll's own. That one is listed without it, and what
+    somebody else brought in meanwhile is listed as well."""
     frame = client.session()
     state = _agent(client, frame)
     own, other = _files_of_a_job(state, "a.csv", "b.csv")
@@ -901,7 +1176,7 @@ def test_a_cell_that_has_found_them_by_then_does_not_list_them_again(
     before = artifacts.snapshot(state.workspace)
     look, settle, register = (
         getattr(ArtifactManager, step)
-        for step in ("_freeze_as_they_came", "_settle_run", "register_file")
+        for step in ("_not_left_to_a_run", "_settle_run", "register_file")
     )
     waited = threading.current_thread()
     has_found_them, is_at_it = threading.Event(), threading.Event()
@@ -931,7 +1206,7 @@ def test_a_cell_that_has_found_them_by_then_does_not_list_them_again(
                 raise sqlite3.OperationalError("database is locked")
         return register(self, session, path, *args, **kwargs)
 
-    monkeypatch.setattr(ArtifactManager, "_freeze_as_they_came", first_the_cell)
+    monkeypatch.setattr(ArtifactManager, "_not_left_to_a_run", first_the_cell)
     monkeypatch.setattr(ArtifactManager, "_settle_run", then_wait)
     monkeypatch.setattr(ArtifactManager, "register_file", while_the_cell_goes_on)
     happens = partial(collect, {"job_id": job_id})

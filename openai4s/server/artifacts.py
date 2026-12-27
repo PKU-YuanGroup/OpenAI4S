@@ -2208,7 +2208,10 @@ class ArtifactManager:
         target_descriptor: int | None = None
         try:
             source_descriptor = os.open(
-                source_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                source_path,
+                os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                # A FIFO would hold this up until somebody writes to it.
+                | getattr(os, "O_NONBLOCK", 0),
             )
             before = os.fstat(source_descriptor)
             if not stat.S_ISREG(before.st_mode):
@@ -4070,9 +4073,11 @@ class ArtifactManager:
                 self._registered.notify_all()
 
     def _listed_version(
-        self, session: ArtifactSession, path: Path
+        self, session: ArtifactSession, path: Path, checksum: str | None = None
     ) -> dict[str, Any] | None:
         """The current version of a file, if the file still has its bytes.
+
+        With a ``checksum``, if the version has the bytes that this one is of.
 
         Versions are current for the branch that is open. If it is not the one of
         ``session``, nothing is known about that one, and None is the answer.
@@ -4082,7 +4087,7 @@ class ArtifactManager:
         )
         version_id = artifact.get("latest_version_id") if artifact else None
         head = self.store.version_meta(version_id) if version_id else None
-        if not head or head.get("checksum") != self.checksum(path):
+        if not head or head.get("checksum") != (checksum or self.checksum(path)):
             return None
         # Asked last. If somebody switches meanwhile, the file gets a version too
         # many, and not one too few.
@@ -4135,11 +4140,14 @@ class ArtifactManager:
         now, and a sub-agent that goes on by itself never does. ``arrived`` has what
         came in while the agent waited, with the checksums on the job's record. One
         that has none there could not be read.
+
+        What has failed can be files of another job. Nothing tells what that has left
+        in them, and an empty checksum says so: it is not the one of any bytes.
         """
         with self._baseline_lock:
             announced = dict(getattr(before, "collected", {}))
         failed = [path for path, identity in announced.items() if identity is None]
-        return {path: arrived.get(path) for path in failed} | {
+        return {path: arrived.get(path) or "" for path in failed} | {
             path: checksum
             for path, checksum in arrived.items()
             if path not in announced and checksum is not None
@@ -4166,19 +4174,25 @@ class ArtifactManager:
         others = compute_tasks.files_of_another_poll(before, after, outcome)
         return {**dict.fromkeys(mine), **self.left_unregistered(before, others)}
 
-    def _a_run_will_list(self, workspace: Path, path: str) -> bool:
-        """Whether a run puts this file on the list, as it is now, when it ends."""
+    def _a_run_will_list(
+        self, workspace: Path, path: str, identity: WorkspaceFileState
+    ) -> bool:
+        """Whether a run puts this file on the list when it ends.
+
+        ``identity`` is what the file is now. The rule is that of ``_changed_since``,
+        for a single file.
+        """
         key = self._claim_workspace_key(workspace)
-        identity = self._live_fingerprint(Path(path))
-        now = {path: identity} if identity is not None else {}
         with self._baseline_lock:
-            runs = [
-                run for run in self._open_baselines.values() if run.workspace == key
-            ]
-        return any(
-            path in (run.lists if run.over else self._changed_since(run, now))
-            for run in runs
-        )
+            return any(
+                (
+                    path in run.lists
+                    if run.over
+                    else identity not in (run.get(path), run.collected.get(path))
+                )
+                for run in self._open_baselines.values()
+                if run.workspace == key
+            )
 
     def files_in(self, workspace: Path, folder: str) -> WorkspaceSnapshot:
         """The identity of every file in one folder of the workspace.
@@ -4871,12 +4885,13 @@ class ArtifactManager:
         cell_failed: bool = False,
         producer_for_path: Callable[[Path], str | None] | None = None,
         only: Container[str] | None = None,
-        frozen_files: dict[str, FrozenCaptureSnapshot] | None = None,
+        came_with: Mapping[str, str] | None = None,
     ) -> CaptureResult:
         """Register the files a Cell changed, or ``only`` the ones named.
 
-        ``frozen_files`` has the bytes to register for some of them, by file name.
-        Each is taken out when it is registered.
+        ``came_with`` has the checksums that files of a remote job came with, by path.
+        They are the ones that somebody else brought in, and each is looked at once
+        more when it is registered (see :meth:`_take`).
 
         ``producer_for_path`` (H-76) names, per changed file, a delegated
         child frame whose own kernel wrote it; that file is registered under
@@ -4887,6 +4902,7 @@ class ArtifactManager:
         :func:`keep_run_evidence`), and only its own files say so.
         ``drain_remote_provenance`` gives what no run asked for.
         """
+        came_with = came_with or {}
         receipt_map = (
             artifact_receipt_map(artifact_receipts.values())
             if artifact_receipts
@@ -4963,7 +4979,7 @@ class ArtifactManager:
         # an exact-evidence failure into a partially published Cell.  This is
         # independent of Stage 1 trusted delivery; Stage 10/11 receipts must
         # never fall back to a mutable live-path snapshot when that flag is off.
-        frozen_receipts = {} if frozen_files is None else frozen_files
+        frozen_receipts: dict[str, FrozenCaptureSnapshot] = {}
         try:
             for filename, receipt in receipt_map.items():
                 try:
@@ -5099,6 +5115,11 @@ class ArtifactManager:
                     )
                     if listed and not receipt:
                         continue
+                    came_as = came_with.get(raw)
+                    if came_as is not None:
+                        due, frozen = self._take(session, path, came_as)
+                        if not due:
+                            continue
                     metadata = self.register_file(
                         session,
                         path,
@@ -5121,9 +5142,14 @@ class ArtifactManager:
                     if check is not None:
                         # G-99: shown on the figure's thumbnail in the card.
                         metadata["figure_check"] = check
+                    # What a kernel has staged under this name belongs to what it drew
+                    # itself, and not to the bytes that a remote job left.
+                    drawn_here = metadata.get("version_id") and (
+                        came_as is None or metadata.get("checksum") != came_as
+                    )
                     # H-21: a raster image the Cell saved itself has a twin
                     # when its savefig staged one (`stage_vector_twin`).
-                    if metadata.get("version_id") and (
+                    if drawn_here and (
                         relative in figure_set
                         or relative.lower().endswith(_RASTER_TWIN_SUFFIXES)
                     ):
@@ -5134,7 +5160,7 @@ class ArtifactManager:
                             metadata["vector_twin"] = twin
                     # H-90: a PDF figure the Cell saved has a first-page PNG
                     # when its savefig staged one (`stage_page_preview`).
-                    if metadata.get("version_id") and relative.lower().endswith(".pdf"):
+                    if drawn_here and relative.lower().endswith(".pdf"):
                         preview = self.attach_page_preview(
                             str(metadata["version_id"]), session.workspace, relative
                         )
@@ -5184,10 +5210,8 @@ class ArtifactManager:
         version. Only a receipt has something to add to it.
 
         For what somebody else brought in, ``paths`` has the checksum that each file
-        came with. A Cell may be writing to them by now, so the bytes are taken first
-        and compared then. If they are the job's, they are registered, whatever is
-        written to the file afterwards. If not, the file is left to the run that will
-        list it, and registered as it is when there is none.
+        came with. A Cell may be writing to them by now. What it has changed is left to
+        it (see :meth:`_not_left_to_a_run` and :meth:`_take`).
 
         Nothing is registered for a session that was deleted while they were on their
         way. They would be on its project's list without a session to belong to. They
@@ -5209,11 +5233,6 @@ class ArtifactManager:
             # Most polls find that the job is still running. Finding nothing in a
             # large workspace takes as long as finding something.
             return CaptureResult([], [], [])
-        frozen: dict[str, FrozenCaptureSnapshot] = {}
-
-        def discard_frozen() -> None:
-            while frozen:
-                frozen.popitem()[1].path.unlink(missing_ok=True)
 
         def register(receipts: Mapping[str, Mapping[str, Any]]) -> CaptureResult:
             return self.capture(
@@ -5223,21 +5242,14 @@ class ArtifactManager:
                 {},
                 emit,
                 language="native",
-                only=self._unlisted(session, mine.keys() - listed, receipts),
+                only=self._unlisted(session, mine, receipts),
                 artifact_receipts=receipts,
-                frozen_files=frozen,
+                came_with={p: was for p, was in collected.items() if was is not None},
             )
 
         try:
             with self._only_one_registers(set(collected)):
-                # What a run writes to one of them after this is its own work.
-                there = {path: self._live_fingerprint(Path(path)) for path in collected}
-                listed, left = self._freeze_as_they_came(session, collected, frozen)
-                mine = {
-                    path: identity
-                    for path, identity in there.items()
-                    if identity is not None and path not in left
-                }
+                mine = self._not_left_to_a_run(session, collected)
                 with self._kept_from_runs(session.workspace, mine):
                     try:
                         return register(artifact_receipts or {})
@@ -5245,43 +5257,81 @@ class ArtifactManager:
                         if not artifact_receipts:
                             raise
                         unproven = error
-                        discard_frozen()
                         register({})
         finally:
-            discard_frozen()
             if self.store.get_frame(session.root_frame_id) is None:
                 self._unregister_deleted(session.root_frame_id)
         raise unproven
 
-    def _freeze_as_they_came(
-        self,
-        session: ArtifactSession,
-        collected: Mapping[str, str | None],
-        frozen: dict[str, FrozenCaptureSnapshot],
-    ) -> tuple[set[str], set[str]]:
-        """Take the bytes of the files that came with a checksum, into ``frozen``.
+    def _not_left_to_a_run(
+        self, session: ArtifactSession, collected: Mapping[str, str | None]
+    ) -> WorkspaceSnapshot:
+        """The files to register after a poll, and what each of them is now.
 
-        Returns the ones not to register: those that the list has already, and those
-        that have other bytes by now and that a run will list.
+        ``collected`` has a checksum for each one that somebody else brought in. If it
+        has other bytes by now, and the run that wrote them will list it, that run is
+        not told that somebody takes care of it.
         """
-        listed: set[str] = set()
-        left: set[str] = set()
-        for path in sorted(collected):
-            if collected[path] is None:
+        mine: WorkspaceSnapshot = {}
+        for path, came_as in collected.items():
+            # What a run writes to it after this is its own work.
+            identity = self._live_fingerprint(Path(path))
+            if identity is None:
                 continue
-            if not self._unlisted(session, {path}, ()):
-                listed.add(path)
-                continue
-            name = os.path.relpath(path, session.workspace)
+            if came_as is not None and self._a_run_will_list(
+                session.workspace, path, identity
+            ):
+                try:
+                    if self.checksum(Path(path)) != came_as:
+                        continue
+                except OSError:  # it is gone, or cannot be read
+                    continue
+            mine[path] = identity
+        return mine
+
+    def _take(
+        self, session: ArtifactSession, path: Path, came_as: str
+    ) -> tuple[bool, FrozenCaptureSnapshot | None]:
+        """Whether to register a file that somebody else brought in, and its bytes.
+
+        Registering many files takes seconds, and a Cell may write to one meanwhile. So
+        the bytes are taken right before, and compared with the checksum that the file
+        came with. If they are the job's, they are registered, whatever is written to
+        the file afterwards. If not, the file is left to the run that will list it, and
+        registered as it is when there is none.
+
+        Somebody may have listed these bytes by now. And as long as somebody goes on
+        writing to the file, it has nothing that could be registered.
+        """
+        name = str(path.relative_to(session.workspace))
+        for _attempt in range(3):
+            there = self._live_fingerprint(path)
+            if there is None:
+                return False, None
             try:
-                frozen[name] = self.freeze_capture_snapshot(name, Path(path))
-            except OSError:  # it is gone, or somebody is writing to it right now
-                as_it_came = False
-            else:
-                as_it_came = frozen[name].checksum == collected[path]
-            if not as_it_came and self._a_run_will_list(session.workspace, path):
-                left.add(path)
-        return listed, left
+                frozen = self.freeze_capture_snapshot(name, path)
+                break
+            except OSError:
+                if there == self._live_fingerprint(path):
+                    # Nobody writes to it. It cannot be read, or there is no room for a
+                    # copy, which is dealt with where any file is registered.
+                    return True, None
+        else:
+            return False, None
+        due = False
+        try:
+            if frozen.checksum != came_as:
+                # What it is now, because it may have changed right before the copy.
+                now = self._live_fingerprint(path)
+                if now is None or self._a_run_will_list(
+                    session.workspace, str(path), now
+                ):
+                    return False, None
+            due = self._listed_version(session, path, frozen.checksum) is None
+            return due, frozen if due else None
+        finally:
+            if not due:
+                frozen.path.unlink(missing_ok=True)
 
     def _unlisted(
         self, session: ArtifactSession, paths: Iterable[str], receipts: Container[str]
