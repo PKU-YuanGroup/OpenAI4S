@@ -1,5 +1,6 @@
 /** Projects: menu, modal, research view. app.js:6767-6913, 6840-6861. */
 
+import { showNotice } from "../chrome/dialog";
 import { publicText } from "../scrub/scrub";
 import { actionTimelineCard } from "../timeline/island";
 import type { TimelineGroup } from "../timeline/types";
@@ -624,6 +625,8 @@ export async function deleteProject(id: string): Promise<void> {
   } catch (e) {
     const text = deletionRefusalText(id, e);
     if (shown()) showProjectModalError(text);
+    // The status line belongs to a session, and the start page hides it.
+    else if ($("#workspace")?.classList.contains("hidden")) void showNotice(text);
     else hint(text, true);
   } finally {
     if (btn) {

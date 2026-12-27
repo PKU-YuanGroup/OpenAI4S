@@ -372,7 +372,9 @@ What else changes:
   settings now gives this reason in the interface's language, with the way to
   delete the project all the same: remove the path of the project folder, press
   Save, then delete. The files in the folder are kept. In 1.0.4 the dialog covered
-  the reason, so Delete seemed to do nothing.
+  the reason, so Delete seemed to do nothing. While the folder of one project did
+  not answer, for example on a network drive, 1.0.4 also refused to delete any
+  other session or project. One without a project folder is now deleted at once.
 - **Stopping a kernel.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
@@ -409,7 +411,9 @@ What else changes:
   names no longer stops the page for seconds. The columns stand in the order of
   the file. 1.0.4 put names that are whole numbers first, in the viewer and, for
   JSON, on the card: `gene,0,24` was drawn as `0, 24, gene`, and a table with 100
-  or more numbered samples opened without its `gene` column. In Markdown, a code
+  or more numbered samples opened without its `gene` column. The card of a JSON
+  table counts every column, as the viewer does; 1.0.4 counted those of the first
+  record. In Markdown, a code
   span inside a formula keeps its text; 1.0.4 drew a placeholder in its place,
   and a link with such a formula in its address led elsewhere.
 - **Diagnostics.** The page shows what the app's network policy does with a
@@ -426,7 +430,8 @@ What else changes:
   reason. A sub-agent's own notebook now lists the files its Cells wrote, and
   its clean form embeds the images among them whose names end in .png, .jpg,
   .jpeg, .gif or .svg, within the usual size limits; other files are listed by
-  name.
+  name. The Markdown form calls each Cell by its number in the Notebook; on a
+  branch, 1.0.4 counted them from 1.
 - **What an API client sees change.**
   `POST /frames/{fid}/compute/tasks/{job_id}/cancel` answers 409
   `already_terminal`, with how the job ended in `task`, for a job of this

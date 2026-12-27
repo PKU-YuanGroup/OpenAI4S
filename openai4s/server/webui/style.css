@@ -2051,6 +2051,7 @@ html[data-theme="dark"] .solid-btn:disabled{background:var(--bg-300);color:var(-
 .outline-btn.small{height:30px;padding:0 10px;font-size:13px}
 .outline-btn.danger{color:var(--danger);border-color:var(--danger)}
 .outline-btn.danger:hover{background:var(--danger-bg)}
+.outline-btn.danger:disabled{color:var(--text-400);border-color:var(--border-btn);background:var(--bg)}
 .icon-ghost{border-radius:var(--radius);color:var(--text-000)}
 .icon-ghost:hover{background:var(--bg-200);color:var(--text-000)}
 .approve-btn{justify-content:center;height:36px;padding:0 16px;border-radius:var(--radius);background:var(--clay);font-size:14px;font-weight:500}

@@ -20,6 +20,7 @@ vi.mock("./load", () => ({
   normalizeProjectQuery: (q: string) => q, sessionListScope: vi.fn(),
 }));
 vi.mock("./chrome", () => ({ hint: vi.fn(), reportFailure: vi.fn() }));
+vi.mock("../chrome/dialog", async (original) => ({ ...(await original<object>()), showNotice: vi.fn(async () => undefined) }));
 vi.mock("../messages/open", () => ({ openConversation: vi.fn(), recoverConversation: vi.fn(async () => undefined) }));
 
 import { LANG, setLang, t } from "../../i18n";
@@ -47,6 +48,7 @@ import { beginNavigation } from "./navigation";
 import { _openGen, currentId, folders, openedFrameId, project, projects, sessions } from "../../stores/session";
 import { recoverConversation } from "../messages/open";
 import { hint } from "./chrome";
+import { showNotice } from "../chrome/dialog";
 import { showDashboard } from "./dashboard";
 import { newSession } from "./conversation";
 import { _modalMode } from "../../stores/ui";
@@ -143,7 +145,7 @@ beforeEach(() => {
   nodes = Object.fromEntries([
     "#modal", "#modal-body", "#modal-title", "#modal-download", "#proj-modal", "#pm-folder", "#pm-folder-picker",
     "#pm-name", "#pm-desc", "#pm-ctx", "#pm-create", "#pm-delete", "#pm-error", "#proj-modal .modal-head span",
-    "#proj-menu", "#proj-folder-path", "#proj-current",
+    "#proj-menu", "#proj-folder-path", "#proj-current", "#workspace",
   ].map((key) => [key, new Node()]));
   stubDom();
   binds.newSession = vi.fn();
@@ -1250,6 +1252,7 @@ describe("deleting a project from its settings", () => {
 
   beforeEach(() => {
     vi.mocked(showDashboard).mockClear();
+    vi.mocked(showNotice).mockClear();
     project.value = "p";
     projects.value = [{ project_id: "p", name: "Research", folder_path: "/research" }];
     openProjectModal({ project_id: "p", name: "Research", folder_path: "/research" });
@@ -1348,6 +1351,17 @@ describe("deleting a project from its settings", () => {
     expect(hint).toHaveBeenCalledExactlyOnceWith(otherText(), true);
     expect(reason().textContent).toBe("");
     expect(button().focus).not.toHaveBeenCalled();
+  });
+
+  // Saving the history can take ten seconds, which is time enough to go home.
+  it("reports a refusal in a dialog of its own on the start page, which hides the status line", async () => {
+    const { answer, deleting } = holdDeletion();
+    closeProjectModal();
+    nodes["#workspace"]!.classList.add("hidden");
+    answer.reject(other());
+    await deleting;
+    expect(showNotice).toHaveBeenCalledExactlyOnceWith(otherText());
+    expect(hint).not.toHaveBeenCalled();
   });
 
   it.each([
