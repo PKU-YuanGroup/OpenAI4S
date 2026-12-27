@@ -571,14 +571,22 @@ What else changes:
   and upload (`423`), also after a restart. It works now, and the page names the file
   that is not there. A session that 1.0.4 left like this takes messages and Cells
   again after the upgrade.
-- **Uploading a file whose name another branch has.** In 1.0.4 and earlier, the
-  upload failed (`upload commit failed`) when another branch of the session had
-  got a file of that name after the two had parted. So did uploading a file again
-  after a revert had taken it back. From then on OpenAI4S did not start any more
-  and said `artifact upload recovery could not be verified`. Such an upload now
-  goes through, and the other branch keeps its own file. If your OpenAI4S does
-  not start for this reason, it starts after the upgrade, and you have nothing
-  else to do. The file of the failed upload was not kept: upload it again.
+- **Uploads that kept OpenAI4S from starting.** In 1.0.4 and earlier, OpenAI4S
+  could refuse to start after a file had been uploaded or edited on the page. It
+  said `artifact upload recovery could not be verified`. This was the end of an
+  upload (`upload commit failed`) when another branch of the session had got a file
+  of that name after the two had parted, or when a revert had taken the file back.
+  It also came from a very long name, on Linux of about 75 Chinese characters or
+  226 letters, from a program that was still writing to the file that was replaced,
+  and from an upload that was interrupted when that file had been changed since its
+  last version. Such uploads go through now, and another branch keeps its own file.
+  If your OpenAI4S does not start for this reason, it starts after the upgrade: an
+  upload that was interrupted is completed or taken back, and a file that a program
+  has put there or written to meanwhile is kept. Should a damaged record still keep
+  it from starting, `openai4s serve` names that file and says what to do. The file
+  of an upload that failed was not kept: upload it again. On a Mac, uploading
+  `Late.txt` where the session has a `late.txt` now makes a new version of it;
+  1.0.4 listed two files for the one on the disk.
 - **Dataclasses in a Cell.** In a Python Cell, `@dataclass` on a class with a field
   such as `x: int` always failed with `AttributeError: 'NoneType' object has no
   attribute '__dict__'`. It works now. Annotations in a Cell are still text, as after
