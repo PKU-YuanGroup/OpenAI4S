@@ -6239,6 +6239,11 @@ class SessionRunner:
                 control=self.session_domain.recovery,
                 cas=self.session_domain.cas,
                 checkpoint=self.store.get_session_checkpoint,
+                cell_checkpoint=lambda cell_id: (
+                    self.store.get_session_checkpoint_for_source(
+                        st.root_frame_id, source_kind="cell", source_id=cell_id
+                    )
+                ),
                 artifact_version=self.store.version_meta,
                 dispatcher=lambda: self._ensure_runtime(st),
                 python_runtime=python_runtime,
