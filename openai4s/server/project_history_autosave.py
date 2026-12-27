@@ -41,9 +41,10 @@ class ProjectHistoryAutosave:
     much later, or never. So one thread sorts the queue, reading the DB and no
     folder, and each project is saved by a thread of its own, its lane. Lanes
     take turns, or a sweep over many projects would slow every request down.
-    A save that does not come back loses its turn, a project that a request
-    waits for needs none, and what became of a save is kept only while the
-    project is still linked to the folder it was saved to.
+    A save that does not come back loses its turn. A project that a request
+    waits for needs none; while the daemon closes no project needs one. What
+    became of a save is kept only while the project is still linked to the
+    folder it was saved to.
     """
 
     EVENTS = frozenset(
@@ -82,6 +83,7 @@ class ProjectHistoryAutosave:
         self._sorted = 0
         self._due = 0.0
         self._immediate = False
+        self._closing = False
         self._stopping = False
         self._thread: threading.Thread | None = None
         # A lane is listed for as long as its thread runs, so a folder that
@@ -479,7 +481,9 @@ class ProjectHistoryAutosave:
 
     def _take_turn(self, lane: _Lane) -> None:
         with self._condition:
-            while all(lane.project_id != pid for pid, _places in self._awaited):
+            while not self._closing and all(
+                lane.project_id != pid for pid, _places in self._awaited
+            ):
                 remaining = self._turn_ends - time.monotonic()
                 if self._turn is None or remaining <= 0:
                     self._turn = lane
@@ -617,6 +621,7 @@ class ProjectHistoryAutosave:
         workspaces: dict[str, tuple[Path, str]] | None = None,
     ) -> None:
         with self._condition:
+            self._closing = True
             sequence = self._enqueue("all", "", immediate=True)
             self._wait(sequence, timeout, workspaces=workspaces)
             self._stopping = True

@@ -811,8 +811,10 @@ def test_shutdown_saves_the_rest_and_reports_only_what_did_not_answer(monkeypatc
         autosave.schedule_session("a-1")
         assert service.reached.wait(10)
         closing.start()
-        clock.advance(5)
+        # They do not take turns any more: no time passes for them.
         assert service.saved(("/b", "b-1"), ("/b", "b-2"))
+        # What a window deletes meanwhile is still saved.
+        assert autosave.flush_session("b-1")["state"] == "saved"
         # Nothing but the folder of `a` is waited for now, and not for ever.
         with autosave._condition:
             assert autosave._condition.wait_for(
