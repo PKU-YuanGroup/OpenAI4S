@@ -7,8 +7,10 @@ import os
 import signal
 import stat
 import sys
+import threading
 import time
 import warnings
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -537,11 +539,20 @@ def test_team_bwrap_rejects_invalid_bounded_info_report(tmp_path, report, failur
     sandbox = _team_interrupt_sandbox(tmp_path)
     sandbox.wrap_command(["/bin/true"])
     (info_fd,) = sandbox.popen_pass_fds()
-    os.write(info_fd, report)
 
+    # bubblewrap writes while the host reads. On macOS a pipe holds 512 bytes once
+    # the machine has many of them, so nothing longer can be written beforehand.
+    def write(descriptor):
+        with os.fdopen(descriptor, "wb", buffering=0) as pipe, suppress(OSError):
+            pipe.write(report)
+
+    writer = threading.Thread(target=write, args=(os.dup(info_fd),), daemon=True)
+    writer.start()
     with pytest.raises(SandboxUnavailableError, match=failure):
         sandbox.adopt_process(4100)
     sandbox.close()
+    writer.join(10)
+    assert not writer.is_alive()
 
 
 def test_team_bwrap_info_timeout_and_missing_pidfd_fail_closed(monkeypatch, tmp_path):
