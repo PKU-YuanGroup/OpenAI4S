@@ -606,7 +606,7 @@
       "tests": "tests/test_artifact_scope_closure.py,tests/test_artifact_mutation_service.py,tests/test_materialisation_atomicity.py,tests/test_model_profile_identity.py,tests/test_compute_owner_and_harvest.py,tests/test_upload_scope_resolution.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "55ebe7e2d13e8fd405b546c44404d2515f24cae14fdde1fc20534fe76271c220"
+      "evidence_digest": "0a5e27119c621234ef1b8d5d9b3c66116e39a3e7fa673d06313ff5637d27a602"
     },
     {
       "source": "R6",
