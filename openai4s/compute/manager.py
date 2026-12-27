@@ -4641,9 +4641,10 @@ class ComputeManager:
             # Empty, it is all that the wrapper could do. It has ended then. Without it,
             # the wrapper is late, or could make no file, or there is no bash to run it.
             # `stopped` keeps one from starting that is late and only seems to have ended.
-            # If the directory is gone, the job has run: it has deleted that.
+            # If the directory is gone, or has an exit code in it, the job has run: it
+            # has deleted the rest. The code is there before the wrapper ends.
             f"if [ -d {own} ] && [ ! -s {own}/pgid ] && {{ [ -e {own}/pgid ] || "
-            '! kill -0 "$_o4s_bg" 2>/dev/null; }; then '
+            f'! kill -0 "$_o4s_bg" 2>/dev/null; }} && [ ! -e {own}/rc ]; then '
             f"touch {own}/stopped 2>/dev/null || :; [ -s {own}/pgid ] || {{ "
             "echo 'openai4s: this host could not write down the numbers of the job "
             "(its disk may be full, or it has no bash), so the job was not started' "

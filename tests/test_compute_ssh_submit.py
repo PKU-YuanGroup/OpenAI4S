@@ -432,6 +432,20 @@ def test_a_job_that_deletes_everything_at_once_has_been_started(client, lab):
     assert body["task"]["termination_reason"] == states.REASON_NO_EXIT_CODE
 
 
+def test_a_job_that_deletes_every_file_at_once_has_been_started_too(client, lab):
+    """The directories stay, and the exit code that comes into one of them says that the
+    command has run."""
+    lab.changes.append(
+        lambda script: script.replace("sleep 1; _o4s_n=", "sleep 0.2; _o4s_n=")
+    )
+    frame = client.session()
+    command = "echo once >> ../../log.txt; find ../../.openai4s-jobs -type f -delete"
+    job_id = _submit(client, frame, command)
+    assert (lab.home / "log.txt").read_text() == "once\n"
+    status, task = _refresh(client, frame, job_id)
+    assert (status, task["status"], task["exit_code"]) == (200, states.SUCCEEDED, 0)
+
+
 def _hangs(script, run):
     return _Line(run(), until=b"OPENAI4S_READY", silent=True)
 
