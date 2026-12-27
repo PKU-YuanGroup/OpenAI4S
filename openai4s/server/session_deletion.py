@@ -7,20 +7,52 @@ import os
 import re
 import shutil
 import stat
-from collections.abc import Callable, Iterable, Mapping
+import traceback
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol
 
 from openai4s import egress
 from openai4s.host.data import kernel_artifact_input_dir
 from openai4s.server.artifacts import SNAPSHOT_SIDECAR_SUFFIXES
-from openai4s.server.errors import NotASessionRoot
+from openai4s.server.errors import GatewayError, NotASessionRoot
 from openai4s.storage.snapshots import WorkspaceCAS
 from openai4s.tools.dynamic_scopes import DynamicScopeStore
+
+#: How many places a refusal names. `live_jobs` always counts all of them.
+MAX_JOB_PLACES = 10
+
+
+def leaves_remote_jobs(query: Mapping[str, Any]) -> bool:
+    """Whether a DELETE says ``?leave_remote_jobs=1``: its remote jobs may go on."""
+
+    value = (query.get("leave_remote_jobs") or [""])[0]
+    return str(value).strip().lower() in {"1", "true", "yes"}
+
+
+def branch_workspace(workspace_root: Path, root_frame_id: str, branch_id: str) -> Path:
+    """Where a branch has its files. Makes no folder.
+
+    The main line, whose id is the session's own, has the session's folder. The path
+    is also what its remote jobs are recorded under, so there is one formula for it.
+    """
+
+    if branch_id == root_frame_id:
+        return workspace_root / root_frame_id
+    root_key = hashlib.sha256(root_frame_id.encode("utf-8")).hexdigest()[:24]
+    branch_key = hashlib.sha256(branch_id.encode("utf-8")).hexdigest()[:24]
+    return workspace_root / ".branches" / root_key / branch_key
 
 
 class SessionDeletionStore(Protocol):
     def get_frame(self, frame_id: str) -> dict | None: ...
+
+    def list_session_branches(self, root_frame_id: str) -> list[dict]: ...
+
+    def live_compute_jobs(
+        self, owner_key: str | None = None, scoped: bool = False
+    ) -> list[dict]: ...
 
     def project_session_ids(self, project_id: str) -> list[str]: ...
 
@@ -42,6 +74,7 @@ class SessionDeletionService:
         cas: WorkspaceCAS,
         drop_runtime: Callable[[str, str], Any],
         drop_resume_window: Callable[[str], Any],
+        resume_session: Callable[[str, str], Any] | None = None,
         revoke_shares: Callable[[str], Any] | None = None,
         release_compute: Callable[[str], Any] | None = None,
         cleanup_frameless_uploads: bool = False,
@@ -55,6 +88,9 @@ class SessionDeletionService:
         )
         self._drop_runtime = drop_runtime
         self._drop_resume_window = drop_resume_window
+        # `drop_runtime` leaves a session that takes no more work. One that is not
+        # deleted after all needs this, or nothing runs in it until a restart.
+        self._resume_session = resume_session or (lambda _root_frame_id, _reason: None)
         self._revoke_shares = revoke_shares or (lambda _root_frame_id: None)
         # A deleted session's cluster resource is not deleted with it. The
         # workload is a durable row with a job behind it, and dropping the
@@ -71,8 +107,125 @@ class SessionDeletionService:
         # default instead of unlinking a shared uploads basename concurrently.
         self.cleanup_frameless_uploads = bool(cleanup_frameless_uploads)
 
+    def refuse_while_jobs_run(
+        self,
+        root_frame_ids: Iterable[str],
+        *,
+        branch_id: str | None = None,
+        may_name: Callable[[str], bool] | None = None,
+    ) -> None:
+        """Say once, before a deletion, that remote jobs in there may still run.
+
+        A deletion does not reach them: an ssh job goes on, a rented sandbox goes on
+        billing, and only the branch that submitted a job lists it, can stop it and
+        collects its files. So the caller is told how many there are and where, and
+        decides. A job that can never be shown to have ended must not keep a session
+        for good, so a request that says ``leave_remote_jobs=1`` does not come here.
+
+        It counts the jobs that these sessions list on any of their branches, or with
+        ``branch_id`` on that branch. Two kinds are on no list with or without the
+        deletion and do not count: those of a branch that was deleted earlier, whose
+        deletion told of them, and those of a sub-agent with a folder of its own
+        (``OPENAI4S_DELEGATION_PRIVATE_SCRATCH``, off by default).
+
+        ``may_name`` says whether the caller may see a session. The jobs of one they
+        may not see count, since they would be left as well, but it is not named.
+        """
+
+        try:
+            places = self._places_with_live_jobs(root_frame_ids, branch_id)
+        except Exception as error:  # noqa: BLE001 - unreadable is not "no jobs"
+            raise GatewayError(
+                503,
+                "nothing was deleted: the record of remote jobs could not be read, so "
+                "whether any still run there is not known; try again, or send the "
+                "request again with ?leave_remote_jobs=1",
+                "compute_record_unavailable",
+            ) from error
+        live = sum(place["live_jobs"] for place in places)
+        if not live:
+            return
+        named = [
+            place for place in places if not may_name or may_name(place["frame_id"])
+        ]
+        raise GatewayError(
+            409,
+            f"nothing was deleted: {live} remote job{'' if live == 1 else 's'} may "
+            "still be running there. Deleting does not stop a remote job: it goes on, "
+            "a rented sandbox goes on billing, and nothing here can list it, stop it "
+            "or collect its files any more. To stop one, cancel it while its branch "
+            "is open. To delete all the same, send the request again with "
+            "?leave_remote_jobs=1",
+            "remote_jobs_running",
+            details={"live_jobs": live, "places": named[:MAX_JOB_PLACES]},
+        )
+
+    def _places_with_live_jobs(
+        self, root_frame_ids: Iterable[str], branch_id: str | None
+    ) -> list[dict[str, Any]]:
+        """Each branch of these sessions with live jobs, and how many it has.
+
+        The repository decides whose a job is: it compares folders, not only their
+        paths. Reading all live jobs once first, of which there are mostly none, saves
+        a query for every branch of a large project.
+        """
+
+        folders = {
+            os.path.basename(str(job.get("owner_key") or ""))
+            for job in self.store.live_compute_jobs()
+        }
+        places: list[dict[str, Any]] = []
+        if not folders:
+            return places
+        for root in root_frame_ids:
+            branches = {root: None} | {
+                str(row["branch_id"]): row.get("name")
+                for row in self.store.list_session_branches(root)
+                if not row.get("deleted_at")
+            }
+            for branch, branch_name in branches.items():
+                folder = branch_workspace(self.workspace_root, root, branch)
+                if folder.name not in folders or branch_id not in (None, branch):
+                    continue
+                jobs = self.store.live_compute_jobs(str(folder), scoped=True)
+                if not jobs:
+                    continue
+                frame = self.store.get_frame(root) or {}
+                name = frame.get("name") or frame.get("task_summary")
+                places.append(
+                    {
+                        "frame_id": root,
+                        "frame_name": str(name)[:160] if name else None,
+                        "branch_id": branch,
+                        "branch_name": branch_name or None,
+                        "live_jobs": len(jobs),
+                        "providers": sorted({str(job["provider"]) for job in jobs}),
+                    }
+                )
+        return places
+
+    @contextmanager
+    def _resumed_unless_deleted(
+        self, root_frame_ids: Iterable[str], reason: str
+    ) -> Iterator[None]:
+        """Sessions that this stops and then does not delete can be used again."""
+
+        try:
+            yield
+        except BaseException:
+            for root_frame_id in root_frame_ids:
+                try:
+                    self._resume_session(root_frame_id, reason)
+                except Exception:  # noqa: BLE001 - the next session needs it as well
+                    traceback.print_exc()
+            raise
+
     def delete_session(
-        self, root_frame_id: str, *, reason: str = "frame_deleted"
+        self,
+        root_frame_id: str,
+        *,
+        reason: str = "frame_deleted",
+        leave_remote_jobs: bool = False,
     ) -> dict[str, Any]:
         frame = self.store.get_frame(root_frame_id)
         if frame is not None:
@@ -80,28 +233,46 @@ class SessionDeletionService:
             if canonical != root_frame_id:
                 # R3-RUN-4: `DELETE /frames/{child}` answered 500.
                 raise NotASessionRoot("session deletion requires a root frame id")
-            self._drop_runtime(root_frame_id, reason)
-        self._release_compute_safe(root_frame_id)
-        self._revoke_shares_safe(root_frame_id)
-        result = self.store.delete_frame(root_frame_id)
+            if not leave_remote_jobs:
+                self.refuse_while_jobs_run([root_frame_id])
+        with self._resumed_unless_deleted([root_frame_id], reason):
+            if frame is not None:
+                self._drop_runtime(root_frame_id, reason)
+                if not leave_remote_jobs:
+                    # A Cell that ran until then may have submitted one more.
+                    self.refuse_while_jobs_run([root_frame_id])
+            self._release_compute_safe(root_frame_id)
+            self._revoke_shares_safe(root_frame_id)
+            result = self.store.delete_frame(root_frame_id)
         cleanup = self._cleanup(result)
         self._drop_resume_window(root_frame_id)
         egress.forget_session(root_frame_id)
         return {"ok": True, **cleanup}
 
     def delete_project(
-        self, project_id: str, *, reason: str = "project_deleted"
+        self,
+        project_id: str,
+        *,
+        reason: str = "project_deleted",
+        leave_remote_jobs: bool = False,
+        may_name: Callable[[str], bool] | None = None,
     ) -> dict[str, Any]:
         roots = self.store.project_session_ids(project_id)
+        if not leave_remote_jobs:
+            self.refuse_while_jobs_run(roots, may_name=may_name)
         # `drop_runtime` may refuse (the Gateway archives each session first).
         # Finish every refusable step before releasing compute or revoking a
         # share, so a refusal on a later root leaves earlier ones intact.
-        for root_frame_id in roots:
-            self._drop_runtime(root_frame_id, reason)
-        for root_frame_id in roots:
-            self._release_compute_safe(root_frame_id)
-            self._revoke_shares_safe(root_frame_id)
-        result = self.store.delete_project(project_id)
+        with self._resumed_unless_deleted(roots, reason):
+            for root_frame_id in roots:
+                self._drop_runtime(root_frame_id, reason)
+            if not leave_remote_jobs:
+                # As for one session: a Cell may have submitted one more until then.
+                self.refuse_while_jobs_run(roots, may_name=may_name)
+            for root_frame_id in roots:
+                self._release_compute_safe(root_frame_id)
+                self._revoke_shares_safe(root_frame_id)
+            result = self.store.delete_project(project_id)
         deleted_roots = tuple(
             dict.fromkeys(
                 str(value) for value in result.get("root_frame_ids", ()) if value
@@ -424,4 +595,10 @@ class SessionDeletionService:
             return False
 
 
-__all__ = ["SessionDeletionService", "SessionDeletionStore"]
+__all__ = [
+    "MAX_JOB_PLACES",
+    "SessionDeletionService",
+    "SessionDeletionStore",
+    "branch_workspace",
+    "leaves_remote_jobs",
+]

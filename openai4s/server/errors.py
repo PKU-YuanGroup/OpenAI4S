@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import sys
 import traceback
+from collections.abc import Mapping
 from typing import Any
 
 from openai4s.observability import (
@@ -53,13 +54,22 @@ class GatewayError(Exception):
     """An HTTP failure with a status, a human message, and an optional stable
     machine code. ``error_code`` overrides the status-derived default when a
     single status covers genuinely different failures a client must tell
-    apart."""
+    apart. ``details`` are further fields of the body, for a client that has to
+    say in its own words what the message says in English."""
 
-    def __init__(self, code: int, message: str, error_code: str | None = None):
+    def __init__(
+        self,
+        code: int,
+        message: str,
+        error_code: str | None = None,
+        *,
+        details: Mapping[str, Any] | None = None,
+    ):
         super().__init__(message)
         self.code = code
         self.message = message
         self.error_code = error_code
+        self.details = dict(details or {})
 
 
 class NotASessionRoot(GatewayError, ValueError):
@@ -73,6 +83,18 @@ class NotASessionRoot(GatewayError, ValueError):
 
     def __init__(self, message: str):
         super().__init__(404, message, "not_a_session_root")
+
+
+def _cancelled_in_the_queue(error: BaseException) -> bool:
+    """Whether a request never got its turn: its session's queue was emptied
+    by a Stop, or closed with the session.
+
+    Only the exact types. A `KernelCancellation` is an `ExecutionCancelled` too,
+    but it ends work that had begun.
+    """
+    from openai4s.execution import CoordinatorClosed, ExecutionCancelled
+
+    return type(error) in (ExecutionCancelled, CoordinatorClosed)
 
 
 def expected_refusal(error: BaseException) -> str | None:
@@ -93,6 +115,8 @@ def expected_refusal(error: BaseException) -> str | None:
             code = error.error_code or error_code_for(status)
             return f"{status} {code}: {error.message}"
         return None
+    if _cancelled_in_the_queue(error):
+        return f"409 {EXECUTION_CANCELLED_CODE}: {EXECUTION_CANCELLED_MESSAGE}"
     from openai4s.llm.models import MissingCredentialError
 
     if isinstance(error, MissingCredentialError):
@@ -122,7 +146,7 @@ def gateway_error_payload(error: GatewayError) -> dict:
     conversion exactly: a second copy of this two-line shape is how a captured
     error contract comes to describe a body the server does not send.
     """
-    payload = {"error": error.message}
+    payload = {**error.details, "error": error.message}
     if error.error_code:
         payload["code"] = error.error_code
     return payload
@@ -188,6 +212,14 @@ SECRET_STORE_UNAVAILABLE_MESSAGE = (
     "cannot be saved or read; use a system keychain, supply them through the "
     "daemon's environment (OPENAI4S_SECRET_ENV=1), or set "
     "OPENAI4S_SECRET_STORE=plaintext (see docs/security.md)"
+)
+
+
+#: What a request is told that was cancelled while it waited for its turn. The
+#: reason on the ticket is a word for the log, not a sentence for a person.
+EXECUTION_CANCELLED_CODE = "execution_cancelled"
+EXECUTION_CANCELLED_MESSAGE = (
+    "this was cancelled before it began, for example because the kernel was stopped"
 )
 
 
@@ -472,6 +504,12 @@ def public_exception(
     record_support(exc, surface=surface, request_id=request_id, code=error_code)
     if isinstance(exc, GatewayError):
         return _enriched(gateway_error_payload(exc), exc.code, request_id), exc.code
+    if _cancelled_in_the_queue(exc):
+        # What a person asked for, not a failure. As "internal error" it told
+        # whoever had pressed Start that the daemon was broken, when somebody
+        # else had pressed Stop.
+        body = {"error": EXECUTION_CANCELLED_MESSAGE, "code": EXECUTION_CANCELLED_CODE}
+        return _enriched(body, 409, request_id), 409
     record_diagnostic(exc, surface=surface, request_id=request_id)
     if _secret_store_unavailable(exc):
         # A known refusal, not an unknown failure: the broker fails closed on
@@ -523,6 +561,8 @@ def _enriched(payload: dict, status: int, request_id: str) -> dict:
 
 __all__ = [
     "ERROR_CODES",
+    "EXECUTION_CANCELLED_CODE",
+    "EXECUTION_CANCELLED_MESSAGE",
     "INTERNAL_ERROR_MESSAGE",
     "SECRET_STORE_UNAVAILABLE_MESSAGE",
     "GatewayError",

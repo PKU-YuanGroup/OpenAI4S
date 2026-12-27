@@ -174,6 +174,9 @@ const BRANCH: CopyTable = {
     "branch.switchedGapAll": "已切换到分支「{0}」。内存中的变量没有全部恢复。",
     "branch.kernelGap": "这些变量没有恢复：{0}。只有可以安全重新运行的单元会被自动重放。",
     "branch.kernelGapAll": "内存中的变量没有全部恢复。只有可以安全重新运行的单元会被自动重放。",
+    "branch.kernelGapChanged": "这些文件在单元读过之后改过或已经没有了，读过它们的单元没有自动重放：{0}。",
+    "branch.deletedFiles": "这些产物已被删除，这个分支里也不再列出：{0}。",
+    "branch.deletedFilesCount": "有 {0} 个产物已被删除，这个分支里也不再列出。",
     "branch.restoreKernel": "重启内核并恢复",
     "branch.restoreKernelTitle": "从这个分支的检查点重新启动内核，并重新运行可以安全重放的单元。",
     "branch.restoring": "正在恢复…",
@@ -187,6 +190,8 @@ const BRANCH: CopyTable = {
     "branch.cp.message": "提问时 · {0}",
     "branch.cp.beforeMessage": "提问前 · {0}",
     "branch.cp.cell": "单元运行后 · {0}",
+    "branch.cp.left": "离开分支时 · {0}",
+    "branch.cp.opened": "打开分支时 · {0}",
     "branch.cp.other": "{0} · {1}",
     // R1-UIA-12: the daemon's 409 for a fork from a point with no cursor checkpoint.
     "branch.noCheckpoint":
@@ -211,6 +216,9 @@ const BRANCH: CopyTable = {
     "branch.switchedGapAll": "Switched to branch “{0}”. Not all in-memory variables were restored.",
     "branch.kernelGap": "These variables were not restored: {0}. Only cells that are safe to run again are replayed automatically.",
     "branch.kernelGapAll": "Not all in-memory variables were restored. Only cells that are safe to run again are replayed automatically.",
+    "branch.kernelGapChanged": "These files were changed or removed after a cell had read them, so the cells that read them were not replayed: {0}.",
+    "branch.deletedFiles": "These artifacts were deleted, so this branch no longer lists them: {0}.",
+    "branch.deletedFilesCount": "{0} artifact(s) were deleted, so this branch no longer lists them.",
     "branch.restoreKernel": "Restart kernel and restore",
     "branch.restoreKernelTitle": "Starts the kernel again from this branch's checkpoint and re-runs the cells that are safe to replay.",
     "branch.restoring": "Restoring…",
@@ -224,6 +232,8 @@ const BRANCH: CopyTable = {
     "branch.cp.message": "When a question was asked · {0}",
     "branch.cp.beforeMessage": "Just before a question · {0}",
     "branch.cp.cell": "After a cell ran · {0}",
+    "branch.cp.left": "When the branch was left · {0}",
+    "branch.cp.opened": "When the branch was opened · {0}",
     "branch.cp.other": "{0} · {1}",
     "branch.noCheckpoint":
       "No branch was made: this point has no checkpoint of its own, so the session's state there cannot be rebuilt. Branch from a checkpoint in the Action Timeline instead.",

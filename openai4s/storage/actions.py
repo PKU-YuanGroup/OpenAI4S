@@ -18,6 +18,8 @@ import sqlite3
 import uuid
 from typing import Any, Callable, TypedDict, cast
 
+from openai4s.storage.frames import latest_state_revision
+
 ACTION_LEDGER_SCHEMA = """
 CREATE TABLE IF NOT EXISTS action_groups (
     group_id           TEXT PRIMARY KEY,
@@ -605,6 +607,7 @@ class ActionLedgerRepository:
         group_id: str,
         producing_cell_id: str,
         state_revision: int | None = None,
+        next_revision: bool = False,
         generation_id: str | None = None,
         owner_instance_id: str | None = None,
         replayed_from_cell_id: str | None = None,
@@ -612,6 +615,14 @@ class ActionLedgerRepository:
         attempt_id: str | None = None,
         allocated_at: int | None = None,
     ) -> ExecutionAttemptDTO:
+        """Put a Cell on record before any of its work starts.
+
+        ``next_revision`` gives the attempt the session's next Cell number, as its
+        ``state_revision``, in the transaction that writes it. Without either of
+        the two the attempt has no number.
+        """
+        if next_revision and state_revision is not None:
+            raise ValueError("next_revision numbers the attempt itself")
         group_id = _required_text("group_id", group_id)
         producing_cell_id = _required_text("producing_cell_id", producing_cell_id)
         attempt_id = _required_text(
@@ -625,8 +636,12 @@ class ActionLedgerRepository:
         with self._lock:
             try:
                 self._connection.execute("BEGIN IMMEDIATE")
-                self._require_group_locked(group_id)
+                group = self._group_row_locked(group_id)
                 self._assert_action_group_admitted_locked(group_id, "attempt:allocate")
+                if next_revision:
+                    state_revision = 1 + latest_state_revision(
+                        self._connection, group["root_frame_id"]
+                    )
                 if attempt_ordinal is None:
                     row = self._connection.execute(
                         "SELECT COALESCE(MAX(attempt_ordinal),-1)+1 AS n "

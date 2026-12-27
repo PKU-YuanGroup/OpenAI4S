@@ -2862,7 +2862,13 @@ def test_a_finished_background_job_is_a_notebook_cell(tmp_path):
     harness = ArtifactHarness(tmp_path)
     workspace = harness.workspace
     session = harness.session
-    session.cell_index = 4  # foreground cells already ran this far
+    harness.store.log_cell(  # foreground cells already ran this far
+        frame_id=harness.frame_id,
+        root_frame_id=harness.frame_id,
+        code="x = 1",
+        result={"id": "c-4"},
+        cell_index=4,
+    )
     go = threading.Event()
     code = "import random\nrandom.seed(42)\nmake_scatter('scatter.png')\n"
 
@@ -2894,8 +2900,8 @@ def test_a_finished_background_job_is_a_notebook_cell(tmp_path):
     assert executor.peek(exec_id)["status"] == "done"
 
     cells = harness.store.list_cells(harness.frame_id)
-    assert [cell["producing_cell_id"] for cell in cells] == [exec_id]
-    cell = cells[0]
+    assert [cell["producing_cell_id"] for cell in cells] == ["c-4", exec_id]
+    cell = cells[1]
     assert cell["code"] == code
     assert cell["stdout"] == "50 points written\n"
     assert cell["status"] == "ok"
@@ -2904,7 +2910,7 @@ def test_a_finished_background_job_is_a_notebook_cell(tmp_path):
     assert cell["origin"] == "agent"
     assert cell["replay_policy"] == "never"
     assert cell["files_written"] == ["scatter.png"]
-    assert cell["state_revision"] == 5 and session.cell_index == 5
+    assert cell["state_revision"] == 5
     figure = next(
         row
         for row in harness.store.list_artifacts({"root_frame_id": harness.frame_id})
@@ -2915,6 +2921,7 @@ def test_a_finished_background_job_is_a_notebook_cell(tmp_path):
     finished = [e for e in events if e.get("type") == "notebook_cell_finished"]
     assert len(finished) == 1
     assert finished[0]["producing_cell_id"] == exec_id
+    assert finished[0]["state_revision"] == 5
     assert finished[0]["source"] == code
 
 

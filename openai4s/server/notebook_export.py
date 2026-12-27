@@ -600,7 +600,8 @@ class NotebookExportService:
         for index, cell in enumerate(cells, start=1):
             language = str(cell.get("language") or "python").lower()
             revision = self._state_revision(cell, fallback=index)
-            lines.append(f"## Cell {index} — {language} (state revision {revision})")
+            number = self._execution_count(cell, fallback=index)
+            lines.append(f"## Cell {number} — {language} (state revision {revision})")
             lines.append("")
             source = str(cell.get("code") or cell.get("source") or "")
             fence = "r" if language == "r" else "python"

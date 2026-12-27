@@ -255,6 +255,8 @@ export type KernelOutcome = {
   missing: string[];
   /** Why it stopped, when it failed outright. */
   message: string;
+  /** Files that were changed after a cell had read them: it was not run again. */
+  changedFiles?: string[];
 };
 
 function record(value: unknown): Record<string, unknown> {
@@ -278,25 +280,53 @@ export function kernelOutcome(result: unknown): KernelOutcome {
   const rec = record(result);
   const status = publicText(rec.status, 32).toLowerCase() || "failed";
   const missing: string[] = [];
+  const changedFiles: string[] = [];
   let message = "";
   for (const raw of issueLists(rec)) {
     const issue = record(raw);
-    if (issue.type === "missing_symbols" && Array.isArray(issue.names)) {
-      for (const name of issue.names) {
-        const text = publicText(name, 80);
-        if (text && !missing.includes(text)) missing.push(text);
-      }
-    } else if (!message && issue.error) {
-      message = publicText(issue.error, 240);
-    }
+    if (issue.type === "missing_symbols") addNames(missing, issue.names, 80);
+    else if (issue.type === "non_replayable") addNames(changedFiles, issue.files, 120);
+    else if (!message && issue.error) message = publicText(issue.error, 240);
   }
-  return { status, missing, message };
+  return { status, missing, message, ...(changedFiles.length ? { changedFiles } : {}) };
+}
+
+function addNames(to: string[], names: unknown, limit: number): void {
+  for (const name of Array.isArray(names) ? names : []) {
+    const text = publicText(name, limit);
+    if (text && !to.includes(text)) to.push(text);
+  }
 }
 
 /** The names a sentence lists: the first eight, then an ellipsis. */
+function listedNames(names: string[]): string {
+  const shown = names.slice(0, 8).join(LANG === "zh" ? "、" : ", ");
+  return names.length > 8 ? shown + " …" : shown;
+}
+
 export function missingNames(outcome: KernelOutcome): string {
-  const shown = outcome.missing.slice(0, 8).join(LANG === "zh" ? "、" : ", ");
-  return outcome.missing.length > 8 ? shown + " …" : shown;
+  return listedNames(outcome.missing);
+}
+
+/** Why a cell was not replayed, when that is a file it read; "" otherwise. */
+export function changedFilesText(outcome: KernelOutcome): string {
+  return outcome.changedFiles ? branchT("branch.kernelGapChanged", listedNames(outcome.changedFiles)) : "";
+}
+
+/**
+ * Files that the checkpoint had and that were deleted since: deleting removes
+ * them from every branch. An older checkpoint may tell only how many. "" for
+ * none. A switch answers with `dimensions`, a revert and its undo with
+ * `projection`.
+ */
+export function deletedFilesText(result: unknown): string {
+  const answer = record(result);
+  const artifacts = record(record(answer.dimensions || answer.projection).artifacts);
+  const names: string[] = [];
+  addNames(names, artifacts.missing, 120);
+  if (names.length) return branchT("branch.deletedFiles", listedNames(names));
+  const count = Number(artifacts.missing_count);
+  return count > 0 ? branchT("branch.deletedFilesCount", count) : "";
 }
 
 /**
@@ -368,6 +398,8 @@ export function checkpointLabel(checkpoint: unknown): string {
   if (reason === "cursor_message_before") return branchT("branch.cp.beforeMessage", when);
   if (reason === "cursor_message" || cp.source_kind === "message") return branchT("branch.cp.message", when);
   if (reason === "cursor_cell" || cp.source_kind === "cell") return branchT("branch.cp.cell", when);
+  if (reason === "branch_left") return branchT("branch.cp.left", when);
+  if (reason === "branch_opened") return branchT("branch.cp.opened", when);
   return when ? branchT("branch.cp.other", reason || "checkpoint", when) : reason || "checkpoint";
 }
 

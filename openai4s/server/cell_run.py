@@ -773,14 +773,18 @@ class CellExecutionService:
     ) -> CellExecutionResult:
         action_group_id = action_group_id or request.action_group_id
         self.ports.admit(session, request)
+        # Only a session without a durable record keeps this number. Otherwise the
+        # allocation below sets ``cell_index`` to the number that it put on record,
+        # which is another one if a background Cell has just ended. So the number
+        # is read after that.
         session.cell_index += 1
-        index = session.cell_index
         cell_id = self.id_factory()
         # Attempt identity is durable before *any* language preparation,
         # safety classification, runtime acquisition, or worker interaction.
         attempt_id = self.ports.allocate_attempt(
             session, request, cell_id, action_group_id
         )
+        index = session.cell_index
         if attempt_id is not None:
             try:
                 self.ports.mark_attempt_started(attempt_id)
@@ -815,6 +819,22 @@ class CellExecutionService:
             if isinstance(refused.result, dict):
                 refused.result["skill_network"] = preflight.as_dict()
             return refused
+        # Cancelled between its admission and here: do not start a kernel for it.
+        # A Stop would have to wait for the start, only to shut it down again.
+        if self.ports.cancelled(session):
+            return self._soft_error(
+                session,
+                request,
+                emit,
+                index,
+                cell_id,
+                None,
+                CELL_CANCELLED_BEFORE_START_MESSAGE,
+                attempt_id,
+                "interrupted",
+                None,
+                interrupted=True,
+            )
         try:
             runtime_error = self.ports.prepare_language(session, request.language)
             kernel_id = self.ports.kernel_id(session, request.language)

@@ -57,6 +57,16 @@ describe("CSV quoted-newline: the paths agree", () => {
 });
 
 describe("a quote inside a cell is text", () => {
+  it("counts for the card every column of a JSON table, and reads no cell that a record lacks", () => {
+    const text = '[{"gene":"a"},{"gene":"b","s1":1,"constructor":2}]';
+    expect(tableShape(text, { filename: "t.json" })).toEqual({
+      rows: 2,
+      columns: ["gene", "s1", "constructor"],
+      head: [["a", "", ""], ["b", "1", "2"]],
+    });
+    expect(parseTable(text, { filename: "t.json" })!.columns).toEqual(["gene", "s1", "constructor"]);
+  });
+
   /** A parts list written without quoting, where `"` is the inch mark. */
   const FITTINGS = 'id,name,OD\n1,12" pipe,8.6\n2,elbow,6.6\n3,5" tee,5.5\n4,cap,4.5\n';
 
@@ -231,6 +241,24 @@ describe("heterogeneous JSON tables", () => {
         [{}, { late: 0, valid: false }],
       );
     }
+  });
+  it("takes the first of rows, data, candidates and items that holds something", () => {
+    const lists = { items: [{ i: 1 }], candidates: [{ c: 1 }], data: [{ d: 1 }], rows: [{ r: 1 }] };
+    const table = (over: object) => parseTable(JSON.stringify({ ...lists, ...over }), { filename: "data.json" });
+    expect(table({})).toEqual(lists.rows);
+    expect(table({ rows: null })).toEqual(lists.data);
+    expect(table({ rows: 0, data: "" })).toEqual(lists.candidates);
+    expect(table({ rows: 0, data: "", candidates: false })).toEqual(lists.items);
+  });
+  it("has the columns of the list written first until a record of the second one is whole", () => {
+    const text = '{"rows":[{"24":1,"gene":"MYC","0":3}],"rows":[{"gene":"TP53","0":2},{"24":';
+    const columns = (end: number) => parseTable(text.slice(0, end), { filename: "data.json" }, true)?.columns;
+    const second = text.indexOf("}", text.indexOf("TP53"));
+    expect(columns(text.indexOf("}"))).toBeUndefined();
+    expect(columns(text.indexOf("}") + 1)).toEqual(["24", "gene", "0"]);
+    expect(columns(second)).toEqual(["24", "gene", "0"]);
+    expect(columns(second + 1)).toEqual(["gene", "0"]);
+    expect(columns(text.length)).toEqual(["gene", "0"]);
   });
   it("refuses a non-object at any row instead of filtering it from the source", () => {
     for (const key of [null, "rows", "data", "candidates", "items"]) {

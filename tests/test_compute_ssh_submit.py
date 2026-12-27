@@ -39,7 +39,7 @@ import pytest
 
 from openai4s.compute import manager as compute_manager
 from openai4s.compute import states
-from openai4s.compute.manager import ComputeError
+from openai4s.compute.manager import ComputeError, ComputeManager
 from tests import test_compute_stop_whole_job as stop_tests
 from tests.test_compute_cancel_ended_job import (
     SHELLS,
@@ -620,6 +620,47 @@ def test_half_a_job_is_not_run(client, lab):
     assert (here / "run.sh").read_text() == "echo once >> log.txt\nrm -rf results"
     assert not (lab.own(row["job_id"]) / "pgid").exists()
     assert not (here / "log.txt").exists()
+
+
+# --------------------------------------------------------------------------
+# a submit that comes after the stop of what it comes from
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("when", ["before it", "while it is put on record"])
+def test_a_job_that_comes_after_the_stop_is_not_sent(client, lab, monkeypatch, when):
+    """A Cell that catches the interrupt goes on. So does the one of a sub-agent, and
+    the deletion of a session does not wait for that. The job then ran for a session
+    that was gone. A deletion stops them all and only then reads the record of jobs, so
+    a submit asks for the stop when its job is on record: one of the two sees the other.
+    """
+    frame, stopped = client.session(), threading.Event()
+    agent = ComputeManager(
+        client.cfg,
+        store=client.store,
+        workspace=client.runner.active_workspace_for(frame),
+        turn_stopped=stopped.is_set,
+    )
+    job = {"provider": "ssh:lab", "command": "echo 1", "idempotency_key": "the run"}
+    record = client.store.create_compute_job
+
+    def and_somebody_stops_it(**row):
+        record(**row)
+        stopped.set()
+
+    with monkeypatch.context() as patch:
+        if when == "before it":
+            stopped.set()
+        else:
+            patch.setattr(client.store, "create_compute_job", and_somebody_stops_it)
+        with pytest.raises(ComputeError, match="nothing was submitted") as refused:
+            agent.submit(job)
+
+    assert refused.value.indeterminate is False
+    assert (lab.scripts, client.store.list_compute_jobs()) == ([], [])
+    # Its key was not used up.
+    stopped.clear()
+    assert agent.submit(job)["status"] == states.RUNNING
 
 
 # --------------------------------------------------------------------------

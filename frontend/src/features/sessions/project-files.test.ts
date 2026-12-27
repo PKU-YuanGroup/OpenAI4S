@@ -20,9 +20,10 @@ vi.mock("./load", () => ({
   normalizeProjectQuery: (q: string) => q, sessionListScope: vi.fn(),
 }));
 vi.mock("./chrome", () => ({ hint: vi.fn(), reportFailure: vi.fn() }));
+vi.mock("../chrome/dialog", async (original) => ({ ...(await original<object>()), showNotice: vi.fn(async () => undefined) }));
 vi.mock("../messages/open", () => ({ openConversation: vi.fn(), recoverConversation: vi.fn(async () => undefined) }));
 
-import { LANG, setLang } from "../../i18n";
+import { LANG, setLang, t } from "../../i18n";
 import { api } from "./api";
 import { binds } from "./binds";
 import { projectFilesCopy as copy, projectHistoryCopy } from "./copy";
@@ -34,16 +35,21 @@ import { presentViewer } from "../artifacts/ui";
 import { artifacts, artifactsFrameGeneration, artifactsFrameId } from "../../stores/artifacts";
 import {
   browseTypedProjectFolder,
+  closeProjectModal,
   createProject,
+  deleteProject,
   openProject,
   openProjectModal,
   renderProjMenu,
   submitProjectModal,
 } from "./projects";
-import { loadSessions, loadSessionsForScope } from "./load";
+import { loadProjects, loadSessions, loadSessionsForScope } from "./load";
+import { beginNavigation } from "./navigation";
 import { _openGen, currentId, folders, openedFrameId, project, projects, sessions } from "../../stores/session";
 import { recoverConversation } from "../messages/open";
 import { hint } from "./chrome";
+import { showNotice } from "../chrome/dialog";
+import { showDashboard } from "./dashboard";
 import { newSession } from "./conversation";
 import { _modalMode } from "../../stores/ui";
 import { resetStoreFields } from "../../stores/signal-field";
@@ -139,7 +145,7 @@ beforeEach(() => {
   nodes = Object.fromEntries([
     "#modal", "#modal-body", "#modal-title", "#modal-download", "#proj-modal", "#pm-folder", "#pm-folder-picker",
     "#pm-name", "#pm-desc", "#pm-ctx", "#pm-create", "#pm-delete", "#pm-error", "#proj-modal .modal-head span",
-    "#proj-menu", "#proj-folder-path", "#proj-current",
+    "#proj-menu", "#proj-folder-path", "#proj-current", "#workspace",
   ].map((key) => [key, new Node()]));
   stubDom();
   binds.newSession = vi.fn();
@@ -375,12 +381,14 @@ describe("read-only project files", () => {
     vi.mocked(api).mockResolvedValueOnce(listing("", [{ name: "demo.csv", path: "demo.csv", kind: "file" }]));
     await openProjectFiles("p", "P");
     vi.mocked(api).mockResolvedValueOnce({
-      path: "demo.csv", name: "demo.csv", content: "well,od\nA1,0.12\nA2,0.31\nA3,0.4", size: 300000, truncated: true,
+      path: "demo.csv", name: "demo.csv", content: "well,24,0\nA1,0.12,1\nA2,0.31,2\nA3,0.4", size: 300000, truncated: true,
     });
     nodes["#modal-body"]!.click("demo.csv");
     await vi.waitFor(() => expect(nodes["#modal-body"]!.texts()).toContain("A2"));
     const texts = nodes["#modal-body"]!.texts();
-    expect(texts).toEqual(expect.arrayContaining(["well", "od", "A1", "0.31"]));
+    expect(texts).toEqual(expect.arrayContaining(["A1", "0.31"]));
+    const heads = nodes["#modal-body"]!.all().filter((node) => node.tag === "th").map((node) => node.textContent);
+    expect(heads).toEqual(["well", "24", "0"]);
     // The record the size cap cut in half is not shown as a row.
     expect(texts).not.toContain("A3");
     expect(nodes["#modal-body"]!.all().some((node) => node.tag === "pre")).toBe(false);
@@ -1216,5 +1224,189 @@ describe("project folder persistence", () => {
     const body = JSON.parse(String(vi.mocked(api).mock.calls[0]![1]!.body));
     expect(body.name).toBe("Renamed");
     expect(body).not.toHaveProperty("folder_path");
+  });
+});
+
+// The server saves a linked project's local history once more before it deletes
+// the project, and keeps the project when that fails. The dialog stays open
+// then, and the reason went to the composer status line that it covers: Delete
+// looked like a button that did nothing.
+describe("deleting a project from its settings", () => {
+  const dialog = () => nodes["#proj-modal"]!;
+  const isOpen = () => !dialog().classList.contains("hidden");
+  const reason = () => nodes["#pm-error"]!;
+  const button = () => nodes["#pm-delete"]!;
+  const other = () => refusal("conflict", 409, "another project deletion is in progress");
+  const otherText = () => t("toast.deleteFailed", "Error: another project deletion is in progress");
+  const unsaved = () => refusal(
+    "project_history_save_failed",
+    409,
+    "Project history could not be saved; the project was retained. project folder not found",
+  );
+  /** The deletion, held until the test answers it. */
+  function holdDeletion() {
+    const answer = deferred();
+    vi.mocked(api).mockReturnValueOnce(answer.promise);
+    return { answer, deleting: deleteProject("p") };
+  }
+
+  beforeEach(() => {
+    vi.mocked(showDashboard).mockClear();
+    vi.mocked(showNotice).mockClear();
+    project.value = "p";
+    projects.value = [{ project_id: "p", name: "Research", folder_path: "/research" }];
+    openProjectModal({ project_id: "p", name: "Research", folder_path: "/research" });
+  });
+
+  it("says why it was refused inside the dialog, which stays open", async () => {
+    vi.mocked(api).mockRejectedValueOnce(other());
+    await deleteProject("p");
+    expect(api).toHaveBeenCalledExactlyOnceWith("/projects/p", { method: "DELETE" });
+    expect(reason().textContent).toBe(otherText());
+    expect(reason().classList.contains("hidden")).toBe(false);
+    expect(isOpen()).toBe(true);
+    expect(hint).not.toHaveBeenCalled();
+    expect(showDashboard).not.toHaveBeenCalled();
+  });
+
+  // The text takes several lines, and pushed Save, which it asks for, below the
+  // edge of a form that scrolls.
+  it("scrolls to the buttons under the reason, then makes sure of the reason itself", async () => {
+    const form = { scrollTop: 0, scrollHeight: 900 };
+    Object.assign(reason(), { parentElement: form });
+    let seenAt = -1;
+    reason().scrollIntoView.mockImplementation(() => { seenAt = form.scrollTop; });
+    vi.mocked(api).mockRejectedValueOnce(other());
+    await deleteProject("p");
+    expect(reason().scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+    expect(seenAt).toBe(900);
+  });
+
+  // The folder may be gone, unreadable, too slow or at its history limit, so
+  // the way out is to unlink it. "Clear the folder" would read as deleting the
+  // research data in it.
+  it.each([
+    ["zh", ["本地历史没能存进项目文件夹", "删掉「项目文件夹」一栏里的路径", "文件夹里的文件都会保留"]],
+    ["en", ["the local history could not be saved to the project folder", "remove the path from the “Project folder” field", "The files in the folder are kept"]],
+  ] as const)("says how to delete when the local history cannot be saved (%s)", async (lang, says) => {
+    const previous = LANG;
+    vi.unstubAllGlobals();
+    await setLang(lang);
+    stubDom();
+    try {
+      vi.mocked(api).mockRejectedValueOnce(unsaved());
+      await deleteProject("p");
+      for (const part of [...says, "project folder not found"]) expect(reason().textContent).toContain(part);
+    } finally {
+      vi.unstubAllGlobals();
+      await setLang(previous);
+      stubDom();
+    }
+  });
+
+  // Every deletion waits for the saves under way, so another project's folder
+  // that does not answer refuses this one too: it has no path to remove.
+  it("does not ask for a path to be removed when the project has no folder", async () => {
+    projects.value = [{ project_id: "p", name: "Research", folder_path: null }, { project_id: "q", name: "Other", folder_path: "/slow" }];
+    vi.mocked(api).mockRejectedValueOnce(unsaved());
+    await deleteProject("p");
+    expect(reason().textContent).toBe(t("toast.deleteFailed", String(unsaved())));
+  });
+
+  it("takes the last reason away, and takes no second click, while it tries again", async () => {
+    vi.mocked(api).mockRejectedValueOnce(unsaved());
+    await deleteProject("p");
+    expect(button().disabled).toBe(false);
+    const { answer, deleting } = holdDeletion();
+    expect(reason().textContent).toBe("");
+    expect(reason().classList.contains("hidden")).toBe(true);
+    // A second request would be told "already in progress" while the first one works.
+    expect(button().disabled).toBe(true);
+    answer.reject(other());
+    await deleting;
+    expect(reason().textContent).toBe(otherText());
+    expect(button().disabled).toBe(false);
+  });
+
+  it.each([
+    ["back to the button when disabling it dropped the focus", "body", 1],
+    ["not taken from the field the person moved to", "field", 0],
+  ])("keyboard focus is given %s", async (_what, at, calls) => {
+    const places: Record<string, Node> = { body: new Node("body"), field: nodes["#pm-folder"]! };
+    const { answer, deleting } = holdDeletion();
+    Object.assign(document, { body: places.body, activeElement: places[at] });
+    answer.reject(other());
+    await deleting;
+    expect(button().focus).toHaveBeenCalledTimes(calls);
+  });
+
+  it.each([
+    ["Escape, which only hides it", () => dialog().classList.add("hidden")],
+    ["Cancel", () => closeProjectModal()],
+  ])("reports a refusal on the status line after the dialog was closed with %s", async (_how, close) => {
+    const { answer, deleting } = holdDeletion();
+    close();
+    answer.reject(other());
+    await deleting;
+    expect(hint).toHaveBeenCalledExactlyOnceWith(otherText(), true);
+    expect(reason().textContent).toBe("");
+    expect(button().focus).not.toHaveBeenCalled();
+  });
+
+  // Saving the history can take ten seconds, which is time enough to go home.
+  it("reports a refusal in a dialog of its own on the start page, which hides the status line", async () => {
+    const { answer, deleting } = holdDeletion();
+    closeProjectModal();
+    nodes["#workspace"]!.classList.add("hidden");
+    answer.reject(other());
+    await deleting;
+    expect(showNotice).toHaveBeenCalledExactlyOnceWith(otherText());
+    expect(hint).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["another project's settings", { project_id: "q", name: "Other", folder_path: "" }],
+    ["New project", null],
+  ])("leaves %s alone when that was opened meanwhile", async (_what, next) => {
+    const refused = holdDeletion();
+    openProjectModal(next);
+    refused.answer.reject(other());
+    await refused.deleting;
+    expect(reason().textContent).toBe("");
+    expect(hint).toHaveBeenCalledExactlyOnceWith(otherText(), true);
+    expect(isOpen()).toBe(true);
+
+    openProjectModal({ project_id: "p", name: "Research", folder_path: "/research" });
+    const deleted = holdDeletion();
+    openProjectModal(next);
+    deleted.answer.resolve({ ok: true });
+    await deleted.deleting;
+    expect(isOpen()).toBe(true);
+    expect(showDashboard).toHaveBeenCalledOnce();
+  });
+
+  // The page goes home when the list of projects has been read again. A session
+  // that was opened meanwhile stayed hidden behind the start page.
+  it("stays with a session that was opened while the list was read again", async () => {
+    const read = deferred();
+    vi.mocked(loadProjects).mockImplementationOnce(async () => { await read.promise; });
+    vi.mocked(api).mockResolvedValueOnce({ ok: true });
+    const deleting = deleteProject("p");
+    await vi.waitFor(() => expect(loadProjects).toHaveBeenCalled());
+    beginNavigation();
+    read.resolve(undefined);
+    await deleting;
+    expect(showDashboard).not.toHaveBeenCalled();
+  });
+
+  it("closes the dialog and says nothing once the project is deleted", async () => {
+    vi.mocked(api).mockResolvedValueOnce({ ok: true });
+    await deleteProject("p");
+    expect(isOpen()).toBe(false);
+    expect(reason().textContent).toBe("");
+    expect(hint).not.toHaveBeenCalled();
+    expect(showDashboard).toHaveBeenCalledOnce();
+    // Every project's settings use this one button.
+    expect(button().disabled).toBe(false);
   });
 });

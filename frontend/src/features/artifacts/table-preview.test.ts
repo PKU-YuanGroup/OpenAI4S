@@ -193,7 +193,11 @@ describe("the preview-table contract the viewer relies on", () => {
     // Everything shown: no "first N rows".
     const whole = payload({ total_rows: 2, truncated: false });
     expect(previewSummary(whole)).toBe(previewT("preview.rows.exact", "2", "3"));
-    const gz = payload({ compression: "gzip", inner_filename: "scrna_counts.csv", columns: ["a"], total_columns: 1201 });
+    // A cell beyond the header is a column of its own, and it is drawn.
+    const ragged = payload({ total_rows: 2, truncated: false, columns: ["a", "b"], rows: [["1", "2", "3"], ["4", "5"]] });
+    expect(previewRecords(ragged).columns).toHaveLength(3);
+    expect(previewSummary(ragged)).toBe(previewT("preview.rows.exact", "2", "3"));
+    const gz = payload({ compression: "gzip", inner_filename: "scrna_counts.csv", columns: ["a"], total_columns: 1201, rows: [["1"], ["2"]] });
     expect(previewSummary(gz)).toBe(
       previewT("preview.rows.exact", (900000).toLocaleString(), (1201).toLocaleString()) +
         previewT("preview.shown.both", "2", "1") +
@@ -359,6 +363,25 @@ describe("renderTablePreview", () => {
     // The doomed full read was never started.
     expect(calls).toEqual(["/api/v1/artifacts/a-1/preview-table?version_id=v-1"]);
     expect(texts(container).join(" ")).toContain(bytes(PREVIEW_READ_MAX_BYTES));
+  });
+
+  it("the default table viewer draws the columns in the file's order, read here or by the server", async () => {
+    // An object lists the names that are whole numbers first. The last row runs past the header.
+    reply = async (url) =>
+      url.includes("/preview-table")
+        ? json(csvHead({ columns: ["gene", "24", "0"], rows: [["TP53", "3.9", "1"], ["MYC", "2", "7", "x"]], total_columns: 4 }))
+        : new Response("gene,24,0\nTP53,3.9,1\nMYC,2,7,x\n");
+    for (const size_bytes of [35, PREVIEW_READ_MAX_BYTES + 1]) {
+      const container = page();
+      renderLegacyTable(host(container), { ...row, size_bytes }, URL_EXACT);
+      await vi.waitFor(() => expect(byTag(container, "TABLE")).toHaveLength(1));
+      expect(byTag(container, "TR").map((tr) => tr.children.map((cell) => cell.textContent))).toEqual([
+        ["gene", "24", "0", "3"],
+        ["TP53", "3.9", "1", ""],
+        ["MYC", "2", "7", "x"],
+      ]);
+    }
+    expect(calls).toEqual([URL_EXACT, "/api/v1/artifacts/a-1/preview-table?version_id=v-1"]);
   });
 
   it("the default table viewer asks the server about binary bytes, and keeps its card for a non-table", async () => {

@@ -1085,21 +1085,27 @@ class KernelRecoveryOrchestrator:
                 language = str(step.payload.get("language") or manifest.language)
                 expected_code_hash = step.payload.get("code_hash")
                 observed_code_hash = _sha256(code.encode("utf-8"))
-                error = (
-                    "step is not explicitly replay-safe"
-                    if step.replay_policy != REPLAY_SAFE
-                    else (
-                        "recovery Cell source hash does not match its recipe"
-                        if expected_code_hash is not None
-                        and str(expected_code_hash) != observed_code_hash
-                        else replay_safety_error(
-                            code,
-                            language=language,
-                            declared_host_methods=step.payload.get("host_methods")
-                            or (),
-                        )
+                # Found by the caller, which knows what the files were.
+                changed_inputs = [
+                    str(name) for name in step.payload.get("changed_inputs") or ()
+                ]
+                error: str | None
+                if changed_inputs:
+                    error = "a file that this Cell read was changed or removed since: "
+                    error += ", ".join(changed_inputs)
+                elif step.replay_policy != REPLAY_SAFE:
+                    error = "step is not explicitly replay-safe"
+                elif (
+                    expected_code_hash is not None
+                    and str(expected_code_hash) != observed_code_hash
+                ):
+                    error = "recovery Cell source hash does not match its recipe"
+                else:
+                    error = replay_safety_error(
+                        code,
+                        language=language,
+                        declared_host_methods=step.payload.get("host_methods") or (),
                     )
-                )
                 if error:
                     skipped.append(step.step_id)
                     issues.append(
@@ -1107,6 +1113,7 @@ class KernelRecoveryOrchestrator:
                             "type": "non_replayable",
                             "step_id": step.step_id,
                             "reason": error,
+                            **({"files": changed_inputs} if changed_inputs else {}),
                         }
                     )
                     record(

@@ -1094,6 +1094,38 @@ def test_a_cancellation_during_preparation_finishes_the_cell_without_running_it(
     assert events[-1]["status"] == "interrupted"
 
 
+def test_a_cell_that_was_cancelled_already_prepares_nothing(tmp_path):
+    """Stop comes in the moment after the Cell was accepted. Preparing its
+    language would start a kernel, and Stop would have to wait for that start."""
+
+    harness = Harness()
+    attempts: list[tuple] = []
+    ports = replace(
+        harness.ports(),
+        cancelled=lambda session: True,
+        allocate_attempt=lambda *args: "attempt-too-late",
+        finish_attempt=lambda attempt_id, state, error: attempts.append(
+            (attempt_id, state)
+        ),
+    )
+    service = CellExecutionService(ports, id_factory=lambda: "cell-too-late")
+    events: list[dict] = []
+
+    result = service.execute(
+        _session(tmp_path), CellRequest("print(1)", "user"), events.append
+    )
+
+    assert "prepare" not in harness.order
+    assert "run" not in harness.order
+    assert result.executed is False
+    assert result.result["interrupted"] is True
+    assert "none of its code ran" in result.result["error"]
+    assert attempts == [("attempt-too-late", "interrupted")]
+    assert harness.records[0]["result"]["interrupted"] is True
+    assert events[-1]["type"] == "notebook_cell_finished"
+    assert events[-1]["status"] == "interrupted"
+
+
 def test_attempt_milestone_write_failure_still_finalizes_attempt(tmp_path):
     """A milestone write that raises (e.g. SQLite 'database is locked') must
     still finalize the attempt as record_failed; otherwise terminal_state stays

@@ -73,7 +73,7 @@ job that was submitted after it was made, while its sandbox goes on billing. And
 if 1.0.4 opens the upgraded database, it lists these jobs but does not find their
 results: it calls them running until you cancel them.
 
-Three changes can need an edit in your own scripts:
+Four changes can need an edit in your own scripts:
 
 - **An empty list of child agents.** `host.collect([])` returns an empty
   result at once. In 1.0.4 an empty list meant every direct child, and without
@@ -107,6 +107,21 @@ Three changes can need an edit in your own scripts:
   For the same reason a declared lifetime has to be at least eleven minutes now,
   or ten and the job's `timeout_seconds` if that is less than a minute. A shorter
   one is refused.
+- **Deleting a session, a branch or a project that still has remote jobs.**
+  1.0.4 deleted it without a word. Its jobs went on, a rented sandbox went on
+  billing, and nothing in the app could list or cancel them any more. While a
+  job may still be running there, on whichever branch, `DELETE /frames/{id}`,
+  `DELETE /frames/{id}/branches/{branch_id}` and `DELETE /projects/{id}` now
+  answer `409 remote_jobs_running` and delete nothing. The answer says how many
+  jobs there are and where. A script that means to leave them sends the request
+  again with `?leave_remote_jobs=1`. The page asks a second time instead, and
+  says how to stop them. The old `app.js` UI (`OPENAI4S_WEBUI=legacy`) does
+  neither. It only shows the refusal: to stop a job, or to delete all the same,
+  open the default workbench. Jobs that 1.0.4 left behind in this way are still
+  not listed. If you deleted something while its jobs were running, look for them
+  on the host, or in the provider's own console. A Cell or a sub-agent that has
+  been stopped, by you or by a deletion, can submit no more jobs; 1.0.4 sent one
+  that came after the interrupt.
 
 What else changes:
 
@@ -121,6 +136,20 @@ What else changes:
   Also, a message with a very long word in it, such as a DNA sequence of 100,000
   letters, no longer keeps every other request waiting for minutes while its
   turn begins.
+- **Stopping a kernel.** In 1.0.4 and earlier, stopping the kernel in the moment
+  in which a message or a Cell had just started could leave the two waiting for
+  each other. So could stopping it while others were queued, when the running
+  one ended at once. That session then answered nothing more, not even its own
+  deletion, until the daemon was restarted. Stop now always comes back: it first
+  cancels what is queued, then what is running, and a Cell that had only just
+  started is recorded as cancelled before any of its code ran. A review that you
+  asked for ends with it; in 1.0.4, Stop and the deletion of the session waited
+  until the reviewer's model had answered. A message that you sent while another
+  branch was being opened can be cancelled and stopped, which 1.0.4 could not
+  do. A Start or a Restart that waited for that branch is refused, and you can
+  press it again; 1.0.4 started a kernel for the branch that you had left, and
+  nothing could stop it. Deleting a session in the moment in which its Cell or
+  message starts leaves no kernel behind.
 - **A session exported as Markdown.** Under each Cell stands the image that
   this Cell saved, with the version and the name the file has now. 1.0.4 used
   the file's newest version, and only under the first Cell that wrote a file of
@@ -241,6 +270,15 @@ What else changes:
   it itself, or wrote it through `host`. What a thread, a compiled library or
   another program wrote names none, and neither does a file that two Cells wrote
   at the same time. What 1.0.4 already recorded is not corrected.
+- **A background Cell that ends while another Cell starts.** When a background
+  Cell (`host.exec_background`) ended at the very moment another Cell started,
+  1.0.4 left one of the two out of the Notebook. Either the other Cell answered
+  `internal error` although it had run to its end, and if it was the agent's,
+  the whole turn failed. Or the background Cell was missing, and nothing said
+  so. Files that the missing Cell had written were listed, but the Cell they
+  came from was not there. Now both Cells are in the Notebook, with numbers in a
+  row. What 1.0.4 has left out is not added. A background Cell of a session's
+  second branch is still listed in the Notebook of the first, as in 1.0.4.
 - **A remote job whose host does not answer.** When a refresh cannot ask the
   host, because the network is down, the sign-in is refused or the machine is
   off, the page now says so, and the job carries a note until its host answers
@@ -357,6 +395,15 @@ What else changes:
   Restoring, renaming, deleting, uploading and importing files give this reason in
   the interface's language, and a refused restore gives it in the version history,
   which used to cover it.
+- **Deleting a project from its settings.** Before it deletes a project that has a
+  project folder, the server saves the local history into that folder, and keeps
+  the project when it cannot, for example because the folder was moved. Project
+  settings now gives this reason in the interface's language, with the way to
+  delete the project all the same: remove the path of the project folder, press
+  Save, then delete. The files in the folder are kept. In 1.0.4 the dialog covered
+  the reason, so Delete seemed to do nothing. While the folder of one project did
+  not answer, for example on a network drive, 1.0.4 also refused to delete any
+  other session or project. One without a project folder is now deleted at once.
 - **Stopping a kernel.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
@@ -390,9 +437,14 @@ What else changes:
   JSON table names its columns, where 1.0.4 listed pieces of the file's text. A
   CSV whose lines end with a carriage return alone, as Excel's "CSV (Macintosh)"
   writes them, is shown as a table. One with thousands of blank or equal column
-  names no longer stops the page for seconds. In Markdown, a code span inside a
-  formula keeps its text; 1.0.4 drew a placeholder in its place, and a link with
-  such a formula in its address led elsewhere.
+  names no longer stops the page for seconds. The columns stand in the order of
+  the file. 1.0.4 put names that are whole numbers first, in the viewer and, for
+  JSON, on the card: `gene,0,24` was drawn as `0, 24, gene`, and a table with 100
+  or more numbered samples opened without its `gene` column. The card of a JSON
+  table counts every column, as the viewer does; 1.0.4 counted those of the first
+  record. In Markdown, a code
+  span inside a formula keeps its text; 1.0.4 drew a placeholder in its place,
+  and a link with such a formula in its address led elsewhere.
 - **Diagnostics.** The page shows what the app's network policy does with a
   request (`ask` included) and which network a new local kernel is expected to
   have. It says so when no Cell can run with the current settings and, until the
@@ -407,7 +459,24 @@ What else changes:
   reason. A sub-agent's own notebook now lists the files its Cells wrote, and
   its clean form embeds the images among them whose names end in .png, .jpg,
   .jpeg, .gif or .svg, within the usual size limits; other files are listed by
-  name.
+  name. The Markdown form calls each Cell by its number in the Notebook; on a
+  branch, 1.0.4 counted them from 1.
+- **Switching branches and back.** A branch that you come back to is now as you
+  left it. In 1.0.4, opening a branch went back to its last Cell or message. Files
+  that an upload, or a refresh or cancel of a remote job, had added after that were
+  no longer listed, although they were still on disk. Once a file had been edited,
+  replaced or renamed on the page, the branch could not be opened again; nor could
+  one that had held a file deleted since. All of these open now, with the files that
+  are in the branch's folder, and so do the branches that 1.0.4 could not open. The
+  page names the files that were deleted. A deletion or a new name still goes for
+  all branches of the session. A remote job's files that arrive after you have left
+  its branch are listed when you open that branch again. A file that 1.0.4 had
+  already dropped from the list does not come back by itself: it is still in the
+  branch's folder, and `host.save_artifact("name")` in a Cell lists it again.
+  Variables are restored by running Cells again, as before, but no longer a Cell
+  that read a file which was changed, renamed or deleted since: the variable could
+  come back with a value that it had never had, and was reported as restored. The
+  page names these files as well.
 - **What an API client sees change.**
   `POST /frames/{fid}/compute/tasks/{job_id}/cancel` answers 409
   `already_terminal`, with how the job ended in `task`, for a job of this
@@ -424,6 +493,11 @@ What else changes:
   its sandbox. `hint` is no longer one fixed sentence: it says why a cancel did
   not go through, if the record does. A job of another session, or one that does
   not exist, is still 404.
+  A request that waits for its turn, such as `POST /frames/{fid}/kernel/start`
+  behind a running Cell, answers 409 `execution_cancelled` when Stop cancels it
+  there, and 409 `branch_changed` when the session has switched to another
+  branch meanwhile. 1.0.4 answered 500 to the first, and could do the second for
+  the branch that was left.
   `POST /frames/{fid}/compute/tasks/{job_id}/refresh` answers `polled: false`
   when the job's host gave no usable answer; 1.0.4 answered `true` there as
   well. In `GET /diagnostics/status`,
@@ -432,6 +506,11 @@ What else changes:
   Cell; 1.0.4 answered as if its Cells ran. It now always carries
   `if_self_test_fails`, the `state` if the sandbox fails the self-test that a
   new kernel runs.
+  `POST /frames/{fid}/branches/{branch_id}/activate` no longer answers 500 when
+  the files in the branch's folder were changed after its last checkpoint, or
+  when one of them was deleted. `dimensions.workspace` counts the changed ones,
+  and `dimensions.artifacts.missing` names the deleted ones. `checkpoint_id` can
+  be a checkpoint that the switch has just taken.
 
 ## Upgrading to 1.0.4 (schema 52, no migration)
 

@@ -11,7 +11,7 @@
  */
 
 import { copyLookup, type CopyTable } from "../../i18n/copy";
-import { columnNames, filledWidth } from "../csv/csv";
+import { columnNames, filledWidth, keyedRows, type TableRows } from "../csv/csv";
 import {
   api,
   ApiError,
@@ -175,25 +175,21 @@ export function readTablePreview(value: unknown): TablePreviewPayload | null {
   };
 }
 
+/** How many columns are drawn: a row can have cells beyond the header. */
+function previewWidth({ columns, rows }: TablePreviewPayload): number {
+  return rows.reduce((width, row) => Math.max(width, filledWidth(row)), columns.length);
+}
+
 /**
  * Rows keyed the way the client parser keys them: a repeated header name gets
  * a `.1` suffix and a cell past the header is keyed by position. A workbook's
  * rows lead with their sheet row number.
  */
-export function previewRecords(payload: TablePreviewPayload): Record<string, unknown>[] {
-  const header = payload.columns.map((name) => name.trim());
-  let width = header.length;
-  for (const row of payload.rows) width = Math.max(width, filledWidth(row));
-  const names = columnNames(header, width);
-  const numbers = payload.row_numbers;
-  return payload.rows.map((row, index) => {
-    const record: Record<string, unknown> = {};
-    if (numbers) record["#"] = String(numbers[index] ?? "");
-    names.forEach((name, column) => {
-      record[name] = row[column] ?? "";
-    });
-    return record;
-  });
+export function previewRecords(payload: TablePreviewPayload): TableRows {
+  const { rows, row_numbers: numbers } = payload;
+  const names = columnNames(payload.columns.map((name) => name.trim()), previewWidth(payload));
+  if (!numbers) return keyedRows(names, rows);
+  return keyedRows(["#", ...names], rows.map((row, index) => [String(numbers[index] ?? ""), ...row]));
 }
 
 /** "共 900,000 行 × 6 列，仅显示前 100 行（文件 39.0 MB，超出完整预览上限 8.0 MB）". */
@@ -212,7 +208,7 @@ export function previewSummary(
   }
   const shownRows = payload.rows.length;
   const moreRows = payload.total_rows == null || payload.total_rows > shownRows;
-  const shownColumns = payload.columns.length;
+  const shownColumns = previewWidth(payload);
   const moreColumns = shownColumns < payload.total_columns;
   if (moreRows && moreColumns) {
     text += previewT("preview.shown.both", shownRows.toLocaleString(), shownColumns.toLocaleString());

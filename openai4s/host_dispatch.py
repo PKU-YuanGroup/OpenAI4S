@@ -1920,11 +1920,13 @@ class HostDispatcher:
         """Whether somebody has stopped what makes the Host call being served.
 
         A background Cell has a stop of its own. The turn's says nothing about
-        it: that is set until the next turn begins, whichever turn it ended.
+        it: that is set until the next turn begins, whichever turn it ended. But a
+        sub-agent is stopped once and for all, and its background Cells with it,
+        even if that has not reached them yet.
         """
         executor = self._bg_executor
         stopped = executor.this_cell_stopped() if executor is not None else None
-        if stopped is not None:
+        if stopped or (stopped is not None and self._child_execution_policy is None):
             return stopped
         probe = self.background_wait_interrupt
         return probe is not None and probe() == "stopped"

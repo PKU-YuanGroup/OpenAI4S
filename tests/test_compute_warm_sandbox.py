@@ -2109,7 +2109,7 @@ def test_files_that_arrive_for_a_deleted_session_are_deleted_too(
     cloud.finish(0, answer_txt="42\n")
     arrived = []
     cloud.after["wait"] = lambda: web.client._call(
-        "DELETE", f"/frames/{web.frame}", None
+        "DELETE", f"/frames/{web.frame}?leave_remote_jobs=1", None
     )
     arrival["after"] = lambda: arrived.extend(web.state.workspace.rglob("answer.txt"))
 
@@ -2179,7 +2179,7 @@ def test_only_what_has_arrived_is_deleted_with_a_session(web, cloud, arrival, as
         (home / "notes.txt").write_text("mine")
 
     cloud.after["wait"] = lambda: web.client._call(
-        "DELETE", f"/frames/{web.frame}", None
+        "DELETE", f"/frames/{web.frame}?leave_remote_jobs=1", None
     )
     arrival["after"] = also
 

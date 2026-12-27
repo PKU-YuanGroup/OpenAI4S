@@ -2696,8 +2696,17 @@ try {
       // table, so the count has to come from the union of every row's keys.
       ragged: noteFor([{ a: 1 }, { a: 2, late: 3 }]),
       totalRows: (5001).toLocaleString(),
+      numbered: (() => {
+        const box = document.createElement("div");
+        renderSheet(box, parseTable("gene,24,0\nTP53,3.9,1\n", { filename: "t.csv" }));
+        return Array.from(box.querySelectorAll("th, td"), (cell) => cell.textContent).join(" ");
+      })(),
     };
   });
+  // An object lists names that are whole numbers first; a table does not.
+  if (sheetNotes.numbered !== "gene 24 0 TP53 3.9 1") {
+    throw new Error(`table viewer: the columns gene, 24, 0 were drawn as "${sheetNotes.numbered}"`);
+  }
   for (const [label, needle] of [["tall", sheetNotes.totalRows], ["wide", "101"], ["ragged", "2"]]) {
     if (!String(sheetNotes[label]).includes(needle)) {
       throw new Error(

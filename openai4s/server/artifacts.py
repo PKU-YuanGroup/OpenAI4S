@@ -4474,6 +4474,11 @@ class ArtifactManager:
                 snapshot_path=str(frozen.path),
                 reuse_matching_head=reuse_matching_head,
             )
+        # A session keeps the branch it was built for. The person may have opened
+        # another one while this file was on its way.
+        branch_id = getattr(session, "branch_id", None)
+        if branch_id:
+            record_fields["branch_id"] = str(branch_id)
         try:
             record = self.store.record_cell_artifact(**record_fields)
         except Exception:
@@ -4497,26 +4502,27 @@ class ArtifactManager:
                 frozen.path
             ):
                 frozen.path.unlink(missing_ok=True)
-        emit(
-            {
-                "type": "artifact_created",
-                "producing_cell_id": cell_id,
-                "artifact": {
-                    "id": record["artifact_id"],
-                    "artifact_id": record["artifact_id"],
-                    "version_id": record["version_id"],
-                    "filename": display_filename,
-                    # The list routes' classification (ART-4), so a scratch
-                    # script is folded live exactly as it is after a reload.
-                    "role": self._role(record["artifact_id"], display_filename),
-                    "content_type": record.get("content_type"),
-                    "size_bytes": size,
-                    "project_id": session.project_id,
-                    "root_frame_id": session.root_frame_id,
+        if record.get("listed", True):
+            emit(
+                {
+                    "type": "artifact_created",
                     "producing_cell_id": cell_id,
-                },
-            }
-        )
+                    "artifact": {
+                        "id": record["artifact_id"],
+                        "artifact_id": record["artifact_id"],
+                        "version_id": record["version_id"],
+                        "filename": display_filename,
+                        # The list routes' classification (ART-4), so a scratch
+                        # script is folded live exactly as it is after a reload.
+                        "role": self._role(record["artifact_id"], display_filename),
+                        "content_type": record.get("content_type"),
+                        "size_bytes": size,
+                        "project_id": session.project_id,
+                        "root_frame_id": session.root_frame_id,
+                        "producing_cell_id": cell_id,
+                    },
+                }
+            )
         try:
             version_number = len(self.store.list_versions(record["artifact_id"]))
         except Exception:  # noqa: BLE001
@@ -5446,18 +5452,12 @@ def record_background_cell(
     The cell's id is the job id, which is also the producer its captured
     Artifact versions name, so "produced by" resolves and a session package
     carries the code that made its files. Source and output are the job's;
-    it is never replayed. The revision is the session's next one, taken from
-    the in-memory cursor foreground cells advance, so a cell started after
-    this one cannot reuse it.
+    it is never replayed. This runs on the job's own thread, at any moment of
+    another cell, so the store numbers the cell where it writes it. A number
+    read here first could be taken by a cell that starts before the write.
     """
 
     root = session.root_frame_id
-    latest = int(store.latest_state_revision(root) or 0)
-    current = getattr(session, "cell_index", None)
-    current = current if isinstance(current, int) else 0
-    revision = (current if current > latest else latest) + 1
-    if hasattr(session, "cell_index"):
-        setattr(session, "cell_index", revision)
     written = [
         str(record.get("filename"))
         for record in records or ()
@@ -5479,9 +5479,7 @@ def record_background_cell(
         code=code,
         result=result,
         origin=origin,
-        cell_seq=revision,
-        cell_index=revision,
-        state_revision=revision,
+        next_revision=True,
         kernel_id=BACKGROUND_KERNEL_ID,
         language="python",
         replay_policy="never",
@@ -5489,6 +5487,7 @@ def record_background_cell(
     )
     if emit is None:
         return
+    revision = (store.cell_detail(exec_id) or {}).get("state_revision")
     status = (
         "interrupted"
         if result["interrupted"]
