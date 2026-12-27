@@ -159,6 +159,12 @@ What else changes:
   press it again; 1.0.4 started a kernel for the branch that you had left, and
   nothing could stop it. Deleting a session in the moment in which its Cell or
   message starts leaves no kernel behind.
+- **Several windows at once.** When two or more windows opened at the same
+  moment, as when a browser restores its tabs, 1.0.4 on macOS could refuse some
+  of their requests, and a page then stayed blank or came up without its styles.
+  Up to 128 connections can now wait for the daemon, where 1.0.4 let five wait.
+  The relay that you run for shared sessions and the port that cluster workers
+  dial now let as many wait.
 - **A session exported as Markdown.** Under each Cell stands the image that
   this Cell saved, with the version and the name the file has now. 1.0.4 used
   the file's newest version, and only under the first Cell that wrote a file of
