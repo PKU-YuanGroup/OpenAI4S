@@ -338,7 +338,11 @@ from openai4s.server.security_headers import (
     workbench_security_headers,
 )
 from openai4s.server.session_branching import BranchDeletionRefused
-from openai4s.server.session_deletion import SessionDeletionService
+from openai4s.server.session_deletion import (
+    SessionDeletionService,
+    branch_workspace,
+    leaves_remote_jobs,
+)
 from openai4s.server.session_domain import (
     CursorCheckpointUnavailable,
     SessionDomainService,
@@ -2389,6 +2393,10 @@ class SessionState:
         self.stop_finished = threading.Event()
         self.stop_finished.set()
         self.stop_lock = threading.Lock()
+        # Set by `drop_session` when it has taken this state from the session. A
+        # request that still holds it must not start a kernel on it: nobody could
+        # stop that one any more.
+        self.detached = False
         # Admission intent is shorter-lived than ``turn_lock``.  It closes the
         # tiny race between a lifecycle Stop reserving FIFO ownership and a new
         # message/REPL ticket being submitted.
@@ -3442,6 +3450,7 @@ class SessionRunner:
             drop_resume_window=getattr(
                 self.hub, "drop_frame", lambda _root_frame_id: None
             ),
+            resume_session=self._resume_session,
             revoke_shares=self.shares.revoke_for_session,
             release_compute=self._release_session_compute,
             cleanup_frameless_uploads=True,
@@ -4213,11 +4222,7 @@ class SessionRunner:
     def workspace_for_branch(self, root_frame_id: str, branch_id: str) -> Path:
         """Return an isolated writable directory for a checkpoint branch."""
 
-        if branch_id == root_frame_id:
-            return self.workspace_for(root_frame_id)
-        root_key = hashlib.sha256(root_frame_id.encode("utf-8")).hexdigest()[:24]
-        branch_key = hashlib.sha256(branch_id.encode("utf-8")).hexdigest()[:24]
-        workspace = self._ws_root / ".branches" / root_key / branch_key
+        workspace = branch_workspace(self._ws_root, root_frame_id, branch_id)
         workspace.mkdir(parents=True, exist_ok=True)
         return workspace
 
@@ -4653,8 +4658,11 @@ class SessionRunner:
         if st is None:
             return False
         with st.stop_lock:
-            st.stop_finished.clear()
-            st.stop_requested.set()
+            # As in `stop_kernel`: a request is in the queue before this, and is
+            # cancelled there, or it waits for the stop and finds `detached`.
+            with st.admission_lock:
+                st.stop_finished.clear()
+                st.stop_requested.set()
             try:
                 self._cancel_current_for_lifecycle(
                     root_frame_id,
@@ -4683,6 +4691,7 @@ class SessionRunner:
                     )
                     st.kernels.stop("python", manual=False, reason=reason)
                     st.kernels.stop("r", manual=False, reason=reason)
+                    st.detached = True
             finally:
                 st.stop_requested.clear()
                 st.stop_finished.set()
@@ -4696,7 +4705,27 @@ class SessionRunner:
             pass
         return True
 
-    def delete_session(self, root_frame_id: str) -> dict[str, Any]:
+    def _resume_session(self, root_frame_id: str, reason: str) -> None:
+        """Let a session take work again that `drop_session` stopped for nothing.
+
+        What ran has ended and the kernels are gone, as after an idle release, and
+        the page is told so in the same way.
+        """
+
+        if self.executions.reopen_session(root_frame_id):
+            self.hub.emitter(root_frame_id)(
+                {
+                    "type": "kernel_status",
+                    "frame_id": root_frame_id,
+                    "status": "ended",
+                    "state": "ended",
+                    "ended_reason": reason,
+                }
+            )
+
+    def delete_session(
+        self, root_frame_id: str, *, leave_remote_jobs: bool = False
+    ) -> dict[str, Any]:
         with self._lock:
             frame = self.store.get_frame(root_frame_id)
             project_id = str((frame or {}).get("project_id") or "")
@@ -4706,7 +4735,9 @@ class SessionRunner:
                 raise GatewayError(409, "session deletion is already in progress")
             self._deleting_sessions.add(root_frame_id)
         try:
-            result = self.deletions.delete_session(root_frame_id)
+            result = self.deletions.delete_session(
+                root_frame_id, leave_remote_jobs=leave_remote_jobs
+            )
             self.project_history_autosave.forget_session(root_frame_id)
             return result
         finally:
@@ -4945,7 +4976,13 @@ class SessionRunner:
                 return fid
         return None
 
-    def delete_project(self, project_id: str) -> dict[str, Any]:
+    def delete_project(
+        self,
+        project_id: str,
+        *,
+        leave_remote_jobs: bool = False,
+        may_name: Callable[[str], bool] | None = None,
+    ) -> dict[str, Any]:
         roots: tuple[str, ...] = ()
         with self._lock:
             if project_id in self._deleting_projects:
@@ -4973,7 +5010,9 @@ class SessionRunner:
             archived = self.project_history_autosave.flush_project_settings(project_id)
             if archived.get("state") == "error":
                 raise _history_save_refusal(archived, "the project was retained")
-            result = self.deletions.delete_project(project_id)
+            result = self.deletions.delete_project(
+                project_id, leave_remote_jobs=leave_remote_jobs, may_name=may_name
+            )
             self.project_history_autosave.forget_project(project_id, roots)
             return result
         finally:
@@ -6101,13 +6140,23 @@ class SessionRunner:
         root_frame_id: str,
         project_id: str,
         branch_id: str,
+        *,
+        leave_remote_jobs: bool = False,
     ) -> dict[str, Any]:
         """M-73: delete a branch that is neither the active one nor the main line.
 
         Refused rather than queued while anything runs in the Session. The
         domain check runs first, read-only, and again under the lifecycle
-        ticket, where no activation can make the branch the active one.
+        ticket, where no activation can make the branch the active one. Its remote
+        jobs are counted there too: nobody can start one on it meanwhile.
         """
+
+        def delete() -> dict[str, Any]:
+            if not leave_remote_jobs:
+                self.deletions.refuse_while_jobs_run(
+                    [root_frame_id], branch_id=branch_id
+                )
+            return self.session_domain.delete_branch(root_frame_id, branch_id=branch_id)
 
         try:
             self.session_domain.check_branch_delete(root_frame_id, branch_id=branch_id)
@@ -6122,9 +6171,7 @@ class SessionRunner:
                 root_frame_id,
                 project_id,
                 operation="delete_branch",
-                mutate=lambda: self.session_domain.delete_branch(
-                    root_frame_id, branch_id=branch_id
-                ),
+                mutate=delete,
             )
         except BranchDeletionRefused as error:
             status = 404 if error.code == "branch_not_found" else 409
@@ -6697,6 +6744,12 @@ class SessionRunner:
             try:
                 if st.stop_requested.is_set():
                     continue
+                if st.detached:
+                    raise GatewayError(
+                        409,
+                        "the session was stopped while this request waited; "
+                        "send it again",
+                    )
                 try:
                     return self.executions.submit(
                         st.root_frame_id,
@@ -6779,7 +6832,7 @@ class SessionRunner:
                 # stopped. Nothing else does: a Start would go on, and whoever
                 # cancelled it would wait for its kernel, or be gone by then.
                 records = ticket.owner.kind in ("agent", "user_repl")
-                if cancelled and not records:
+                if st.detached or (cancelled and not records):
                     raise ExecutionCancelled(ticket.cancellation.reason or "stopped")
                 held.append(st.root_frame_id)
                 try:
@@ -19798,7 +19851,16 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
             if m:
                 pid = m.group(1)
                 if method == "DELETE":
-                    self._json(runner.delete_project(pid))
+                    caller = getattr(self, "_team_identity", None)
+                    self._json(
+                        runner.delete_project(
+                            pid,
+                            leave_remote_jobs=leaves_remote_jobs(q),
+                            may_name=lambda root: team_policy.may_use_session(
+                                store, caller, root
+                            ),
+                        )
+                    )
                     return
                 if method in ("PUT", "PATCH"):
                     # An UPDATE naming no row succeeds, and `_project_json({})`
@@ -20141,7 +20203,7 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     return
                 if method == "DELETE":
                     deleted = store.get_frame(fid) or {}
-                    runner.delete_session(fid)
+                    runner.delete_session(fid, leave_remote_jobs=leaves_remote_jobs(q))
                     # Other tabs' sidebars drop the row without a reload.
                     notify = getattr(hub, "notify_directory", None)
                     if callable(notify) and deleted:
@@ -21800,6 +21862,7 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                         frame_id,
                         str(frame.get("project_id") or "default"),
                         unquote(m.group(2)),
+                        leave_remote_jobs=leaves_remote_jobs(q),
                     )
                 )
                 return
@@ -25830,7 +25893,8 @@ _LEGACY_DEMO_NAMES = ("NIF3/DUF34 phylogeny (live UniProt + RCSB PDB + MCP)",)
 def _retire_demo_frame(runner: "SessionRunner", frame_id: str) -> None:
     """Delete a superseded demo through the complete session lifecycle."""
     try:
-        runner.delete_session(frame_id)
+        # Nobody is there to be asked about remote jobs while the daemon starts.
+        runner.delete_session(frame_id, leave_remote_jobs=True)
     except Exception:  # noqa: BLE001
         traceback.print_exc()
 

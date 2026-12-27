@@ -19,6 +19,7 @@ import { api, apiErrorText } from "./api";
 import { binds } from "./binds";
 import { hint, reportFailure } from "./chrome";
 import { showDashboard, showWorkspace } from "./dashboard";
+import { sendDeletion } from "./deletion";
 import { $, closeModalEl, el, openModalEl } from "./dom";
 import { iconEl } from "./icon";
 import { callLane } from "./lane";
@@ -612,7 +613,7 @@ export async function deleteProject(id: string): Promise<void> {
   if (btn) btn.disabled = true;
   showProjectModalError("");
   try {
-    await api("/projects/" + id, { method: "DELETE" });
+    if (!(await sendDeletion("/projects/" + id, "project"))) return;
     if (editingProject.value === id) closeProjectModal();
     const gen = _openGen.value;
     await loadProjects();

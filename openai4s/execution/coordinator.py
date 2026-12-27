@@ -679,6 +679,27 @@ class SessionExecutionCoordinator:
         with self._condition:
             return self._condition.wait_for(idle, timeout=timeout)
 
+    def reopen_session(self, session_id: str) -> bool:
+        """Let a closed session take work again; ``False`` if it was not closed.
+
+        For a session that was closed to be deleted and then was not. What the
+        close cancelled stays cancelled, and the ids already used stay used. If
+        the active owner has not released yet, new work waits for it as always.
+        """
+
+        events: list[dict[str, Any]] = []
+        with self._condition:
+            session = self._sessions.get(session_id)
+            if self._closed or session is None or not session.closed:
+                return False
+            session.closed = False
+            session.close_reason = None
+            session.remove_when_idle = False
+            events.append(self._queue_event_locked(session_id, session))
+            self._condition.notify_all()
+        self._emit(events)
+        return True
+
     def close(self, *, reason: str = "coordinator closed") -> None:
         """Wake every waiter and signal every active ticket exactly once."""
 

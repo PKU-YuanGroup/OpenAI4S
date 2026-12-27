@@ -1211,6 +1211,9 @@ class _NoAnswer(ComputeError):
     """A host did not say what became of a job that it was asked to stop."""
 
 
+#: The answer to a submit that comes after the stop of what it comes from.
+_STOPPED_FIRST = "a Stop came before this job was sent; nothing was submitted"
+
 #: On record for a job that was stopped because of the lifetime of its sandbox.
 _SANDBOX_DEADLINE_NOTE = (
     "its sandbox was near the end of its lifetime (provider_params timeout), so the "
@@ -3321,6 +3324,12 @@ class ComputeManager:
             # refuse. reconcile() cannot see this job, but the run still
             # completes and reports instead of being denied outright.
             pass
+        # Asked with the row in place. A deletion of the session first stops all that
+        # could submit in there and then reads the rows, so it sees this one, or this
+        # sees the stop. Nothing has been sent yet.
+        if self._turn_stopped():
+            self._discard_claim(job_id, _STOPPED_FIRST, states.REASON_SUBMIT_REJECTED)
+            raise ComputeError(_STOPPED_FIRST, indeterminate=False)
         return job_id
 
     def reconcile(self, kw: dict | None = None) -> dict:
@@ -4358,10 +4367,7 @@ class ComputeManager:
         while True:
             # Asked before each look: to pack the inputs may have taken minutes.
             if self._turn_stopped():
-                raise ComputeError(
-                    "a Stop came before this job was sent; nothing was submitted",
-                    indeterminate=False,
-                )
+                raise ComputeError(_STOPPED_FIRST, indeterminate=False)
             with _AT_WORK_LOCK:
                 sandbox_id = self._sandboxes.get(pid)
                 if sandbox_id and self._is_destroyed(pid, sandbox_id):
