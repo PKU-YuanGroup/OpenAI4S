@@ -476,16 +476,18 @@ What else changes:
   an export and a share can be refused, because the session is busy, was just
   stopped or is opening another branch. The page now says in the interface's
   language that nothing was done, why, and what to do, and the line stays until
-  there is something else to say. 1.0.4 showed the server's English sentence, and
-  after a change of the branch it was gone at once. When you open or revert a
-  branch, the line names the files that have been deleted: up to three of them, and
-  how many there are. The branch panel names up to eight. A deletion that takes
-  more than a second says that it is under way. A session whose history cannot be
-  saved, because its project folder is gone, is still kept, but the page now says
-  how to delete it all the same. When a project is deleted in one window, the other
-  ones leave its sessions; in 1.0.4 they went on showing them. On a team server,
-  the windows of everybody who could see a deleted session are told. In 1.0.4 only
-  those of an administrator were.
+  there is something else to say or you try again. 1.0.4 showed the server's
+  English sentence, and after a change of the branch it was gone at once. When you
+  open or revert a branch, the line names the files that have been deleted: up to
+  three of them, and how many there are. The branch panel names up to eight. While
+  a session is being deleted, its row in the sidebar says so. A session whose
+  history cannot be saved, because its project folder is gone, is still kept, but
+  the page now says how to delete it all the same. When a session or its project is
+  deleted in one window, the other ones leave it at once, also after a lost
+  connection, and what was typed there stays in the message box. In 1.0.4 they went
+  on showing the sessions of a deleted project. On a team server, the windows of
+  everybody who could see a deleted session are told. In 1.0.4 only those of an
+  administrator were.
 - **Narrow windows.** Where the window is 900 px wide or less, the panel on the
   right covers the whole page. The status line under the composer, which says
   what a stop, a cancel or a refresh achieved, is now repeated at the foot of
