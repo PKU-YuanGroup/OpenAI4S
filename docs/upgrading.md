@@ -455,6 +455,19 @@ What else changes:
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
   that the stop is not confirmed and does not send it again.
+- **Why something was refused, and what a deletion does.** Starting, restarting or
+  stopping a kernel, running a Cell by hand, opening, making or deleting a branch,
+  an export and a share can be refused, because the session is busy, was just
+  stopped or is opening another branch. The page now says in the interface's
+  language that nothing was done, why, and what to do, and the line stays until
+  there is something else to say. 1.0.4 showed the server's English sentence, and
+  after a change of the branch it was gone at once. When you open or revert a
+  branch, the line names the files that have been deleted: up to three of them, and
+  how many there are. The branch panel names up to eight. A deletion that takes
+  more than a second says that it is under way. A session whose history cannot be
+  saved, because its project folder is gone, is still kept, but the page now says
+  how to delete it all the same. When a project is deleted in one window, the other
+  ones leave its sessions; in 1.0.4 they went on showing them.
 - **Narrow windows.** Where the window is 900 px wide or less, the panel on the
   right covers the whole page. The status line under the composer, which says
   what a stop, a cancel or a refresh achieved, is now repeated at the foot of
