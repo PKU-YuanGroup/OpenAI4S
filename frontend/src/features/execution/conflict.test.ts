@@ -19,7 +19,9 @@ import { setExecutionFetch } from "./api";
 import {
   applyForkPresentation,
   branchDisplayName,
+  changedFilesText,
   checkpointLabel,
+  deletedFilesText,
   forkFromCell,
   forkFromMessage,
   kernelGapText,
@@ -477,6 +479,42 @@ describe("kernel outcome after a branch switch", () => {
     expect(branchDisplayName({ branch_id: "br-1", name: "Q2" })).toBe("Q2");
   });
 
+  it("names the file that a cell had read and that was changed since", () => {
+    const outcome = kernelOutcome({
+      status: "partial",
+      dimensions: {
+        namespace: {
+          issues: [
+            { type: "non_replayable", files: ["a.csv", "b.csv"] },
+            { type: "non_replayable", files: ["a.csv"] },
+            { type: "missing_symbols", names: ["total"] },
+          ],
+        },
+      },
+    });
+    expect(outcome).toEqual({ status: "partial", missing: ["total"], message: "", changedFiles: ["a.csv", "b.csv"] });
+    expect(changedFilesText(outcome)).toBe(branchT("branch.kernelGapChanged", "a.csv, b.csv"));
+    expect(changedFilesText(kernelOutcome({ status: "active" }))).toBe("");
+  });
+
+  it("names the files that were deleted since the branch was left, or says how many", () => {
+    const answer = (artifacts: unknown) => deletedFilesText({ status: "active", dimensions: { artifacts } });
+    expect(answer({ missing: ["mine.txt", "plots/fit.png"], missing_count: 2 })).toBe(
+      branchT("branch.deletedFiles", "mine.txt, plots/fit.png"),
+    );
+    // More than a sentence holds.
+    const many = Array.from({ length: 9 }, (_, index) => `f${index}.txt`);
+    expect(answer({ missing: many, missing_count: 9 })).toBe(
+      branchT("branch.deletedFiles", many.slice(0, 8).join(", ") + " …"),
+    );
+    // A checkpoint of an older version does not tell the names.
+    expect(answer({ missing: [], missing_count: 3 })).toBe(branchT("branch.deletedFilesCount", 3));
+    expect(answer({ missing: [], missing_count: 0 })).toBe("");
+    // A daemon that does not know the field.
+    expect(answer({ applied: true, version_count: 4 })).toBe("");
+    expect(deletedFilesText(undefined)).toBe("");
+  });
+
   it("reads a partial Restore answered with 409 as an outcome, and a refusal as a failure", async () => {
     const posts: Array<{ url: string; body: unknown }> = [];
     let reply: Response = new Response("{}");
@@ -527,6 +565,14 @@ describe("recovery and checkpoint words", () => {
       branchT("branch.cp.cell", new Date(at).toLocaleTimeString("en-US", { hour12: false })),
     );
     expect(checkpointLabel({ reason: "before cleanup" })).toBe("before cleanup");
+    // Taken by a switch, not "branch_left · …".
+    for (const [reason, key] of [
+      ["branch_left", "branch.cp.left"],
+      ["branch_opened", "branch.cp.opened"],
+    ] as const)
+      expect(checkpointLabel({ reason, created_at: at })).toBe(
+        branchT(key, new Date(at).toLocaleTimeString("en-US", { hour12: false })),
+      );
     // VIEW-2b: the boundary a question branch starts from, not "cursor_message_before · …".
     expect(checkpointLabel({ reason: "cursor_message_before", created_at: at })).toBe(
       branchT("branch.cp.beforeMessage", new Date(at).toLocaleTimeString("en-US", { hour12: false })),

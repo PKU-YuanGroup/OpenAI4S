@@ -1,0 +1,825 @@
+"""Opening another branch and coming back finds the session as it was left.
+
+A branch is opened from its last checkpoint, and only a Cell, a message and the
+person's own checkpoints used to leave one. Whatever happened after the last of
+them was lost or in the way: a file that a refresh, a cancel or an upload had
+registered was no longer listed, a file changed on the page made the branch
+answer 500 from then on, and so did a file deleted on the page.
+
+These tests drive the real routes over HTTP. The ones about variables run real
+Cells in a real Python kernel.
+"""
+
+from __future__ import annotations
+
+import base64
+import http.client
+import json
+import shutil
+import threading
+import time
+from urllib.parse import quote
+
+import pytest
+
+from openai4s.config import Config, LLMConfig
+from openai4s.server import gateway as gateway_mod
+from openai4s.server import local_auth
+from openai4s.server.recovery_runtime import _left_out
+from openai4s.server.session_domain import SessionDomainService
+from openai4s.storage.snapshots import WorkspaceCAS, revert_recovery_setting_key
+from tests._ports import bound_gateway_server
+
+PROJECT = "project-branch-switch"
+
+
+class _Hub:
+    def __init__(self) -> None:
+        self.events: list[dict] = []
+
+    def emitter(self, root_frame_id):
+        def emit(event):
+            event.setdefault("root_frame_id", root_frame_id)
+            self.events.append(event)
+
+        return emit
+
+    def broadcast(self, root_frame_id, event):
+        self.emitter(root_frame_id)(event)
+
+    def has_subscriber(self, root_frame_id):
+        del root_frame_id
+        return False
+
+    def drop_frame(self, root_frame_id):
+        del root_frame_id
+
+
+class _Daemon:
+    """A real gateway on a loopback port, and one session in it."""
+
+    def __init__(self, tmp_path) -> None:
+        self.httpd, port = bound_gateway_server()
+        self.port = port
+        self.cfg = Config(
+            data_dir=tmp_path,
+            llm=LLMConfig(provider="deepseek", api_key="test-key"),
+            host="127.0.0.1",
+            port=port,
+            notebook_repl=True,
+        )
+        self.hub = _Hub()
+        self.runner = gateway_mod.SessionRunner(
+            self.cfg, self.hub, start_idle_sweeper=False
+        )
+        self.store = self.runner.store
+        self.frame_id = self.store.new_frame(
+            kind="turn", project_id=PROJECT, status="ready"
+        )
+        self.store.update_frame(self.frame_id, name="branch switch")
+        self.httpd.RequestHandlerClass = gateway_mod.make_handler(
+            self.cfg, self.hub, self.runner
+        )
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.token = local_auth.load_or_mint(self.cfg.data_dir)
+
+    def close(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.runner.close()
+
+    def request(self, method, path, body=None, *, raw=False):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+        try:
+            payload = None if body is None else json.dumps(body).encode("utf-8")
+            headers = {local_auth.TOKEN_HEADER: self.token}
+            if payload is not None:
+                headers["Content-Type"] = "application/json"
+            conn.request(method, "/api/v1" + path, body=payload, headers=headers)
+            response = conn.getresponse()
+            data = response.read()
+            if raw:
+                return response.status, data
+            return response.status, (json.loads(data) if data else None)
+        finally:
+            conn.close()
+
+    def ok(self, method, path, body=None):
+        code, answer = self.request(method, path, body)
+        assert code in (200, 201, 202), (method, path, code, answer)
+        return answer
+
+    # what a person does -------------------------------------------------------
+    def upload(self, name, text):
+        content = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        self.ok(
+            "POST",
+            "/uploads",
+            {"frame_id": self.frame_id, "filename": name, "content_base64": content},
+        )
+
+    def checkpoint(self):
+        return self.ok(
+            "POST",
+            f"/frames/{self.frame_id}/branches/checkpoints",
+            {"reason": "manual"},
+        )["checkpoint_id"]
+
+    def fork(self, checkpoint_id=None):
+        return self.ok(
+            "POST",
+            f"/frames/{self.frame_id}/branches/fork",
+            {"from_checkpoint_id": checkpoint_id or self.checkpoint()},
+        )["branch_id"]
+
+    def open(self, branch_id):
+        return self.request(
+            "POST",
+            f"/frames/{self.frame_id}/branches/{quote(branch_id, safe='')}/activate",
+            {},
+        )
+
+    def cell(self, code):
+        accepted = self.ok(
+            "POST",
+            f"/frames/{self.frame_id}/kernel/execute",
+            {"language": "python", "code": code},
+        )
+        return self.runner._jobs[accepted["job_id"]].wait_result()["cell"]
+
+    # what the person sees -----------------------------------------------------
+    def listed(self):
+        """Every listed file with the content that the page shows for it."""
+        files = {}
+        for row in self.ok("GET", f"/frames/{self.frame_id}/artifacts"):
+            code, data = self.request("GET", f"/artifacts/{row['id']}", raw=True)
+            assert code == 200, (row, data)
+            files[row["filename"]] = data.decode("utf-8")
+        return files
+
+    def artifact_id(self, name):
+        rows = self.ok("GET", f"/frames/{self.frame_id}/artifacts")
+        return next(row["id"] for row in rows if row["filename"] == name)
+
+    def rules(self):
+        rows = self.ok("GET", f"/frames/{self.frame_id}/permissions")["rules"]
+        return sorted(
+            (row["tool"], row["pattern"], row["decision"])
+            for row in rows.get("conversation", [])
+        )
+
+    def workspace(self, branch_id=None):
+        return self.runner.workspace_for_branch(
+            self.frame_id, branch_id or self.frame_id
+        )
+
+    def on_disk(self, branch_id=None):
+        folder = self.workspace(branch_id)
+        return {
+            path.relative_to(folder).as_posix(): path.read_text(encoding="utf-8")
+            for path in sorted(folder.rglob("*"))
+            if path.is_file()
+        }
+
+
+@pytest.fixture
+def daemon(tmp_path):
+    instance = _Daemon(tmp_path)
+    try:
+        yield instance
+    finally:
+        instance.close()
+
+
+@pytest.fixture
+def two_branches(daemon):
+    """The main line and a branch of it, with the same two files in both."""
+
+    daemon.upload("mine.txt", "one\n")
+    daemon.upload("other.txt", "other\n")
+    return daemon, daemon.fork()
+
+
+def _collect(daemon, session, name, text):
+    """A refresh or a cancel brings a job's file in and registers it."""
+
+    path = session.workspace / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    events: list[dict] = []
+    daemon.runner.artifacts.capture_collected(session, [str(path)], events.append)
+    return events
+
+
+# 1. what was registered after the last Cell -----------------------------------
+def test_files_registered_after_the_last_checkpoint_are_listed_again(two_branches):
+    daemon, branch = two_branches
+    state = daemon.runner._state(daemon.frame_id, PROJECT)
+    daemon.upload("late.txt", "uploaded\n")
+    _collect(daemon, state, "hpc/job-1/out.txt", "from the host\n")
+    left = daemon.listed()
+    assert {"late.txt", "hpc/job-1/out.txt"} <= set(left)
+
+    code, body = daemon.open(branch)
+    assert code == 200, body
+    assert set(daemon.listed()) == {"mine.txt", "other.txt"}
+
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    assert daemon.listed() == left
+
+
+# 2. what was changed on the page ----------------------------------------------
+def _edit(daemon):
+    daemon.ok(
+        "POST",
+        f"/artifacts/{daemon.artifact_id('mine.txt')}/edit",
+        {"content": "two\n"},
+    )
+    return {"mine.txt": "two\n", "other.txt": "other\n"}
+
+
+def _upload_the_same_name(daemon):
+    daemon.upload("mine.txt", "three\n")
+    return {"mine.txt": "three\n", "other.txt": "other\n"}
+
+
+def _rename(daemon, name="mine.txt", new_name="renamed.txt"):
+    daemon.ok(
+        "POST",
+        f"/artifacts/{daemon.artifact_id(name)}/rename",
+        {"filename": new_name},
+    )
+    return {"renamed.txt": "one\n", "other.txt": "other\n"}
+
+
+def _delete(daemon):
+    daemon.ok("DELETE", f"/artifacts/{daemon.artifact_id('mine.txt')}")
+    return {"other.txt": "other\n"}
+
+
+@pytest.mark.parametrize(
+    "change", [_edit, _upload_the_same_name, _rename, _delete], ids=lambda f: f.__name__
+)
+def test_a_file_changed_on_the_page_does_not_lock_the_branch(two_branches, change):
+    daemon, branch = two_branches
+    expected = change(daemon)
+    assert daemon.listed() == expected
+    assert daemon.on_disk() == expected
+
+    # Twice: the second visit is opened from what the first one left.
+    for _ in range(2):
+        code, body = daemon.open(branch)
+        assert code == 200, body
+        code, body = daemon.open(daemon.frame_id)
+        assert code == 200, body
+        assert daemon.listed() == expected
+        assert daemon.on_disk() == expected
+
+
+# 3. the rules of the session --------------------------------------------------
+def test_a_switch_leaves_the_rules_of_the_session_alone(daemon):
+    def rule(pattern, decision):
+        return daemon.ok(
+            "POST",
+            "/permissions",
+            {
+                "scope": "conversation",
+                "frame_id": daemon.frame_id,
+                "tool": "bash",
+                "pattern": pattern,
+                "decision": decision,
+            },
+        )["rule_id"]
+
+    first = rule("make *", "allow")
+    daemon.upload("mine.txt", "one\n")
+    branch = daemon.fork()
+    daemon.ok("DELETE", f"/permissions/{first}")
+    rule("curl *", "deny")
+    current = [("bash", "curl *", "deny")]
+    assert daemon.rules() == current
+
+    code, body = daemon.open(branch)
+    assert code == 200, body
+    assert daemon.rules() == current
+    assert body["dimensions"]["permissions"] == {
+        "applied": False,
+        "conversation_rule_count": 1,
+    }
+
+    # What is decided while another branch is open holds after coming back.
+    rule("scp *", "deny")
+    current.append(("bash", "scp *", "deny"))
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    assert daemon.rules() == current
+
+
+# 4. what was deleted ----------------------------------------------------------
+def test_a_branch_opens_without_a_deleted_file_and_names_it(two_branches):
+    daemon, branch = two_branches
+    daemon.upload("twin.txt", "one\n")  # the same bytes, and it stays
+    # A comment on the file is in the branch's checkpoint too.
+    daemon.ok(
+        "POST",
+        f"/frames/{daemon.frame_id}/annotations",
+        {
+            "artifact_id": daemon.artifact_id("mine.txt"),
+            "artifact_name": "mine.txt",
+            "body": "look here",
+            "rel_x": 0.5,
+            "rel_y": 0.5,
+        },
+    )
+    second = daemon.fork()
+    daemon.ok("DELETE", f"/artifacts/{daemon.artifact_id('mine.txt')}")
+    # No name in the checkpoints is this one's any more.
+    daemon.ok(
+        "POST",
+        f"/artifacts/{daemon.artifact_id('other.txt')}/rename",
+        {"filename": "renamed.txt"},
+    )
+
+    for opened, files in ((branch, 1), (second, 2)):
+        code, body = daemon.open(opened)
+        assert code == 200, body
+        artifacts = body["dimensions"]["artifacts"]
+        assert (artifacts["missing"], artifacts["missing_count"]) == (["mine.txt"], 1)
+        listed = daemon.listed()
+        assert "mine.txt" not in listed and len(listed) == files
+
+    # Named once: the branch is as the person saw it, so nothing is missing.
+    for opened in (daemon.frame_id, second):
+        code, body = daemon.open(opened)
+        assert code == 200, body
+        assert body["dimensions"]["artifacts"]["missing"] == []
+
+
+def _revert(daemon, checkpoint_id):
+    """What the route calls."""
+
+    return daemon.runner.mutate_session_domain(
+        daemon.frame_id,
+        PROJECT,
+        operation="revert_session",
+        mutate=lambda: daemon.runner.session_domain.revert_apply(
+            daemon.frame_id,
+            target_checkpoint_id=checkpoint_id,
+            branch_id=daemon.frame_id,
+        ),
+        invalidate_kernel=True,
+    )
+
+
+def test_a_revert_past_a_deleted_file_does_not_lock_the_session(daemon):
+    daemon.upload("mine.txt", "one\n")
+    daemon.upload("other.txt", "other\n")
+    target = daemon.checkpoint()
+    daemon.ok("DELETE", f"/artifacts/{daemon.artifact_id('mine.txt')}")
+    daemon.checkpoint()
+
+    result = _revert(daemon, target)
+    assert result["ok"] is True
+    assert result["projection"]["artifacts"]["missing"] == ["mine.txt"]
+    assert daemon.store.get_setting(revert_recovery_setting_key(daemon.frame_id)) is (
+        None
+    )
+    assert daemon.listed() == {"other.txt": "other\n"}
+    daemon.upload("still.txt", "writable\n")
+
+
+def test_what_a_revert_took_back_stays_away_after_a_switch(two_branches):
+    daemon, branch = two_branches
+    before = daemon.listed()
+    target = daemon.checkpoint()
+    _edit(daemon)
+    daemon.upload("late.txt", "uploaded\n")
+    daemon.checkpoint()
+    projection = _revert(daemon, target)["projection"]
+    assert projection["permissions"]["applied"] is True
+    assert daemon.listed() == daemon.on_disk() == before
+
+    for opened in (branch, daemon.frame_id):
+        code, body = daemon.open(opened)
+        assert code == 200, body
+    assert daemon.listed() == daemon.on_disk() == before
+
+
+# what a switch cannot be stopped by -------------------------------------------
+def _leave_no_checkpoint(daemon, monkeypatch):
+    """The state that a switch left behind before branches kept one."""
+
+    monkeypatch.setattr(
+        SessionDomainService, "leave_branch", lambda *_args, **_kwargs: None
+    )
+
+
+def test_a_branch_left_without_a_checkpoint_opens_as_its_folder_is(
+    two_branches, monkeypatch
+):
+    daemon, branch = two_branches
+    expected = _edit(daemon)
+    daemon.upload("late.txt", "uploaded\n")
+    expected["late.txt"] = "uploaded\n"
+    with monkeypatch.context() as patch:
+        _leave_no_checkpoint(daemon, patch)
+        code, body = daemon.open(branch)
+        assert code == 200, body
+
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    assert daemon.listed() == expected
+    assert daemon.on_disk() == expected
+    # From here on the branch has a checkpoint of what it is.
+    head = daemon.store.get_session_branch(daemon.frame_id)["head_checkpoint_id"]
+    assert body["checkpoint_id"] == head
+    code, body = daemon.open(branch)
+    assert code == 200, body
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    assert daemon.listed() == expected
+
+
+def test_a_data_folder_behind_a_link_is_the_same_folder(tmp_path):
+    """The path of a file is on record as it was spelled."""
+
+    (tmp_path / "disk").mkdir()
+    (tmp_path / "home").symlink_to(tmp_path / "disk")
+    daemon = _Daemon(tmp_path / "home")
+    try:
+        daemon.upload("mine.txt", "one\n")
+        branch = daemon.fork()
+        # Through the link, and past it.
+        linked = daemon.runner._state(daemon.frame_id, PROJECT)
+        assert daemon.open(branch)[0] == 200
+        for number, home in enumerate(("home", "disk")):
+            path = tmp_path / home / "agent-workspaces" / daemon.frame_id
+            path = path / f"out-{number}.txt"
+            path.write_text("late\n", encoding="utf-8")
+            daemon.runner.artifacts.capture_collected(linked, [str(path)], print)
+        code, body = daemon.open(daemon.frame_id)
+        assert code == 200, body
+        assert set(daemon.listed()) == {"mine.txt", "out-0.txt", "out-1.txt"}
+    finally:
+        daemon.close()
+
+
+def test_a_checkpoint_that_fails_does_not_keep_the_person_on_the_branch(
+    two_branches, monkeypatch
+):
+    daemon, branch = two_branches
+    expected = _edit(daemon)
+    create = daemon.runner.session_domain.branching.create_checkpoint
+
+    def full_disk(*args, **kwargs):
+        if kwargs.get("reason") == "branch_left":
+            raise OSError(28, "No space left on device")
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(
+        daemon.runner.session_domain.branching, "create_checkpoint", full_disk
+    )
+    code, body = daemon.open(branch)
+    assert code == 200, body
+    failed = [
+        event
+        for event in daemon.hub.events
+        if event.get("type") == "cursor_checkpoint_failed"
+    ]
+    assert [event["branch_id"] for event in failed] == [daemon.frame_id]
+    assert "No space" not in json.dumps(failed)
+
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    assert daemon.listed() == expected
+
+
+def test_a_folder_that_cannot_be_compared_opens_as_it_is(two_branches, monkeypatch):
+    daemon, branch = two_branches
+    expected = _edit(daemon)
+    code, body = daemon.open(branch)
+    assert code == 200, body
+
+    def unreadable(*_args, **_kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(daemon.runner.session_domain.cas, "preview_restore", unreadable)
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    workspace = body["dimensions"]["workspace"]
+    assert (workspace["changed_count"], workspace["missing_count"]) == (None, None)
+    assert daemon.listed() == daemon.on_disk() == expected
+
+
+def test_an_empty_folder_is_filled_whole_or_not_at_all(two_branches, monkeypatch):
+    """The files of a folder are taken as they are, so half of them would stay."""
+
+    daemon, branch = two_branches
+    folder = daemon.workspace(branch)
+    shutil.rmtree(folder)  # as after an import, which writes only the open one
+    beside = sorted(path.name for path in folder.parent.iterdir())
+    cas = daemon.runner.session_domain.cas
+    materialize = cas.materialize
+
+    def full_disk(tree_id, destination):
+        materialize(tree_id, destination, paths=["mine.txt"])
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cas, "materialize", full_disk)
+        code, body = daemon.open(branch)
+    assert code == 500, body
+    assert daemon.store.active_session_branch(daemon.frame_id) == daemon.frame_id
+    assert daemon.on_disk(branch) == {}
+
+    code, body = daemon.open(branch)
+    assert code == 200, body
+    assert body["dimensions"]["workspace"]["writes_count"] == 2
+    assert daemon.on_disk(branch) == {"mine.txt": "one\n", "other.txt": "other\n"}
+    assert sorted(path.name for path in folder.parent.iterdir()) == sorted(
+        [*beside, folder.name]
+    )
+
+
+def test_a_file_that_arrives_after_leaving_waits_for_its_branch(two_branches):
+    daemon, branch = two_branches
+    # A refresh and a cancel hold the session as it was when they began.
+    old = daemon.runner._state(daemon.frame_id, PROJECT)
+    code, body = daemon.open(branch)
+    assert code == 200, body
+
+    events = _collect(daemon, old, "hpc/job-1/out.txt", "from the host\n")
+    events += _collect(daemon, old, "mine.txt", "the job's\n")
+    here = {"mine.txt": "one\n", "other.txt": "other\n"}
+    assert daemon.listed() == here
+    assert events == [], "the open branch has no new file"
+
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    assert daemon.listed() == {
+        "mine.txt": "the job's\n",
+        "other.txt": "other\n",
+        "hpc/job-1/out.txt": "from the host\n",
+    }
+    code, body = daemon.open(branch)
+    assert code == 200, body
+    assert daemon.listed() == here
+
+
+def test_a_file_that_arrives_while_its_branch_is_left_is_listed_again(
+    two_branches, monkeypatch
+):
+    """The checkpoint has read what is listed, and is not written yet."""
+
+    daemon, branch = two_branches
+    old = daemon.runner._state(daemon.frame_id, PROJECT)
+    cas = daemon.runner.session_domain.cas
+    capture = cas.capture
+    arrived: list[dict] = []
+
+    def meanwhile(folder, **kwargs):
+        if not arrived and folder == daemon.workspace():
+            arrived.extend(_collect(daemon, old, "hpc/out.txt", "from the host\n"))
+            time.sleep(0.01)  # the checkpoint is not of the same millisecond
+        return capture(folder, **kwargs)
+
+    monkeypatch.setattr(cas, "capture", meanwhile)
+    code, body = daemon.open(branch)
+    assert code == 200, body
+    assert arrived
+
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    assert daemon.listed()["hpc/out.txt"] == "from the host\n"
+
+
+def test_a_file_that_no_snapshot_holds_is_in_the_checkpoint_of_its_branch(
+    two_branches, monkeypatch
+):
+    """A result may be too large for one, and then the folder looks unchanged."""
+
+    daemon, branch = two_branches
+    old = daemon.runner._state(daemon.frame_id, PROJECT)
+    code, body = daemon.open(branch)
+    assert code == 200, body
+    monkeypatch.setattr(daemon.runner.session_domain.cas, "max_file_bytes", 10)
+    _collect(daemon, old, "hpc/job-1/out.txt", "more than ten bytes\n")
+
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    assert "hpc/job-1/out.txt" in daemon.listed()
+    rows = daemon.ok("GET", f"/frames/{daemon.frame_id}/artifacts")
+    head = daemon.store.get_session_checkpoint(body["checkpoint_id"])
+    assert set(head["artifact_versions"]) == {row["version_id"] for row in rows}
+
+
+def test_the_other_branch_of_an_imported_session_opens(two_branches):
+    daemon, branch = two_branches
+    daemon.upload("late.txt", "uploaded\n")
+    domain = daemon.runner.session_domain
+    package = domain.session_export(daemon.frame_id)["data"]
+    imported = domain.session_import(package)
+    source, daemon.frame_id = daemon.frame_id, imported["root_frame_id"]
+    assert daemon.frame_id != source
+    # The person lets it run: it can be read, but not used, until then.
+    daemon.runner.execute_recovery_action(
+        daemon.frame_id,
+        daemon.store.get_frame(daemon.frame_id)["project_id"],
+        "restart_fresh",
+        confirmed=True,
+    )
+    other = next(
+        row["branch_id"]
+        for row in daemon.store.list_session_branches(daemon.frame_id)
+        if row["branch_id"] != imported["active_branch_id"]
+    )
+
+    code, body = daemon.open(other)
+    assert code == 200, body
+    assert daemon.on_disk(other) == {"mine.txt": "one\n", "other.txt": "other\n"}
+    assert daemon.listed() == {"mine.txt": "one\n", "other.txt": "other\n"}
+
+
+# variables --------------------------------------------------------------------
+def _namespace(body):
+    namespace = body["dimensions"]["namespace"]
+    return body["status"], namespace["applied"]
+
+
+def test_variables_come_back_when_nothing_they_were_read_from_changed(daemon):
+    daemon.cell("x = 41 + 1\n")
+    branch = daemon.fork()
+    for _ in range(2):
+        for opened in (branch, daemon.frame_id):
+            code, body = daemon.open(opened)
+            assert code == 200, body
+            assert _namespace(body) == ("active", True), body
+            assert daemon.cell("print(x)")["stdout"].strip() == "42"
+
+
+def test_variables_come_back_when_another_program_changed_the_folder(two_branches):
+    """An editor or a sync tool, while the person was on the other branch."""
+
+    daemon, _ = two_branches
+    daemon.cell("x = 41 + 1\n")
+    branch = daemon.fork()
+    code, body = daemon.open(branch)
+    assert code == 200, body
+    (daemon.workspace() / "mine.txt").write_text("edited\n", encoding="utf-8")
+    (daemon.workspace() / "other.txt").unlink()
+
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    workspace = body["dimensions"]["workspace"]
+    assert (workspace["changed_count"], workspace["missing_count"]) == (1, 1)
+    assert _namespace(body) == ("active", True), body
+    assert daemon.cell("print(x)")["stdout"].strip() == "42"
+    assert daemon.on_disk() == {"mine.txt": "edited\n"}
+
+
+def test_a_rename_costs_neither_branch_its_variables(two_branches):
+    """A file has one name in all branches, and moves in the folder of one."""
+
+    daemon, _ = two_branches
+    daemon.cell("x = 41 + 1\n")
+    branch = daemon.fork()
+
+    def opened(branch_id):
+        code, body = daemon.open(branch_id)
+        assert code == 200, body
+        assert _namespace(body) == ("active", True), body
+        assert daemon.cell("print(x)")["stdout"].strip() == "42"
+
+    _rename(daemon)
+    opened(branch)
+    assert daemon.on_disk(branch) == {"mine.txt": "one\n", "other.txt": "other\n"}
+    _rename(daemon, "other.txt", "another.txt")
+    opened(daemon.frame_id)
+    opened(branch)
+    assert set(daemon.listed()) == {"renamed.txt", "another.txt"}
+
+
+def test_a_variable_read_from_a_file_that_changed_is_not_made_up(daemon):
+    """A replay would read the new file: the variable had another value."""
+
+    pytest.importorskip("pandas")
+    for name in ("edited.csv", "renamed.csv", "deleted.csv", "lost.csv"):
+        daemon.upload(name, "v\n1\n2\n3\n")
+    cell = daemon.cell(
+        "import pandas as pd\n"
+        "total = int(pd.read_csv('edited.csv')['v'].sum())\n"
+        "total += int(pd.read_csv('renamed.csv')['v'].sum())\n"
+        "total += int(pd.read_csv('deleted.csv')['v'].sum())\n"
+        "total += int(pd.read_csv('lost.csv')['v'].sum())\n"
+    )
+    assert cell["error"] in (None, ""), cell
+    branch = daemon.fork()
+    daemon.ok(
+        "POST",
+        f"/artifacts/{daemon.artifact_id('edited.csv')}/edit",
+        {"content": "v\n10\n20\n30\n"},
+    )
+    _rename(daemon, "renamed.csv", "new.csv")
+    daemon.ok("DELETE", f"/artifacts/{daemon.artifact_id('deleted.csv')}")
+
+    code, body = daemon.open(branch)
+    assert code == 200, body
+    assert _namespace(body) == ("active", True), body
+    assert daemon.cell("print(total)")["stdout"].strip() == "24"
+    # Listed, and taken away by another program.
+    (daemon.workspace() / "lost.csv").unlink()
+
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    assert _namespace(body) == ("partial", False), body
+    skipped = [
+        issue
+        for issue in body["dimensions"]["namespace"]["issues"]
+        if issue["type"] == "non_replayable"
+    ]
+    names = ["deleted.csv", "edited.csv", "lost.csv", "renamed.csv"]
+    assert [sorted(issue["files"]) for issue in skipped] == [names], body
+    after = daemon.cell("print(globals().get('total', 'not there'))")
+    assert after["stdout"].strip() == "not there"
+
+
+def test_nor_is_one_read_from_a_file_that_no_snapshot_holds(daemon, monkeypatch):
+    pytest.importorskip("pandas")
+    monkeypatch.setattr(daemon.runner.session_domain.cas, "max_file_bytes", 10)
+    daemon.upload("big.csv", "v\n100\n200\n300\n")
+    daemon.cell("import pandas as pd\ntotal = int(pd.read_csv('big.csv')['v'].sum())\n")
+    branch = daemon.fork()
+
+    def there_and_back():
+        assert daemon.open(branch)[0] == 200
+        code, body = daemon.open(daemon.frame_id)
+        assert code == 200, body
+        after = daemon.cell("print(globals().get('total', 'not there'))")
+        return body["dimensions"]["namespace"], after["stdout"].strip()
+
+    assert there_and_back()[1] == "600"
+    # Another program changed it, and nothing on record says so.
+    path = daemon.workspace() / "big.csv"
+    before = path.read_bytes()
+    path.write_text("v\n1000\n2000\n3000\n", encoding="utf-8")
+    assert there_and_back()[1] == "not there"
+    path.write_bytes(before)
+    assert there_and_back()[1] == "600"
+    # The person replaced it on the page.
+    daemon.upload("big.csv", "v\n10\n20\n30\n40\n")
+    namespace, total = there_and_back()
+    assert total == "not there"
+    assert [issue.get("files") for issue in namespace["issues"]][0] == ["big.csv"]
+
+
+def test_what_a_snapshot_left_out_is_not_taken_to_be_gone(tmp_path):
+    """Such a file is asked for in the folder itself."""
+
+    folder = tmp_path / "files"
+    for name, lines in (("small.csv", 1), ("big.csv", 9), ("node_modules/in.csv", 1)):
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text("v\n" * lines, encoding="utf-8")
+    left_out = _left_out(
+        WorkspaceCAS(tmp_path / "cas", max_file_bytes=10).capture(folder)
+    )
+
+    assert left_out("big.csv")
+    assert left_out("node_modules/in.csv")
+    assert not left_out("small.csv")
+    assert not left_out("never/was/there.csv")
+    # A snapshot that cannot be read says nothing of any file.
+    assert _left_out({})("small.csv")
+
+
+def test_variables_that_did_not_come_back_are_said_to_be_missing_every_time(daemon):
+    daemon.cell("x = 1\n")
+    daemon.cell("y = open('mine.txt', 'w').write('one')\n")
+    branch = daemon.fork()
+    for visit in range(1, 3):
+        for opened in (branch, daemon.frame_id):
+            code, body = daemon.open(opened)
+            assert code == 200, body
+            assert _namespace(body) == ("partial", False), (visit, opened, body)
+    # "Restart kernel and restore", on a branch that never had a kernel.
+    assert daemon.open(branch)[0] == 200
+    restored = daemon.runner.execute_recovery_action(
+        daemon.frame_id, PROJECT, "restore", branch_id=branch
+    )
+    assert restored["status"] == "partial", restored
+
+
+def test_an_environment_chosen_where_no_kernel_runs_stays_chosen(daemon):
+    daemon.cell("y = open('mine.txt', 'w').write('one')\n")
+    branch = daemon.fork()
+    code, body = daemon.open(branch)
+    assert code == 200, body
+    assert _namespace(body) == ("partial", False), "the branch has no kernel"
+    # What choosing another one on the page stores.
+    daemon.store.update_frame(daemon.frame_id, runtime_env="another")
+
+    for opened, environment in ((daemon.frame_id, "base"), (branch, "another")):
+        code, body = daemon.open(opened)
+        assert code == 200, body
+        frame = daemon.store.get_frame(daemon.frame_id)
+        assert frame["runtime_env"] == environment

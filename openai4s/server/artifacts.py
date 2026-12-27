@@ -4456,6 +4456,11 @@ class ArtifactManager:
                 snapshot_path=str(frozen.path),
                 reuse_matching_head=reuse_matching_head,
             )
+        # A session keeps the branch it was built for. The person may have opened
+        # another one while this file was on its way.
+        branch_id = getattr(session, "branch_id", None)
+        if branch_id:
+            record_fields["branch_id"] = str(branch_id)
         try:
             record = self.store.record_cell_artifact(**record_fields)
         except Exception:
@@ -4479,26 +4484,27 @@ class ArtifactManager:
                 frozen.path
             ):
                 frozen.path.unlink(missing_ok=True)
-        emit(
-            {
-                "type": "artifact_created",
-                "producing_cell_id": cell_id,
-                "artifact": {
-                    "id": record["artifact_id"],
-                    "artifact_id": record["artifact_id"],
-                    "version_id": record["version_id"],
-                    "filename": display_filename,
-                    # The list routes' classification (ART-4), so a scratch
-                    # script is folded live exactly as it is after a reload.
-                    "role": self._role(record["artifact_id"], display_filename),
-                    "content_type": record.get("content_type"),
-                    "size_bytes": size,
-                    "project_id": session.project_id,
-                    "root_frame_id": session.root_frame_id,
+        if record.get("listed", True):
+            emit(
+                {
+                    "type": "artifact_created",
                     "producing_cell_id": cell_id,
-                },
-            }
-        )
+                    "artifact": {
+                        "id": record["artifact_id"],
+                        "artifact_id": record["artifact_id"],
+                        "version_id": record["version_id"],
+                        "filename": display_filename,
+                        # The list routes' classification (ART-4), so a scratch
+                        # script is folded live exactly as it is after a reload.
+                        "role": self._role(record["artifact_id"], display_filename),
+                        "content_type": record.get("content_type"),
+                        "size_bytes": size,
+                        "project_id": session.project_id,
+                        "root_frame_id": session.root_frame_id,
+                        "producing_cell_id": cell_id,
+                    },
+                }
+            )
         try:
             version_number = len(self.store.list_versions(record["artifact_id"]))
         except Exception:  # noqa: BLE001

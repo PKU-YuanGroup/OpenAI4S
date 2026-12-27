@@ -523,7 +523,7 @@
       "tests": "tests/test_public_exception_projector.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "7f51cef09e52284cd2302d56e3620c3800425823347e0609c251d958e8e1935f"
+      "evidence_digest": "602b6ddc6634c58f67b7f00a106d4c9003abbc07915a7cd757242eb8d6165e39"
     },
     {
       "source": "R5",
@@ -717,7 +717,7 @@
       "tests": "tests/test_public_exception_projector.py",
       "browser_evidence": "",
       "external_evidence": "",
-      "evidence_digest": "7f51cef09e52284cd2302d56e3620c3800425823347e0609c251d958e8e1935f"
+      "evidence_digest": "602b6ddc6634c58f67b7f00a106d4c9003abbc07915a7cd757242eb8d6165e39"
     },
     {
       "source": "R7",
@@ -773,7 +773,7 @@
       "tests": "tests/test_notebook_export.py,tests/test_gateway_session_domain_routes.py",
       "browser_evidence": "tests/browser_smoke.mjs",
       "external_evidence": "",
-      "evidence_digest": "04d4b7cea02892a4b47e0fd23ddd101ec221b6e3529f238c5b59d6630486bd12"
+      "evidence_digest": "9f57b22f83b6cb4164266d1b01344a67aeb1dceff5b48dd54845b64264ed594f"
     },
     {
       "source": "R7",

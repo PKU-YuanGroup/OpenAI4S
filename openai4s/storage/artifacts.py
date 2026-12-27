@@ -1200,6 +1200,18 @@ class ArtifactRepository:
                 raise
         return True
 
+    def _is_open_branch(self, root_frame_id: str | None, branch_id: str | None) -> bool:
+        """Whether a session is on ``branch_id`` now. Without one it is not asked."""
+        if branch_id is None or root_frame_id is None:
+            return True
+        row = self._connection.execute(
+            "SELECT current_branch_id FROM session_branch_selection "
+            "WHERE root_frame_id=?",
+            (root_frame_id,),
+        ).fetchone()
+        # A session that was never switched is on its main line.
+        return branch_id == (row["current_branch_id"] if row else root_frame_id)
+
     def record_cell_artifact(
         self,
         *,
@@ -1220,6 +1232,7 @@ class ArtifactRepository:
         preserve_content_type: bool = False,
         reuse_policy: str = "any",
         reuse_matching_head: bool = False,
+        branch_id: str | None = None,
     ) -> dict:
         """Atomically record or finalize one cell's physical file write.
 
@@ -1234,6 +1247,12 @@ class ArtifactRepository:
         versioning behavior, including its return shape and lack of observation
         writes. Trusted callers opt into both the reuse rule and its required
         durable capture audit with the same flag.
+
+        ``branch_id`` is the branch whose folder the file is in. When another
+        one is open by now, as for a remote job's files that were still on their
+        way, the version is kept but is nobody's current one (``listed`` is
+        False): the open branch does not have this file. Opening the branch
+        again makes it current.
         """
         if reuse_policy not in {"any", "provisional"}:
             raise ValueError(f"unknown cell artifact reuse policy: {reuse_policy!r}")
@@ -1254,6 +1273,7 @@ class ArtifactRepository:
         with self._lock:
             try:
                 self._connection.execute("SAVEPOINT artifact_record_cell")
+                listed = self._is_open_branch(resolved_root, branch_id)
                 artifact = None
                 candidate = None
                 root_clause = (
@@ -1286,7 +1306,7 @@ class ArtifactRepository:
                         )
                     validated_input_ids.append(input_version_id)
 
-                if producing_cell_id and checksum is not None:
+                if listed and producing_cell_id and checksum is not None:
                     exact_rows = self._connection.execute(
                         "SELECT v.*,"
                         "CASE WHEN a.filename=? THEN 0 ELSE 1 END AS filename_rank "
@@ -1337,7 +1357,8 @@ class ArtifactRepository:
                     ).fetchone()
 
                 cross_cell_head_reuse = bool(
-                    reuse_matching_head
+                    listed
+                    and reuse_matching_head
                     and not same_cell_reuse
                     and artifact is not None
                     and producing_cell_id
@@ -1449,7 +1470,7 @@ class ArtifactRepository:
                                 stored_content_type,
                                 0,
                                 0,
-                                version_id,
+                                version_id if listed else None,
                                 now,
                                 now,
                             ),
@@ -1460,7 +1481,7 @@ class ArtifactRepository:
                         "UPDATE artifacts SET updated_at=? WHERE artifact_id=?",
                         (now, artifact_id),
                     )
-                else:
+                elif listed:
                     self._connection.execute(
                         "UPDATE artifacts SET filename=?,"
                         "content_type=COALESCE(?,content_type),latest_version_id=?,"
@@ -1555,6 +1576,8 @@ class ArtifactRepository:
             "checksum": stored_version["checksum"],
             "created_at": created_at,
         }
+        if not listed:
+            result["listed"] = False
         if reuse_matching_head:
             result.update(
                 observation_id=(

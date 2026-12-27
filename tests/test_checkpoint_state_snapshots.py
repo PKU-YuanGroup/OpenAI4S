@@ -98,8 +98,10 @@ def _review_step(store: Store, root: str, step_id: str, verdict: str) -> None:
     )
 
 
-def _annotation(store: Store, root: str, workspace, body: str) -> dict:
-    path = workspace / "review.png"
+def _annotation(
+    store: Store, root: str, workspace, body: str, name: str = "review.png"
+) -> dict:
+    path = workspace / name
     path.write_bytes(b"review-image")
     artifact = store.save_artifact(
         path=str(path),
@@ -406,6 +408,40 @@ def test_branch_activation_restores_an_exact_empty_domain_state(tmp_path):
     assert store.list_memories(project_id="science") == []
     assert [step for step in store.list_steps(root) if step["kind"] == "review"] == []
     assert store.get_setting(f"review:auto:{root}") is None
+    store.close()
+
+
+def test_what_a_deleted_file_took_with_it_does_not_keep_a_checkpoint_shut(tmp_path):
+    _database, workspace, store, root, service = _session(tmp_path)
+    pin = _annotation(store, root, workspace, "look here")
+    kept = _annotation(store, root, workspace, "and here", "kept.png")
+    plan = store.create_plan(
+        frame_id=root,
+        project_id="science",
+        title="Plan",
+        rationale="",
+        confidence="high",
+        steps=[{"id": "s1", "title": "One"}],
+        artifact_id=pin["artifact_id"],
+    )
+    checkpoint = service.create_checkpoint(root, reason="before")
+    store.delete_artifact(pin["artifact_id"])
+    assert store.get_plan(plan["plan_id"])["artifact_id"] is None
+
+    projection = store.activate_session_branch_checkpoint(
+        root_frame_id=root,
+        branch_id=root,
+        checkpoint_id=checkpoint["checkpoint_id"],
+    )
+
+    assert projection["artifacts"]["missing"] == ["review.png"]
+    assert projection["session_state"]["review"]["annotation_count"] == 1
+    assert [row["annotation_id"] for row in store.list_annotations(root)] == [
+        kept["annotation_id"]
+    ]
+    # The plan is as it was right after the deletion: there, without the file.
+    assert projection["session_state"]["plans"]["count"] == 1
+    assert store.get_plan(plan["plan_id"])["artifact_id"] is None
     store.close()
 
 

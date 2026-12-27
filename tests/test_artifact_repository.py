@@ -286,6 +286,73 @@ def test_record_cell_reuses_provisional_version_and_merges_lineage(tmp_path):
         )
 
 
+def test_a_file_for_a_branch_that_is_not_open_is_kept_and_not_listed(tmp_path):
+    store, repository = _repository(tmp_path)
+    root = store.new_frame(kind="turn", project_id="science", status="ready")
+
+    def record(name, checksum, branch_id, cell="cell-1"):
+        return repository.record_cell_artifact(
+            path=str(tmp_path / name),
+            filename=name,
+            content_type="text/plain",
+            size_bytes=5,
+            checksum=checksum,
+            producing_cell_id=cell,
+            frame_id=root,
+            reuse_matching_head=True,
+            branch_id=branch_id,
+        )
+
+    def heads():
+        return {
+            row["filename"]: row["latest_version_id"]
+            for row in store.list_artifacts({"root_frame_id": root})
+            if row["latest_version_id"]  # what the page lists
+        }
+
+    # A session that was never switched is on its main line.
+    first = record("a.txt", "one", root)
+    assert "listed" not in first
+    assert heads() == {"a.txt": first["version_id"]}
+
+    # Now another branch is open, and it has the same file.
+    checkpoint = store.create_session_checkpoint(
+        root_frame_id=root,
+        reason="manual",
+        workspace_tree_id="a" * 64,
+        artifact_versions=[first["version_id"]],
+        capability_state={"states": []},
+        permission_state={"conversation": []},
+    )
+    store.fork_session_branch(
+        root_frame_id=root,
+        from_checkpoint_id=checkpoint["checkpoint_id"],
+        branch_id="other",
+    )
+    store.activate_session_branch_checkpoint(
+        root_frame_id=root,
+        branch_id="other",
+        checkpoint_id=checkpoint["checkpoint_id"],
+    )
+    for name, checksum, cell in (
+        ("a.txt", "one", "cell-1"),
+        ("a.txt", "one", "cell-2"),
+        ("a.txt", "two", "cell-1"),
+        ("b.txt", "new", "cell-1"),
+    ):
+        late = record(name, checksum, root, cell)
+        assert late["listed"] is False
+        # Its own version, also when the bytes are those of the open branch.
+        assert late["version_id"] != first["version_id"]
+        assert repository.version_meta(late["version_id"])["checksum"] == checksum
+        assert heads() == {"a.txt": first["version_id"]}
+
+    # The open branch's own files are listed as ever.
+    here = record("a.txt", "three", "other")
+    assert "listed" not in here
+    assert heads() == {"a.txt": here["version_id"]}
+
+
 def test_capture_observations_merge_same_cell_and_keep_producer_lineage(tmp_path):
     store, repository = _repository(tmp_path)
     frame_id = store.new_frame(kind="turn", project_id="science", status="ready")
