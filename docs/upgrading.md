@@ -538,10 +538,11 @@ What else changes:
   its branch are listed when you open that branch again. A file that 1.0.4 had
   already dropped from the list may not come back by itself: it is still in the
   branch's folder, and `host.save_artifact("name")` in a Cell lists it again.
-  Variables are restored by running Cells again, as before, but no longer a Cell
-  that read a file which was changed, renamed or deleted since: the variable could
-  come back with a value that it had never had, and was reported as restored. The
-  page names these files as well.
+  Variables are restored by running Cells again, as before. But if one of these
+  Cells read a file that was changed, renamed or deleted since, no variable is
+  restored. In 1.0.4 one could come back with a value that it had never had, and it
+  was reported as restored. The page names the variables and these files. Run the
+  Cells again to have them back.
 - **Uploading a file whose name another branch has.** In 1.0.4 and earlier, the
   upload failed (`upload commit failed`) when another branch of the session had
   got a file of that name after the two had parted. So did uploading a file again

@@ -25,8 +25,8 @@ import pytest
 
 from openai4s.config import Config, LLMConfig
 from openai4s.server import gateway as gateway_mod
-from openai4s.server import local_auth
-from openai4s.server.recovery_runtime import _left_out, _RecordedFiles
+from openai4s.server import local_auth, recovery_runtime
+from openai4s.server.recovery_runtime import _left_out, _RecordedFiles, _spelling
 from openai4s.server.session_domain import SessionDomainService
 from openai4s.storage.snapshots import WorkspaceCAS, revert_recovery_setting_key
 from tests._ports import bound_gateway_server
@@ -914,6 +914,7 @@ def test_a_variable_read_from_a_file_that_changed_is_not_made_up(daemon):
     pytest.importorskip("pandas")
     for name in ("edited.csv", "renamed.csv", "deleted.csv", "lost.csv"):
         daemon.upload(name, "v\n1\n2\n3\n")
+    daemon.cell("apart = 1\n")
     cell = daemon.cell(
         "import pandas as pd\n"
         "total = int(pd.read_csv('edited.csv')['v'].sum())\n"
@@ -948,8 +949,15 @@ def test_a_variable_read_from_a_file_that_changed_is_not_made_up(daemon):
     ]
     names = ["deleted.csv", "edited.csv", "lost.csv", "renamed.csv"]
     assert [sorted(issue["files"]) for issue in skipped] == [names], body
-    after = daemon.cell("print(globals().get('total', 'not there'))")
-    assert after["stdout"].strip() == "not there"
+    # The new kernel has no variable at all, and each is named.
+    lost = [
+        issue["names"]
+        for issue in body["dimensions"]["namespace"]["issues"]
+        if issue["type"] == "missing_symbols"
+    ]
+    assert lost == [["apart", "pd", "total"]], body
+    after = daemon.cell("print([n for n in ('apart', 'total') if n in globals()])")
+    assert after["stdout"].strip() == "[]"
 
 
 def test_nor_is_one_read_from_a_file_that_no_snapshot_holds(daemon, monkeypatch):
@@ -1012,7 +1020,45 @@ def test_nor_is_one_read_under_another_spelling_of_the_name(daemon):
     assert after["stdout"].strip() == "not there"
 
 
+@pytest.mark.parametrize("exact", [False, True], ids=["here", "as on Linux"])
+def test_a_file_renamed_in_another_case_only(daemon, monkeypatch, exact):
+    """On Linux the Cell does not find its file any more. It was run again without
+    it, and what it made of that was taken for the variable."""
+
+    pytest.importorskip("pandas")
+    daemon.upload("data.csv", "v\n1\n2\n3\n")
+    daemon.cell(
+        "import pandas as pd\n"
+        "try:\n    df = pd.read_csv('data.csv')\n"
+        "except FileNotFoundError:\n    df = pd.DataFrame({'v': []})\n"
+        "total = int(df['v'].sum())\n"
+    )
+    branch = daemon.fork()
+    (daemon.workspace() / "data.csv").rename(daemon.workspace() / "Data.csv")
+    found = (daemon.workspace() / "data.csv").exists() and not exact
+    if exact:
+        monkeypatch.setattr(recovery_runtime, "_spelling", lambda folder: str)
+
+    assert daemon.open(branch)[0] == 200
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    assert _namespace(body) == (("active", True) if found else ("partial", False))
+    after = daemon.cell("print(globals().get('total', 'not there'))")
+    assert after["stdout"].strip() == ("6" if found else "not there")
+
+
+def test_a_folder_tells_which_names_open_one_file(tmp_path):
+    spelling = _spelling(tmp_path)
+    for written, used in (("Data.csv", "data.csv"), (COMPOSED, DECOMPOSED)):
+        (tmp_path / written).write_text("v\n1\n", encoding="utf-8")
+        assert (spelling(written) == spelling(used)) is (tmp_path / used).exists()
+        assert spelling(written) != spelling("other.csv")
+
+
 def test_a_file_is_found_under_the_spelling_that_a_cell_used():
+    def on_a_mac(name):
+        return unicodedata.normalize("NFC", name).casefold()
+
     files = _RecordedFiles(
         {
             "Data.csv": "one",
@@ -1020,7 +1066,8 @@ def test_a_file_is_found_under_the_spelling_that_a_cell_used():
             "Big.csv": None,
             "a": "3",
             "A": "4",
-        }
+        },
+        on_a_mac,
     )
 
     assert files.get("Data.csv") == files.get("DATA.csv") == "one"
@@ -1029,7 +1076,7 @@ def test_a_file_is_found_under_the_spelling_that_a_cell_used():
     assert files.get("other.csv", "gone") == "gone"
     # Two files that differ in nothing else: each has its own name.
     assert (files.get("a"), files.get("A")) == ("3", "4")
-    twins = _RecordedFiles({"Twin.csv": "one", "twin.csv": "two"})
+    twins = _RecordedFiles({"Twin.csv": "one", "twin.csv": "two"}, on_a_mac)
     assert twins.get("TWIN.csv", "gone") == "gone"
 
 

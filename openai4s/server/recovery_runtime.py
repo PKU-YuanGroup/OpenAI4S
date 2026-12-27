@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import os
 import sys
 import unicodedata
 import urllib.parse
@@ -379,7 +380,7 @@ class SessionRecoveryRuntime:
         files.update(
             (entry["path"], entry["blob"]) for entry in tree.get("entries") or ()
         )
-        return _RecordedFiles(files)
+        return _RecordedFiles(files, _spelling(self.workspace))
 
     def kernel_status_event(
         self, result: Mapping[str, Any], recovery_id: str
@@ -580,28 +581,49 @@ class SessionRecoveryRuntime:
 class _RecordedFiles:
     """The digest of each file on record, by the name that a Cell used for it.
 
-    None is a file that was there and whose bytes are not on record.
+    None is a file that was there and whose bytes are not on record. ``spelling``
+    is the same for two names that open one file.
     """
 
-    def __init__(self, files: Mapping[str, str | None]) -> None:
+    def __init__(
+        self, files: Mapping[str, str | None], spelling: Callable[[str], str]
+    ) -> None:
         self._files = files
+        self._spelling = spelling
         self._alike: dict[str, list[str]] | None = None
 
     def get(self, name: str, missing: str | None = None) -> str | None:
         if name in self._files:
             return self._files[name]
-        # A Mac opens a file also when its name is written in another case or
-        # Unicode form. The Cell's name is on record as it was written.
+        # The Cell's name is on record as it was written.
         if self._alike is None:
             self._alike = {}
             for other in self._files:
-                self._alike.setdefault(_same_name(other), []).append(other)
-        alike = self._alike.get(_same_name(name), ())
+                self._alike.setdefault(self._spelling(other), []).append(other)
+        alike = self._alike.get(self._spelling(name), ())
         return self._files[alike[0]] if len(alike) == 1 else missing
 
 
-def _same_name(name: str) -> str:
-    return unicodedata.normalize("NFC", name).casefold()
+def _spelling(folder: Path) -> Callable[[str], str]:
+    """What the names have in common under which this folder opens one file.
+
+    A Mac opens a file also when its name is written in another Unicode form, and on
+    most disks in another case. On Linux that is another file. Taking it for the same
+    one would replay a Cell without the file that it read.
+    """
+
+    for path in (folder, *folder.parents):
+        other = path.name.swapcase()
+        if other != path.name:
+            try:
+                if os.path.samefile(path, path.with_name(other)):
+                    return lambda name: unicodedata.normalize("NFC", name).casefold()
+            except OSError:
+                pass  # There is no such file, so the case counts.
+            break
+    if sys.platform == "darwin":
+        return lambda name: unicodedata.normalize("NFC", name)
+    return str
 
 
 def _left_out(tree: Mapping[str, Any]) -> Callable[[str], bool]:
