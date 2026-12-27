@@ -1,27 +1,35 @@
 import { el } from "./api";
 import { countKey, countText, filesT } from "./copy";
 
+/** Rows keyed by column name. A table's reader names the columns from left to right (`TableRows`). */
+export type SheetRows = Record<string, unknown>[] & { columns?: string[] };
+
 /**
- * app.js:8771-8774. Union of every row's keys — not `rows[0]`, which hides
- * fields that only appear later in a ragged JSON table.
+ * app.js:8771-8774. The columns the rows came with, else the union of every
+ * row's keys — not `rows[0]`, which hides fields that only appear later in a
+ * ragged JSON table.
  */
-export function sheetShape(rows: Record<string, unknown>[]): {
+export function sheetShape(rows: SheetRows): {
   rows: number;
   columns: number;
   keys: string[];
 } {
-  const keys = new Set<string>();
-  for (const row of rows) {
-    if (!row || typeof row !== "object" || Array.isArray(row)) continue;
-    for (const key of Object.keys(row)) keys.add(key);
+  let keys = rows.columns;
+  if (!keys) {
+    const union = new Set<string>();
+    for (const row of rows) {
+      if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+      for (const key of Object.keys(row)) union.add(key);
+    }
+    keys = Array.from(union);
   }
-  return { rows: rows.length, columns: keys.size, keys: Array.from(keys) };
+  return { rows: rows.length, columns: keys.length, keys };
 }
 
 export const SHEET_MAX_ROWS = 5000;
 export const SHEET_MAX_COLUMNS = 100;
 
-export function sheetCap(rows: Record<string, unknown>[]): {
+export function sheetCap(rows: SheetRows): {
   safeRows: Record<string, unknown>[];
   columns: string[];
   hiddenRows: number;
@@ -43,7 +51,7 @@ export function sheetCap(rows: Record<string, unknown>[]): {
 /** app.js:8785-8795. Reuses `nb.table.*` sentences on purpose. */
 export function appendSheetShape(
   container: HTMLElement,
-  rows: Record<string, unknown>[],
+  rows: SheetRows,
   shownRows: number,
   shownColumns: number,
 ): HTMLElement {
@@ -204,7 +212,7 @@ export function filterSheetRows(
  */
 export function renderSheet(
   container: HTMLElement,
-  rows: Record<string, unknown>[],
+  rows: SheetRows,
   options: SheetOptions = {},
 ): void {
   if (!rows.every((row) => row !== null && typeof row === "object" && !Array.isArray(row))) {
