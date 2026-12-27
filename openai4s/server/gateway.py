@@ -4550,18 +4550,20 @@ class SessionRunner:
             }
         return dict(stop(str(exec_id)))
 
-    def _interrupt_background(self, st: SessionState) -> None:
+    def _interrupt_background(self, st: SessionState) -> bool:
+        """End the background Cells. ``False`` if the session has had none yet."""
+
         dispatcher = st.dispatcher
         executor = getattr(dispatcher, "_bg_executor", None) if dispatcher else None
         if executor is None:
-            return
+            return False
         shutdown = getattr(executor, "shutdown", None)
         if callable(shutdown):
             try:
                 shutdown()
             except Exception:  # noqa: BLE001 — continue session cleanup
                 pass
-            return
+            return True
         for job in self._background_jobs(st):
             if str(job.get("status") or "").lower() != "running":
                 continue
@@ -4569,6 +4571,7 @@ class SessionRunner:
                 executor.interrupt(job["exec_id"])
             except Exception:  # noqa: BLE001 — cleanup remains best-effort
                 pass
+        return True
 
     def _release_idle_session(self, st: SessionState, reason: str) -> bool:
         """Cross the session barrier and release both slots if still eligible."""
@@ -4674,7 +4677,7 @@ class SessionRunner:
                 if runner is not None:
                     runner.close(cancel=True)
                     st.delegation_runner = None
-                self._interrupt_background(st)
+                closed = self._interrupt_background(st)
                 # An execution that was given its turn a moment ago may not have
                 # ``turn_lock`` yet. It is cancelled, but it would still go on,
                 # and start a kernel or store a message for a session that is
@@ -4686,6 +4689,10 @@ class SessionRunner:
                 with st.turn_lock:
                     from openai4s.orchestration.models import Reason
 
+                    if not closed:
+                        # The Cell that this waited for may have caught the interrupt
+                        # and started the first one. Nothing would ever stop that.
+                        self._interrupt_background(st)
                     self._release_bound_compute_in_execution(
                         st, reason=Reason.USER_CANCELLED
                     )
@@ -4708,10 +4715,15 @@ class SessionRunner:
     def _resume_session(self, root_frame_id: str, reason: str) -> None:
         """Let a session take work again that `drop_session` stopped for nothing.
 
-        What ran has ended and the kernels are gone, as after an idle release, and
+        What ran was stopped and the kernels are gone, as after an idle release, and
         the page is told so in the same way.
         """
 
+        st = self._existing_state(root_frame_id)
+        background = getattr(getattr(st, "dispatcher", None), "_bg_executor", None)
+        if background is not None:
+            # The stop itself broke off, and what it had begun to close is in use.
+            background.reopen()
         if self.executions.reopen_session(root_frame_id):
             self.hub.emitter(root_frame_id)(
                 {

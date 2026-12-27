@@ -489,6 +489,12 @@ def _takes_work(client, frame) -> bool:
     return True
 
 
+def _background(client, frame):
+    """What runs the background Cells of a session."""
+    state = client.runner._state(frame, client.project_id)
+    return client.runner._ensure_runtime(state)._bg()
+
+
 def _fails_once_stopped(client, patch, why):
     """Let a deletion fail when it has stopped its sessions. Returns its answer, and
     the sessions as they are stopped."""
@@ -601,6 +607,8 @@ def test_a_session_that_the_deletion_did_not_reach_is_left_alone(client, monkeyp
     first, second, third = client.store.project_session_ids(client.project_id)
     queue = client.runner.executions
     running, waiting = (queue.submit(third, owner="agent") for _ in range(2))
+    background = _background(client, third)
+    launched = background.launch("import time; time.sleep(60)")["exec_id"]
     service = client.runner.deletions
     stop = service._drop_runtime
 
@@ -616,6 +624,92 @@ def test_a_session_that_the_deletion_did_not_reach_is_left_alone(client, monkeyp
     assert _takes_work(client, first) and _takes_work(client, second)
     assert (running.status, waiting.status) == ("running", "queued")
     assert not running.cancellation.is_set() and not waiting.cancellation.is_set()
+    job = background._get(launched)
+    assert (job.status, job.stop_requested) == ("running", False)
+    background.shutdown()
+
+
+def test_the_next_session_is_not_left_when_one_cannot_be_kept(client, monkeypatch):
+    """Whatever ended the deletion, and also when that fails for the one before it."""
+    for _ in range(2):
+        assert _takes_work(client, client.session())
+    first, second = client.store.project_session_ids(client.project_id)
+    service = client.runner.deletions
+    resume = service._resume_session
+
+    def resume_all_but_the_first(root, reason):
+        if root == first:
+            raise RuntimeError("no")
+        resume(root, reason)
+
+    def interrupted(_project_id):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "_resume_session", resume_all_but_the_first)
+        patch.setattr(client.store, "delete_project", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            client.runner.delete_project(client.project_id)
+
+    assert _takes_work(client, second)
+
+
+def test_a_session_whose_stop_breaks_off_has_its_background_cells_back(
+    client, monkeypatch
+):
+    """They are closed first. When the disk is full, or the scheduler does not answer,
+    the rest fails, and the session stays as it is with nothing to replace it."""
+    frame = client.session()
+    background = _background(client, frame)
+
+    def broken(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(client.runner, "_release_bound_compute_in_execution", broken)
+        assert _delete(client, f"/frames/{frame}")[0] == 500
+
+    assert _takes_work(client, frame)
+    assert _background(client, frame) is background
+    launched = background.launch("print(6 * 7)")["exec_id"]
+    background.wait(launched, 60)
+    assert background.peek(launched)["stdout"].strip() == "42"
+    assert _delete(client, f"/frames/{frame}")[0] == 200
+
+
+def test_a_background_cell_that_an_interrupted_cell_starts_ends_with_it(client):
+    """It is the first one of its session, so there was none to stop until then. It ran
+    on without a session, and could submit jobs that nobody would have been told of."""
+    frame = client.session()
+    client.store.set_permission_rule(
+        scope="global",
+        scope_id="",
+        tool="exec_background",
+        pattern="*",
+        decision="allow",
+    )
+    state = client.runner._state(frame, client.project_id)
+    began = client.runner.workspace_for(frame) / "began"
+    cell = client.runner.submit_repl(
+        frame,
+        client.project_id,
+        "import time\n"
+        "try:\n"
+        "    open('began', 'w').close()\n"
+        "    time.sleep(60)\n"
+        "except KeyboardInterrupt:\n"
+        "    host.exec_background('import time; time.sleep(60)')\n"
+        "    print('started one')\n",
+    )
+    while not began.exists():
+        assert not cell.done.wait(0.05), (cell.result, cell.error)
+
+    assert _delete(client, f"/frames/{frame}")[0] == 200
+
+    assert cell.done.wait(60)
+    assert "started one" in cell.result["cell"]["stdout"]
+    background = state.dispatcher._bg_executor
+    assert [job["status"] for job in background.list_jobs()] == ["interrupted"]
 
 
 def test_a_request_that_waited_for_the_stop_does_not_go_on_with_what_was_stopped(
