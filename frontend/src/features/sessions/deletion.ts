@@ -113,7 +113,7 @@ function showDeleting(fid: string): (gone: boolean) => void {
   markDeleting(fid, true);
   let answered: ((over: boolean) => void) | undefined;
   const timer = setTimeout(() => {
-    if (currentId.value === fid) answered = hintMeanwhile(deletingT("deleting", name));
+    answered = hintMeanwhile(() => (currentId.value === fid ? deletingT("deleting", name) : ""));
   }, DELETING_HINT_MS);
   return (gone) => {
     clearTimeout(timer);

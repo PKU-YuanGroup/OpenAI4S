@@ -25,7 +25,7 @@ import { LANG, t } from "../../i18n/runtime";
 import { currentId } from "../../stores/session";
 import { permCards, running } from "../../stores/stream";
 import { _messagesFollow } from "../../stores/ui";
-import { messagesHost } from "./dom";
+import { $, messagesHost } from "./dom";
 import { scheduleFrame } from "./raf";
 
 const COPY: Record<"en" | "zh", Record<string, string>> = {
@@ -188,10 +188,16 @@ function paintSessionRow(fid: string | null, kind: WaitKind | null): void {
   }
 }
 
+/** What the status line says while the open session waits for the person, or "". */
+export function waitingText(): string {
+  if (approvalPendingFor.value) return approvalCopy(waitKey("approval", "waiting"));
+  return questionPendingFor.value ? approvalCopy(waitKey("question", "waiting")) : "";
+}
+
 /** `sessions/chrome` `hint`, reached through its window name (see the header). */
-function hint(text: string, spin = false): void {
+function hint(text: string): void {
   const fn = (globalThis as { hint?: unknown }).hint;
-  if (isReady(fn)) (fn as (m: string, e?: boolean, s?: boolean) => void)(text, false, spin);
+  if (isReady(fn)) (fn as (m: string) => void)(text);
 }
 
 let wasPending: WaitKind | null = null;
@@ -210,6 +216,7 @@ export function setApprovalPillPainter(fn: () => void): void {
  */
 export function syncPendingApproval(opts: { reveal?: boolean } = {}): void {
   const fid = currentId.value || null;
+  const waited = waitingText();
   // An approval wins when both are open: it blocks the turn first.
   const kind: WaitKind | null = !fid
     ? null
@@ -231,8 +238,9 @@ export function syncPendingApproval(opts: { reveal?: boolean } = {}): void {
   }
   if (kind !== wasPending) {
     wasPending = kind;
-    if (kind) hint(approvalCopy(waitKey(kind, "waiting")));
-    else if (running.value) hint(t("toast.running"), true);
+    if (kind) hint(waitingText());
+    // A card may be settled only after its turn has ended: then only if the line still says so.
+    else if (running.value || $("#composer-hint")?.textContent === waited) hint("");
   }
   if (pending && opts.reveal) {
     const token = ++revealToken;

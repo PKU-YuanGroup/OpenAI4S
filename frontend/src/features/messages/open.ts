@@ -95,7 +95,7 @@ import {
   renderActionTimeline,
   resetComputeTasks,
 } from "../timeline/island";
-import { hint, keepLastingHint } from "../sessions/chrome";
+import { hint, keepLastingHint, underWayText } from "../sessions/chrome";
 import { refreshComputeStatus } from "../sessions/compute";
 import { showDashboard, showWorkspace } from "../sessions/dashboard";
 import {
@@ -111,7 +111,7 @@ import { loadProjects, loadSessions, renderSessions } from "../sessions/load";
 import { openProject, renderProjMenu } from "../sessions/projects";
 import { sub, unsub } from "../ws/connect";
 import { apiGet, fetchRecentMessages, recordRows, uniqueMessages, MESSAGE_PAGE_SIZE } from "./fetch";
-import { syncPendingApproval } from "./approval";
+import { syncPendingApproval, waitingText } from "./approval";
 import { ensureMessageDom, messagesHost } from "./dom";
 import {
   cancelFramedRender,
@@ -455,10 +455,14 @@ async function loadHistory(fid: string, gen: number): Promise<HistoryLoadResult>
     if (runState.value.running) {
       const btn = typeof document !== "undefined" && document.getElementById("cancel-btn");
       if (btn) btn.classList.remove("hidden");
-      hint(t("conv.resuming.hint"), false, true);
-      // True for a moment only: the stream's first event, or the status
-      // row, takes over (turnStatus.ts).
-      noteResumingHint();
+      // That it waits for the person, or what is under way in it, is the news.
+      if (waitingText() || underWayText()) hint("");
+      else {
+        hint(t("conv.resuming.hint"), false, true);
+        // True for a moment only: the stream's first event, or the status
+        // row, takes over (turnStatus.ts).
+        noteResumingHint();
+      }
       resumeWatch(fid, gen);
     } else {
       closeTurnTicket(); hideCancel();
@@ -470,11 +474,8 @@ async function loadHistory(fid: string, gen: number): Promise<HistoryLoadResult>
       // live here, whose terminal event was missed, gets the line.
       const last =
         liveAtRead && runState.value.status === "failed" ? lastTerminalFailure() : null;
-      // How a kernel stop ended is not the turn's line either, so it stays. A
-      // line written to outlast this read is newer than that, when it stands.
-      const stop = recentStopLine();
       if (last) hint(failureHint(last), true);
-      else if (!keepLastingHint()) hint(stop.say(), stop.error);
+      else if (!keepLastingHint()) hint("");
       if (liveAtRead) {
         // The terminal events were missed (replay gap, watchdog): finish
         // what they would have done for the Notebook and the Files pane.

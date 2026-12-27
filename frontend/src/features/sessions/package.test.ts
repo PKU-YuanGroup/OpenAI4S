@@ -7,7 +7,9 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 vi.mock("./chrome", () => {
   const hint = vi.fn();
-  return { hint, dropHint: vi.fn(), hintRefusal: vi.fn((say: () => string) => hint(say(), true)) };
+  const hintThroughReread = vi.fn((say: () => string) => hint(say()));
+  const hintRefusal = vi.fn((say: () => string) => hint(say(), true));
+  return { hint, dropHint: vi.fn(), hintRefusal, hintThroughReread, keepLastingHint: vi.fn() };
 });
 vi.mock("./conversation", () => ({ openConversation: vi.fn(async () => undefined) }));
 vi.mock("./load", () => ({ loadProjects: vi.fn(async () => undefined) }));

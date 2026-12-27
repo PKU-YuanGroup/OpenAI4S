@@ -155,7 +155,7 @@ describe("an open question card (H-80)", () => {
     expect(questionPendingFor.value).toBeNull();
     expect(doc.title).toBe("OpenAI4S");
     expect(turnPhase()?.phase).not.toBe("question");
-    expect(hints.at(-1)).toBe(t("toast.running"));
+    expect(hints.at(-1)).toBe(""); // to what the session has to say (sessions/chrome.test.ts)
     expect(row.children[0]!.textContent).toBe(t("dash.badge.running"));
     expect(row.classList.contains("awaiting")).toBe(false);
     expect(composer.placeholder).toBe(t("composer.placeholderQueue"));

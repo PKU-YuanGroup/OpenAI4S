@@ -15,9 +15,8 @@ import { copyLookup } from "../../i18n/copy";
 import { queueRefusalText } from "../chrome/queue-refusal";
 import { publicText } from "../scrub/scrub";
 import { API, ApiError, apiErrorText } from "./api";
-import { dropHint, hint, hintRefusal } from "./chrome";
+import { dropHint, hintRefusal, hintThroughReread, keepLastingHint } from "./chrome";
 import { openConversation } from "./conversation";
-import { $ } from "./dom";
 import { loadProjects } from "./load";
 
 export const MAX_PACKAGE_BYTES = 128 * 1024 * 1024;
@@ -69,16 +68,18 @@ export function byteSize(n: number): string {
 }
 
 /**
- * A status line that clears itself, unless something else replaced it first. An
- * error comes as a way to say it, because its line follows the language.
+ * A status line whose time is over after `ms`, also when something that is under
+ * way lies over it then. An error comes as a way to say it, because its line
+ * follows the language.
  */
 export function flash(text: string | (() => string), err = false, ms = 8000): void {
-  const say = typeof text === "string" ? () => text : text;
+  let over = false;
+  const say = () => (over ? "" : typeof text === "string" ? text : text());
   if (err) hintRefusal(say, "export");
-  else hint(say());
+  else hintThroughReread(say, false, "export");
   setTimeout(() => {
-    const shown = $("#composer-hint");
-    if (shown && (shown.textContent || "").endsWith(say())) hint("");
+    over = true;
+    keepLastingHint();
   }, ms);
 }
 

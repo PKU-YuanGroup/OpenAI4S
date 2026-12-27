@@ -394,7 +394,7 @@ function forkMessageControl(messageId: string): HTMLElement {
       button.setAttribute("aria-busy", "true");
       button.textContent = busy;
       button.title = busy;
-      answered = hintMeanwhile(busy);
+      answered = hintMeanwhile(() => (currentId.value === frameId ? historyT("history.forkMessage.busy") : ""));
     };
     // Whatever came of it is said elsewhere, on that line or not.
     const settle = (result: ForkResult | null) => {

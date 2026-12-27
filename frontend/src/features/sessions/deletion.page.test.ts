@@ -18,15 +18,18 @@ vi.mock("./dashboard", () => ({ showDashboard: vi.fn(), showWorkspace: vi.fn() }
 import { setLang, t } from "../../i18n";
 import { _foldersFor, currentId, folders, project, projects } from "../../stores/session";
 import { resetStoreFields } from "../../stores/signal-field";
+import { running } from "../../stores/stream";
 import { askConfirm } from "../chrome/dialog";
+import { approvalCopy, approvalPendingFor } from "../messages/approval";
 import { FakeDoc, type FakeEl } from "../messages/fakeDom.testkit";
 import { openConversation } from "../messages/open";
 import { clearWsDebouncers, registerBuiltinHandlers } from "../ws/handlers";
 import { onEvent, resetWsHandlers } from "../ws/registry";
 import { deleteSession } from "./actions";
-import { hint } from "./chrome";
+import { dropHint, hint } from "./chrome";
 import { forgetOwnDeletion, sessionDeletedElsewhereText } from "./deleted";
 import { loadSessions, renderSessions } from "./load";
+import { flash } from "./package";
 import { pinnedRows } from "./pins";
 
 type Row = { id: string; project_id: string; name: string; folder_id?: string };
@@ -191,15 +194,60 @@ describe("the status line of the open session", () => {
     ["zh", " 正在删除会话「Session a」…"],
   ] as const)("says that the open one is being deleted when that takes a while, and then what it said before (%s)", async (lang, text) => {
     await setLang(lang);
-    hint("Waiting for your approval…", false, true);
+    approvalPendingFor.value = "a";
+    hint("");
     void deleteSession("a");
     await seconds(0.9);
-    expect(line()).toBe(" Waiting for your approval…");
+    expect(line()).toBe(approvalCopy("waiting"));
     await seconds(0.2);
     expect(line()).toBe(text);
     await answer("a", 409, jobs); // the person keeps the session
-    expect(line()).toBe(" Waiting for your approval…");
+    expect(line()).toBe(approvalCopy("waiting"));
     expect(dialogs.notices).toEqual([]);
+    approvalPendingFor.value = null;
+  });
+
+  // The end of its turn, or of a read of it, left the line empty for the rest of the deletion.
+  it("goes on saying so until the answer, in the language of the page, also after a visit elsewhere", async () => {
+    running.value = true;
+    void deleteSession("a");
+    await seconds(2);
+    running.value = false;
+    hint("");
+    expect(line()).toBe(" Deleting the session “Session a”…");
+    await setLang("zh");
+    hint("");
+    expect(line()).toBe(" 正在删除会话「Session a」…");
+    currentId.value = "b";
+    hint("");
+    expect(line()).toBe("");
+    currentId.value = "a";
+    hint("");
+    expect(line()).toBe(" 正在删除会话「Session a」…");
+    await answer("a", 409, jobs);
+    expect(line()).toBe("");
+  });
+
+  // It came back when the deletion was refused, and then stood for good.
+  it.each([["the package was saved", false], ["it was refused", true]])("has nothing to say of an export whose time was over meanwhile: %s", async (text, failed) => {
+    flash(text, failed);
+    expect(line()).toBe((failed ? "Error: " : "") + text);
+    void deleteSession("a");
+    await seconds(9);
+    expect(line()).toBe(" Deleting the session “Session a”…");
+    await answer("a", 409, jobs);
+    expect(line()).toBe("");
+  });
+
+  it("shows each of two equal answers to an export for its own time", async () => {
+    flash(() => "it was refused", true);
+    await seconds(6);
+    dropHint("export"); // the second try starts
+    flash(() => "it was refused", true);
+    await seconds(7);
+    expect(line()).toBe("Error: it was refused");
+    await seconds(1);
+    expect(line()).toBe("");
   });
 
   it("names the open one also when another window deletes it too, and its row is gone by then", async () => {

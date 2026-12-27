@@ -45,6 +45,7 @@ import {
 import { forkFromCell } from "../execution/branch";
 import { mintClientRequestId } from "../receipts/receipts";
 import { publicText } from "../scrub/scrub";
+import { hintMeanwhile } from "../sessions/chrome";
 import { dropHint, hintRefusal, hintThroughReread } from "../timeline/api";
 import { sanitizeSecurity } from "../timeline/sanitize";
 import type { SecurityState } from "../timeline/types";
@@ -522,6 +523,7 @@ export async function kernelCtl(action: string): Promise<void> {
   kernelAction.value = ticket;
   dropHint("kernel");
   if (dockIsNotebook()) nbRender();
+  let answered = (): void => undefined;
   try {
     if (action === "restart") {
       // A restart queues behind the execution that owns the kernel. The
@@ -529,13 +531,15 @@ export async function kernelCtl(action: string): Promise<void> {
       // interrupt it rather than make the restart wait for it to finish; an
       // agent turn is not the restart button's to stop, so say it waits.
       if (identityForOwner(executionQueue.value, "user_repl")) await interruptRepl();
-      else if (identityForOwner(executionQueue.value, "agent")) hint(nbT("nb.kernel.restartWaits"));
+      else if (identityForOwner(executionQueue.value, "agent"))
+        answered = hintMeanwhile(() => (currentId.value === sid && running.value ? nbT("nb.kernel.restartWaits") : ""));
     }
     if (action === "stop") await stopKernel(sid);
     else await notebookFetch(`/frames/${sid}/kernel/${action}`, { method: "POST" });
   } catch (e) {
     kernelRequestFailed(sid, "nb.kernel.opFailed", e);
   } finally {
+    answered();
     if (kernelAction.value === ticket) kernelAction.value = null;
   }
   invalidateKernelCache();

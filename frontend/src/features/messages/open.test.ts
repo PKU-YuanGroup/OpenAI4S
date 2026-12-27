@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetStoreFields } from "../../stores/signal-field";
 import * as session from "../../stores/session";
 import { _replayGap, running, stream, _seqSeen, _resumeTimer, ws } from "../../stores/stream";
+import { FakeDoc } from "./fakeDom.testkit";
 import { apiGet, fetchRecentMessages, fetchOlderMessages } from "./fetch";
 import { openConversation, recoverConversation, alignHistoryAfterTurn, bindTranscriptLanguage } from "./open";
-import { setLang } from "../../i18n/runtime";
+import { setLang, t } from "../../i18n/runtime";
+import { hintMeanwhile } from "../sessions/chrome";
 import { loadEarlierMessages } from "../sessions/messages";
 import { showDashboard, stopDashPoll } from "../sessions/dashboard";
 import { routeInitialView } from "../sessions/conversation";
@@ -728,7 +730,7 @@ describe("a stopped read finishes the work of the terminal events it missed", ()
     running.value = true;
     expect(await recoverConversation("f")).toMatchObject({ runStateLoaded: true });
     expect(running.value).toBe(false);
-    expect(chrome.hint).toHaveBeenCalledWith("", false);
+    expect(chrome.hint).toHaveBeenCalledWith("");
   });
 });
 
@@ -748,7 +750,7 @@ describe("a session whose last turn failed", () => {
     server(failed); await openConversation("f");
     chrome.hint.mockClear();
     expect(await recoverConversation("f")).toMatchObject({ runStateLoaded: true });
-    expect(chrome.hint).toHaveBeenCalledWith("", false);
+    expect(chrome.hint).toHaveBeenCalledWith("");
     expect(chrome.hint).not.toHaveBeenCalledWith(expect.any(String), true);
   });
 
@@ -759,6 +761,41 @@ describe("a session whose last turn failed", () => {
     chrome.hint.mockClear();
     expect(await recoverConversation("f")).toMatchObject({ runStateLoaded: true });
     expect(chrome.hint).toHaveBeenLastCalledWith(expect.stringContaining("req-old"), true);
+  });
+});
+
+// Coming back to a session that waited for an approval, the line said "Running…".
+describe("the line at the end of a read of a session that runs", () => {
+  const RESUMING = [t("conv.resuming.hint"), false, true];
+  const runs = (path: string) => path.endsWith("/status") ? response({ running: true, status: "processing" }) : undefined;
+
+  it("says that it is resuming", async () => {
+    server(runs); await openConversation("f");
+    expect(chrome.hint).toHaveBeenLastCalledWith(...RESUMING);
+  });
+
+  it.each([
+    ["an open question waits for an answer", (doc: FakeDoc) => {
+      const card = Object.defineProperty(doc.createElement("div"), "isConnected", { value: true });
+      card.className = "q-wrap";
+      doc.querySelector("#messages")!.appendChild(card);
+    }],
+    ["something is under way", () => void hintMeanwhile(() => (session.currentId.value === "f" ? "Creating a branch…" : ""))],
+  ])("leaves that to what is more important: %s", async (_what, happens) => {
+    const doc = new FakeDoc();
+    const host = doc.createElement("div");
+    host.id = "messages";
+    doc.body.appendChild(host);
+    vi.stubGlobal("document", doc);
+    // While the session is read, as its cards are painted then.
+    server((path) => {
+      if (path.endsWith("/status")) happens(doc);
+      return runs(path);
+    });
+    chrome.hint.mockClear();
+    expect(await openConversation("f")).toMatchObject({ runStateLoaded: true });
+    expect(chrome.hint).toHaveBeenLastCalledWith("");
+    expect(chrome.hint).not.toHaveBeenCalledWith(...RESUMING);
   });
 });
 
@@ -799,10 +836,11 @@ it("does not repeat how a kernel stop ended once another session was opened", as
   server(); await openConversation("f");
   rememberStopLine("f", () => "Kernel stopped; 2 queued items were cancelled.");
   await openConversation("f"); // read again: the same view
-  expect(chrome.hint).toHaveBeenLastCalledWith("Kernel stopped; 2 queued items were cancelled.", false);
+  // The line says it again when it has nothing else to say (sessions/chrome.test.ts).
+  expect(chrome.hint).toHaveBeenLastCalledWith("");
+  expect(recentStopLine().say()).toBe("Kernel stopped; 2 queued items were cancelled.");
   await openConversation("g");
   await openConversation("f"); // a kernel may have started meanwhile, unseen from here
-  expect(chrome.hint).toHaveBeenLastCalledWith("", false);
   expect(recentStopLine().say()).toBe("");
 });
 
