@@ -289,7 +289,10 @@ jobs:
 
   test:
     name: Offline tests (py${{ matrix.python-version }})
-    timeout-minutes: 45
+    # The hosted runners differ by almost two to one: the same row of the same commit
+    # took 18 minutes on one and 30 on another. The limit was 45, from a time when the
+    # suite took 5 to 13, and a slow runner was cancelled at 98% with every test green.
+    timeout-minutes: 60
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -473,7 +476,8 @@ jobs:
   # in tests/test_response_capture_assembly.py, not assumed.
   response-schemas:
     name: Frozen response shapes
-    timeout-minutes: 45
+    # As for the tests: it runs all of them too.
+    timeout-minutes: 60
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
