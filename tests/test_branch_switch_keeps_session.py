@@ -15,7 +15,9 @@ from __future__ import annotations
 import base64
 import http.client
 import json
+import os
 import shutil
+import signal
 import threading
 import time
 import unicodedata
@@ -1083,8 +1085,32 @@ def test_variables_come_back_when_nothing_they_were_read_from_changed(daemon):
             assert daemon.cell("print(x)")["stdout"].strip() == "42"
 
 
+def _run_for_long(daemon):
+    """A Cell that has begun, and that does not end by itself."""
+
+    begun = daemon.workspace() / "begun"
+    code = f"import time\nopen({begun.name!r}, 'w').close()\nx = time.sleep(600)\n"
+    accepted = daemon.ok(
+        "POST",
+        f"/frames/{daemon.frame_id}/kernel/execute",
+        {"language": "python", "code": code},
+    )
+    deadline = time.monotonic() + 30
+    while not begun.exists():
+        assert time.monotonic() < deadline, "the Cell never ran"
+        time.sleep(0.02)
+    begun.unlink()
+    return daemon.runner._jobs[accepted["job_id"]]
+
+
+def _kernel(daemon):
+    state = daemon.runner._state(daemon.frame_id, PROJECT)
+    return state.kernels.lease("python").kernel
+
+
+@pytest.mark.parametrize("way", ["is killed", "is stopped"])
 def test_a_cell_that_ended_with_the_app_does_not_cost_the_variables(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, way
 ):
     """Its kernel ended with it, so nothing that it did is in a variable."""
 
@@ -1095,26 +1121,15 @@ def test_a_cell_that_ended_with_the_app_does_not_cost_the_variables(
         daemon.upload("mine.txt", "one\n")
         daemon.cell("x = 41 + 1\n")
         branch = daemon.fork()
-        daemon.ok(
-            "POST",
-            f"/frames/{daemon.frame_id}/kernel/execute",
-            {"language": "python", "code": "import time\nx = time.sleep(600)\n"},
-        )
-        deadline = time.monotonic() + 30
-        while not any(
-            attempt["started_at"] and not attempt["terminal_state"]
-            for attempt in daemon.store.list_execution_attempts(
-                root_frame_id=daemon.frame_id
-            )
-        ):
-            assert time.monotonic() < deadline, "the Cell never ran"
-            time.sleep(0.02)
-        # What the app leaves behind when it is killed now.
-        shutil.copytree(home, as_it_was, symlinks=True)
+        _run_for_long(daemon)
+        if way == "is killed":
+            shutil.copytree(home, as_it_was, symlinks=True)
     finally:
         daemon.close()
-    shutil.rmtree(home)
-    as_it_was.rename(home)
+    if way == "is killed":
+        # What the app leaves behind when it has no time to stop.
+        shutil.rmtree(home)
+        as_it_was.rename(home)
 
     monkeypatch.setattr(gateway_mod, "PROCESS_INSTANCE_ID", "the next one")
     daemon = _Daemon(home, daemon.frame_id)
@@ -1126,6 +1141,34 @@ def test_a_cell_that_ended_with_the_app_does_not_cost_the_variables(
         assert daemon.cell("print(x)")["stdout"].strip() == "42"
     finally:
         daemon.close()
+
+
+@pytest.mark.parametrize("way", ["is stopped", "dies"])
+def test_a_cell_that_ended_with_its_kernel_does_not_cost_the_variables(daemon, way):
+    daemon.cell("x = 41 + 1\n")
+    branch = daemon.fork()
+    job = _run_for_long(daemon)
+    if way == "is stopped":
+        daemon.ok("POST", f"/frames/{daemon.frame_id}/kernel/stop", {})
+    else:
+        os.kill(_kernel(daemon).pid, signal.SIGKILL)
+    job.wait_result()
+
+    for _ in range(2):
+        body = _there_and_back(daemon, branch)
+        assert _namespace(body) == ("active", True), body
+        assert daemon.cell("print(x)")["stdout"].strip() == "42"
+
+
+def test_a_cell_that_was_interrupted_may_have_changed_the_variables(daemon):
+    """That kernel went on, so nobody knows what they were."""
+
+    daemon.cell("x = 41 + 1\n")
+    branch = daemon.fork()
+    job = _run_for_long(daemon)
+    _kernel(daemon).interrupt()
+    assert job.wait_result()["cell"]["error"] == "Interrupted"
+    assert _namespace(_there_and_back(daemon, branch)) == ("partial", False)
 
 
 def test_variables_come_back_when_another_program_changed_the_folder(two_branches):

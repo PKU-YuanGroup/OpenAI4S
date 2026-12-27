@@ -26,7 +26,18 @@ from openai4s.execution.dependencies import (
     ran_in_own_kernel,
 )
 from openai4s.kernel.recovery import BootstrapManifest, replay_safety_error
-from openai4s.server.session_recovery import RESTART_STEP_TEXT
+from openai4s.server.cell_run import (
+    CELL_CANCELLED_BEFORE_START_MESSAGE,
+    CELL_CANCELLED_MESSAGE,
+    CELL_CANCELLED_RESET_UNAVAILABLE_MESSAGE,
+    CELL_TIMEOUT_MESSAGE,
+    CELL_TIMEOUT_RESET_UNAVAILABLE_MESSAGE,
+    KERNEL_EXITED_MESSAGE,
+)
+from openai4s.server.session_recovery import (
+    KERNEL_STOPPED_STEP_TEXT,
+    RESTART_STEP_TEXT,
+)
 
 _PYTHON_RUNTIME_SYMBOLS = frozenset(dir(builtins)) | frozenset(
     {
@@ -137,7 +148,7 @@ def build_recovery_recipe(
     failed/manual Cell with no possible namespace effect is omitted: workspace
     and Artifact hydration restore its durable outputs without repeating the
     external action.  So is a background job, whose variables were never in the
-    session's kernel, and a Cell that a restart of the app ended with its kernel.
+    session's kernel, and a Cell whose kernel ended with it, or that never began.
     """
 
     manifests = _bootstrap_manifests(generation_refs)
@@ -148,7 +159,7 @@ def build_recovery_recipe(
     manual_cells = 0
 
     for index, raw_cell in enumerate(cells):
-        if ran_in_own_kernel(raw_cell) or _ended_with_its_kernel(raw_cell):
+        if ran_in_own_kernel(raw_cell) or _left_nothing(raw_cell):
             continue
         cell = dict(raw_cell)
         language = str(cell.get("language") or "python").strip().lower()
@@ -260,10 +271,32 @@ def build_recovery_recipe(
     }
 
 
-def _ended_with_its_kernel(cell: Mapping[str, Any]) -> bool:
-    return bool(cell.get("interrupted")) and (
-        cell.get("error") in RESTART_STEP_TEXT.values()
+#: How a Cell ends that was still running when its kernel was stopped with it.
+_STOPPED_WITH_IT = frozenset(
+    {*RESTART_STEP_TEXT.values(), *KERNEL_STOPPED_STEP_TEXT.values()}
+)
+#: How one ends whose kernel died or was reset, and one that never began. The error
+#: of the code itself begins with "Traceback".
+_LEFT_NOTHING = tuple(
+    message.partition(" ({")[0]
+    for message in (
+        KERNEL_EXITED_MESSAGE,
+        CELL_TIMEOUT_MESSAGE,
+        CELL_TIMEOUT_RESET_UNAVAILABLE_MESSAGE,
+        CELL_CANCELLED_MESSAGE,
+        CELL_CANCELLED_RESET_UNAVAILABLE_MESSAGE,
+        CELL_CANCELLED_BEFORE_START_MESSAGE,
     )
+)
+
+
+def _left_nothing(cell: Mapping[str, Any]) -> bool:
+    """Whether nothing that a Cell did can be in a variable, whatever it did."""
+
+    error = str(cell.get("error") or "")
+    if cell.get("interrupted") and error in _STOPPED_WITH_IT:
+        return True
+    return error.startswith(_LEFT_NOTHING)
 
 
 def _manual_reasons(

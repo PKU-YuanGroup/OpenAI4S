@@ -14862,8 +14862,13 @@ class SessionRunner:
         return captured
 
     def _record_cell_with_cursor_checkpoint(self, **record: Any) -> str:
-        cell_id = self.store.log_cell(**record)
         root_frame_id = record.get("root_frame_id")
+        state = self._existing_state(str(root_frame_id))
+        if self._closed or (state is not None and state.stop_requested.is_set()):
+            record["result"] = self.recovery.ended_with_kernel(
+                record.get("result"), str(root_frame_id), app=self._closed
+            )
+        cell_id = self.store.log_cell(**record)
         if root_frame_id and record.get("origin") in {"agent", "user", "example"}:
             # Team-mode metering (M2-5): the kernel's getrusage delta for a
             # live cell, attributed to the session owner. Origin-filtered

@@ -574,10 +574,10 @@ What else changes:
   Python, as RDKit and `sqlite3` do, one over 64 MiB that is not listed in the
   session, or one that was not there yet when the Cell looked for it. So can a
   value that a library drew at random without a seed, as `df.sample(3)` does. A
-  Cell that was running when OpenAI4S crashed or was killed no longer keeps the
-  variables of the session from being restored. One that was running at
-  `openai4s stop` or Ctrl-C still does. A review that had not ended when you left
-  its branch no longer looks as if it ran for good when you come back.
+  Cell that was running when OpenAI4S was stopped or crashed, or when its kernel
+  was stopped or died, no longer keeps the variables of the session from being
+  restored. A review that had not ended when you left its branch no longer looks as
+  if it ran for good when you come back.
 - **Going back to a checkpoint with a file that you have deleted since.** In 1.0.4
   this failed with `internal error`, and the session then refused every message, Cell
   and upload (`423`), also after a restart. It works now, and the page names the file

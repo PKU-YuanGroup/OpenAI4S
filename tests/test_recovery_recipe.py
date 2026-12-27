@@ -6,8 +6,12 @@ import pytest
 
 from openai4s.execution.dependencies import analyze_code
 from openai4s.kernel.recovery import BootstrapManifest
+from openai4s.server import cell_run
 from openai4s.server.recovery_recipe import build_recovery_recipe
-from openai4s.server.session_recovery import RESTART_STEP_TEXT
+from openai4s.server.session_recovery import (
+    KERNEL_STOPPED_STEP_TEXT,
+    RESTART_STEP_TEXT,
+)
 
 
 def _manifest(language: str = "python") -> dict:
@@ -109,11 +113,31 @@ def test_recipe_retains_external_and_unresolved_state_as_manual_steps():
     )
 
 
-@pytest.mark.parametrize("language", sorted(RESTART_STEP_TEXT))
-def test_recipe_leaves_out_a_cell_that_ended_with_the_app(language):
-    """Its kernel is gone, and the next Cell ran in a new one."""
+@pytest.mark.parametrize(
+    "ended",
+    [
+        *(
+            {"error": text, "interrupted": True}
+            for texts in (RESTART_STEP_TEXT, KERNEL_STOPPED_STEP_TEXT)
+            for text in texts.values()
+        ),
+        *(
+            {"error": f"{message} (internal_error req-1)"}
+            for message in (
+                cell_run.KERNEL_EXITED_MESSAGE.format(detail="exit code -9"),
+                cell_run.CELL_TIMEOUT_MESSAGE,
+                cell_run.CELL_TIMEOUT_RESET_UNAVAILABLE_MESSAGE,
+                cell_run.CELL_CANCELLED_MESSAGE,
+                cell_run.CELL_CANCELLED_RESET_UNAVAILABLE_MESSAGE,
+                cell_run.CELL_CANCELLED_BEFORE_START_MESSAGE,
+            )
+        ),
+    ],
+    ids=lambda ended: ended["error"][:40],
+)
+def test_recipe_leaves_out_a_cell_that_left_nothing(ended):
+    """Its kernel is gone, and the next Cell ran in a new one. Or it never began."""
 
-    ended = {"error": RESTART_STEP_TEXT[language], "interrupted": True}
     session = {
         "generation_refs": {"python": {"bootstrap": _manifest()}},
         "artifact_hashes": {},
@@ -124,11 +148,29 @@ def test_recipe_leaves_out_a_cell_that_ended_with_the_app(language):
     assert [step["payload"]["code"] for step in recipe["steps"]] == ["x = 41"]
 
     # One that the person stopped may have changed them: that kernel went on.
-    # So it did when a Cell raised an error of its own with the same words.
-    for other in ({"error": "KeyboardInterrupt"}, {"interrupted": False}):
-        cells = [cells[0], {**cells[1], **ended, **other}]
+    # So it did when a Cell raised an error of its own with the same words, and it
+    # may do so where nobody could reset it.
+    for error in (
+        "Interrupted",
+        f"Traceback (most recent call last):\nRuntimeError: {ended['error']}",
+        cell_run.CELL_TIMEOUT_NO_RESET_MESSAGE,
+        cell_run.CELL_CANCELLED_NO_RESET_MESSAGE,
+        cell_run.KERNEL_FAILURE_MESSAGE,
+    ):
+        cells = [cells[0], {**cells[1], **ended, "error": error}]
         recipe = build_recovery_recipe(cells, **session)
-        assert recipe["namespace_coverage"] == "unverified"
+        assert recipe["namespace_coverage"] == "unverified", error
+
+
+@pytest.mark.parametrize("text", sorted(RESTART_STEP_TEXT.values()))
+def test_recipe_keeps_a_cell_that_says_so_itself(text):
+    session = {
+        "generation_refs": {"python": {"bootstrap": _manifest()}},
+        "artifact_hashes": {},
+    }
+    cells = [_cell("x = 41", 1), _cell("x = 1", 2, status="error", error=text)]
+    recipe = build_recovery_recipe(cells, **session)
+    assert recipe["namespace_coverage"] == "unverified"
 
 
 def test_recipe_requires_exact_recorded_source_hash_and_r_bootstrap():
