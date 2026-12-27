@@ -440,9 +440,17 @@ What else changes:
   settings now gives this reason in the interface's language, with the way to
   delete the project all the same: remove the path of the project folder, press
   Save, then delete. The files in the folder are kept. In 1.0.4 the dialog covered
-  the reason, so Delete seemed to do nothing. While the folder of one project did
-  not answer, for example on a network drive, 1.0.4 also refused to delete any
-  other session or project. One without a project folder is now deleted at once.
+  the reason, so Delete seemed to do nothing.
+- **A project folder that does not answer.** From 0.3.1 to 1.0.4, one project
+  folder that did not answer, such as one on a network drive that was cut off,
+  held up every project: nothing more was saved to the other folders, and each
+  deletion of a session or a project waited ten seconds and was refused, also
+  where no folder was linked. Removing the path of that folder did not help
+  while another project had one. Now it holds up only its own project. Its
+  sessions are still kept while they cannot be saved, and are deleted at once
+  when the path has been removed. One limit is left: for the ten seconds that a
+  deletion of that project waits for the folder, no other project can be
+  deleted, because only one is deleted at a time.
 - **What a stop cancels.** The question before it, in the Notebook and in the
   Compute panel, says that queued messages and Cells are cancelled too, and the
   message after it says how many were. If the answer is lost, the page says
