@@ -804,6 +804,27 @@ def test_last_expression_of_a_multiline_cell_is_echoed():
         assert k.execute("s = 'π'\nlen('π')  # π")["stdout"] == "1\n"
 
 
+def test_a_dataclass_can_be_defined_in_a_cell():
+    """The worker's own `from __future__ import annotations` reached every cell, and
+    a dataclass with a field raised an AttributeError."""
+    with Kernel(dispatcher=_echo_dispatcher) as k:
+        r = k.execute(
+            "from dataclasses import dataclass\n"
+            "@dataclass\n"
+            "class Fit:\n"
+            "    slope: float\n"
+            "    n: int = 3\n"
+            "def f(x: int): ...\n"
+            "print(f.__annotations__)\n"
+            "Fit(0.5)"
+        )
+        assert r["error"] is None
+        assert r["stdout"] == "{'x': <class 'int'>}\nFit(slope=0.5, n=3)\n"
+        # The cell's own import still counts.
+        own = "from __future__ import annotations\ndef g(x: int): ...\n"
+        assert k.execute(own + "g.__annotations__")["stdout"] == "{'x': 'int'}\n"
+
+
 def test_display_prints_each_object_and_is_not_a_listed_variable():
     with Kernel(dispatcher=_echo_dispatcher) as k:
         assert k.execute("display(1, 'x')")["stdout"] == "1\n'x'\n"

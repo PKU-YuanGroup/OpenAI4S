@@ -948,11 +948,14 @@ def test_validation_failure_is_partial_and_bootstrap_failure_is_failed():
         root_frame_id="root",
         branch_id=None,
         manifest=_manifest(),
-        recipe=RecoveryRecipe(required_symbols={"python": ("model",)}),
+        recipe=RecoveryRecipe(required_symbols={"python": ("model", "df")}),
         source_generation_id="old",
     )
     assert partial.status == "partial"
-    assert partial.issues[0]["type"] == "missing_symbols"
+    # The candidate had the data, but it is dropped.
+    assert partial.issues == (
+        {"type": "missing_symbols", "language": "python", "names": ["df", "model"]},
+    )
     assert candidate.shutdown_calls == 1
 
     broken = _Candidate("candidate-broken")

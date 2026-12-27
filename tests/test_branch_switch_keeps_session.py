@@ -25,8 +25,8 @@ import pytest
 
 from openai4s.config import Config, LLMConfig
 from openai4s.server import gateway as gateway_mod
-from openai4s.server import local_auth
-from openai4s.server.recovery_runtime import _left_out, _RecordedFiles
+from openai4s.server import local_auth, recovery_runtime
+from openai4s.server.recovery_runtime import _left_out, _RecordedFiles, _spelling
 from openai4s.server.session_domain import SessionDomainService
 from openai4s.storage.snapshots import WorkspaceCAS, revert_recovery_setting_key
 from tests._ports import bound_gateway_server
@@ -59,7 +59,7 @@ class _Hub:
 class _Daemon:
     """A real gateway on a loopback port, and one session in it."""
 
-    def __init__(self, tmp_path) -> None:
+    def __init__(self, tmp_path, frame_id=None) -> None:
         self.httpd, port = bound_gateway_server()
         self.port = port
         self.cfg = Config(
@@ -74,7 +74,7 @@ class _Daemon:
             self.cfg, self.hub, start_idle_sweeper=False
         )
         self.store = self.runner.store
-        self.frame_id = self.store.new_frame(
+        self.frame_id = frame_id or self.store.new_frame(
             kind="turn", project_id=PROJECT, status="ready"
         )
         self.store.update_frame(self.frame_id, name="branch switch")
@@ -88,6 +88,7 @@ class _Daemon:
         self.httpd.shutdown()
         self.httpd.server_close()
         self.runner.close()
+        self.store.close()  # or the next daemon of this process has the same one
 
     def request(self, method, path, body=None, *, raw=False):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
@@ -206,6 +207,14 @@ def two_branches(daemon):
     return daemon, daemon.fork()
 
 
+def _there_and_back(daemon, branch):
+    code, body = daemon.open(branch)
+    assert code == 200, body
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    return body
+
+
 def _collect(daemon, session, name, text):
     """A refresh or a cancel brings a job's file in and registers it."""
 
@@ -239,6 +248,7 @@ def test_files_registered_after_the_last_checkpoint_are_listed_again(two_branche
 def _uploaded_on_the_other_branch(daemon):
     branch = daemon.fork()
     daemon.upload("late.txt", "of the first\n")
+    assert daemon.open(branch)[0] == 200
     return branch
 
 
@@ -278,8 +288,6 @@ def test_a_name_that_is_not_listed_here_can_be_uploaded(tmp_path, way):
         elsewhere = {"mine.txt": "one\n", "late.txt": "of the first\n"}
         if way is _taken_back_by_a_revert:
             here, there, elsewhere = there, here, {"mine.txt": "one\n"}
-        else:
-            daemon.open(here)
         assert daemon.listed() == {"mine.txt": "one\n"}
 
         # Nothing of that name is to be seen here, so the page need not ask.
@@ -843,10 +851,178 @@ def test_the_other_branch_of_an_imported_session_opens(two_branches):
         if row["branch_id"] != imported["active_branch_id"]
     )
 
-    code, body = daemon.open(other)
+    both = {"mine.txt": "one\n", "other.txt": "other\n"}
+    main_line = imported["active_branch_id"]
+    # The second time from what the first visit left behind.
+    for branch, files in [
+        (other, both),
+        (main_line, {**both, "late.txt": "uploaded\n"}),
+    ] * 2:
+        code, body = daemon.open(branch)
+        assert code == 200, body
+        assert daemon.on_disk(branch) == files
+        assert daemon.listed() == files
+
+
+# what is not a file -----------------------------------------------------------
+def _comment(daemon):
+    """On a passage of a page; one on a picture has a point instead."""
+
+    daemon.store.add_annotation(
+        root_frame_id=daemon.frame_id,
+        artifact_id=daemon.artifact_id("mine.txt"),
+        artifact_name="mine.txt",
+        rel_x=0,
+        rel_y=0,
+        body="of which plate?",
+        kind="html",
+        locator='{"quote": "3.2 uM", "selector": "#ic50"}',
+    )
+    return lambda: daemon.store.list_annotations(daemon.frame_id)
+
+
+def _plan(daemon):
+    daemon.store.create_plan(
+        frame_id=daemon.frame_id,
+        project_id=PROJECT,
+        title="Fit the curves",
+        rationale=None,
+        confidence=None,
+        steps=[{"id": "s1", "title": "Read the plate"}],
+    )
+    return lambda: [
+        (plan["title"], plan["status"], plan["steps"])
+        for plan in daemon.store.list_plans(daemon.frame_id)
+    ]
+
+
+def _cards(daemon):
+    return [
+        (step["status"], (step.get("output") or {}).get("verdict"))
+        for step in daemon.store.list_steps(daemon.frame_id)
+        if step["kind"] == "review"
+    ]
+
+
+def _review(daemon):
+    daemon.store.add_step(step_id="r-1", frame_id=daemon.frame_id, kind="review")
+    daemon.store.update_step("r-1", status="done", output={"verdict": "pass"})
+    return lambda: _cards(daemon)
+
+
+@pytest.mark.parametrize(
+    "add", [_comment, _plan, _review], ids=lambda f: f.__name__.strip("_")
+)
+def test_what_was_added_beside_the_files_is_there_again(two_branches, add):
+    daemon, branch = two_branches
+    _there_and_back(daemon, branch)
+    seen = add(daemon)
+    left = seen()
+    assert left
+
+    for _ in range(2):
+        _there_and_back(daemon, branch)
+        assert seen() == left
+
+
+def test_a_look_at_another_branch_leaves_no_checkpoint(two_branches):
+    """The list has an end, and these would push out the person's own ones."""
+
+    daemon, branch = two_branches
+    daemon.cell("x = 41 + 1\n")
+    for add in (_comment, _plan, _review):
+        add(daemon)
+    daemon.store.add_memory(content="Plates are read at 450 nm", project_id=PROJECT)
+    daemon.store.set_capability_enabled(
+        "skill", "notes", True, scope="session", scope_id=daemon.frame_id
+    )
+
+    def checkpoints():
+        rows = daemon.store.list_session_checkpoints(daemon.frame_id, limit=1000)
+        return {row["checkpoint_id"]: row["reason"] for row in rows}
+
+    before = checkpoints()
+    _there_and_back(daemon, branch)
+    left = checkpoints()
+    # What was added since the Cell, and the first one of the other branch.
+    assert sorted(left[key] for key in left.keys() - before.keys()) == [
+        "branch_left",
+        "branch_left",
+    ]
+    for _ in range(2):
+        body = _there_and_back(daemon, branch)
+        assert checkpoints() == left
+    assert body["dimensions"]["namespace"]["status"] == "active", body
+
+
+def test_every_switch_is_in_the_timeline(two_branches):
+    """Also one back to a branch that is as its last checkpoint has it."""
+
+    daemon, branch = two_branches
+
+    def entries(opened):
+        url = f"/frames/{daemon.frame_id}/action-timeline?branch_id={opened}"
+        groups = daemon.ok("GET", url)["groups"]
+        return [group["kind"] for group in groups].count("branch")
+
+    before = [entries(branch), entries(daemon.frame_id)]
+    for _ in range(3):
+        _there_and_back(daemon, branch)
+    after = [entries(branch), entries(daemon.frame_id)]
+    assert after == [count + 3 for count in before]
+
+
+def test_a_review_that_ran_on_while_its_branch_was_left_does_not_run_for_good(
+    two_branches,
+):
+    daemon, branch = two_branches
+    store = daemon.store
+    store.add_step(step_id="r-1", frame_id=daemon.frame_id, kind="review")
+    assert _cards(daemon) == [("running", None)]
+
+    code, body = daemon.open(branch)
     assert code == 200, body
-    assert daemon.on_disk(other) == {"mine.txt": "one\n", "other.txt": "other\n"}
-    assert daemon.listed() == {"mine.txt": "one\n", "other.txt": "other\n"}
+    store.update_step("r-1", status="done", output={"verdict": "pass"})
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    assert _cards(daemon) == [("error", "unavailable")]
+    card = next(row for row in store.list_steps(daemon.frame_id))
+    assert card["output"]["reason"] == "saved_before_end"
+
+    # One that ends only now has its result on the card.
+    store.update_step("r-1", status="done", output={"verdict": "pass"})
+    _there_and_back(daemon, branch)
+    assert _cards(daemon) == [("done", "pass")]
+
+
+def test_a_clock_that_was_set_back_does_not_bring_an_older_version_back(
+    daemon, monkeypatch
+):
+    versions = daemon.store._artifacts
+    now = versions._clock_ms
+
+    def an_hour_ahead(do, *args):
+        with monkeypatch.context() as patch:
+            patch.setattr(versions, "_clock_ms", lambda: now() + 3_600_000)
+            do(*args)
+
+    an_hour_ahead(daemon.upload, "mine.txt", "first\n")
+    daemon.upload("mine.txt", "second\n")
+    branch = daemon.fork()
+    for opened in (branch, daemon.frame_id):
+        code, body = daemon.open(opened)
+        assert code == 200, body
+        assert daemon.listed() == daemon.on_disk(opened) == {"mine.txt": "second\n"}
+
+    # Nor do two that arrive while the person is on the other branch.
+    old = daemon.runner._state(daemon.frame_id, PROJECT)
+    code, body = daemon.open(branch)
+    assert code == 200, body
+    an_hour_ahead(_collect, daemon, old, "out.txt", "third\n")
+    _collect(daemon, old, "out.txt", "fourth\n")
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    assert daemon.listed() == {"mine.txt": "second\n", "out.txt": "fourth\n"}
 
 
 # variables --------------------------------------------------------------------
@@ -864,6 +1040,51 @@ def test_variables_come_back_when_nothing_they_were_read_from_changed(daemon):
             assert code == 200, body
             assert _namespace(body) == ("active", True), body
             assert daemon.cell("print(x)")["stdout"].strip() == "42"
+
+
+def test_a_cell_that_ended_with_the_app_does_not_cost_the_variables(
+    tmp_path, monkeypatch
+):
+    """Its kernel ended with it, so nothing that it did is in a variable."""
+
+    home, as_it_was = tmp_path / "home", tmp_path / "as-it-was"
+    home.mkdir()
+    daemon = _Daemon(home)
+    try:
+        daemon.upload("mine.txt", "one\n")
+        daemon.cell("x = 41 + 1\n")
+        branch = daemon.fork()
+        daemon.ok(
+            "POST",
+            f"/frames/{daemon.frame_id}/kernel/execute",
+            {"language": "python", "code": "import time\nx = time.sleep(600)\n"},
+        )
+        deadline = time.monotonic() + 30
+        while not any(
+            attempt["started_at"] and not attempt["terminal_state"]
+            for attempt in daemon.store.list_execution_attempts(
+                root_frame_id=daemon.frame_id
+            )
+        ):
+            assert time.monotonic() < deadline, "the Cell never ran"
+            time.sleep(0.02)
+        # What the app leaves behind when it is killed now.
+        shutil.copytree(home, as_it_was, symlinks=True)
+    finally:
+        daemon.close()
+    shutil.rmtree(home)
+    as_it_was.rename(home)
+
+    monkeypatch.setattr(gateway_mod, "PROCESS_INSTANCE_ID", "the next one")
+    daemon = _Daemon(home, daemon.frame_id)
+    try:
+        cells = daemon.store.list_cells(daemon.frame_id)
+        assert [bool(cell["interrupted"]) for cell in cells] == [False, True]
+        body = _there_and_back(daemon, branch)
+        assert _namespace(body) == ("active", True), body
+        assert daemon.cell("print(x)")["stdout"].strip() == "42"
+    finally:
+        daemon.close()
 
 
 def test_variables_come_back_when_another_program_changed_the_folder(two_branches):
@@ -914,6 +1135,7 @@ def test_a_variable_read_from_a_file_that_changed_is_not_made_up(daemon):
     pytest.importorskip("pandas")
     for name in ("edited.csv", "renamed.csv", "deleted.csv", "lost.csv"):
         daemon.upload(name, "v\n1\n2\n3\n")
+    daemon.cell("apart = 1\n")
     cell = daemon.cell(
         "import pandas as pd\n"
         "total = int(pd.read_csv('edited.csv')['v'].sum())\n"
@@ -948,8 +1170,15 @@ def test_a_variable_read_from_a_file_that_changed_is_not_made_up(daemon):
     ]
     names = ["deleted.csv", "edited.csv", "lost.csv", "renamed.csv"]
     assert [sorted(issue["files"]) for issue in skipped] == [names], body
-    after = daemon.cell("print(globals().get('total', 'not there'))")
-    assert after["stdout"].strip() == "not there"
+    # The new kernel has no variable at all, and each is named.
+    lost = [
+        issue["names"]
+        for issue in body["dimensions"]["namespace"]["issues"]
+        if issue["type"] == "missing_symbols"
+    ]
+    assert lost == [["apart", "pd", "total"]], body
+    after = daemon.cell("print([n for n in ('apart', 'total') if n in globals()])")
+    assert after["stdout"].strip() == "[]"
 
 
 def test_nor_is_one_read_from_a_file_that_no_snapshot_holds(daemon, monkeypatch):
@@ -1012,7 +1241,45 @@ def test_nor_is_one_read_under_another_spelling_of_the_name(daemon):
     assert after["stdout"].strip() == "not there"
 
 
+@pytest.mark.parametrize("exact", [False, True], ids=["here", "as on Linux"])
+def test_a_file_renamed_in_another_case_only(daemon, monkeypatch, exact):
+    """On Linux the Cell does not find its file any more. It was run again without
+    it, and what it made of that was taken for the variable."""
+
+    pytest.importorskip("pandas")
+    daemon.upload("data.csv", "v\n1\n2\n3\n")
+    daemon.cell(
+        "import pandas as pd\n"
+        "try:\n    df = pd.read_csv('data.csv')\n"
+        "except FileNotFoundError:\n    df = pd.DataFrame({'v': []})\n"
+        "total = int(df['v'].sum())\n"
+    )
+    branch = daemon.fork()
+    (daemon.workspace() / "data.csv").rename(daemon.workspace() / "Data.csv")
+    found = (daemon.workspace() / "data.csv").exists() and not exact
+    if exact:
+        monkeypatch.setattr(recovery_runtime, "_spelling", lambda folder: str)
+
+    assert daemon.open(branch)[0] == 200
+    code, body = daemon.open(daemon.frame_id)
+    assert code == 200, body
+    assert _namespace(body) == (("active", True) if found else ("partial", False))
+    after = daemon.cell("print(globals().get('total', 'not there'))")
+    assert after["stdout"].strip() == ("6" if found else "not there")
+
+
+def test_a_folder_tells_which_names_open_one_file(tmp_path):
+    spelling = _spelling(tmp_path)
+    for written, used in (("Data.csv", "data.csv"), (COMPOSED, DECOMPOSED)):
+        (tmp_path / written).write_text("v\n1\n", encoding="utf-8")
+        assert (spelling(written) == spelling(used)) is (tmp_path / used).exists()
+        assert spelling(written) != spelling("other.csv")
+
+
 def test_a_file_is_found_under_the_spelling_that_a_cell_used():
+    def on_a_mac(name):
+        return unicodedata.normalize("NFC", name).casefold()
+
     files = _RecordedFiles(
         {
             "Data.csv": "one",
@@ -1020,7 +1287,8 @@ def test_a_file_is_found_under_the_spelling_that_a_cell_used():
             "Big.csv": None,
             "a": "3",
             "A": "4",
-        }
+        },
+        on_a_mac,
     )
 
     assert files.get("Data.csv") == files.get("DATA.csv") == "one"
@@ -1029,7 +1297,7 @@ def test_a_file_is_found_under_the_spelling_that_a_cell_used():
     assert files.get("other.csv", "gone") == "gone"
     # Two files that differ in nothing else: each has its own name.
     assert (files.get("a"), files.get("A")) == ("3", "4")
-    twins = _RecordedFiles({"Twin.csv": "one", "twin.csv": "two"})
+    twins = _RecordedFiles({"Twin.csv": "one", "twin.csv": "two"}, on_a_mac)
     assert twins.get("TWIN.csv", "gone") == "gone"
 
 

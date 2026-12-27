@@ -747,7 +747,11 @@ def test_a_background_cell_that_an_interrupted_cell_starts_ends_with_it(
     assert cell.done.wait(60)
     assert "started one" in cell.result["cell"]["stdout"], cell.result["cell"]
     background = state.dispatcher._bg_executor
-    assert [job["status"] for job in background.list_jobs()] == ["interrupted"]
+    (started,) = background.list_jobs()
+    # "failed" if it had to be killed: a worker ignores an interrupt that comes before
+    # its Cell begins, and the deletion waits five seconds for it.
+    ended = background.wait(started["exec_id"], 20)["status"]
+    assert ended in ("interrupted", "failed")
 
 
 def test_a_request_that_waited_for_the_stop_does_not_go_on_with_what_was_stopped(

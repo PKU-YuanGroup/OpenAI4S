@@ -10,7 +10,10 @@ import threading
 import pytest
 
 from openai4s.server.session_domain import SessionDomainService
-from openai4s.storage.checkpoint_state import CheckpointStateRepository
+from openai4s.storage.checkpoint_state import (
+    CheckpointStateRepository,
+    _comment_place,
+)
 from openai4s.store import Store
 
 
@@ -99,7 +102,7 @@ def _review_step(store: Store, root: str, step_id: str, verdict: str) -> None:
 
 
 def _annotation(
-    store: Store, root: str, workspace, body: str, name: str = "review.png"
+    store: Store, root: str, workspace, body: str, name: str = "review.png", **place
 ) -> dict:
     path = workspace / name
     path.write_bytes(b"review-image")
@@ -120,6 +123,7 @@ def _annotation(
         rel_x=0.25,
         rel_y=0.75,
         body=body,
+        **place,
     )
 
 
@@ -443,6 +447,61 @@ def test_what_a_deleted_file_took_with_it_does_not_keep_a_checkpoint_shut(tmp_pa
     assert projection["session_state"]["plans"]["count"] == 1
     assert store.get_plan(plan["plan_id"])["artifact_id"] is None
     store.close()
+
+
+def test_a_checkpoint_tells_whether_it_has_the_state_as_it_is(tmp_path):
+    _database, workspace, store, root, service = _session(tmp_path)
+    head = service.create_checkpoint(root)["checkpoint_id"]
+    assert store.checkpoint_state_is_current(head) is True
+    assert store.checkpoint_state_is_current("cp-of-nobody") is False
+
+    changes = [
+        lambda: _annotation(store, root, workspace, "look here"),
+        lambda: _review_step(store, root, "step-1", "pass"),
+        lambda: _agent_memory(store, root, "remember", content="450 nm"),
+        lambda: store.set_setting(f"review:auto:{root}", "0"),
+    ]
+    for change in changes:
+        change()
+        assert store.checkpoint_state_is_current(head) is False
+        head = service.create_checkpoint(root)["checkpoint_id"]
+        assert store.checkpoint_state_is_current(head) is True
+    store.close()
+
+
+def test_a_comment_keeps_its_place_on_a_page(tmp_path):
+    """The agent is told the passage, and not a point of a picture."""
+
+    _database, workspace, store, root, service = _session(tmp_path)
+    place = {"kind": "pdf", "locator": '{"page": 3, "quote": "3.2 uM"}'}
+    _annotation(store, root, workspace, "of which plate?", "paper.pdf", **place)
+    before = store.list_annotations(root)
+    assert place.items() <= before[0].items()
+    target = service.create_checkpoint(root)["checkpoint_id"]
+    _annotation(store, root, workspace, "another", "other.png")
+    service.create_checkpoint(root)
+
+    service.revert_apply(root, target_checkpoint_id=target)
+    assert store.list_annotations(root) == before
+    store.close()
+
+
+@pytest.mark.parametrize(
+    "written, place",
+    [
+        ({"kind": "html", "locator": '{"quote":"IC50"}'}, ("html", '{"quote":"IC50"}')),
+        ({}, (None, None)),
+        ({"kind": 3, "locator": {"quote": "IC50"}}, (None, None)),
+        ({"kind": "pdf", "locator": "{{{"}, ("pdf", None)),
+        ({"kind": "pdf", "locator": "[1]"}, ("pdf", None)),
+        ({"kind": "pdf", "locator": "[" * 200_000}, ("pdf", None)),
+    ],
+    ids=["page", "older", "not text", "not JSON", "not an object", "deep"],
+)
+def test_a_place_that_nobody_can_read_is_left_out(written, place):
+    """A session package may have anything there."""
+
+    assert _comment_place(written) == place
 
 
 def test_corrupt_state_fails_closed_and_checkpoint_insert_is_atomic(

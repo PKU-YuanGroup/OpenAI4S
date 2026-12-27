@@ -19,6 +19,7 @@ import sqlite3
 
 import pytest
 
+from openai4s.server.errors import GatewayError
 from openai4s.server.evidence_snapshot import collect_turn_evidence
 from openai4s.server.execution_sources import ExecutionSourcesService
 from openai4s.server.execution_views import ExecutionViewService
@@ -200,6 +201,123 @@ def test_the_evidence_for_a_review_has_the_cells_of_the_turn(session, second):
     count = store.cell_count(root)
     session.run()
     assert evidence(root, count) == [7]
+
+
+# --- a job ends, and its branch is left
+
+
+def _left_with(store, branch_id):
+    """The checkpoint that a branch was left with, which is what it is opened from."""
+
+    head = store.get_session_branch(branch_id)["head_checkpoint_id"]
+    return store.get_session_checkpoint(head)
+
+
+@pytest.mark.parametrize("origin", ["agent", "user"])
+def test_a_branch_is_left_when_its_job_is_on_record(session, second, origin):
+    """Somebody asks for the other branch at every moment of the end of a job.
+
+    It does not open before the Cell is on record. From then on it does, and the
+    checkpoint of the branch that is left has the Cell. If a person started the job,
+    the Cell is all that is new there: no message tells of the end.
+    """
+
+    store, root = session.runner.store, session.frame_id
+    cells = {root: [1, 2], second: [1, 2, 3, 4]}
+    opened = []
+
+    def open_the_other():
+        _open(session, root if session.state.branch_id == second else second)
+
+    def ask():
+        try:
+            open_the_other()
+            opened.append(True)
+        except GatewayError as error:
+            assert error.error_code == "trusted_capture_busy"
+            opened.append(False)
+
+    for moment in range(1_000):
+        branch_id, end = session.state.branch_id, session.job(origin=origin)
+        with session.coming_in(ask, at=moment) as came:
+            end()
+        cells[branch_id].append(store.latest_state_revision(root))
+        if session.state.branch_id == branch_id:
+            open_the_other()
+        assert _left_with(store, branch_id)["cell_cursor"] == cells[branch_id][-1]
+        if not came:
+            break
+
+    # First no, then yes. The message is what comes after the Cell.
+    assert opened == sorted(opened) and not opened[0]
+    assert opened[-1] == (origin == "agent")
+    assert _notebooks(store, root) == {"first": cells[root], "second": cells[second]}
+
+
+@pytest.mark.parametrize("ends", ["before", "meanwhile", "after"])
+def test_a_job_that_the_session_does_not_know_of(session, second, monkeypatch, ends):
+    """It ends before its branch is left, while it is left, or after that.
+
+    A session that is to be deleted is stopped first. If the deletion then fails, the
+    session goes on with a new state, and nothing there knows of a job that did not
+    stop in time. This is how a branch can be left before its job has ended.
+    """
+
+    runner, store, root = session.runner, session.runner.store, session.frame_id
+    end = session.job()
+    (session.state.workspace / "made.txt").write_text("by the job")
+
+    def fail(_root_frame_id):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "delete_frame", fail)
+        with pytest.raises(sqlite3.OperationalError):
+            runner.delete_session(root)
+    session.state = runner._state(root, PROJECT)
+
+    write = store.create_session_checkpoint
+    meanwhile = [end] if ends == "meanwhile" else []
+
+    def create(**checkpoint):
+        # The Cells of the branch are counted, and the checkpoint is not written yet.
+        if checkpoint["branch_id"] == second and meanwhile:
+            test_cell_numbers._on_a_thread(meanwhile.pop())
+        return write(**checkpoint)
+
+    monkeypatch.setattr(store, "create_session_checkpoint", create)
+    if ends == "before":
+        end()
+    _open(session, root)
+    if ends == "after":
+        end()
+    assert not meanwhile
+
+    left = _left_with(store, second)["checkpoint_id"]
+    runner.session_domain.fork_branch(root, from_checkpoint_id=left, name="third")
+    third = [1, 2, 3, 4, 5] if ends == "before" else [1, 2, 3, 4]
+    assert _notebooks(store, root) == {
+        "first": [1, 2],
+        "second": [1, 2, 3, 4, 5],
+        "third": third,
+    }
+    # The file of the job is where its Cell is.
+    [made] = store.list_artifacts({"root_frame_id": root})
+    assert made["latest_version_id"] is None
+    session.run()
+
+    _open(session, second)
+    [made] = store.list_artifacts({"root_frame_id": root})
+    assert (
+        store.version_meta(made["latest_version_id"])["producing_cell_id"] == "exec-3"
+    )
+    session.job()()
+    assert _notebooks(store, root) == {
+        "first": [1, 2, 6],
+        "second": [1, 2, 3, 4, 5, 7],
+        "third": third,
+    }
+    session.check(cells=7)
 
 
 # --- a job runs in a kernel of its own, so the variables of the session stay

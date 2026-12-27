@@ -252,7 +252,9 @@ class SessionActivationRepository:
             version_heads = {
                 **recorded_heads,
                 **(
-                    self._later_heads(root_frame_id, checkpoint, workspace)
+                    self._later_heads(
+                        root_frame_id, checkpoint, workspace, recorded_heads
+                    )
                     if workspace is not None
                     else {}
                 ),
@@ -511,6 +513,7 @@ class SessionActivationRepository:
         root_frame_id: str,
         checkpoint: sqlite3.Row,
         workspace: str | os.PathLike[str],
+        recorded: Mapping[str, str],
     ) -> dict[str, str]:
         """The newest version of each file registered in ``workspace`` since.
 
@@ -536,12 +539,18 @@ class SessionActivationRepository:
         for row in self._connection.execute(
             "SELECT v.artifact_id,v.version_id,v.path FROM artifact_versions AS v "
             "JOIN artifacts AS a ON a.artifact_id=v.artifact_id "
-            "WHERE a.root_frame_id=? AND v.created_at>=? "
-            "ORDER BY v.created_at,v.rowid",
+            "WHERE a.root_frame_id=? AND v.created_at>=? ORDER BY v.rowid",
             (root_frame_id, since),
         ).fetchall():
-            if _is_below(str(row["path"] or ""), folder):
-                later[str(row["artifact_id"])] = str(row["version_id"])
+            artifact_id, version_id = str(row["artifact_id"]), str(row["version_id"])
+            # A clock that was set back gives an older version a later time.
+            older = self._connection.execute(
+                "SELECT 1 FROM artifact_versions AS v, artifact_versions AS head "
+                "WHERE v.version_id=? AND head.version_id=? AND v.rowid<=head.rowid",
+                (version_id, recorded.get(artifact_id)),
+            ).fetchone()
+            if older is None and _is_below(str(row["path"] or ""), folder):
+                later[artifact_id] = version_id
         return later
 
     @staticmethod

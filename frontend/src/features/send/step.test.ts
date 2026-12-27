@@ -927,6 +927,24 @@ describe("a loaded Skill's network limit", () => {
     expect(card.querySelector("pre")!.textContent).toContain("timed out after 45s");
   });
 
+  it("a review that had not ended when its branch was saved does not say that something went wrong", async () => {
+    await setLang("zh");
+    const card = buildStepCard({
+      step_id: "r-1",
+      kind: "review",
+      title: "Reviewer",
+      status: "error",
+      summary: "Review unavailable",
+      input: { mode: "auto" },
+      output: { verdict: "unavailable", reason: "saved_before_end" },
+    }).card as unknown as El;
+    const detail = card.querySelector(".review-detail")!.textContent;
+    expect(detail).toBe(reviewFailureText("saved_before_end"));
+    expect(detail).not.toBe(reviewFailureText("internal"));
+    // Nothing more is known, so there are no details to open.
+    expect(card.querySelector("pre")).toBeNull();
+  });
+
   it("a refused review request is worded in the UI language (M-75)", async () => {
     await setLang("en");
     expect(reviewRefusalText({ code: "review_nothing_to_review", message: "there is nothing to review yet" })).toBe(

@@ -27,6 +27,8 @@ const COPY: CopyTable = {
       "The reviewer model returned an error. The details are below; try again, or choose another reviewer model in the session options.",
     "review.failed.unusable_answer":
       "The reviewer answered, but not in the form a review needs, so there is no verdict. Try again, or choose another reviewer model.",
+    "review.failed.saved_before_end":
+      "The state that you see here was saved before this review had ended, so its result is not in it. Request a review again if you need one.",
     "review.failed.internal": "The review could not finish. The details are below.",
     "review.failed.details": "Details",
     "review.firstRun":
@@ -49,6 +51,7 @@ const COPY: CopyTable = {
     "review.failed.model_unreachable": "审阅模型没有及时回应或无法连接。请稍后重试，或在会话选项里换一个更快的审阅模型。",
     "review.failed.model_error": "审阅模型返回了错误，详情见下方。请重试，或在会话选项里换一个审阅模型。",
     "review.failed.unusable_answer": "审阅模型有回复，但不是审阅所需的格式，因此没有结论。请重试，或换一个审阅模型。",
+    "review.failed.saved_before_end": "现在看到的这个状态，是在这次审阅结束之前保存的，所以没有它的结论。需要时请重新请求审阅。",
     "review.failed.internal": "审阅没能完成，详情见下方。",
     "review.failed.details": "详情",
     "review.firstRun":
@@ -68,7 +71,14 @@ const COPY: CopyTable = {
 export const reviewT = copyLookup(COPY);
 
 const REFUSALS = new Set(["nothing_to_review"]);
-const FAILURES = new Set(["no_model", "model_unreachable", "model_error", "unusable_answer", "internal"]);
+const FAILURES = new Set([
+  "no_model",
+  "model_unreachable",
+  "model_error",
+  "unusable_answer",
+  "saved_before_end",
+  "internal",
+]);
 
 /** The hint for a refused "Request review", or the server's own message. */
 export function reviewRefusalText(error: unknown): string {

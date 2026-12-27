@@ -48,6 +48,12 @@ MAX_MEMORIES = 50_000
 MAX_STATE_BYTES = 64 << 20
 
 _REVIEW_KINDS = ("review", "review_settings")
+#: A review step as a checkpoint has it that was taken before the review ended.
+_UNFINISHED_REVIEW = {
+    "status": "error",
+    "summary": "Review unavailable",
+    "output": {"verdict": "unavailable", "reason": "saved_before_end"},
+}
 _REVIEW_SETTING_NAMES = {
     "auto_review": "review:auto:{root_frame_id}",
     "reviewer_model": "review:model:{root_frame_id}",
@@ -126,6 +132,16 @@ def _json_value(raw: Any, fallback: Any) -> Any:
         return json.loads(raw)
     except (TypeError, ValueError):
         return fallback
+
+
+def _comment_place(item: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    """The kind and locator of a comment; one from a package may be anything."""
+    kind, locator = item.get("kind"), item.get("locator")
+    try:
+        located = isinstance(json.loads(locator), dict)  # type: ignore[arg-type]
+    except (TypeError, ValueError, RecursionError):
+        located = False
+    return (kind if isinstance(kind, str) else None, locator if located else None)
 
 
 class CheckpointStateRepository:
@@ -267,6 +283,18 @@ class CheckpointStateRepository:
             # must never be advertised as available for activation.
             self._validated_state(row)
             return self._decode(row, include_state=include_state)
+
+    def is_current(self, checkpoint_id: str) -> bool:
+        """Whether a checkpoint has the plans, reviews and memories as they are now."""
+
+        with self._lock:
+            row = self._row(self._text("checkpoint_id", checkpoint_id))
+            if row is None:
+                return False
+            state = self._capture_state(
+                str(row["root_frame_id"]), str(row["project_id"])
+            )
+        return _sha256(_canonical_json(state)) == row["state_sha256"]
 
     def list(
         self,
@@ -1087,6 +1115,10 @@ class CheckpointStateRepository:
             (root_frame_id, *_REVIEW_KINDS),
         )
         for item in steps:
+            if item.get("status") == "running":
+                # Its end was written where it ran, or nowhere, and it would go on
+                # for good. A review that still runs writes its result over this.
+                item = {**item, **_UNFINISHED_REVIEW}
             self._connection.execute(
                 "INSERT INTO frame_steps(step_id,frame_id,seq,kind,title,summary,"
                 "input,output,status,created_at,updated_at) "
@@ -1204,8 +1236,8 @@ class CheckpointStateRepository:
                 # matches on the holder. Unresolvable by any UI action.
                 "INSERT INTO annotations(annotation_id,root_frame_id,artifact_id,"
                 "artifact_name,rel_x,rel_y,number,body,status,created_at,"
-                "updated_at,version_id,checksum,reservation_id) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "updated_at,version_id,checksum,reservation_id,kind,locator) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     item["annotation_id"],
                     root_frame_id,
@@ -1221,6 +1253,8 @@ class CheckpointStateRepository:
                     item.get("version_id"),
                     item.get("checksum"),
                     settled.get("reservation_id"),
+                    # Without them a comment on a PDF or a page has no place.
+                    *_comment_place(item),
                 ),
             )
             restored += 1

@@ -267,7 +267,9 @@ What else changes:
   whatever had changed in the workspace meanwhile, such as a file that a
   background Cell (`host.exec_background`) was still writing. That file got one
   more version every time, even while the job was still running. Now such a
-  request lists only files that have come back from a remote job.
+  request lists only files that have come back from a remote job. So a file that a
+  sub-agent writes in that time, or a program that a Cell has left running, is not
+  listed by the way any more: `host.save_artifact("name")` in a Cell lists it.
 - **Where a fold or a score was computed.** When a Cell has called
   `host.fold` or `host.score_mutations`, Provenance names the machine and the
   engine for the files that the Cell wrote. 1.0.4 could put this on files that
@@ -538,10 +540,14 @@ What else changes:
   its branch are listed when you open that branch again. A file that 1.0.4 had
   already dropped from the list may not come back by itself: it is still in the
   branch's folder, and `host.save_artifact("name")` in a Cell lists it again.
-  Variables are restored by running Cells again, as before, but no longer a Cell
-  that read a file which was changed, renamed or deleted since: the variable could
-  come back with a value that it had never had, and was reported as restored. The
-  page names these files as well.
+  Variables are restored by running Cells again, as before. But if one of these
+  Cells read a file that was changed, renamed or deleted since, no variable is
+  restored. In 1.0.4 one could come back with a value that it had never had, and it
+  was reported as restored. The page names the variables and these files. Run the
+  Cells again to have them back. A Cell that was running when OpenAI4S was stopped
+  no longer keeps the variables of the session from being restored. A review that
+  had not ended when you left its branch no longer looks as if it ran for good when
+  you come back.
 - **Uploading a file whose name another branch has.** In 1.0.4 and earlier, the
   upload failed (`upload commit failed`) when another branch of the session had
   got a file of that name after the two had parted. So did uploading a file again
@@ -550,6 +556,12 @@ What else changes:
   goes through, and the other branch keeps its own file. If your OpenAI4S does
   not start for this reason, it starts after the upgrade, and you have nothing
   else to do. The file of the failed upload was not kept: upload it again.
+- **Dataclasses in a Cell.** In a Python Cell, `@dataclass` on a class with a field
+  such as `x: int` always failed with `AttributeError: 'NoneType' object has no
+  attribute '__dict__'`. It works now. The reason was that annotations in a Cell were
+  text instead of the types they name. They are now what they are in any Python file.
+  So up to Python 3.13 a name in an annotation has to exist when the Cell runs, or
+  stand in quotes: inside `class Node`, write `def add(self, other: "Node")`.
 - **What an API client sees change.**
   `POST /frames/{fid}/compute/tasks/{job_id}/cancel` answers 409
   `already_terminal`, with how the job ended in `task`, for a job of this

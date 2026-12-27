@@ -975,6 +975,22 @@ def replay_safety_error(
     return None
 
 
+def _all_lost(
+    issues: Iterable[Mapping[str, Any]], recipe: RecoveryRecipe
+) -> list[dict[str, Any]]:
+    """The issues of a partial result, which name every variable of the checkpoint.
+
+    Its candidate is dropped, also with the variables that did come back in it.
+    """
+
+    kept = [dict(issue) for issue in issues if issue["type"] != "missing_symbols"]
+    return kept + [
+        {"type": "missing_symbols", "language": language, "names": sorted(names)}
+        for language, names in recipe.required_symbols.items()
+        if names
+    ]
+
+
 class KernelRecoveryOrchestrator:
     """Run one recovery transaction and atomically publish only verified state."""
 
@@ -1143,6 +1159,7 @@ class KernelRecoveryOrchestrator:
             check_cancelled()
             issues.extend(self._validate(candidate, manifest, recipe))
             if issues:
+                issues = _all_lost(issues, recipe)
                 record("validate", "partial", {"issues": issues})
                 self._shutdown(candidate)
                 return RecoveryResult(

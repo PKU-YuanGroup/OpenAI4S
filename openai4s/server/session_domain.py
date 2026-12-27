@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 import stat
 import time
+import uuid
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
@@ -241,6 +242,9 @@ class _SnapshotFacade:
 
     def get_checkpoint(self, checkpoint_id: str) -> dict | None:
         return self.store.get_session_checkpoint(checkpoint_id)
+
+    def checkpoint_state_is_current(self, checkpoint_id: str) -> bool:
+        return self.store.checkpoint_state_is_current(checkpoint_id)
 
     def get_checkpoint_for_source(
         self, root_frame_id: str, *, source_kind: str, source_id: str
@@ -817,6 +821,8 @@ class SessionDomainService:
                 "root_frame_id": root_frame_id,
                 "branch_id": branch_id,
                 "checkpoint_id": checkpoint_id,
+                # Going back to a branch that has not changed is a switch as well.
+                "operation_id": f"switch-{uuid.uuid4().hex}",
                 "ok": True,
             }
         )
@@ -840,11 +846,20 @@ class SessionDomainService:
     def _keep_branch(
         self, root_frame_id: str, branch_id: str, *, reason: str
     ) -> dict | None:
-        """An internal checkpoint, or a warning on record: never in the way."""
+        """An internal checkpoint, or a warning on record: never in the way.
+
+        A branch that is as its head has it needs no other one. Looking at a
+        branch and going back would push the person's own checkpoints out of
+        the list.
+        """
 
         try:
             return self.branching.create_checkpoint(
-                root_frame_id, branch_id=branch_id, reason=reason, internal=True
+                root_frame_id,
+                branch_id=branch_id,
+                reason=reason,
+                internal=True,
+                only_if_changed=True,
             )
         except Exception as error:  # noqa: BLE001 - the switch goes on without it
             self._record_cursor_checkpoint_warning(
@@ -1155,19 +1170,13 @@ class SessionDomainService:
             default=0,
         )
         workspace = Path(self._workspace(root_frame_id, branch_id)).resolve()
-        generations = self.store.list_kernel_generations(
-            root_frame_id,
-            branch_id=branch_id,
+        branch = self.store.get_session_branch(branch_id) or {}
+        head = self.store.get_session_checkpoint(
+            str(branch.get("head_checkpoint_id") or "")
         )
-        latest: dict[str, dict] = {}
-        for generation in generations:
-            language = str(generation.get("language") or "")
-            if language and (
-                language not in latest
-                or int(generation.get("ordinal") or 0)
-                >= int(latest[language].get("ordinal") or 0)
-            ):
-                latest[language] = generation
+        latest, generation_cursor = self._latest_generations(
+            root_frame_id, branch_id, head or {}, cells
+        )
         generation_refs = {
             language: {
                 key: generation.get(key)
@@ -1183,8 +1192,7 @@ class SessionDomainService:
             for language, generation in latest.items()
         }
         inherited_refs = self._inherited_generation_refs(
-            root_frame_id,
-            branch_id,
+            head or {},
             workspace,
             own=latest,
             python_env=frame.get("runtime_env"),
@@ -1290,34 +1298,89 @@ class SessionDomainService:
                 "memories": memories,
                 "state_source": "canonical_store_projection",
                 "state_read_at": read_at,
+                "generation_cursor": generation_cursor,
             },
         }
 
-    def _inherited_generation_refs(
+    def _latest_generations(
         self,
         root_frame_id: str,
         branch_id: str,
+        head: Mapping[str, Any],
+        cells: list[dict[str, Any]],
+    ) -> tuple[dict[str, dict], dict[str, int]]:
+        """The branch's kernel of each language, and the number of the last one.
+
+        A revert goes back to the kernel that its target names. The ones started
+        since then stay on record, and are not the branch's any more: the last of
+        them could belong to an environment that the revert took back. So only the
+        kernel that the head names counts, those started after the head, and those
+        that a Cell of the branch ran in. When the last one never got ready, the
+        branch has none, and `_inherited_generation_refs` says what it goes on with.
+        """
+
+        metadata = head.get("metadata") or {}
+        undo_id = metadata.get("undo_checkpoint_id")
+        if undo_id:
+            # A revert has the state of its target. This one was taken with it.
+            undo = self.store.get_session_checkpoint(str(undo_id)) or {}
+            metadata = undo.get("metadata") or {}
+        last = metadata.get("generation_cursor")
+        if head.get("branch_id") != branch_id or not isinstance(last, Mapping):
+            last = None
+        named = {
+            ref.get("generation_id")
+            for ref in (head.get("generation_refs") or {}).values()
+            if isinstance(ref, Mapping)
+        }
+        used = {cell.get("generation_id") for cell in cells}
+        latest: dict[str, dict] = {}
+        cursor: dict[str, int] = {}
+        for generation in sorted(
+            self.store.list_kernel_generations(root_frame_id, branch_id=branch_id),
+            key=lambda item: int(item.get("ordinal") or 0),
+        ):
+            language = str(generation.get("language") or "")
+            ordinal = int(generation.get("ordinal") or 0)
+            if not language:
+                continue
+            cursor[language] = ordinal
+            if last is not None:
+                started_since = ordinal > int(last.get(language, -1))
+            else:
+                # The head is of another branch or of an older release.
+                started_since = int(generation.get("started_at") or 0) >= int(
+                    head.get("created_at") or 0
+                )
+            identity = generation.get("generation_id")
+            bootstrap = generation.get("bootstrap") or {}
+            # The manifest is written when a kernel has started.
+            ready = bootstrap.get("version") and bootstrap.get("status") != "failed"
+            if identity in used or (ready and (started_since or identity in named)):
+                latest[language] = generation
+            elif started_since:
+                latest.pop(language, None)
+        return latest, cursor
+
+    @staticmethod
+    def _inherited_generation_refs(
+        head: Mapping[str, Any],
         workspace: Path,
         *,
         own: Mapping[str, Any],
         python_env: str | None,
     ) -> dict[str, dict[str, Any]]:
-        """What a fork's head names for the languages it has no kernel of.
+        """What a branch's head names for the languages it has no kernel of.
 
-        A fork whose variables could not be restored has no kernel of its own.
-        A checkpoint that then named none would have nothing to restore, and the
-        next switch to the branch would report that nothing is missing. Python
-        is left out once another environment was chosen for the branch.
+        A fork whose variables could not be restored has no kernel of its own,
+        nor has a branch whose last one never got ready. A checkpoint that then
+        named none would have nothing to restore, and the next switch to the
+        branch would report that nothing is missing. Python is left out once
+        another environment was chosen for the branch.
         """
 
-        if branch_id == root_frame_id:
-            return {}
-        branch = self.store.get_session_branch(branch_id) or {}
-        head = self.store.get_session_checkpoint(
-            str(branch.get("head_checkpoint_id") or "")
-        )
         refs: dict[str, dict[str, Any]] = {}
-        for language, ref in ((head or {}).get("generation_refs") or {}).items():
+        for language, ref in (head.get("generation_refs") or {}).items():
             if language in own or not isinstance(ref, Mapping):
                 continue
             environment = ref.get("environment")

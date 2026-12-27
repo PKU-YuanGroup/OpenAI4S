@@ -924,9 +924,12 @@ def _compile_cell(code: str, tag: str):
     multi-line cell, and a cell that failed both compiles reported the first
     SyntaxError chained under the second, with this file's `compile` line as
     its first frame.
+
+    `dont_inherit` keeps this file's own `from __future__ import annotations` out
+    of the cell: with it, every `@dataclass` with a field raised an AttributeError.
     """
     try:
-        tree = compile(code, tag, "exec", ast.PyCF_ONLY_AST)
+        tree = compile(code, tag, "exec", ast.PyCF_ONLY_AST, dont_inherit=True)
     except SyntaxError as exc:
         hint = _ipython_syntax_hint(exc)
         if hint is None:
@@ -949,8 +952,10 @@ def _compile_cell(code: str, tag: str):
         and not _display_suppressed(code, tree.body[-1])
     ):
         last = ast.Expression(tree.body.pop().value)
-    body = compile(tree, tag, "exec")
-    return body, (compile(last, tag, "eval") if last is not None else None)
+    body = compile(tree, tag, "exec", dont_inherit=True)
+    if last is None:
+        return body, None
+    return body, compile(last, tag, "eval", dont_inherit=True)
 
 
 def _display_suppressed(code: str, node: ast.stmt) -> bool:
