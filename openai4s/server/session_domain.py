@@ -242,6 +242,9 @@ class _SnapshotFacade:
     def get_checkpoint(self, checkpoint_id: str) -> dict | None:
         return self.store.get_session_checkpoint(checkpoint_id)
 
+    def checkpoint_state_is_current(self, checkpoint_id: str) -> bool:
+        return self.store.checkpoint_state_is_current(checkpoint_id)
+
     def get_checkpoint_for_source(
         self, root_frame_id: str, *, source_kind: str, source_id: str
     ) -> dict | None:
@@ -840,11 +843,20 @@ class SessionDomainService:
     def _keep_branch(
         self, root_frame_id: str, branch_id: str, *, reason: str
     ) -> dict | None:
-        """An internal checkpoint, or a warning on record: never in the way."""
+        """An internal checkpoint, or a warning on record: never in the way.
+
+        A branch that is as its head has it needs no other one. Looking at a
+        branch and going back would push the person's own checkpoints out of
+        the list.
+        """
 
         try:
             return self.branching.create_checkpoint(
-                root_frame_id, branch_id=branch_id, reason=reason, internal=True
+                root_frame_id,
+                branch_id=branch_id,
+                reason=reason,
+                internal=True,
+                only_if_changed=True,
             )
         except Exception as error:  # noqa: BLE001 - the switch goes on without it
             self._record_cursor_checkpoint_warning(

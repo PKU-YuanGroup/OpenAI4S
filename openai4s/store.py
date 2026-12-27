@@ -4354,6 +4354,9 @@ class Store:
             include_state=include_state,
         )
 
+    def checkpoint_state_is_current(self, checkpoint_id: str) -> bool:
+        return self._checkpoint_states.is_current(checkpoint_id)
+
     def list_checkpoint_state_snapshots(
         self,
         root_frame_id: str,

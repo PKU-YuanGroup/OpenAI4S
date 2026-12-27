@@ -284,6 +284,18 @@ class CheckpointStateRepository:
             self._validated_state(row)
             return self._decode(row, include_state=include_state)
 
+    def is_current(self, checkpoint_id: str) -> bool:
+        """Whether a checkpoint has the plans, reviews and memories as they are now."""
+
+        with self._lock:
+            row = self._row(self._text("checkpoint_id", checkpoint_id))
+            if row is None:
+                return False
+            state = self._capture_state(
+                str(row["root_frame_id"]), str(row["project_id"])
+            )
+        return _sha256(_canonical_json(state)) == row["state_sha256"]
+
     def list(
         self,
         root_frame_id: str,

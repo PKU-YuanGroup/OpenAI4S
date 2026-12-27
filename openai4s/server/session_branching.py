@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol
 
+from openai4s.kernel.recovery import BootstrapManifest
 from openai4s.storage.snapshots import WorkspaceCAS, revert_recovery_setting_key
 
 
@@ -35,6 +36,8 @@ class SnapshotRepository(Protocol):
     def fork_branch(self, **fields: Any) -> dict[str, Any]: ...
 
     def get_checkpoint(self, checkpoint_id: str) -> dict[str, Any] | None: ...
+
+    def checkpoint_state_is_current(self, checkpoint_id: str) -> bool: ...
 
     def get_checkpoint_for_source(
         self, root_frame_id: str, *, source_kind: str, source_id: str
@@ -95,6 +98,8 @@ class CheckpointRequest:
     # VIEW-2b: cursors of a boundary published just before this checkpoint,
     # from the same state read and workspace capture, as its parent.
     before_cursors: Mapping[str, int] | None = None
+    # The branch's head is the answer when it has the same to open.
+    only_if_changed: bool = False
 
 
 # The boundary just before a question's message checkpoint (VIEW-2b).
@@ -104,6 +109,43 @@ BEFORE_SOURCE_REASON_SUFFIX = "_before"
 #: opened when that is not what its last checkpoint had recorded.
 BRANCH_LEFT = "branch_left"
 BRANCH_OPENED = "branch_opened"
+
+_OPENED_FROM = (
+    "workspace_tree_id",
+    "message_cursor",
+    "cell_cursor",
+    "auto_event_cursor",
+    "artifact_versions",
+    "environment_pins",
+    "permission_state",
+    "recovery_recipe",
+)
+
+
+def _opens_the_same(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Whether a branch is the same when it is opened from either checkpoint.
+
+    The action history is not asked: a switch writes itself into it. Neither is
+    which kernel it was: one that was restored is new, and is started the same.
+    Nor when a skill was turned on or off: opening a branch does it once more.
+    """
+
+    def parts(checkpoint: Mapping[str, Any]) -> list[Any]:
+        switches = [
+            {**item, "created_at": None, "updated_at": None}
+            for item in (checkpoint.get("capability_state") or {}).get("states") or []
+        ]
+        kernels = {}
+        for language, ref in (checkpoint.get("generation_refs") or {}).items():
+            try:
+                manifest = BootstrapManifest.from_record(ref["bootstrap"])
+            except (KeyError, TypeError, ValueError):
+                kernels[language] = ref
+            else:
+                kernels[language] = manifest.manifest_id
+        return [*(checkpoint.get(key) for key in _OPENED_FROM), switches, kernels]
+
+    return parts(one) == parts(other)
 
 
 class SessionBranchingService:
@@ -150,6 +192,7 @@ class SessionBranchingService:
         source_id: str | None = None,
         internal: bool = False,
         before_cursors: Mapping[str, int] | None = None,
+        only_if_changed: bool = False,
     ) -> dict[str, Any]:
         branch_id = branch_id or root_frame_id
         request = CheckpointRequest(
@@ -162,6 +205,7 @@ class SessionBranchingService:
             source_id=source_id,
             internal=internal,
             before_cursors=before_cursors,
+            only_if_changed=only_if_changed,
         )
         return self._capture_checkpoint(request)
 
@@ -1325,6 +1369,19 @@ class SessionBranchingService:
                 "permission_state": state.get("permission_state") or {},
                 "recovery_recipe": recovery_recipe,
             }
+            if request.only_if_changed:
+                branch = self.repository.get_branch(request.branch_id) or {}
+                head = self.repository.get_checkpoint(
+                    str(branch.get("head_checkpoint_id") or "")
+                )
+                if (
+                    head
+                    and _opens_the_same(head, fields)
+                    and self.repository.checkpoint_state_is_current(
+                        head["checkpoint_id"]
+                    )
+                ):
+                    return head
             expected_head = request.expected_head
             existing = (
                 self.repository.get_checkpoint_for_source(

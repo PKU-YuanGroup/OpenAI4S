@@ -248,6 +248,7 @@ def test_files_registered_after_the_last_checkpoint_are_listed_again(two_branche
 def _uploaded_on_the_other_branch(daemon):
     branch = daemon.fork()
     daemon.upload("late.txt", "of the first\n")
+    assert daemon.open(branch)[0] == 200
     return branch
 
 
@@ -287,8 +288,6 @@ def test_a_name_that_is_not_listed_here_can_be_uploaded(tmp_path, way):
         elsewhere = {"mine.txt": "one\n", "late.txt": "of the first\n"}
         if way is _taken_back_by_a_revert:
             here, there, elsewhere = there, here, {"mine.txt": "one\n"}
-        else:
-            daemon.open(here)
         assert daemon.listed() == {"mine.txt": "one\n"}
 
         # Nothing of that name is to be seen here, so the page need not ask.
@@ -924,6 +923,36 @@ def test_what_was_added_beside_the_files_is_there_again(two_branches, add):
     for _ in range(2):
         _there_and_back(daemon, branch)
         assert seen() == left
+
+
+def test_a_look_at_another_branch_leaves_no_checkpoint(two_branches):
+    """The list has an end, and these would push out the person's own ones."""
+
+    daemon, branch = two_branches
+    daemon.cell("x = 41 + 1\n")
+    for add in (_comment, _plan, _review):
+        add(daemon)
+    daemon.store.add_memory(content="Plates are read at 450 nm", project_id=PROJECT)
+    daemon.store.set_capability_enabled(
+        "skill", "notes", True, scope="session", scope_id=daemon.frame_id
+    )
+
+    def checkpoints():
+        rows = daemon.store.list_session_checkpoints(daemon.frame_id, limit=1000)
+        return {row["checkpoint_id"]: row["reason"] for row in rows}
+
+    before = checkpoints()
+    _there_and_back(daemon, branch)
+    left = checkpoints()
+    # What was added since the Cell, and the first one of the other branch.
+    assert sorted(left[key] for key in left.keys() - before.keys()) == [
+        "branch_left",
+        "branch_left",
+    ]
+    for _ in range(2):
+        body = _there_and_back(daemon, branch)
+        assert checkpoints() == left
+    assert body["dimensions"]["namespace"]["status"] == "active", body
 
 
 def test_a_review_that_ran_on_while_its_branch_was_left_does_not_run_for_good(

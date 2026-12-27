@@ -449,6 +449,26 @@ def test_what_a_deleted_file_took_with_it_does_not_keep_a_checkpoint_shut(tmp_pa
     store.close()
 
 
+def test_a_checkpoint_tells_whether_it_has_the_state_as_it_is(tmp_path):
+    _database, workspace, store, root, service = _session(tmp_path)
+    head = service.create_checkpoint(root)["checkpoint_id"]
+    assert store.checkpoint_state_is_current(head) is True
+    assert store.checkpoint_state_is_current("cp-of-nobody") is False
+
+    changes = [
+        lambda: _annotation(store, root, workspace, "look here"),
+        lambda: _review_step(store, root, "step-1", "pass"),
+        lambda: _agent_memory(store, root, "remember", content="450 nm"),
+        lambda: store.set_setting(f"review:auto:{root}", "0"),
+    ]
+    for change in changes:
+        change()
+        assert store.checkpoint_state_is_current(head) is False
+        head = service.create_checkpoint(root)["checkpoint_id"]
+        assert store.checkpoint_state_is_current(head) is True
+    store.close()
+
+
 def test_a_comment_keeps_its_place_on_a_page(tmp_path):
     """The agent is told the passage, and not a point of a picture."""
 

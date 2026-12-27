@@ -1088,6 +1088,20 @@ class _Kernels:
             generation_id=generation_id,
         )
 
+    def register(self):
+        path = self.workspace / "table.csv"
+        path.write_text("a,b\n1,2\n", encoding="utf-8")
+        self.store.save_artifact(
+            path=str(path),
+            filename=path.name,
+            content_type="text/csv",
+            size_bytes=path.stat().st_size,
+            checksum=hashlib.sha256(path.read_bytes()).hexdigest(),
+            frame_id=self.root,
+            root_frame_id=self.root,
+            project_id="default",
+        )
+
     def forget_the_cursor(self):
         """What a checkpoint of an older release does not have."""
         rows = self.store._conn.execute(
@@ -1210,3 +1224,57 @@ def test_a_fork_counts_its_own_kernels(kernels):
     assert kernels.left_with("br-two") == "science"
     assert kernels.left_with("br-one") == "science"
     assert kernels.left_with() == "base"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda k: (k.workspace / "notes.txt").write_text("450 nm", encoding="utf-8"),
+        _Kernels.register,
+        lambda k: k.store.add_message(root_frame_id=k.root, role="user", content="?"),
+        _Kernels.cell,
+        lambda k: k.store.set_permission_rule(
+            scope="conversation", scope_id=k.root, tool="bash", decision="ask"
+        ),
+        lambda k: k.store.set_capability_enabled(
+            "skill", "notes", True, scope="session", scope_id=k.root
+        ),
+        lambda k: k.start("science"),
+        lambda k: k.start("base", runtime_version="3.13"),
+        lambda k: k.store.add_memory(content="450 nm", project_id="default"),
+    ],
+    ids=[
+        "a file that nobody registered",
+        "a version with the same bytes",
+        "a message",
+        "a Cell",
+        "a rule",
+        "a skill",
+        "a kernel of another environment",
+        "a kernel of the environment after an update",
+        "a memory",
+    ],
+)
+def test_a_branch_is_kept_once_more_only_when_something_changed(kernels, change):
+    def left():
+        checkpoint = kernels.service.leave_branch(kernels.root, kernels.root)
+        return checkpoint["checkpoint_id"]
+
+    kernels.start("base")
+    kernels.register()
+    first = left()
+    # The kernel that a switch starts is a new one, and started the same.
+    kernels.start("base")
+    assert left() == first
+
+    change(kernels)
+    second = left()
+    assert second != first
+    assert left() == second
+
+
+def test_a_branch_without_a_kernel_is_kept_with_the_environment_chosen_for_it(kernels):
+    kernels.service.leave_branch(kernels.root, kernels.root)
+    kernels.store.update_frame(kernels.root, runtime_env="science")
+    left = kernels.service.leave_branch(kernels.root, kernels.root)
+    assert left["environment_pins"]["python"] == "science"
