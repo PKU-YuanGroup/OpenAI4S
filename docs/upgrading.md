@@ -52,7 +52,7 @@ The migration records itself in `schema_migrations`:
 
 | Version | Adds |
 | --- | --- |
-| 53 | `execution_log_branch`: a nullable `execution_log.branch_id`, the branch on which a background Cell ran. A background Cell that an earlier release recorded gets it if another record says which branch that was (see "Background Cells and branches" below). Every other Cell keeps NULL. A checkpoint says up to which Cell it covers its branch, and that number is corrected for the Cells that moved. No other row is changed |
+| 53 | `execution_log_branch`: a nullable `execution_log.branch_id`, the branch on which a background Cell ran. In a session with more than one branch, a background Cell that an earlier release recorded gets it if another record says which branch that was (see "Background Cells and branches" below). Every other Cell keeps NULL. A checkpoint says up to which Cell it covers its branch, and that number is corrected for the Cells that moved. No other row is changed |
 
 As in every upgrade, the migration first copies the database, here to
 `openai4s.db.v52.bak`. Once the upgrade succeeds, the copy is renamed
@@ -145,20 +145,20 @@ What else changes:
   Also, a message with a very long word in it, such as a DNA sequence of 100,000
   letters, no longer keeps every other request waiting for minutes while its
   turn begins.
-- **Stopping a kernel.** In 1.0.4 and earlier, stopping the kernel in the moment
-  in which a message or a Cell had just started could leave the two waiting for
-  each other. So could stopping it while others were queued, when the running
-  one ended at once. That session then answered nothing more, not even its own
-  deletion, until the daemon was restarted. Stop now always comes back: it first
+- **Stopping a kernel.** In 1.0.4 and earlier, stopping the kernel in the moment in
+  which a message or a Cell had just started could leave the two waiting for each
+  other. So could stopping it while others were queued, when the running one ended
+  at once. That session then ran nothing more, and could be neither stopped nor
+  deleted until the daemon was restarted. Stop now always comes back: it first
   cancels what is queued, then what is running, and a Cell that had only just
   started is recorded as cancelled before any of its code ran. A review that you
   asked for ends with it; in 1.0.4, Stop and the deletion of the session waited
   until the reviewer's model had answered. A message that you sent while another
-  branch was being opened can be cancelled and stopped, which 1.0.4 could not
-  do. A Start or a Restart that waited for that branch is refused, and you can
-  press it again; 1.0.4 started a kernel for the branch that you had left, and
-  nothing could stop it. Deleting a session in the moment in which its Cell or
-  message starts leaves no kernel behind.
+  branch was being opened can be cancelled and stopped, which 1.0.4 could not do. A
+  Start or a Restart that waited for that branch is refused, and you can press it
+  again; 1.0.4 started a kernel for the branch that you had left, and nothing could
+  stop it. Deleting a session in the moment in which its Cell or message starts
+  leaves no kernel behind.
 - **Stopping an R Cell.** In 1.0.4, an R Cell that you stopped while it printed
   its result, as when a ggplot is being drawn, ended only about four seconds
   later. It was recorded with a running time of zero and without the files it
@@ -266,7 +266,7 @@ What else changes:
   running until a cancel is confirmed, because it may have finished its work.
   A job that its sandbox reports as over without an exit code gets a note as
   well, because the sandbox may still be billing. A refresh also lists only
-  the files that it brought back. 1.0.4 listed whatever had changed in the
+  files that have come back from the job. 1.0.4 listed whatever had changed in the
   workspace meanwhile, such as a file that a Cell was still writing. And when
   a Cell that was running at the time ended, 1.0.4 listed the job's files
   again, as that Cell's own. Now a Cell lists them only if it wrote to them
@@ -304,19 +304,22 @@ What else changes:
   so. Files that the missing Cell had written were listed, but the Cell they
   came from was not there. Now both Cells are in the Notebook, with numbers in a
   row. What 1.0.4 has left out is not added.
-- **Background Cells and branches.** A background Cell (`host.exec_background`)
-  is now in the Notebook of the branch on which it ran, and of each branch that
-  was made from that one later. 1.0.4 listed it on the session's first branch
-  wherever it had run, and on no other. Exports, shares and reviews had it on the
-  wrong branch too, and so could a new branch that was made from a checkpoint of
-  the first. The upgrade moves the background Cells that earlier releases
-  recorded, if another record says where they ran. That is so for one that you
-  started in the Notebook, and for one that the agent started in 1.0.3 or later.
-  One that the agent started in 1.0.2 stays on the first branch, and so does each
-  one of a session that you had imported from a package before the upgrade. The
-  checkpoints of these sessions are corrected with them, so a branch that was made
-  from a checkpoint, or went back to one, has the right background Cells as well.
-  When you import a package that an earlier release exported, the same rules apply.
+- **Background Cells and branches.** A background Cell (`host.exec_background`) is
+  now in the Notebook of the branch on which it ran, and of each branch that was
+  made from that one later. 1.0.4 listed it on the session's first branch wherever
+  it had run, and on no other. Exports, shares and reviews had it on the wrong
+  branch too, and so could a new branch that was made from a checkpoint of the
+  first. The upgrade moves the background Cells that earlier releases recorded, if
+  another record says where they ran. That is so for one that you started in the
+  Notebook, and for one that the agent started in 1.0.3 or later. One that the
+  agent started in 1.0.2 stays on the first branch, and so does each one of a
+  session that you had imported from a package before the upgrade. Where Cells
+  move, the session's checkpoints are corrected with them, so a branch that was
+  made from a checkpoint, or went back to one, has the right background Cells as
+  well. When you import a package that an earlier release exported, the same rules
+  apply. On any branch but the first, the automatic review of a turn could also be
+  without the Cells of that turn, even with no background Cell in the session. It
+  has them now.
 - **Variables of a session with background Cells.** A background Cell has a kernel
   of its own, so what it assigns is not in the kernel of the session. 1.0.4 took it
   for a part of that kernel. Once a background Cell had assigned a variable, the
@@ -325,13 +328,14 @@ What else changes:
   variable of the session back. A Cell that used the same name could be marked out
   of date. The agent was told that a background Cell of yours had run in the kernel
   that it shares with you. None of this happens now. A checkpoint that an earlier
-  release made still has the old steps, so the variables can be lost once more after
-  the upgrade. The next Cell or message on a branch makes a new checkpoint, and so
-  does a switch away from it. One thing is as before: a Cell that calls
+  release made still has the old steps, so the variables can be lost once more
+  after the upgrade. The next Cell or message on a branch makes a new checkpoint,
+  and so does a switch away from it. One thing is as before: a Cell that calls
   `host.exec_background` and also assigns a variable, such as `job = ...` or
-  `code = ...`, is not run again, and a branch with such a Cell does not get its
-  variables back. Print the id instead of keeping it, and write the code inside the
-  call or assign it in a Cell of its own: `print(host.exec_background(code)["exec_id"])`.
+  `code = ...`, or has an import, a `def` or a `for` loop, is not run again, and a
+  branch with such a Cell does not get its variables back. Print the id instead of
+  keeping it, and write the code inside the call or assign it in a Cell of its own:
+  `print(host.exec_background(code)["exec_id"])`.
 - **The standalone reproduction script.** Provenance → Code can make a script that
   creates a file again. 1.0.4 looked for the variables that its Cells use in the
   whole session. It could take one from a Cell of another branch, from a Cell that
@@ -551,22 +555,34 @@ What else changes:
   left it. In 1.0.4, opening a branch went back to its last Cell or message. Files
   that an upload, or a refresh or cancel of a remote job, had added after that were
   no longer listed, although they were still on disk. Once a file had been edited,
-  replaced or renamed on the page, the branch could not be opened again; nor could
-  one that had held a file deleted since. All of these open now, with the files that
-  are in the branch's folder, and so do the branches that 1.0.4 could not open. The
-  page names the files that were deleted. A deletion or a new name still goes for
-  all branches of the session. A remote job's files that arrive after you have left
-  its branch are listed when you open that branch again. A file that 1.0.4 had
-  already dropped from the list may not come back by itself: it is still in the
-  branch's folder, and `host.save_artifact("name")` in a Cell lists it again.
-  Variables are restored by running Cells again, as before. But if one of these
-  Cells read a file that was changed, renamed or deleted since, no variable is
-  restored. In 1.0.4 one could come back with a value that it had never had, and it
-  was reported as restored. The page names the variables and these files. Run the
-  Cells again to have them back. A Cell that was running when OpenAI4S was stopped
-  no longer keeps the variables of the session from being restored. A review that
-  had not ended when you left its branch no longer looks as if it ran for good when
-  you come back.
+  replaced or renamed on the page after that, the branch could not be opened again;
+  nor could one that had held a file deleted since. All of these open now, with the
+  files that are in the branch's folder, and so do the branches that 1.0.4 could
+  not open. The page names the files that were deleted. A deletion or a new name
+  still goes for all branches of the session. A remote job's files that arrive
+  after you have left its branch are listed when you open that branch again. A file
+  that 1.0.4 had already dropped from the list may not come back by itself: it is
+  still in the branch's folder, and `host.save_artifact("name")` in a Cell lists it
+  again. Variables are restored by running Cells again, as before. But if one of
+  these Cells read a file that was changed, renamed or deleted since, no variable
+  is restored. In 1.0.4 one could come back with a value that it had never had, and
+  it was reported as restored. The page names the variables and these files. Run
+  the Cells again to have them back, and once more after each later restart or
+  switch: "Restore checkpoint" does not bring them back either. As before, a value
+  can come back different when a Cell read something that OpenAI4S does not
+  compare: a file outside the session's folder, one that a library opens without
+  Python, as RDKit and `sqlite3` do, one over 64 MiB that is not listed in the
+  session, or one that was not there yet when the Cell looked for it. So can a
+  value that a library drew at random without a seed, as `df.sample(3)` does. A
+  Cell that was running when OpenAI4S crashed or was killed no longer keeps the
+  variables of the session from being restored. One that was running at
+  `openai4s stop` or Ctrl-C still does. A review that had not ended when you left
+  its branch no longer looks as if it ran for good when you come back.
+- **Going back to a checkpoint with a file that you have deleted since.** In 1.0.4
+  this failed with `internal error`, and the session then refused every message, Cell
+  and upload (`423`), also after a restart. It works now, and the page names the file
+  that is not there. A session that 1.0.4 left like this takes messages and Cells
+  again after the upgrade.
 - **Uploading a file whose name another branch has.** In 1.0.4 and earlier, the
   upload failed (`upload commit failed`) when another branch of the session had
   got a file of that name after the two had parted. So did uploading a file again
@@ -577,10 +593,8 @@ What else changes:
   else to do. The file of the failed upload was not kept: upload it again.
 - **Dataclasses in a Cell.** In a Python Cell, `@dataclass` on a class with a field
   such as `x: int` always failed with `AttributeError: 'NoneType' object has no
-  attribute '__dict__'`. It works now. The reason was that annotations in a Cell were
-  text instead of the types they name. They are now what they are in any Python file.
-  So up to Python 3.13 a name in an annotation has to exist when the Cell runs, or
-  stand in quotes: inside `class Node`, write `def add(self, other: "Node")`.
+  attribute '__dict__'`. It works now. Annotations in a Cell are still text, as after
+  `from __future__ import annotations`; `typing.get_type_hints` gives the types.
 - **What an API client sees change.**
   `POST /frames/{fid}/compute/tasks/{job_id}/cancel` answers 409
   `already_terminal`, with how the job ended in `task`, for a job of this
@@ -599,9 +613,12 @@ What else changes:
   not exist, is still 404.
   A request that waits for its turn, such as `POST /frames/{fid}/kernel/start`
   behind a running Cell, answers 409 `execution_cancelled` when Stop cancels it
-  there, and 409 `branch_changed` when the session has switched to another
-  branch meanwhile. 1.0.4 answered 500 to the first, and could do the second for
-  the branch that was left.
+  there, and 409 `branch_changed` when the session has switched to another branch
+  meanwhile. 1.0.4 answered 500 to the first, and could do the second for the
+  branch that was left. A checkpoint, a revert or its undo with the `branch_id` of
+  a branch that is not open answers 409 `branch_changed` too. 1.0.4 answered 500 to
+  the last two, and to the first it saved the files and comments of the open branch
+  as those of the named one.
   `POST /frames/{fid}/compute/tasks/{job_id}/refresh` answers `polled: false`
   when the job's host gave no usable answer; 1.0.4 answered `true` there as
   well. In `GET /diagnostics/status`,

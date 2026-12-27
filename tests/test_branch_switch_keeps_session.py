@@ -431,6 +431,47 @@ def test_a_branch_opens_without_a_deleted_file_and_names_it(two_branches):
         assert body["dimensions"]["artifacts"]["missing"] == []
 
 
+def test_a_page_that_shows_another_branch_changes_neither(two_branches):
+    """A window sends the branch that it shows, and another one may have opened a
+    different branch since. A checkpoint under the old name put the list and the
+    comments of the open branch where those of the named one were."""
+
+    daemon, second = two_branches
+    base = f"/frames/{daemon.frame_id}"
+
+    def comment(text):
+        pinned = {"artifact_id": daemon.artifact_id("mine.txt"), "x": 0.1, "y": 0.1}
+        daemon.ok("POST", f"{base}/annotations", {**pinned, "body": text})
+
+    def seen():
+        pins = daemon.ok("GET", f"{base}/annotations")["annotations"]
+        return daemon.listed(), [pin["body"] for pin in pins]
+
+    kept = daemon.checkpoint()
+    comment("on the first")
+    first = seen()
+    assert daemon.open(second)[0] == 200
+    daemon.upload("late.txt", "late\n")
+    comment("on the second")
+    left = seen()
+    assert left != first and daemon.open(daemon.frame_id)[0] == 200
+
+    for path, body in (
+        ("branches/checkpoints", {"reason": "manual"}),
+        ("branches/revert", {"target_checkpoint_id": kept}),
+        ("revert/undo", {"revert_checkpoint_id": kept}),
+    ):
+        code, answer = daemon.request(
+            "POST", f"{base}/{path}", {**body, "branch_id": second}
+        )
+        assert (code, answer["code"]) == (409, "branch_changed"), (path, answer)
+
+    assert seen() == first
+    assert daemon.open(second)[0] == 200
+    assert seen() == left
+    daemon.ok("POST", f"{base}/branches/checkpoints", {"branch_id": second})
+
+
 def _revert(daemon, checkpoint_id):
     """What the route calls."""
 

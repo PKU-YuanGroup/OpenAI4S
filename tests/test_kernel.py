@@ -805,24 +805,53 @@ def test_last_expression_of_a_multiline_cell_is_echoed():
 
 
 def test_a_dataclass_can_be_defined_in_a_cell():
-    """The worker's own `from __future__ import annotations` reached every cell, and
-    a dataclass with a field raised an AttributeError."""
+    """dataclasses looks for the names in an annotation in the module that the class
+    says it is from. There was none, so every field raised an AttributeError. Pickle
+    finds nothing in it still: a function of a cell that it took would leave a pool of
+    processes waiting for good."""
+    code = (
+        "from dataclasses import InitVar, dataclass, field, fields\n"
+        "from typing import ClassVar, get_type_hints\n"
+        "import pickle\n"
+        "@dataclass\n"
+        "class Node:\n"
+        "    kinds: ClassVar[int] = 7\n"
+        "    slope: float\n"
+        "    n: 'int' = 3\n"
+        "    next: Node | None = None\n"
+        "    seed: InitVar[int] = 0\n"
+        "    def __post_init__(self, seed): self.n += seed\n"
+        "print([f.name for f in fields(Node)], get_type_hints(Node)['slope'])\n"
+        "Node(0.5, next=Node(1.5, seed=4))"
+    )
     with Kernel(dispatcher=_echo_dispatcher) as k:
-        r = k.execute(
-            "from dataclasses import dataclass\n"
-            "@dataclass\n"
-            "class Fit:\n"
-            "    slope: float\n"
-            "    n: int = 3\n"
-            "def f(x: int): ...\n"
-            "print(f.__annotations__)\n"
-            "Fit(0.5)"
-        )
-        assert r["error"] is None
-        assert r["stdout"] == "{'x': <class 'int'>}\nFit(slope=0.5, n=3)\n"
-        # The cell's own import still counts.
-        own = "from __future__ import annotations\ndef g(x: int): ...\n"
-        assert k.execute(own + "g.__annotations__")["stdout"] == "{'x': 'int'}\n"
+        # The same after the import that a Cell may bring itself.
+        for own in ("", "from __future__ import annotations\n"):
+            r = k.execute(own + code)
+            assert r["error"] is None
+            assert r["stdout"] == (
+                "['slope', 'n', 'next'] <class 'float'>\n"
+                "Node(slope=0.5, n=3, next=Node(slope=1.5, n=7, next=None))\n"
+            )
+        refused = k.execute("pickle.dumps(Node(1.0))")["error"]
+        assert "pickle" in refused.lower() and "Node" in refused
+
+
+def test_an_annotation_of_a_cell_is_text_and_need_not_make_sense():
+    """Cells that ran in 1.0.4 are run again to restore their variables, and a Cell
+    compiles the kernel.py of a person's Skill. Both have annotations like these, which
+    raise an error where Python works them out."""
+    code = (
+        "class Clade:\n"
+        "    parent: Clade | None = None\n"
+        "def load(path, how: callable | None = None) -> pd.DataFrame: ...\n"
+        "print(load.__annotations__)\n"
+    )
+    shown = "{'how': 'callable | None', 'return': 'pd.DataFrame'}\n"
+    with Kernel(dispatcher=_echo_dispatcher) as k:
+        for cell in (code, f"exec(compile({code!r}, 'kernel.py', 'exec'), {{}})"):
+            r = k.execute(cell)
+            assert (r["error"], r["stdout"]) == (None, shown)
 
 
 def test_display_prints_each_object_and_is_not_a_listed_variable():
