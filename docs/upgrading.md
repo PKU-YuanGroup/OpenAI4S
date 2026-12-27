@@ -159,6 +159,15 @@ What else changes:
   press it again; 1.0.4 started a kernel for the branch that you had left, and
   nothing could stop it. Deleting a session in the moment in which its Cell or
   message starts leaves no kernel behind.
+- **Stopping an R Cell.** In 1.0.4, an R Cell that you stopped while it printed
+  its result, as when a ggplot is being drawn, ended only about four seconds
+  later. It was recorded with a running time of zero and without the files it
+  had read, and its figure was saved only when a later Cell ended. The next R
+  Cell answered `Interrupted`, although none of it had run. Now and then it got
+  no answer at all. It then stayed running, and stopping it cleared the R
+  variables of the session. Now the Cell stops at once and keeps its running
+  time, its files and its figure, and the next one runs. A stop that comes just
+  as an R Cell ends no longer reaches the next one either.
 - **Several windows at once.** When two or more windows opened at the same
   moment, as when a browser restores its tabs, 1.0.4 on macOS could refuse some
   of their requests, and a page then stayed blank or came up without its styles.

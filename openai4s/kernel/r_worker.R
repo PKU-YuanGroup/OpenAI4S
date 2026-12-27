@@ -251,6 +251,25 @@ local({
   }, error = function(e) NULL)
 }
 
+# --- when a stop may be raised -----------------------------------------------
+
+# R only notes that a SIGINT has come. It raises it at a later check, about one
+# in a thousand steps, and for a signal that reached an idle worker that was in
+# the next request: the cell answered "Interrupted" without having run, or its
+# request was dropped together with the signal and the host waited for an
+# answer that never came. So interrupts are suspended, except while a cell's
+# own code runs, printing included. A signal that comes earlier in a cell waits
+# until that code runs; one that comes between two cells is dropped before the
+# next request (.oai4s_main). worker.py keeps the same rules with
+# `_in_user_code` and `_sigint_pending`.
+#
+# Base R has these two functions since 3.5.0. On an older R nothing is
+# suspended, and a signal between two cells can still cost the next one.
+.oai4s_allow_interrupts <- get0("allowInterrupts", baseenv(),
+                                ifnotfound = identity)
+.oai4s_suspend_interrupts <- get0("suspendInterrupts", baseenv(),
+                                  ifnotfound = identity)
+
 # --- actual file-read observation -------------------------------------------
 
 # R has no CPython-style audit hook.  Static source scanning is not evidence:
@@ -399,6 +418,19 @@ lockBinding(".oai4s_lineage", .oai4s_private)
   # cell, which is the whole design.
   out_con <- fifo(sink_out, open = "wb", blocking = TRUE)
   msg_con <- fifo(sink_msg, open = "wb", blocking = TRUE)
+  # A cell closes its plots and both fifos at the end of this function. An
+  # error in the worker's own code skips that end, so they are closed here: the
+  # host waits seconds for each fifo that stays open, and a plot that does ends
+  # up in the next cell.
+  output_open <- TRUE
+  on.exit({
+    if (output_open) {
+      .oai4s_close_plots()
+      .oai4s_unwind_sinks()
+      tryCatch(close(out_con), error = function(e) NULL)
+      tryCatch(close(msg_con), error = function(e) NULL)
+    }
+  }, add = TRUE)
   sink(out_con, type = "output")
   sink(msg_con, type = "message")
 
@@ -419,7 +451,10 @@ lockBinding(".oai4s_lineage", .oai4s_private)
     if (length(m) == 2L) lineno <- suppressWarnings(as.integer(m[2]))
   } else {
     srcrefs <- attr(parsed, "srcref")
-    for (i in seq_along(parsed)) {
+    # A stop is caught around the whole loop, not around eval() alone. It can
+    # also come while a value is printed -- a ggplot is drawn only then -- or
+    # between two expressions, and the cell has to end in the same way.
+    tryCatch(.oai4s_allow_interrupts(for (i in seq_along(parsed)) {
       state <- tryCatch(
         list(kind = "ok", v = withCallingHandlers(
           withVisible(eval(parsed[[i]], globalenv())),
@@ -429,14 +464,8 @@ lockBinding(".oai4s_lineage", .oai4s_private)
             invokeRestart("muffleWarning")
           }
         )),
-        error = function(e) list(kind = "error", e = e),
-        interrupt = function(e) list(kind = "interrupt")
+        error = function(e) list(kind = "error", e = e)
       )
-      if (identical(state$kind, "interrupt")) {
-        interrupted <- TRUE
-        err <- "Interrupted"
-        break
-      }
       if (identical(state$kind, "error")) {
         e <- state$e
         cl <- conditionCall(e)
@@ -464,7 +493,10 @@ lockBinding(".oai4s_lineage", .oai4s_private)
       # inside an expression as well -- but an expression that ends without
       # filling that buffer would otherwise sit here until the next one did.
       tryCatch(flush(out_con), error = function(e) NULL)
-    }
+    }), interrupt = function(e) {
+      interrupted <<- TRUE
+      err <<- "Interrupted"
+    })
   }
 
   files_read <- .oai4s_lineage$finish()
@@ -484,6 +516,7 @@ lockBinding(".oai4s_lineage", .oai4s_private)
   # would be describing a guarantee this code does not make.
   tryCatch(close(out_con), error = function(e) NULL)
   tryCatch(close(msg_con), error = function(e) NULL)
+  output_open <- FALSE
 
   wall <- as.numeric(difftime(Sys.time(), t0, units = "secs"))
   dp <- proc.time() - p0
@@ -792,7 +825,7 @@ if (isTRUE(tryCatch(capabilities("png"), error = function(e) FALSE))) {
       return("ok")
     }
     inspected <- tryCatch(
-      .oai4s_inspector$inspect(as.integer(limit)),
+      .oai4s_allow_interrupts(.oai4s_inspector$inspect(as.integer(limit))),
       error = function(e) NULL,
       interrupt = function(e) NULL
     )
@@ -840,7 +873,7 @@ if (isTRUE(tryCatch(capabilities("png"), error = function(e) FALSE))) {
 repeat {
   line <- tryCatch(
     readLines(.oai4s_in, n = 1L, warn = FALSE),
-    interrupt = function(e) "",       # idle SIGINT: swallow, keep the worker alive
+    interrupt = function(e) "",       # only an R older than 3.5.0 gets here
     error = function(e) NULL
   )
   if (is.null(line)) {
@@ -856,11 +889,17 @@ repeat {
   if (length(line) == 0L) break       # EOF — the host closed the pipe
   if (!nzchar(line)) next
 
+  # A signal that is waiting here came while no cell ran, so it is dropped.
+  # Sys.sleep() checks for one even when it does not sleep. The same check can
+  # raise an error, if a time limit that a cell has set is over by now.
+  tryCatch(.oai4s_allow_interrupts(base::Sys.sleep(0)),
+           interrupt = function(e) NULL, error = function(e) NULL)
+
   # In non-interactive Rscript ANY uncaught condition halts the interpreter —
-  # including a latched idle SIGINT firing at the next checkpoint (before
-  # .oai4s_run's own handlers arm) and internal errors in parse/respond. One
-  # frame may fail; the worker itself must survive it, and each execute frame
-  # gets exactly ONE response (.oai4s_responded guards the fallback).
+  # including internal errors in parse/respond and, on an R older than 3.5.0, a
+  # latched SIGINT. One frame may fail; the worker itself must survive it, and
+  # each execute frame gets exactly ONE response (.oai4s_responded guards the
+  # fallback).
   .oai4s_responded <<- FALSE
   outcome <- tryCatch(
     .oai4s_handle_line(line),
@@ -904,5 +943,5 @@ repeat {
 }
 }
 
-.oai4s_main()
+.oai4s_suspend_interrupts(.oai4s_main())
 }, envir = new.env(parent = globalenv()))
