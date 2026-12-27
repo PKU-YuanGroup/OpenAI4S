@@ -1050,6 +1050,10 @@ class Kernel:
             # optimistic status probe and ownership of the protocol channel.
             if not self.is_alive():
                 raise RuntimeError("kernel worker is not alive")
+            if getattr(self, "_unanswered_requests", None):
+                # The Cell that a caller left may still ask the host something. Only
+                # the next execute answers that (``_settle_abandoned_requests``).
+                raise KernelBusyError("kernel worker is busy")
             request_id = f"variables-{uuid.uuid4()}"
             self._send({"type": "inspect_variables", "id": request_id, "limit": limit})
             diagnostic_frames = 0

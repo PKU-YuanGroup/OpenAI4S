@@ -595,6 +595,10 @@ What else changes:
   goes through, and the other branch keeps its own file. If your OpenAI4S does
   not start for this reason, it starts after the upgrade, and you have nothing
   else to do. The file of the failed upload was not kept: upload it again.
+- **A thread that a Cell leaves behind.** When such a thread called `host` after its
+  Cell had ended, the next Cell could wait for good. Only a stop ended it, and the
+  variables were gone with the kernel. Now the call waits for the next Cell and is
+  answered while that Cell runs.
 - **Dataclasses in a Cell.** In a Python Cell, `@dataclass` on a class with a field
   such as `x: int` always failed with `AttributeError: 'NoneType' object has no
   attribute '__dict__'`. It works now. Annotations in a Cell are still text, as after

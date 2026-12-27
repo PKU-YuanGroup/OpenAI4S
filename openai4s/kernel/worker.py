@@ -579,6 +579,17 @@ _HOST_CALL_SEQ = 0
 #: Held only to allocate the next sequence number: never across a write, a
 #: read or the host-call transaction, so it orders nothing else.
 _HOST_CALL_SEQ_LOCK = threading.Lock()
+#: Set while a Cell runs. The host answers calls only then, and between Cells the
+#: main loop reads the stream: with a second reader, one of them takes what is for
+#: the other, and the next Cell is never answered. So a thread that a Cell left
+#: behind waits with its call for the next Cell. In the thread of the main loop, a
+#: signal handler or a finalizer would wait for itself: its call fails. That thread
+#: never calls ``wait``: a stop in there would leave the lock of the event held, and
+#: the main loop would wait for it for good.
+_CELL_RUNS = threading.Event()
+_CELL_RUNS.set()
+#: There is no next Cell: a call that waits fails, and its thread can end.
+_NO_MORE_CELLS = [False]
 _ACTIVE_CELL_ID: list[str | None] = [None]
 _ACTIVE_CELL_ORIGIN = [""]
 # The audit hook installed at worker initialization owns the observer.  A
@@ -664,6 +675,7 @@ def host_call(method: str, args: list) -> object:
 
     Holds _HOST_CALL_LOCK for the whole transaction (only one RPC in flight),
     _PROTOCOL_WRITE_LOCK only while writing. Bounded-discard on id-mismatch.
+    A transaction begins and ends while a Cell runs (_CELL_RUNS).
     """
     global _HOST_CALL_SEQ
     # K07: increment and read as one step, under a lock that guards nothing
@@ -686,40 +698,50 @@ def host_call(method: str, args: list) -> object:
             f"15MB wire cap (the host rejects oversized frames)"
         )
 
-    with _host_call_lock():
-        with _write_lock():
-            out = _proto_out()
-            out.write(payload + "\n")
-            out.flush()
-
-        discarded = 0
-        while True:
-            line = _readline_protocol()
-            if not line:
+    while True:
+        if not _CELL_RUNS.is_set():
+            if threading.current_thread() is threading.main_thread():
+                raise RuntimeError(f"host.{method}: no Cell is running")
+            _CELL_RUNS.wait()
+        with _host_call_lock():
+            if _NO_MORE_CELLS[0]:
                 raise RuntimeError("host channel closed during host_call")
-            try:
-                resp = json.loads(line)
-            except json.JSONDecodeError:
-                discarded += 1
-                if discarded > _DISCARD_BUDGET:
-                    raise RuntimeError(
-                        f"host.{method}: protocol desync, too many "
-                        f"out-of-order frames"
-                    )
-                continue
-            if not isinstance(resp, dict) or resp.get("id") != call_id:
-                discarded += 1
-                if discarded > _DISCARD_BUDGET:
-                    raise RuntimeError(
-                        f"host.{method}: protocol desync, too many "
-                        f"out-of-order frames"
-                    )
-                continue
-            if resp.get("type") == "host_ack":
-                continue  # ack is a pre-response; keep waiting for the real one
-            if "error" in resp and resp["error"] is not None:
-                raise RuntimeError(f"host.{method} error: {resp['error']}")
-            return resp.get("data")
+            if _CELL_RUNS.is_set():
+                return _host_call_transaction(method, call_id, payload)
+
+
+def _host_call_transaction(method: str, call_id: str, payload: str) -> object:
+    with _write_lock():
+        out = _proto_out()
+        out.write(payload + "\n")
+        out.flush()
+
+    discarded = 0
+    while True:
+        line = _readline_protocol()
+        if not line:
+            raise RuntimeError("host channel closed during host_call")
+        try:
+            resp = json.loads(line)
+        except json.JSONDecodeError:
+            discarded += 1
+            if discarded > _DISCARD_BUDGET:
+                raise RuntimeError(
+                    f"host.{method}: protocol desync, too many " f"out-of-order frames"
+                )
+            continue
+        if not isinstance(resp, dict) or resp.get("id") != call_id:
+            discarded += 1
+            if discarded > _DISCARD_BUDGET:
+                raise RuntimeError(
+                    f"host.{method}: protocol desync, too many " f"out-of-order frames"
+                )
+            continue
+        if resp.get("type") == "host_ack":
+            continue  # ack is a pre-response; keep waiting for the real one
+        if "error" in resp and resp["error"] is not None:
+            raise RuntimeError(f"host.{method} error: {resp['error']}")
+        return resp.get("data")
 
 
 # --- cell bookkeeping ------------------------------------------------------
@@ -2116,6 +2138,7 @@ def main() -> None:
     # details beyond this namespace-isolation contract.
     kernel_mode = os.environ.get("OPENAI4S_KERNEL_MODE", "repl")
     run_cell = partial(_run_cell, kernel_mode=kernel_mode)
+    _CELL_RUNS.clear()
     while True:
         raw_line = _readline_protocol()
         if not raw_line:
@@ -2144,12 +2167,16 @@ def main() -> None:
         if rtype == "shutdown":
             break
         if rtype == "execute":
+            _CELL_RUNS.set()
             resp = run_cell(
                 req.get("code", ""),
                 req.get("id", "unknown"),
                 req.get("origin", "agent"),
                 label=req.get("label"),
             )
+            _CELL_RUNS.clear()
+            with _host_call_lock():
+                pass  # A call that a thread has begun is answered first.
             _write_frame(resp)
         elif rtype == "inspect_variables":
             request_id = req.get("id", "unknown")
@@ -2191,4 +2218,8 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        _NO_MORE_CELLS[0] = True
+        _CELL_RUNS.set()
