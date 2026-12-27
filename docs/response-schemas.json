@@ -47135,6 +47135,9 @@
                           "type": "array"
                         },
                         "dependency_cells": {
+                          "items": {
+                            "type": "string"
+                          },
                           "type": "array"
                         },
                         "file_dependencies": {
@@ -53348,6 +53351,12 @@
                       "error": {
                         "type": "string"
                       },
+                      "files": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
                       "language": {
                         "type": "string"
                       },
@@ -53378,6 +53387,9 @@
                   "type": "string"
                 },
                 "replayed_steps": {
+                  "items": {
+                    "type": "string"
+                  },
                   "type": "array"
                 },
                 "skipped_steps": {
@@ -53471,6 +53483,9 @@
                   "type": "string"
                 },
                 "replayed_steps": {
+                  "items": {
+                    "type": "string"
+                  },
                   "type": "array"
                 },
                 "skipped_steps": {
