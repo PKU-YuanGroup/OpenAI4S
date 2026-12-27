@@ -19,7 +19,7 @@ F-20 工作台外壳：团队面、模态焦点陷阱、⌘K palette、上传 / 
 | [`commands.ts`](commands.ts) | G-39：`cycleDockTab`（右侧面板的下一个/上一个可见标签，跳过隐藏的实验室标签）、`mentionInComposer`（⇧↵ 把 `#会话` / `@文件` 引用到输入框，并保留文件版本）、`sessionHref` / `artifactHref` / `openInNewTab`（⌘↵ 在新标签页打开该条目的地址）。 |
 | [`commands.test.ts`](commands.test.ts) | 命令面板的算力监视器和切换标签命令、⇧↵ 引用并保留版本、无法引用时退回打开、⌘↵ 在新标签页打开，以及按范围过滤结果。 |
 | [`commands-copy.ts`](commands-copy.ts) | 导航命令的本地文案：文档入口（G-43）、键位提示和快捷键列表（G-40）、命令面板的新命令、结果按键和范围（G-39）。 |
-| [`dialog.ts`](dialog.ts) | M-45 应用内的 `askConfirm` / `askText` / `showNotice`，取代原生 `confirm()` / `prompt()` / `alert()`：按需建一个小对话框，走共用的焦点陷阱，跟随主题和界面语言；Esc、取消和点遮罩都算“否”，危险操作的确认先聚焦“取消”，没有 document 时按取消返回。 |
+| [`dialog.ts`](dialog.ts) | M-45 应用内的 `askConfirm` / `askText` / `showNotice`，取代原生 `confirm()` / `prompt()` / `alert()`：按需建一个小对话框，走共用的焦点陷阱，跟随主题和界面语言；Esc、取消和点遮罩都算“否”，危险操作的确认先聚焦“取消”，提示框会自己弹出来，所以焦点放在框上而不是按钮上，没有 document 时按取消返回。 |
 | [`docs.ts`](docs.ts) | G-43：`DOCS_URL`（项目文档站）和 `openDocs()`，以 `noopener,noreferrer` 在新标签页打开；侧栏底部的 `#ws-docs` 和命令面板的“文档”命令都用它。 |
 | [`docs.test.ts`](docs.test.ts) | 文档在新标签页打开且不带 opener 和 referrer，是命令面板里的命令，也是侧栏底部的链接。 |
 | [`dialog.test.ts`](dialog.test.ts) | 每条回答路径（确定、取消、不冒泡的 Esc、遮罩按下）、危险操作的初始焦点、文本提交与输入法回车、提示框、无 document；外加一次源码扫描，证明 `frontend/src` 里除测试外没有任何原生 `prompt()` / `confirm()` / `alert()` 调用。 |
@@ -34,7 +34,7 @@ F-20 工作台外壳：团队面、模态焦点陷阱、⌘K palette、上传 / 
 | [`layout.ts`](layout.ts) | `applyLayout` / `setLayout`。键 `os-layout`。 |
 | [`mic.ts`](mic.ts) | SpeechRecognition 把口述写进 `#composer`。识别出错时显示发生了什么、该怎么办（`micErrorText`：麦克风被禁止时指向站点设置），不再直接显示原始错误码；用户自己停止（`aborted`）时不提示。为此工作台页面以 `microphone=(self)` 下发。 |
 | [`mic.test.ts`](mic.test.ts) | 错误码在两种界面语言下都翻成直白的提示；`aborted` 不提示。 |
-| [`modal.test.ts`](modal.test.ts) | 陷阱栈、Tab 循环、Esc、焦点恢复、团队 fallback 选择器、在遮罩上松开的拖选不会关闭弹窗，延后一帧的初始聚焦不会抢走弹窗内已获得焦点的控件，以及窄窗口里弹窗盖在侧边面板之上。 |
+| [`modal.test.ts`](modal.test.ts) | 陷阱栈、Tab 循环、Esc、焦点恢复、团队 fallback 选择器、在遮罩上松开的拖选不会关闭弹窗，延后一帧的初始聚焦不会抢走弹窗内已获得焦点的控件，窄窗口里弹窗盖在侧边面板之上，以及本来要输入到文本框的按键不会关掉提示框。 |
 | [`modal.ts`](modal.ts) | 逐字焦点陷阱（栈 / Tab / Esc / 恢复）。初始聚焦延后一帧等内容渲染；若焦点在此之前已进入弹窗内部，则不再改动。只有按下也发生在遮罩上时，点击遮罩才会关闭。 |
 | [`palette.test.ts`](palette.test.ts) | M-03 Artifact 命中、M-47 每条结果的项目 / 会话 / 时间、stub 安全的 `isReady`、乱序 `PAL.gen`、技能目录读取失败时不缓存而是下次重试、会话打开失败被处理而不是留下未处理的 rejection、`/search` 未返回时回车作用于当前输入的查询、空查询时先列出最近的会话和本会话的文件、技能放在最后（VIEW-5）。 |
 | [`palette.ts`](palette.ts) | ⌘K palette。Artifact 命中先开会话再 exact version。每条会话和文件结果都标出所属项目、会话和时间（M-47）。查询的本地命令立即显示；回车不会作用于上一次查询的列表。没有输入时先列出侧栏里最近的会话（不含当前会话）和当前会话最新的结果文件，然后是命令，最后是技能；这些不发任何请求（VIEW-5）。 G-43/G-40：“文档”和“键盘快捷键”命令；底部有键位提示。 G-39：算力监视器、右侧面板上一个/下一个标签命令；⇧↵ 把会话或文件引用到输入框，⌘↵ / Ctrl+↵ 在新标签页打开（`pickMode`，点击时同样适用）；底部开关可把搜索限定在本项目（`PAL.scope`、`inScope`）。 |

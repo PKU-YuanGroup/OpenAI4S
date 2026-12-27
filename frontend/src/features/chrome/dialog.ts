@@ -96,7 +96,9 @@ function showDialog(kind: Kind, message: string, opts: DialogOptions, initial = 
     );
     ok.type = "button";
     actions.appendChild(ok);
-    if (!input) (opts.danger && cancel ? cancel : ok).setAttribute("data-autofocus", "");
+    // A notice comes on its own: a key that was meant for a text field would
+    // press its button, and it would be gone unread.
+    if (!input) (kind === "notice" ? box : opts.danger && cancel ? cancel : ok).setAttribute("data-autofocus", "");
     form.appendChild(actions);
     box.appendChild(form);
     modal.appendChild(box);
