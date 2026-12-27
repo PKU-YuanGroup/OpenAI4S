@@ -562,6 +562,12 @@ class ProjectHistoryAutosave:
             "project": self._project_results,
         }[kind]
         with self._condition:
+            if self._stopping:
+                # Not skipped: what is asked for may be the last copy there is.
+                return {
+                    "state": "error",
+                    "error": "OpenAI4S is stopping; try again when it has started",
+                }
             sequence = self._enqueue(kind, identity, immediate=True)
             finished = self._wait(sequence, timeout, project_id, workspaces)
             covers, outcome = results.get(identity, (0, {}))

@@ -1138,6 +1138,22 @@ def test_what_has_no_folder_is_deleted_at_once(tmp_path, monkeypatch):
         runner.close()
 
 
+def test_nothing_that_has_a_folder_is_deleted_once_the_daemon_stops(tmp_path):
+    """A window can still ask for it after the last save."""
+    runner, _hub, _folder, pid, root = runner_with_project(tmp_path)
+    plain, session, _other = second_project(runner, None)
+    runner.close()
+    runner.store.add_message(root_frame_id=root, role="user", content="last")
+    for delete, name in ((runner.delete_session, root), (runner.delete_project, pid)):
+        with pytest.raises(GatewayError, match="retained.*is stopping") as refused:
+            delete(name)
+        assert refused.value.error_code == "project_history_save_failed"
+    assert runner.store.get_frame(root) is not None
+    runner.delete_session(session)
+    runner.delete_project(plain)
+    assert runner.store.get_project(plain) is None
+
+
 def test_a_folder_that_does_not_answer_holds_up_no_other_project(tmp_path, monkeypatch):
     runner, _hub, folder, _pid, root = runner_with_project(tmp_path)
     linked, session, other = second_project(runner, tmp_path / "second")
