@@ -96,7 +96,7 @@ streams，验证真实 RPC worker 重启后原结果恢复且不重放 action。
 | [`test_h64_egress_event_ids.py`](test_h64_egress_event_ids.py) | H-64：每个 `kernel.egress` 事件（放行、拒绝、ask 模式下的挂起及其拒绝）在内核知道时写明会话的 `frame_id` 和正在运行的 `cell_id`，不知道的就不写（逐个比较完整事件）；`notebook_cell_finished` 带上 `egress_blocked`，即该 Cell 被拒请求的数量，没有被拒时不带。在 macOS 上，真实 Seatbelt Cell 的拒绝会连同其会话和 Cell 一起记下。 |
 | [`test_project_folders.py`](test_project_folders.py) | 本地项目目录迁移、绑定、安全浏览与有界预览的真实 HTTP 验证；缺失目录、越界、秘密文件、符号链接、硬链接和非本地访问拒绝。 |
 | [`test_project_history.py`](test_project_history.py) | 真实 Store 验证可迁移历史、文件版本、分支投影、安全元数据写入、遗漏清单、完整性校验、历史线性增长、内容未变不写入，以及读取不等待保存。上一次保存无论停在哪一步，下一次都能接着存完，旧版本留下的残留也会修好；共用一个文件夹的项目依次保存；项目离开文件夹后不再往里写。 |
-| [`test_project_history_autosave.py`](test_project_history_autosave.py) | 无浏览器时在持久边界保存（每次执行一次，而非每个代码单元）、重试与失败状态保留、重启补存、先归档后删除顺序，以及文件夹没有响应时只拖住它自己的项目。守护进程停止保存以后，删除会被拒绝；状态里的错误在它所说的内容都存好以后消失。 |
+| [`test_project_history_autosave.py`](test_project_history_autosave.py) | 无浏览器时在持久边界保存（每次执行一次，而非每个代码单元）、重试与失败状态保留、重启补存、先归档后删除顺序，以及文件夹没有响应时只拖住它自己的项目。删除只等它自己的会话，守护进程停止保存以后会被拒绝；状态里的错误在它所说的内容都存好以后消失。 |
 | [`test_project_history_routes.py`](test_project_history_routes.py) | 真实 HTTP 验证历史查看、不可变文件下载、本地绑定门禁以及删除并重新绑定项目后保留存档。 |
 | [`browser_project_folders.mjs`](browser_project_folders.mjs) | 独立真实浏览器验证项目目录选择、预览，以及导入源文件后的 Python 分析。 |
 | [`test_compute_job_routes.py`](test_compute_job_routes.py) | compute-jobs 路由必须给领域失败一个 HTTP 状态：读取或取消不存在的作业、以及每一次被拒绝的提交，过去都被序列化为携带软 `{"error": ...}` 的 200——于是工作台把不存在的作业显示为「输出为空」，把被拒绝的提交显示为已接受。现在不存在的作业是 404；未能停止一个仍在运行的作业的取消是 500（不是 404——它存在）；客户端输入错误（含字段类型错误与 `NaN` 截止时间）是 400；容量/工作区/关停分别是 429/500/503；未登记的 code 是 400 而不是 200——与 skills 共用同一个按 code 投影的 `_soft_failure_status`，且管理器返回的每个 code 都必须登记在 `JOB_FAILURE_STATUS` 中。 |

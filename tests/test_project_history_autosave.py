@@ -241,6 +241,7 @@ def test_sibling_failure_does_not_become_another_sessions_result():
         # ends just before `one` is deleted.
         autosave.schedule_session("two")
         assert autosave.flush_session("one")["state"] == "saved"
+        assert autosave._wait(autosave._issued, 10)
         assert autosave.status("project")["state"] == "error"
     finally:
         autosave.close()
@@ -833,6 +834,102 @@ def test_what_a_request_waits_for_does_not_queue():
         autosave.close()
 
 
+class Held(threading.Event):
+    """The save of one session, which begins when this is set."""
+
+    def __init__(self, service, root):
+        super().__init__()
+        self.reached, save = threading.Event(), service.sync_session
+
+        def save_when_told(name, **kwargs):
+            if name == root:
+                self.reached.set()
+                assert self.wait(60)
+            return save(name, **kwargs)
+
+        service.sync_session = save_when_told
+
+
+def waits_again(autosave):
+    """Wake the one who waits, and return when it has looked and waits again."""
+    looked, unsaved = threading.Event(), autosave._unsaved
+    autosave._unsaved = lambda *args: looked.set() or unsaved(*args)
+    with autosave._condition:
+        autosave._condition.notify_all()
+    assert looked.wait(10)
+    with autosave._condition:
+        autosave._unsaved = unsaved
+
+
+@pytest.mark.stubbed_backend
+def test_a_deletion_waits_for_its_own_session_only():
+    autosave, service, store = linked_autosave("a", "b")
+    store.frames["a-0"] = {"project_id": "a"}
+    sibling, own = Held(service, "a-0"), Held(service, "a-1")
+    deleting = deletion(autosave, 1000)
+    try:
+        # What the daemon does as it starts, in a project with many sessions.
+        autosave.schedule_all()
+        assert service.reached.wait(10)
+        deleting.start()
+        with autosave._condition:
+            assert autosave._condition.wait_for(lambda: autosave._awaited, 10)
+        handed_over(autosave)
+        # Another project does not save it, or both would wait for the folder.
+        assert autosave.flush_session("b-1")["state"] == "saved"
+        assert not own.reached.is_set()
+        service.answer.set()
+        assert own.reached.wait(10)
+        waits_again(autosave)
+        own.set()
+        deleting.join(10)
+        assert not deleting.is_alive()
+        assert ("/a", "a-0") not in service.saves
+        # The others are saved all the same, and this one not once more: nobody
+        # says any longer where its files are.
+        sibling.set()
+        assert autosave._wait(autosave._issued, 10)
+        assert {("/a", "a-0"), ("/a", "a-2")} <= set(service.saves)
+        assert service.saves.count(("/a", "a-1")) == 1
+        assert service.placements["a-1"] == (Path("/then"), "a-1")
+    finally:
+        for event in (service.answer, own, sibling):
+            event.set()
+        autosave.close()
+
+
+@pytest.mark.stubbed_backend
+def test_a_deletion_that_is_sorted_late_still_says_where_the_files_are():
+    autosave, service, _store = linked_autosave("a")
+    hand_over, sort = autosave._hand_over, threading.Event()
+    sibling, deleting = Held(service, "a-2"), deletion(autosave, 1000)
+    try:
+        autosave.schedule_all()
+        assert service.reached.wait(10)
+        autosave._hand_over = lambda *args: sort.wait(60) and hand_over(*args)
+        deleting.start()
+        with autosave._condition:
+            assert autosave._condition.wait_for(lambda: autosave._awaited, 10)
+        service.answer.set()
+        assert service.saved(("/a", "a-1"))
+        # That save does not do for the deletion. If it went on all the same, the
+        # next one would come when nobody says any longer where the files are.
+        sort.set()
+        handed_over(autosave)
+        deleting.join(0.1)
+        assert deleting.is_alive()
+        sibling.set()
+        deleting.join(10)
+        assert not deleting.is_alive()
+        assert autosave._wait(autosave._issued, 10)
+        assert service.saves.count(("/a", "a-1")) == 2
+        assert service.placements["a-1"] == (Path("/then"), "a-1")
+    finally:
+        for event in (service.answer, sort, sibling):
+            event.set()
+        autosave.close()
+
+
 @pytest.mark.stubbed_backend
 def test_shutdown_saves_the_rest_and_reports_only_what_did_not_answer(monkeypatch):
     autosave, service, store = linked_autosave("a", "b")
@@ -1004,6 +1101,32 @@ def test_what_timed_out_is_forgotten_when_the_last_session_is_saved():
         assert "timed out" in autosave.status("a")["error"]
         runs.clear()
         autosave.schedule_session("a-1")
+        assert autosave._wait(autosave._issued, 10)
+        assert autosave.status("a")["state"] == "saved"
+    finally:
+        service.answer.set()
+        autosave.close()
+
+
+@pytest.mark.stubbed_backend
+def test_a_session_that_is_gone_is_no_failure_of_its_project():
+    """It can be deleted unsaved while the folder is unlinked for a moment."""
+    autosave, service, store = linked_autosave("a", part="a-2")
+    save = service.sync_session
+
+    def fail(root, **kwargs):
+        if root == "a-1":
+            return {"state": "error", "error": "disk full"}
+        return save(root, **kwargs)
+
+    service.sync_session = fail
+    try:
+        autosave.schedule_all()
+        assert service.reached.wait(10)
+        assert autosave.status("a")["error"] == "disk full"
+        del store.frames["a-1"]
+        autosave.forget_session("a-1")
+        service.answer.set()
         assert autosave._wait(autosave._issued, 10)
         assert autosave.status("a")["state"] == "saved"
     finally:
