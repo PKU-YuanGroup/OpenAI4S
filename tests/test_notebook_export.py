@@ -143,6 +143,19 @@ def test_markdown_keeps_both_languages_in_execution_order():
     assert "42" in text
 
 
+def test_markdown_calls_a_cell_by_its_number_in_the_notebook():
+    """The numbers have gaps on a branch, whose Notebook lacks the other one's Cells."""
+
+    store = _Store()
+    first, second = store.list_cells("root-1")
+    store.list_cells = lambda _root: [first, {**second, "cell_index": 5}]
+
+    text = NotebookExportService(store).markdown("root-1").decode("utf-8")
+
+    assert "## Cell 1 — python (state revision 11)" in text
+    assert "## Cell 5 — r (state revision 12)" in text
+
+
 def test_markdown_keeps_a_failed_cell_and_says_it_failed():
     """Dropping it would make the document describe a run that went smoothly."""
     service = NotebookExportService(_Store())

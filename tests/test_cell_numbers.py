@@ -317,6 +317,26 @@ def test_a_traceback_names_its_own_cell(session, monkeypatch):
     session.check(cells=2)
 
 
+def test_the_first_cell_of_an_opened_session_keeps_its_label(session, monkeypatch):
+    """Its prompt is built after it got its number, and a job can end meanwhile."""
+
+    session.state.messages = []
+    end = session.job()
+    read = gateway_mod.restore_action_history
+
+    def restore(*args, **kwargs):
+        history = read(*args, **kwargs)
+        _on_a_thread(end)
+        return history
+
+    monkeypatch.setattr(gateway_mod, "restore_action_history", restore)
+    cell = session.run()
+
+    assert cell["cell_index"] == 1
+    assert list(session.labels.values()) == ["1"]
+    session.check(cells=2)
+
+
 # --- at every moment
 
 
