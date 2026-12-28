@@ -1470,6 +1470,17 @@ def test_linux_bwrap_interrupt_smoke_is_an_independent_real_runtime_job():
     assert "if" not in install_steps[0]
     assert install_steps[0].get("continue-on-error") is not True
 
+    # The R worker's own tests meet a real R in CI only here. The probe goes
+    # first: without an R they are skipped, and the step would pass.
+    worker = steps[steps.index(smoke) + 1]
+    assert "if" not in worker
+    assert worker.get("continue-on-error") is not True
+    assert worker.get("env") == smoke["env"]
+    probe, tests = str(worker.get("run") or "").strip().splitlines()
+    assert "resolve_r_interpreter()" in probe
+    assert "raise SystemExit(rscript is None)" in probe
+    assert tests == "uv run python -m pytest tests/test_r_kernel.py"
+
 
 def test_linux_sandbox_full_is_an_independent_enforce_job_without_raw_network():
     """The four-check filesystem/egress boundary must not collapse into the

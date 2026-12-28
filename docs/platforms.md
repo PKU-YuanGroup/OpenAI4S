@@ -184,7 +184,11 @@ and SIGINT persistence only—not for the network boundary. The job pins Ubuntu
 24.04 and loads its packaged `bwrap-userns-restrict` AppArmor profile, which
 allows bwrap to construct the namespace and strips capabilities from the
 executed worker. It does not disable the runner's host-wide unprivileged-userns
-restriction.
+restriction. The job then runs the tests of the R worker
+([`tests/test_r_kernel.py`](../tests/test_r_kernel.py)) with its real R, in the
+single-user bubblewrap: among other things they stop a Cell while it prints,
+between two expressions and between two Cells. The runners of the offline suite
+have no R and skip those that need one.
 
 ## Why the full Linux boundary smoke is not a release-workflow platform check yet
 
