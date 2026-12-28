@@ -320,6 +320,51 @@ def test_a_deny_kept_for_an_address_in_brackets_is_one_for_that_address(store, t
     assert _answer(store, tool, "http://[::1]/x") == "allow"
 
 
+def _wide(text: str) -> str:
+    """``text`` as an input method left in full-width mode types it."""
+
+    return "".join(chr(0xFEE0 + ord(letter)) for letter in text)
+
+
+#: One address typed without brackets, in full width as far as it says.
+ADDRESS_TYPED = {
+    "in_half_width": "::100:0",
+    "in_full_width": _wide("::100:0"),
+    "in_full_width_but_the_last_group": _wide("::100:") + "0",
+    "in_full_width_but_the_last_colon": _wide("::100") + ":0",
+    "with_its_first_colons_in_full_width": _wide("::") + "100:0",
+}
+
+
+@pytest.mark.parametrize("tool", TOOLS)
+@pytest.mark.parametrize("decision", ["deny", "ask"])
+@pytest.mark.parametrize("typed", list(ADDRESS_TYPED))
+def test_an_address_typed_without_brackets_names_no_port(store, tool, decision, typed):
+    """What stands behind its last colon is its last group. With only that
+    colon in half width it was read as a port, and the rule answered for no
+    request."""
+
+    _rule(store, tool, "*", "allow")
+    _rule(store, tool, ADDRESS_TYPED[typed], decision)
+
+    assert _answer(store, tool, "http://[::100:0]/x") == decision
+    assert _answer(store, tool, "http://[::100:0]:8443/x") == decision
+    assert _answer(store, tool, "http://[::100]/x") == "allow"
+    assert _answer(store, tool, "http://[::101:0]/x") == "allow"
+
+
+@pytest.mark.parametrize("tool", TOOLS)
+def test_a_last_group_that_was_read_as_a_port_is_still_read_so(store, tool):
+    """A deny is not made narrower: this one denied ``[::1]:8443`` before."""
+
+    _rule(store, tool, "*", "allow")
+    _rule(store, tool, _wide("::1") + ":8443", "deny")
+
+    assert _answer(store, tool, "http://[::1:8443]/x") == "deny"
+    assert _answer(store, tool, "http://[::1]:8443/x") == "deny"
+    assert _answer(store, tool, "http://[::1]/x") == "allow"
+
+
 @pytest.mark.parametrize("tool", TOOLS)
 def test_a_deny_is_asked_about_the_name_idna_2008_spells_another_way(store, tool):
     """As a deny for the network card is (R9-REV-3): typed with a sharp s it
