@@ -612,7 +612,7 @@ What else changes:
   opening another branch of a session, or going back to a checkpoint, copied into
   the session the switches that the checkpoint had on record. From then on, turning
   one of those Skills or specialists on or off in Settings did not reach that
-  session, and the page did not show it. Only those whose switch had been used
+  session, and Settings did not show it. Only those whose switch had been used
   before were affected. Now a change of branch leaves every switch alone, and a
   revert brings back only what was set for the session itself. The upgrade removes
   the copies, in imported sessions too. It cannot bring back a choice from a

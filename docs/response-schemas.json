@@ -52033,7 +52033,117 @@
                   "capabilities": {
                     "properties": {
                       "changed": {
-                        "properties": {},
+                        "properties": {
+                          "states": {
+                            "properties": {
+                              "from": {
+                                "items": {
+                                  "properties": {
+                                    "created_at": {
+                                      "type": "integer"
+                                    },
+                                    "enabled": {
+                                      "type": "boolean"
+                                    },
+                                    "kind": {
+                                      "type": "string"
+                                    },
+                                    "metadata": {
+                                      "properties": {
+                                        "source": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "source"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "scope": {
+                                      "type": "string"
+                                    },
+                                    "scope_id": {
+                                      "type": "string"
+                                    },
+                                    "updated_at": {
+                                      "type": "integer"
+                                    }
+                                  },
+                                  "required": [
+                                    "created_at",
+                                    "enabled",
+                                    "kind",
+                                    "metadata",
+                                    "name",
+                                    "scope",
+                                    "scope_id",
+                                    "updated_at"
+                                  ],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              },
+                              "to": {
+                                "items": {
+                                  "properties": {
+                                    "created_at": {
+                                      "type": "integer"
+                                    },
+                                    "enabled": {
+                                      "type": "boolean"
+                                    },
+                                    "kind": {
+                                      "type": "string"
+                                    },
+                                    "metadata": {
+                                      "properties": {
+                                        "source": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": [
+                                        "source"
+                                      ],
+                                      "type": "object"
+                                    },
+                                    "name": {
+                                      "type": "string"
+                                    },
+                                    "scope": {
+                                      "type": "string"
+                                    },
+                                    "scope_id": {
+                                      "type": "string"
+                                    },
+                                    "updated_at": {
+                                      "type": "integer"
+                                    }
+                                  },
+                                  "required": [
+                                    "created_at",
+                                    "enabled",
+                                    "kind",
+                                    "metadata",
+                                    "name",
+                                    "scope",
+                                    "scope_id",
+                                    "updated_at"
+                                  ],
+                                  "type": "object"
+                                },
+                                "type": "array"
+                              }
+                            },
+                            "required": [
+                              "from",
+                              "to"
+                            ],
+                            "type": "object"
+                          }
+                        },
                         "required": [],
                         "type": "object"
                       },
@@ -52971,7 +53081,117 @@
               "capabilities": {
                 "properties": {
                   "changed": {
-                    "properties": {},
+                    "properties": {
+                      "states": {
+                        "properties": {
+                          "from": {
+                            "items": {
+                              "properties": {
+                                "created_at": {
+                                  "type": "integer"
+                                },
+                                "enabled": {
+                                  "type": "boolean"
+                                },
+                                "kind": {
+                                  "type": "string"
+                                },
+                                "metadata": {
+                                  "properties": {
+                                    "source": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "source"
+                                  ],
+                                  "type": "object"
+                                },
+                                "name": {
+                                  "type": "string"
+                                },
+                                "scope": {
+                                  "type": "string"
+                                },
+                                "scope_id": {
+                                  "type": "string"
+                                },
+                                "updated_at": {
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "created_at",
+                                "enabled",
+                                "kind",
+                                "metadata",
+                                "name",
+                                "scope",
+                                "scope_id",
+                                "updated_at"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "to": {
+                            "items": {
+                              "properties": {
+                                "created_at": {
+                                  "type": "integer"
+                                },
+                                "enabled": {
+                                  "type": "boolean"
+                                },
+                                "kind": {
+                                  "type": "string"
+                                },
+                                "metadata": {
+                                  "properties": {
+                                    "source": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "source"
+                                  ],
+                                  "type": "object"
+                                },
+                                "name": {
+                                  "type": "string"
+                                },
+                                "scope": {
+                                  "type": "string"
+                                },
+                                "scope_id": {
+                                  "type": "string"
+                                },
+                                "updated_at": {
+                                  "type": "integer"
+                                }
+                              },
+                              "required": [
+                                "created_at",
+                                "enabled",
+                                "kind",
+                                "metadata",
+                                "name",
+                                "scope",
+                                "scope_id",
+                                "updated_at"
+                              ],
+                              "type": "object"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "required": [
+                          "from",
+                          "to"
+                        ],
+                        "type": "object"
+                      }
+                    },
                     "required": [],
                     "type": "object"
                   },

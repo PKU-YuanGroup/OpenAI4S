@@ -23,6 +23,23 @@ SKILL = "plate-notes"
 daemon = branch_switch.daemon
 
 
+#: Who has set a switch, as every release has noted it.
+SKILLS_PAGE = {
+    "directory": "x",
+    "origin": "user",
+    "sidecar_sha256": None,
+    "version": None,
+}
+SPECIALISTS_PAGE = {"source": "web"}
+MENU = {"source": "session_menu"}
+
+
+def _put(store, session_id, kind, name, on, metadata):
+    store.set_capability_enabled(
+        kind, name, on, scope="session", scope_id=session_id, metadata=metadata
+    )
+
+
 @pytest.fixture
 def session(daemon):
     """A session, and a Skill whose switch in Settings has been used."""
@@ -98,12 +115,9 @@ def test_a_switch_in_settings_is_no_change_of_a_branch(session):
     assert checkpoints() == before
 
 
-def _would_change(session, target):
-    """The switches that a revert to the checkpoint is said to change."""
+def _changes(preview):
+    """The switches that the preview of a revert names, before and after it."""
 
-    preview = session.runner.session_domain.revert_preview(
-        session.frame_id, target_checkpoint_id=target
-    )
     states = preview["capabilities"]["changed"].get("states") or {}
     assert preview["capabilities"]["has_changes"] is bool(states)
     return {
@@ -112,7 +126,27 @@ def _would_change(session, target):
     }
 
 
+def _would_change(session, target):
+    answer = session.ok(
+        "POST",
+        f"/frames/{session.frame_id}/branches/revert-preview",
+        {"branch_id": session.frame_id, "target_checkpoint_id": target},
+    )
+    return _changes(answer["preview"])
+
+
 def test_a_revert_brings_back_what_was_set_for_the_session(session):
+    def others():
+        return [
+            _own(session.store, "another session"),
+            _own(session.store, PROJECT, "project"),
+        ]
+
+    _put(session.store, "another session", "specialist", "PLAN", True, MENU)
+    session.store.set_capability_enabled(
+        "specialist", "EXPLORE", False, scope="project", scope_id=PROJECT
+    )
+    not_this_session = others()
     _options(session, PLAN=False)
     target = session.checkpoint()
     _settings(session, False)
@@ -132,30 +166,39 @@ def test_a_revert_brings_back_what_was_set_for_the_session(session):
         "session_override_count": 1,
     }
     assert _own(session.store, session.frame_id) == {"PLAN": False}
+    assert others() == not_this_session == [{"PLAN": True}, {"EXPLORE": False}]
     assert _follows_settings(session)
 
     undone = branch_switch._undo(session, reverted["checkpoint"]["checkpoint_id"])
     assert undone["ok"] is True, undone
     assert _own(session.store, session.frame_id) == {"PLAN": True, "SCIENTIST": False}
+    assert others() == not_this_session
     assert _follows_settings(session)
 
 
-# What an older release left behind ----------------------------------------------
-#: Who has set a switch, as every release has noted it.
-SKILLS_PAGE = {
-    "directory": "x",
-    "origin": "user",
-    "sidecar_sha256": None,
-    "version": None,
-}
-SPECIALISTS_PAGE = {"source": "web"}
-MENU = {"source": "session_menu"}
-
-
-def _put(store, session_id, kind, name, on, metadata):
-    store.set_capability_enabled(
-        kind, name, on, scope="session", scope_id=session_id, metadata=metadata
+def test_the_answer_to_an_undo_names_the_switches_too(daemon):
+    # Not with `session`: its Skill would put text where the recorded contract of this
+    # route has only seen null.
+    _options(daemon, PLAN=False)
+    target = daemon.checkpoint()
+    _options(daemon, PLAN=True)
+    daemon.checkpoint()
+    reverted = branch_switch._revert(daemon, target)
+    undone = daemon.ok(
+        "POST",
+        f"/frames/{daemon.frame_id}/revert/undo",
+        {
+            "branch_id": daemon.frame_id,
+            "revert_checkpoint_id": reverted["checkpoint"]["checkpoint_id"],
+        },
     )
+    assert _changes(undone["operation"]["preview"]) == {
+        "from": {"PLAN": False},
+        "to": {"PLAN": True},
+    }
+
+
+# What an older release left behind ----------------------------------------------
 
 
 def _leave_copies(session):
