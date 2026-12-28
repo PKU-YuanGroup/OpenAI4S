@@ -333,6 +333,7 @@ ADDRESS_TYPED = {
     "in_full_width_but_the_last_group": _wide("::100:") + "0",
     "in_full_width_but_the_last_colon": _wide("::100") + ":0",
     "with_its_first_colons_in_full_width": _wide("::") + "100:0",
+    "with_a_space_before_it": " " + _wide("::100") + ":0",
 }
 
 
