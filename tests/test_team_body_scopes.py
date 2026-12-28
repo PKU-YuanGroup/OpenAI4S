@@ -9,7 +9,7 @@ answer like the rest of the API:
     session in, are 404 and say nothing about whether they exist;
   * a session the caller may read but does not control is 403 `owner_only`;
   * a body that names neither means the shared `default` project, which is
-    everybody's until an admin lists members on it;
+    everybody's until an admin lists members on it, or a guest joins it;
   * the session or project the body names is the only place written to, and
     nothing is written for a session deleted while its request is under way.
 
@@ -35,7 +35,7 @@ from pathlib import Path
 
 import pytest
 
-from openai4s import datapro, mcp_client
+from openai4s import datapro, llm, mcp_client
 from openai4s.server import gateway as gateway_mod
 from openai4s.server import local_auth
 from openai4s.server.session_package import session_import_quarantine_key
@@ -508,7 +508,7 @@ def test_the_shared_project_is_its_members_once_an_admin_lists_any(daemon, provi
 _PICTURE = "R0lGODlhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs="
 
 
-def _figure(node, cookie: str, session: str) -> tuple[str, str]:
+def _figure(node, cookie: str | None, session: str) -> tuple[str, str]:
     """A picture saved in a session: the ids of the Artifact and its version."""
     status, saved = _upload(
         node, cookie, "", "figure.gif", frame_id=session, content_base64=_PICTURE
@@ -543,7 +543,19 @@ def test_an_annotation_goes_only_on_a_file_its_author_may_see(daemon):
 # -- what an earlier release left behind --------------------------------------
 
 
-def test_a_stored_annotation_reads_no_picture_by_a_versions_id(daemon):
+def _pictures(node, monkeypatch, session: str, stored: dict) -> list:
+    """The pictures that the next message sends for an annotation, as files. The
+    marker is not drawn, which would need Pillow."""
+    monkeypatch.setattr(llm, "supports_vision_for", lambda cfg: True)
+    monkeypatch.setattr(
+        gateway_mod, "_figure_with_pins", lambda raw, pins: (raw, "image/gif")
+    )
+    state = node.runner._state(session, "")
+    parts = node.runner._build_annotated_content(state, "what is this?", [stored])
+    return [part["data"] for part in parts if part["type"] == "image"]
+
+
+def test_a_stored_annotation_reads_no_picture_by_a_versions_id(daemon, monkeypatch):
     """1.0.4 and earlier stored an annotation on any id that was no Artifact's,
     a colleague's version included, and the row outlives the upgrade."""
     _root, alice, bob = _people(daemon)
@@ -560,13 +572,13 @@ def test_a_stored_annotation_reads_no_picture_by_a_versions_id(daemon):
             rel_y=0.5,
             body="what is this?",
         )
-        return gateway_mod._pinned_image_bytes(daemon.store, [stored])
+        return _pictures(daemon, monkeypatch, mine, stored)
 
     _artifact, version = _figure(daemon, bob, theirs)
-    assert read(version) == (None, {"reason": "not_found"})
+    assert read(version) == []
     # One made before annotations recorded a version still finds its own file.
     ours, _version = _figure(daemon, alice, mine)
-    assert read(ours) == (base64.b64decode(_PICTURE), None)
+    assert read(ours) == [base64.b64decode(_PICTURE)]
 
 
 @pytest.mark.parametrize("route", ["/api/v1/artifacts/", "/preview/"])
@@ -684,6 +696,22 @@ def test_an_admin_still_uploads_anywhere(daemon):
         assert status == 200, (body, saved)
         assert daemon.store.get_artifact(saved["id"])["project_id"] == project
         assert _changes(before, daemon) == {landed + name: b"admin"}
+
+
+def test_single_user_mode_annotates_as_before(single_user, monkeypatch):
+    """Nobody else owns a file there, so a version's id names its picture too."""
+    session = _session(single_user, _project(single_user, "one"))
+    for artifact_id in _figure(single_user, None, session):
+        said = {"artifact_id": artifact_id, "body": "what is this?"}
+        status, _pinned = _send(
+            single_user, f"/frames/{session}/annotations", said, None
+        )
+        assert status == 201
+        stored = single_user.store.list_annotations(session, artifact_id=artifact_id)
+        assert len(stored) == 1
+        assert _pictures(single_user, monkeypatch, session, stored[0]) == [
+            base64.b64decode(_PICTURE)
+        ]
 
 
 def test_single_user_mode_uploads_as_before(single_user):

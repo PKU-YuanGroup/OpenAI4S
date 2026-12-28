@@ -79,7 +79,9 @@ into write access. When the body names no session, the project decides; a
 DataPro result then goes to the shared `default` project. A member may file in
 a project where they could start a session. `default` is open to every member
 until an admin lists some on it; then it takes files only from them and from
-whoever owns a session in it. Any other project answers 404 whether or not it
+whoever owns a session in it. A guest who redeems an invite for `default` counts
+as listed and closes it to the others in the same way, until an admin removes
+that guest from the project. Any other project answers 404 whether or not it
 exists. An annotation goes only on a file of a session its author may see.
 Releasing an interactive compute allocation is owner/admin-only. Requesting one
 is stricter — admin only — because the scheduler uses the daemon's identity and

@@ -56,7 +56,7 @@ def _install_fakes(monkeypatch, runner, *, image_bytes):
     the budgets alone.
     """
     monkeypatch.setattr(
-        gateway_mod, "_pinned_image_bytes", lambda store, pins: (b"pinned", None)
+        gateway_mod, "_pinned_image_bytes", lambda store, pins, **_: (b"pinned", None)
     )
     monkeypatch.setattr(
         gateway_mod,
@@ -129,7 +129,9 @@ def test_one_oversized_image_is_dropped_without_taking_the_others_with_it(
         assert oversized > gateway_mod.MAX_IMAGE_BYTES
         sizes = iter([oversized, 1000, 1000])
         monkeypatch.setattr(
-            gateway_mod, "_pinned_image_bytes", lambda store, pins: (b"pinned", None)
+            gateway_mod,
+            "_pinned_image_bytes",
+            lambda store, pins, **_: (b"pinned", None),
         )
         monkeypatch.setattr(
             gateway_mod,

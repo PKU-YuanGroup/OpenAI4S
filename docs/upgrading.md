@@ -155,11 +155,12 @@ What else changes:
   it. An upload, and a DataPro result that the server keeps, now goes only into
   a session the member controls, a project they could start a session in, or the
   shared `default` project; an annotation goes only on a file they may see. If
-  an admin has listed members on `default`, anyone else who owns no session in
-  it can no longer put files there. Anything else is refused: 404 for what they
-  cannot see, 403 `owner_only` for a session they may only read. Uploads from
-  the page, admins and single-user installs work as before. The upgrade does not
-  undo what was written before it: the advisory for this release, on the
+  an admin has listed members on `default`, or a guest has redeemed an invite
+  for it, anyone else who owns no session in it can no longer put files there.
+  Anything else is refused: 404 for what they cannot see, 403 `owner_only` for a
+  session they may only read. Uploads from the page, admins and single-user
+  installs work as before. The upgrade does not undo what was written before it:
+  the advisory for this release, on the
   [security page](https://github.com/PKU-YuanGroup/OpenAI4S/security/advisories),
   tells an admin what to look for.
 - **Compute providers from someone else.** The helper process of a sandbox

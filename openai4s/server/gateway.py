@@ -11588,7 +11588,11 @@ class SessionRunner:
                 )
                 continue
             try:
-                raw, problem = _pinned_image_bytes(self.store, pins)
+                raw, problem = _pinned_image_bytes(
+                    self.store,
+                    pins,
+                    single_user=not getattr(self.cfg, "team_mode", False),
+                )
                 if problem:
                     dropped.append({"name": name, **problem})
                     continue
@@ -25006,7 +25010,9 @@ def _sniff_image_mime(raw: bytes) -> str | None:
     return None
 
 
-def _pinned_image_bytes(store, pins: list) -> tuple[bytes | None, dict | None]:
+def _pinned_image_bytes(
+    store, pins: list, *, single_user: bool = False
+) -> tuple[bytes | None, dict | None]:
     """Read the exact artifact VERSION a pin was taken against.
 
     A pin is a statement about one picture: the user clicked a point on the
@@ -25032,14 +25038,16 @@ def _pinned_image_bytes(store, pins: list) -> tuple[bytes | None, dict | None]:
     # nothing can reconstruct which version they meant. Refusing them would
     # discard a user's pending pins on upgrade, so they keep the old
     # artifact-latest resolution -- the only case where "whatever it holds now"
-    # is still the best available answer. Only by an Artifact's own id, though:
-    # a pin stored on a version's id was never checked against its owner.
-    if not version_id:
-        artifact = store.get_artifact(str((head or {}).get("artifact_id") or ""))
-        version_id = str((artifact or {}).get("latest_version_id") or "")
-    if not version_id:
+    # is still the best available answer. On a team server that holds only for
+    # an Artifact's own id: a pin stored on a version's id carries no binding
+    # either, and was never checked against its owner. Where one person owns
+    # every file there is no owner to check, and it names its picture.
+    ident = version_id or str((head or {}).get("artifact_id") or "")
+    if not version_id and not single_user:
+        ident = str((store.get_artifact(ident) or {}).get("latest_version_id") or "")
+    if not ident:
         return None, {"reason": "not_found"}
-    path = store.resolve_artifact_path(version_id)
+    path = store.resolve_artifact_path(ident)
     if not path:
         return None, {"reason": "not_found"}
     try:
