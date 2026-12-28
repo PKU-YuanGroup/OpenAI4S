@@ -159,6 +159,15 @@ What else changes:
   it can no longer put files there. Anything else is refused: 404 for what they
   cannot see, 403 `owner_only` for a session they may only read. Uploads from
   the page, admins and single-user installs work as before.
+- **Compute providers from someone else.** The helper process of a sandbox
+  provider (`byoc:*`) may write only in a folder that it shares with the daemon.
+  Up to 1.0.4 the daemon trusted what it found in there. A provider that you had
+  installed from somebody else, or a package that it uses, could leave a link in
+  that folder, and the daemon then read or wrote the file that the link led to. On
+  macOS it could also put a link in the place of the folder itself, and the next
+  helper then worked in the folder that the link led to. Neither follows such a
+  link any more. The providers that come with OpenAI4S leave no links there, and
+  you use them as before.
 - **A file asked for by name.** `GET /api/v1/artifacts/{name}` and
   `/preview/{name}` return the latest saved version, as they do for an id. 1.0.4
   returned the file as it stood in the workspace at that moment.

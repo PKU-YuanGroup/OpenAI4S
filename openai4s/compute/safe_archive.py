@@ -23,6 +23,7 @@ to a failed harvest — never to a partial success.
 from __future__ import annotations
 
 import errno
+import os
 import shutil
 import tarfile
 from pathlib import Path
@@ -97,8 +98,17 @@ def _validate_type(member: tarfile.TarInfo) -> None:
         raise _reject(member.name, f"unsupported member type {member.type!r}")
 
 
+def _open_tar(archive: Path | int) -> tarfile.TarFile:
+    """``tarfile.open`` on a path, or on an already-open descriptor."""
+    if isinstance(archive, int):
+        return tarfile.open(
+            fileobj=os.fdopen(archive, "rb", closefd=False), mode="r:gz"
+        )
+    return tarfile.open(archive, "r:gz")
+
+
 def safe_extract_tar(
-    archive: Path,
+    archive: Path | int,
     dest: Path,
     *,
     max_files: int = DEFAULT_MAX_FILES,
@@ -108,16 +118,28 @@ def safe_extract_tar(
 ) -> list[Path]:
     """Extract ``archive`` into ``dest``, rejecting hostile members outright.
 
+    ``archive`` is a path, or an already-open read-only file descriptor. A
+    caller that holds one because it opened the archive itself with
+    ``O_NOFOLLOW`` -- to make sure of what it was opening, which only matters
+    before this function ever sees it -- passes that descriptor instead of a
+    path, so nothing here reopens the name and is fooled by whatever a race
+    put there since. The descriptor is read, never closed: the caller that
+    opened it is the one that closes it.
+
     Returns the list of extracted file paths. Raises ``UnsafeArchiveError`` if
     the archive violates any path, type, or size constraint, and the ``OSError``
     itself if this computer has no room for it, for one. In both cases ``dest`` is
     left untouched.
     """
     dest = Path(dest)
-    compressed_size = archive.stat().st_size
+    compressed_size = (
+        os.fstat(archive).st_size
+        if isinstance(archive, int)
+        else archive.stat().st_size
+    )
 
     try:
-        tf = tarfile.open(archive, "r:gz")
+        tf = _open_tar(archive)
     except _ARCHIVE_FAULTS as error:
         if _is_ours(error):
             raise

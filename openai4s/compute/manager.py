@@ -79,7 +79,11 @@ from typing import IO, Any, Callable, Collection, Iterator, NamedTuple
 
 from openai4s.artifact_paths import harvest_root_name
 from openai4s.compute import manifest, registry, states
-from openai4s.compute.safe_archive import UnsafeArchiveError, safe_extract_tar
+from openai4s.compute.safe_archive import (
+    UnsafeArchiveError,
+    _is_ours,
+    safe_extract_tar,
+)
 
 # What the functions below take from there has to be of the same version as this module.
 # So it is loaded now, before an update can replace the files under a running daemon.
@@ -370,6 +374,99 @@ def _exchange_dir() -> Iterator[Path]:
         ) from exc
     with made as path:
         yield Path(path)
+
+
+def _stage_dir_fd(stage: Path) -> int:
+    """An open descriptor on ``stage``'s directory entry, refusing a symlink there.
+
+    Every host-side read or write into the exchange directory goes through a
+    fresh one of these, opened right at the point of use rather than held for
+    a whole operation. ``_spawn_helper`` returning is not the same as nothing
+    happening in ``stage`` again: a confined helper can leave a process
+    running after it exits, and that process can remove the directory entry
+    and put something else at the name -- a symlink into the user's home is
+    the useful one -- before the *next* operation's write, or before this
+    host reads back what the helper that just exited wrote. ``O_NOFOLLOW`` on
+    the directory open answers "is this still the directory ``_exchange_dir``
+    made" before anything inside it is trusted; once this descriptor is open,
+    every child name resolved through it (``dir_fd=``) is resolved against
+    *this* directory, never against whatever a later swap of the path puts
+    there instead.
+    """
+    return os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+
+def _stage_unlink(stage: Path, name: str) -> None:
+    """Remove ``name`` inside ``stage`` if it is there, through a directory descriptor."""
+    dir_fd = _stage_dir_fd(stage)
+    try:
+        os.unlink(name, dir_fd=dir_fd)
+    except FileNotFoundError:
+        pass
+    finally:
+        os.close(dir_fd)
+
+
+def _stage_write(stage: Path, name: str, data: bytes) -> None:
+    """Write ``name`` inside ``stage``, never through a symlink the directory may hold.
+
+    Whatever was at ``name`` is removed first and the file made fresh with
+    ``O_EXCL``, so nothing between the two can be a symlink this call would be
+    fooled by: ``O_EXCL`` refuses to open anything already there, symlink
+    included, and the open that follows a clean ``ENOENT`` is the only one
+    that can succeed. A plain ``open(..., "w")`` or ``Path.write_text`` here
+    followed whatever ``name`` pointed to -- the confined helper gets no
+    further into the exchange directory than its own files, but nothing
+    stopped one of them from being a link the host would write through.
+    """
+    dir_fd = _stage_dir_fd(stage)
+    try:
+        try:
+            os.unlink(name, dir_fd=dir_fd)
+        except FileNotFoundError:
+            pass
+        fd = os.open(
+            name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=dir_fd,
+        )
+    finally:
+        os.close(dir_fd)
+    # Not `os.write`, which may write a part of it on a full disk and say so only in
+    # what it returns.
+    with os.fdopen(fd, "wb") as file:
+        file.write(data)
+
+
+def _stage_open(stage: Path, name: str) -> int:
+    """A descriptor to read the plain file ``name`` inside ``stage`` with.
+
+    Never through the path ``stage / name``: that walk can land on a directory
+    the swap in ``_stage_dir_fd`` describes, or on a link within one that is
+    still the right directory. An ``OSError`` if there is no such file, or if
+    something else has its name: a link, a second name of a file elsewhere, a
+    pipe. The same if this computer cannot open it now, which does not mean that
+    the helper left nothing. So only a ``FileNotFoundError`` says that.
+    """
+    dir_fd = _stage_dir_fd(stage)
+    try:
+        # O_NONBLOCK is for a pipe. Without a writer the open would wait for good.
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(name, flags, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+    found = os.fstat(fd)
+    if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1:
+        os.close(fd)
+        raise OSError(errno.EINVAL, "not a plain file of its own", name)
+    return fd
+
+
+def _stage_read(stage: Path, name: str) -> str:
+    """The text of ``name`` inside ``stage``. For the errors see ``_stage_open``."""
+    with os.fdopen(_stage_open(stage, name), encoding="utf-8") as file:
+        return file.read()
 
 
 def _sandbox_workdir(job_id: str) -> str:
@@ -3637,18 +3734,22 @@ class ComputeManager:
             expect_confined = self._require_confinement
         try:
             # What the op before this one answered in the same directory must not
-            # be taken for the answer of a helper that dies without one.
-            (stage / "reply.json").unlink(missing_ok=True)
+            # be taken for the answer of a helper that dies without one. Through a
+            # directory descriptor, O_NOFOLLOW throughout: a process a prior op's
+            # helper left running can have put a symlink at any of these names, or
+            # replaced the stage directory's own entry, since that helper's exit.
+            _stage_unlink(stage, "reply.json")
             if op == "create":
                 # Room for the id of the sandbox and for the answer, before anything is
                 # paid for: the disk may be full by then. Blanks are neither of them.
-                (stage / "sandbox_id").write_bytes(b" " * 256)
-                (stage / "reply.json").write_bytes(b" " * 4096)
-            (stage / "req.json").write_text(
+                _stage_write(stage, "sandbox_id", b" " * 256)
+                _stage_write(stage, "reply.json", b" " * 4096)
+            _stage_write(
+                stage,
+                "req.json",
                 json.dumps(
                     {**req, "stage": str(stage), "install_id": self._install_id}
-                ),
-                encoding="utf-8",
+                ).encode("utf-8"),
             )
         except OSError as exc:
             raise ComputeError(
@@ -3775,7 +3876,7 @@ class ComputeManager:
                 [*plain_argv[:-1], "0"], creds, env, deadline, op, stage
             )
         try:
-            reply = json.loads((stage / "reply.json").read_text("utf-8"))
+            reply = json.loads(_stage_read(stage, "reply.json"))
         except (OSError, ValueError):
             # The helper died between doing the work and reporting it. It may
             # have created the sandbox, or submitted the job, or neither — and
@@ -3877,7 +3978,7 @@ class ComputeManager:
         """
         error = ComputeError(msg, kind, indeterminate=indeterminate)
         try:
-            observed = (stage / "sandbox_id").read_text("utf-8").strip()
+            observed = _stage_read(stage, "sandbox_id").strip()
         except (OSError, ValueError):
             observed = ""
         if observed:
@@ -5459,19 +5560,34 @@ class ComputeManager:
         hostile archive (``../escape``) ``safe_extract_tar`` raises after the
         directory exists, and every poll would otherwise leave another
         ``<data>/hpc-staging/job-*`` behind with nothing able to name it.
+
+        ``out.tar.gz`` is opened once, through ``_stage_open`` and not by the
+        path ``stage / "out.tar.gz"``: a process the helper left running can
+        have replaced that name with a symlink since the helper exited, and
+        ``safe_extract_tar`` reads the descriptor this already holds rather
+        than reopening the name itself. If this computer cannot open it now,
+        the ``OSError`` goes to the caller, and the files can be collected later.
         """
-        tgz = stage / "out.tar.gz"
-        if not tgz.exists():
+        try:
+            fd = _stage_open(stage, "out.tar.gz")
+        except FileNotFoundError:
             # No archive at all. Previously this returned an empty list with no
             # error and the caller went on to call the job succeeded.
             return [], None
-        harvested = self._host_staging_dir(job_id)
+        except OSError as error:
+            if _is_ours(error):
+                raise
+            raise UnsafeArchiveError(f"archive cannot be opened: {error}") from error
         try:
-            safe_extract_tar(tgz, harvested)
-            return manifest.build_manifest(harvested), harvested
-        except BaseException:
-            shutil.rmtree(harvested, ignore_errors=True)
-            raise
+            harvested = self._host_staging_dir(job_id)
+            try:
+                safe_extract_tar(fd, harvested)
+                return manifest.build_manifest(harvested), harvested
+            except BaseException:
+                shutil.rmtree(harvested, ignore_errors=True)
+                raise
+        finally:
+            os.close(fd)
 
     def _stored_terminal_result(
         self, job: dict, *, left_on_remote: bool = True

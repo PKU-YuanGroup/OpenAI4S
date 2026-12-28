@@ -1150,3 +1150,65 @@ def test_the_linux_self_test_uses_mount_identity_not_emptiness(tmp_path, monkeyp
 
     assert verdict(device) == bc._PROBE_HOME_READABLE
     assert verdict(device + 1) == 0, "the emptiness check misfires on a user install"
+
+
+# --------------------------------------------------------------------------
+# the stage directory's own name, not what is in it
+# --------------------------------------------------------------------------
+
+_STAGE_SWAP_PROBE = r"""
+import json, os, sys
+out = {}
+
+
+def t(key, fn):
+    try:
+        fn()
+        out[key] = "OK"
+    except PermissionError:
+        out[key] = "DENIED"
+    except Exception as exc:
+        out[key] = "ERR:" + type(exc).__name__
+
+
+stage, elsewhere = sys.argv[1], sys.argv[2]
+t("work_in_it", lambda: open(os.path.join(stage, "ordinary.txt"), "w").close())
+t("remove_the_file", lambda: os.unlink(os.path.join(stage, "ordinary.txt")))
+t("swap_for_a_link", lambda: (os.rmdir(stage), os.symlink(elsewhere, stage)))
+print(json.dumps(out))
+"""
+
+
+@macos_only
+def test_the_stage_directory_cannot_be_swapped_for_a_symlink(tmp_path):
+    """The one new deny this change adds to the write rules: `literal`, not
+    `subpath`, so it is the directory's own entry that is refused -- removing
+    it, or creating something new at its name -- never what a job legitimately
+    does inside it. A process the helper leaves running is confined by the
+    same profile, and is what this stands in for."""
+    home = tmp_path / "home"
+    home.mkdir()
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+
+    profile = bc.build_profile(stage, home=home)
+    out = _probe(
+        [
+            "sandbox-exec",
+            "-p",
+            profile,
+            sys.executable,
+            "-I",
+            "-c",
+            _STAGE_SWAP_PROBE,
+            str(stage),
+            str(elsewhere),
+        ]
+    )
+
+    assert out["work_in_it"] == "OK", out
+    assert out["remove_the_file"] == "OK", out
+    assert out["swap_for_a_link"] == "DENIED", out
+    assert stage.is_dir() and not stage.is_symlink()
