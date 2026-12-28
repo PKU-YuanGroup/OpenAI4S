@@ -158,7 +158,10 @@ What else changes:
   an admin has listed members on `default`, anyone else who owns no session in
   it can no longer put files there. Anything else is refused: 404 for what they
   cannot see, 403 `owner_only` for a session they may only read. Uploads from
-  the page, admins and single-user installs work as before.
+  the page, admins and single-user installs work as before. The upgrade does not
+  undo what was written before it: the advisory for this release, on the
+  [security page](https://github.com/PKU-YuanGroup/OpenAI4S/security/advisories),
+  tells an admin what to look for.
 - **Compute providers from someone else.** The helper process of a sandbox
   provider (`byoc:*`) may write only in a folder that it shares with the daemon.
   Up to 1.0.4 the daemon trusted what it found in there. A provider that you had
@@ -594,6 +597,15 @@ What else changes:
   .jpeg, .gif or .svg, within the usual size limits; other files are listed by
   name. The Markdown form calls each Cell by its number in the Notebook; on a
   branch, 1.0.4 counted them from 1.
+- **Check the permission rules of sessions in which you have switched branches.**
+  Up to 1.0.4, opening another branch of a session, also with "Branch from this
+  question", replaced the session's own permission rules with the ones saved in
+  that branch's last checkpoint. An allow that you had revoked since was in force
+  again, and a deny that you had added since was gone. Project and global rules
+  were not affected. Switching branches now leaves the rules alone; only a revert
+  to a checkpoint brings back the rules of that time. The upgrade does not correct
+  rules that a switch has already replaced: open each such session and go through
+  "This conversation" in Settings → Permissions.
 - **Switching branches and back.** A branch that you come back to is now as you
   left it. In 1.0.4, opening a branch went back to its last Cell or message. Files
   that an upload, or a refresh or cancel of a remote job, had added after that were
