@@ -874,7 +874,7 @@ def test_the_104_section_matches_the_code_it_describes():
     from openai4s.tools.network_access import RequestNetworkAccessTool
 
     assert TO_103_EN.endswith("→ 52)") and TO_103_ZH.endswith("→ 52）")
-    assert "(schema 52 → " in AFTER_104_EN and "（schema 52 → " in AFTER_104_ZH
+    assert "(schema 52 → " in TO_105_EN and "（schema 52 → " in TO_105_ZH
 
     with tempfile.TemporaryDirectory() as directory:
         db = Path(directory) / "openai4s.db"
@@ -928,19 +928,37 @@ def test_the_104_section_matches_the_code_it_describes():
         assert "`host.stop_child error: 'str' object has no attribute 'get'`" in text
 
 
-# -- upgrading to the release after 1.0.4 (schema 52 → 53) ---------------------
+# -- upgrading to 1.0.5 (schema 52 → 53) ---------------------------------------
 
-AFTER_104_EN = "## Upgrading to the release after 1.0.4 (schema 52 → 53)"
-AFTER_104_ZH = "## 升级到 1.0.4 之后的版本（schema 52 → 53）"
+TO_105_EN = "## Upgrading to 1.0.5 (schema 52 → 53)"
+TO_105_ZH = "## 升级到 1.0.5（schema 52 → 53）"
 
 
-def test_the_section_after_104_matches_the_migration_it_describes():
+def test_the_105_section_matches_the_migration_it_describes():
     """Each claim is read from the code that makes it true: the table has the
     step that the Store registers for 53, the copy that the migration makes is
     named for schema 52 and kept as `openai4s.db.pre-upgrade.bak`, and 1.0.4
-    refuses the upgraded database with `future_schema`. The way back installs
-    1.0.4 again."""
+    refuses the upgraded database with `future_schema`. The install pins name
+    1.0.5 and the 1.0.4 it rolls back to. Variables do not outlive the upgrade,
+    because a checkpoint asks for the version in which its Cells ran."""
+    from openai4s.kernel.recovery import BootstrapManifest
+    from openai4s.server.recovery_recipe import build_recovery_recipe
     from openai4s.storage.migrations import SCHEMA_VERSION, FutureSchemaError
+
+    ran_in = BootstrapManifest(
+        language="python",
+        interpreter="/env/bin/python",
+        runtime_version="3.13",
+        working_directory="/workspace",
+        environment={},
+        sdk_version="1.0.4",
+    )
+    recipe = build_recovery_recipe(
+        [],
+        generation_refs={"python": {"bootstrap": ran_in.record()}},
+        artifact_hashes={},
+    )
+    assert recipe["environment_requirements"]["python"]["sdk_version"] == "1.0.4"
 
     registered = {
         int(number): name
@@ -952,17 +970,21 @@ def test_the_section_after_104_matches_the_migration_it_describes():
     }
     assert SCHEMA_VERSION == max(registered)
     assert _migration_keeps_its_backup_on_success()
-    english = " ".join(_section(UPGRADING, AFTER_104_EN).split())
-    chinese = " ".join(_section(UPGRADING_ZH, AFTER_104_ZH).split())
+    english = " ".join(_section(UPGRADING, TO_105_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_105_ZH).split())
     for text in (english, chinese):
         for number in range(53, SCHEMA_VERSION + 1):
             assert f"| {number} | `{registered[number]}`" in text, number
         assert "`openai4s.db.v52.bak`" in text
         assert "`openai4s.db.pre-upgrade.bak`" in text
         assert f"`{FutureSchemaError.code}`" in text
-        assert "cp -aH ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.4" in text
-        assert "cp -a ~/.openai4s-before-upgrade-from-1.0.4 ~/.openai4s" in text
+        assert "cp -aH ~/.openai4s ~/.openai4s-before-1.0.5" in text
+        assert "cp -a ~/.openai4s-before-1.0.5 ~/.openai4s" in text
+        assert 'python -m pip install --upgrade "openai4s[science]==1.0.5"' in text
+        assert "git checkout v1.0.5" in text
         assert 'python -m pip install "openai4s[science]==1.0.4"' in text
+    assert "but not its variables" in english
+    assert "但变量不会保留" in chinese
     assert "Downgrade is unsupported" in english
     assert "不支持降级" in chinese
     assert f"refuses a schema {SCHEMA_VERSION} database" in english
@@ -1074,8 +1096,8 @@ def test_the_way_back_behind_a_link_keeps_the_real_path(tmp_path):
     shutil.copytree(copy, home / ".openai4s", symlinks=True)
     assert store_namespace(store) != filed_under
 
-    english = " ".join(_section(UPGRADING, AFTER_104_EN).split())
-    chinese = " ".join(_section(UPGRADING_ZH, AFTER_104_ZH).split())
+    english = " ".join(_section(UPGRADING, TO_105_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_105_ZH).split())
     assert "rename the directory it points to" in english
     assert "Saved credentials and remote jobs are tied to the real path" in english
     assert "把它指向的目录改名" in chinese

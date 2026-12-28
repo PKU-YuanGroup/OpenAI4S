@@ -2,10 +2,12 @@
 
 [中文说明](upgrading_zh.md)
 
-An install that is already on 1.0.4 reads "Upgrading to the release after
-1.0.4" before the first start of that release; its first open migrates schema
-52 to 53. An install that is already on 1.0.3 reads "Upgrading to 1.0.4" before the
-first start of 1.0.4; 1.0.4 adds no migration. An install that is already
+An install that is already on 1.0.4 reads "Upgrading to 1.0.5" before the
+first start of 1.0.5; its first open migrates schema 52 to 53. An install that
+is already on 1.0.3 reads "Upgrading to 1.0.4" before the first start of 1.0.4;
+1.0.4 adds no migration. One that goes straight to 1.0.5 reads that section and
+"Upgrading to 1.0.5", and its first open migrates schema 52 to 53 as well. An
+install that is already
 on 1.0.2 reads "Upgrading to 1.0.3" before the first start of 1.0.3; one
 that goes straight to 1.0.4 reads that section and "Upgrading to 1.0.4",
 and its first open migrates schema 45 to 52. An install that is already on 1.0.1 reads "Upgrading
@@ -30,14 +32,14 @@ fixed earlier release, which may not be the one just before it; "How a release
 tests the upgrade" at the end of this page says which data and which channel
 that covers and how to roll back.
 
-## Upgrading to the release after 1.0.4 (schema 52 → 53)
+## Upgrading to 1.0.5 (schema 52 → 53)
 
 Stop the daemon (`openai4s stop`, then check `openai4s status`) and copy the
 whole data directory while nothing is running, including any
 `openai4s.db-wal` or `openai4s.db-journal` file:
 
 ```bash
-cp -aH ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.4
+cp -aH ~/.openai4s ~/.openai4s-before-1.0.5
 ```
 
 If `~/.openai4s` is itself a symbolic link, `-H` makes `cp` copy the directory
@@ -46,6 +48,13 @@ that is not a backup.
 
 Where the data directory is, and what to back up for a container, is the same
 as in "Upgrading to 1.0.1" below.
+
+1.0.5 requires Python 3.11 or newer, as 1.0.4 does. For an existing PyPI
+installation, activate its environment and run
+`python -m pip install --upgrade "openai4s[science]==1.0.5"`. For a source
+checkout, `git fetch --tags && git checkout v1.0.5 && git submodule update --init third_party/OpenMHS`,
+then run `./setup.sh` again. The macOS app, the Linux and Windows packages
+and the container image bring their own Python.
 
 The first command that opens the database migrates it from schema 52 to 53.
 The migration records itself in `schema_migrations`:
@@ -60,14 +69,19 @@ As in every upgrade, the migration first copies the database, here to
 left. "Upgrading to 1.0.3" below says what it holds and when to delete it. It
 is the database alone, so it does not replace the copy you made above.
 
+As after every upgrade, a session keeps its messages, files and Cells, but not
+its variables: OpenAI4S brings variables back only in the version in which their
+Cells ran. "Restore checkpoint" and opening another branch leave out those from
+before the upgrade. Run the Cells again to have them back.
+
 Downgrade is unsupported: 1.0.4 refuses a schema 53 database with
-`future_schema` before it writes anything. To go back to 1.0.4, stop the new
-daemon, move the upgraded directory aside (keep it: it is the only copy of
+`future_schema` before it writes anything. To go back to 1.0.4, stop 1.0.5,
+move the upgraded directory aside (keep it: it is the only copy of
 anything created after the upgrade) and restore the copy you made:
 
 ```bash
 mv ~/.openai4s ~/.openai4s-after-upgrade
-cp -a ~/.openai4s-before-upgrade-from-1.0.4 ~/.openai4s
+cp -a ~/.openai4s-before-1.0.5 ~/.openai4s
 ```
 
 If `~/.openai4s` is a symbolic link, leave it in place: rename the directory it
@@ -77,7 +91,7 @@ credentials and remote jobs are tied to the real path of the data directory.
 Install 1.0.4 again before anything opens the restored copy: for PyPI,
 `python -m pip install "openai4s[science]==1.0.4"`.
 
-Before you stop the new daemon, refresh the open jobs of sandbox providers
+Before you stop 1.0.5 for that, refresh the open jobs of sandbox providers
 (`byoc:*`), and cancel those that are still running. The copy knows nothing of a
 job that was submitted after it was made, while its sandbox goes on billing.
 
@@ -328,10 +342,7 @@ What else changes:
   restored: neither "Restore checkpoint" nor a switch to the branch brought any
   variable of the session back. A Cell that used the same name could be marked out
   of date. The agent was told that a background Cell of yours had run in the kernel
-  that it shares with you. None of this happens now. A checkpoint that an earlier
-  release made still has the old steps, so the variables can be lost once more
-  after the upgrade. The next Cell or message on a branch makes a new checkpoint,
-  and so does a switch away from it. One thing is as before: a Cell that calls
+  that it shares with you. None of this happens now. One thing is as before: a Cell that calls
   `host.exec_background` and also assigns a variable, such as `job = ...` or
   `code = ...`, or has an import, a `def` or a `for` loop, is not run again, and a
   branch with such a Cell does not get its variables back. Print the id instead of
@@ -581,7 +592,9 @@ What else changes:
   each file there is a new copy with a new time, and a full path leads to the folder
   of the old branch. The page names the variables, and the files that were changed,
   went or came. Run the Cells again to have them back, and once more after each
-  later restart or switch: "Restore checkpoint" does not bring them back either. As
+  later restart or switch: "Restore checkpoint" does not bring them back either.
+  That is so also when you have corrected a data file and run the Cell that reads
+  it again; 1.0.4 could restore the variables there. As
   before, a value can come back different when a Cell read something that OpenAI4S
   does not compare: a file outside the session's folder, one that a library opens
   without Python, as RDKit and `sqlite3` do, one that another thread of the Cell
