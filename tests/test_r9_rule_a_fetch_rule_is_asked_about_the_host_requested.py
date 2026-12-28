@@ -366,6 +366,29 @@ def test_a_last_group_that_was_read_as_a_port_is_still_read_so(store, tool):
 
 
 @pytest.mark.parametrize("tool", TOOLS)
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "http\uff1a//ports.example:8443",
+        _wide("http://ports.example") + ":8443",
+        "user\uff1apw@ports.example:8443",
+    ],
+)
+def test_a_port_typed_after_a_full_width_colon_elsewhere_still_counts(
+    store, tool, typed
+):
+    """Only an address is read whole. These are none: the deny is one for the
+    port it names, and other ports of the host stay open."""
+
+    _rule(store, tool, "*", "allow")
+    _rule(store, tool, typed, "deny")
+
+    assert _answer(store, tool, "http://ports.example:8443/x") == "deny"
+    assert _answer(store, tool, "http://ports.example:9000/x") == "allow"
+    assert _answer(store, tool, "http://ports.example/x") == "allow"
+
+
+@pytest.mark.parametrize("tool", TOOLS)
 def test_a_deny_is_asked_about_the_name_idna_2008_spells_another_way(store, tool):
     """As a deny for the network card is (R9-REV-3): typed with a sharp s it
     is stored reading ``ss``, and a client that follows IDNA 2008 asks for
