@@ -209,6 +209,8 @@ def test_a_new_store_is_stamped_and_recorded(tmp_path):
         # The branch of a Cell without an execution attempt. One nullable column,
         # filled in for the background jobs whose branch another record says.
         "execution_log_branch",
+        # Copies of the switches of Settings, removed from the sessions.
+        "session_switch_copies",
     ]
     assert state["applied"][0]["checksum"]
     assert state["applied"][0]["applied_at"] > 0

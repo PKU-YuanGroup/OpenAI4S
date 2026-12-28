@@ -928,15 +928,15 @@ def test_the_104_section_matches_the_code_it_describes():
         assert "`host.stop_child error: 'str' object has no attribute 'get'`" in text
 
 
-# -- upgrading to 1.0.5 (schema 52 → 53) ---------------------------------------
+# -- upgrading to 1.0.5 (schema 52 → 54) ---------------------------------------
 
-TO_105_EN = "## Upgrading to 1.0.5 (schema 52 → 53)"
-TO_105_ZH = "## 升级到 1.0.5（schema 52 → 53）"
+TO_105_EN = "## Upgrading to 1.0.5 (schema 52 → 54)"
+TO_105_ZH = "## 升级到 1.0.5（schema 52 → 54）"
 
 
 def test_the_105_section_matches_the_migration_it_describes():
     """Each claim is read from the code that makes it true: the table has the
-    step that the Store registers for 53, the copy that the migration makes is
+    steps that the Store registers for 53 and 54, the copy that the migration makes is
     named for schema 52 and kept as `openai4s.db.pre-upgrade.bak`, and 1.0.4
     refuses the upgraded database with `future_schema`. The install pins name
     1.0.5 and the 1.0.4 it rolls back to. Variables do not outlive the upgrade,

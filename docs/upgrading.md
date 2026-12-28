@@ -3,10 +3,10 @@
 [中文说明](upgrading_zh.md)
 
 An install that is already on 1.0.4 reads "Upgrading to 1.0.5" before the
-first start of 1.0.5; its first open migrates schema 52 to 53. An install that
+first start of 1.0.5; its first open migrates schema 52 to 54. An install that
 is already on 1.0.3 reads "Upgrading to 1.0.4" before the first start of 1.0.4;
 1.0.4 adds no migration. One that goes straight to 1.0.5 reads that section and
-"Upgrading to 1.0.5", and its first open migrates schema 52 to 53 as well. An
+"Upgrading to 1.0.5", and its first open migrates schema 52 to 54 as well. An
 install that is already
 on 1.0.2 reads "Upgrading to 1.0.3" before the first start of 1.0.3; one
 that goes straight to 1.0.4 reads that section and "Upgrading to 1.0.4",
@@ -32,7 +32,7 @@ fixed earlier release, which may not be the one just before it; "How a release
 tests the upgrade" at the end of this page says which data and which channel
 that covers and how to roll back.
 
-## Upgrading to 1.0.5 (schema 52 → 53)
+## Upgrading to 1.0.5 (schema 52 → 54)
 
 Stop the daemon (`openai4s stop`, then check `openai4s status`) and copy the
 whole data directory while nothing is running, including any
@@ -56,12 +56,13 @@ checkout, `git fetch --tags && git checkout v1.0.5 && git submodule update --ini
 then run `./setup.sh` again. The macOS app, the Linux and Windows packages
 and the container image bring their own Python.
 
-The first command that opens the database migrates it from schema 52 to 53.
-The migration records itself in `schema_migrations`:
+The first command that opens the database migrates it from schema 52 to 54.
+Each step records itself in `schema_migrations`:
 
 | Version | Adds |
 | --- | --- |
 | 53 | `execution_log_branch`: a nullable `execution_log.branch_id`, the branch on which a background Cell ran. In a session with more than one branch, a background Cell that an earlier release recorded gets it if another record says which branch that was (see "Background Cells and branches" below). Every other Cell keeps NULL. A checkpoint says up to which Cell it covers its branch, and that number is corrected for the Cells that moved. No other row is changed |
+| 54 | `session_switch_copies`: a session follows the Skill and specialist switches of Settings and of its project. Where opening a checkpoint has left copies of them in a session, the copies are removed. A switch that was set in the session's own options stays |
 
 As in every upgrade, the migration first copies the database, here to
 `openai4s.db.v52.bak`. Once the upgrade succeeds, the copy is renamed
@@ -74,7 +75,7 @@ its variables: OpenAI4S brings variables back only in the version in which their
 Cells ran. "Restore checkpoint" and opening another branch leave out those from
 before the upgrade. Run the Cells again to have them back.
 
-Downgrade is unsupported: 1.0.4 refuses a schema 53 database with
+Downgrade is unsupported: 1.0.4 refuses a schema 54 database with
 `future_schema` before it writes anything. To go back to 1.0.4, stop 1.0.5,
 move the upgraded directory aside (keep it: it is the only copy of
 anything created after the upgrade) and restore the copy you made:
@@ -607,6 +608,16 @@ What else changes:
   to a checkpoint brings back the rules of that time. The upgrade does not correct
   rules that a switch has already replaced: open each such session and go through
   "This conversation" in Settings → Permissions.
+- **Skills and specialists follow Settings in every session.** Up to 1.0.4,
+  opening another branch of a session, or going back to a checkpoint, copied into
+  the session the switches that the checkpoint had on record. From then on, turning
+  one of those Skills or specialists on or off in Settings did not reach that
+  session, and the page did not show it. Only those whose switch had been used
+  before were affected. Now a change of branch leaves every switch alone, and a
+  revert brings back only what was set for the session itself. The upgrade removes
+  the copies, in imported sessions too. It cannot bring back a choice from a
+  session's own options that a change of branch had replaced: if you had turned a
+  specialist off for one session, look at "Specialist" in its options.
 - **Switching branches and back.** A branch that you come back to is now as you
   left it. In 1.0.4, opening a branch went back to its last Cell or message. Files
   that an upload, or a refresh or cancel of a remote job, had added after that were
@@ -725,6 +736,10 @@ What else changes:
   when one of them was deleted. `dimensions.workspace` counts the changed ones,
   and `dimensions.artifacts.missing` names the deleted ones. `checkpoint_id` can
   be a checkpoint that the switch has just taken.
+  `dimensions.capabilities` and `dimensions.permissions` answer `applied: false`,
+  because a switch changes neither. In `POST /frames/{fid}/revert/preview`,
+  `capabilities` names only the Skills and specialists that were turned on or off
+  for the session itself.
   `GET` and `POST /artifacts/{id}/reproduction` have a new field,
   `script_outdated`. It is `true` when the stored `script` can have wrong values
   because of the Cells it was made from; `cells` has the right ones.

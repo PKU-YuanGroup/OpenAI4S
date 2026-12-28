@@ -1,20 +1,20 @@
 """Atomic durable projection for activating one checkpoint branch.
 
 Branch activation changes several pieces of *conversation-scoped* current
-state together: the selected branch, session capability overrides,
-conversation permission rules, the visible Artifact-version heads, and the
-selected Python environment.  Keeping that transaction in one repository
+state together: the selected branch, the visible Artifact-version heads, the
+selected Python environment and, in a revert, the session's own capability
+switches and permission rules.  Keeping that transaction in one repository
 prevents a daemon crash from publishing a branch id whose surrounding policy
 and data projections still describe another branch.
 
-Project/global capability and permission rows are deliberately never touched.
-They remain live organization policy layered below the checkpoint's restored
-conversation overrides.
+Project/global capability and permission rows are deliberately never touched,
+nor are the values that a checkpoint recorded for them ever copied into the
+session.  They remain live organization policy below the session's own.
 
-Switching between branches is not a revert. The conversation's own permission
-rules belong to the session, not to a branch, so a switch leaves them alone, and
-the Artifact versions registered in the branch's folder after its checkpoint
-are part of the branch as well.
+Switching between branches is not a revert. The session's own switches and
+permission rules belong to the session, not to a branch, so a switch leaves them
+alone, and the Artifact versions registered in the branch's folder after its
+checkpoint are part of the branch as well.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any, Callable
 
+from openai4s.storage.capabilities import is_copy_of_settings
 from openai4s.storage.permissions import normalise_network_rules
 
 ACTIVATION_SCHEMA = """
@@ -158,7 +159,7 @@ class SessionActivationRepository:
         branch_id: str,
         checkpoint_id: str,
         expected_current_branch_id: str | None = None,
-        restore_rules: bool = True,
+        restore_settings: bool = True,
         workspace: str | os.PathLike[str] | None = None,
     ) -> dict[str, Any]:
         """Restore checkpoint-backed current projections and select its branch.
@@ -167,10 +168,12 @@ class SessionActivationRepository:
         therefore leaves the previously active branch and its projections
         untouched.
 
-        A switch to another branch passes ``restore_rules=False`` and the
-        branch's folder as ``workspace``: the Artifact versions registered
-        there after the checkpoint are then current as well. A revert passes
-        neither, because it goes back to exactly what the checkpoint recorded.
+        With ``restore_settings=False`` the session keeps its own switches and
+        permission rules as they are. A switch to another branch passes it, and
+        the branch's folder as ``workspace``: the Artifact versions registered
+        there after the checkpoint are then current as well. An import passes it
+        too, because the package says what they are. A revert passes neither,
+        because it goes back to exactly what the checkpoint recorded.
 
         A version that was deleted since the checkpoint is left out and
         reported by name under ``artifacts.missing``.
@@ -223,7 +226,6 @@ class SessionActivationRepository:
                     f"{expected_current_branch_id!r}, got {previous_branch!r}"
                 )
 
-            capabilities = self._json(checkpoint["capability_state"], {})
             environment_pins = self._json(checkpoint["environment_pins"], {})
             artifact_versions = self._json(checkpoint["artifact_versions"], [])
             frame = self._connection.execute(
@@ -231,14 +233,20 @@ class SessionActivationRepository:
                 (root_frame_id,),
             ).fetchone()
             project_id = str((frame or {})["project_id"] if frame else "default")
-            session_capabilities = self._session_capabilities(
-                capabilities, root_frame_id, project_id
+            session_switches = (
+                self._session_switches(
+                    self._json(checkpoint["capability_state"], {}),
+                    root_frame_id,
+                    project_id,
+                )
+                if restore_settings
+                else None
             )
             conversation_rules = (
                 self._conversation_rules(
                     self._json(checkpoint["permission_state"], {}), root_frame_id
                 )
-                if restore_rules
+                if restore_settings
                 else None
             )
             recorded_heads, deleted_versions = self._artifact_heads(
@@ -272,49 +280,15 @@ class SessionActivationRepository:
                         project_id=project_id,
                         commit=False,
                     )
-                self._connection.execute(
-                    "DELETE FROM capability_states WHERE scope='session' "
-                    "AND scope_id=?",
-                    (root_frame_id,),
+                if session_switches is not None:
+                    self._replace_session_switches(root_frame_id, session_switches, now)
+                switch_count = int(
+                    self._connection.execute(
+                        "SELECT COUNT(*) FROM capability_states "
+                        "WHERE scope='session' AND scope_id=?",
+                        (root_frame_id,),
+                    ).fetchone()[0]
                 )
-                for item in session_capabilities:
-                    encoded = json.dumps(
-                        item["metadata"], sort_keys=True, separators=(",", ":")
-                    )
-                    normalized = item["name"].casefold()
-                    self._connection.execute(
-                        "INSERT INTO capability_states("
-                        "kind,name,normalized_name,scope,scope_id,enabled,metadata,"
-                        "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                        (
-                            item["kind"],
-                            item["name"],
-                            normalized,
-                            "session",
-                            root_frame_id,
-                            1 if item["enabled"] else 0,
-                            encoded,
-                            now,
-                            now,
-                        ),
-                    )
-                    self._connection.execute(
-                        "INSERT INTO capability_events("
-                        "event_id,kind,name,normalized_name,scope,scope_id,event,"
-                        "enabled,metadata,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                        (
-                            f"ce-{uuid.uuid4().hex}",
-                            item["kind"],
-                            item["name"],
-                            normalized,
-                            "session",
-                            root_frame_id,
-                            "checkpoint_restored",
-                            1 if item["enabled"] else 0,
-                            encoded,
-                            now,
-                        ),
-                    )
 
                 if conversation_rules is not None:
                     self._replace_conversation_rules(
@@ -379,11 +353,11 @@ class SessionActivationRepository:
                 "missing": deleted_names,
             },
             "capabilities": {
-                "applied": True,
-                "session_override_count": len(session_capabilities),
+                "applied": restore_settings,
+                "session_override_count": switch_count,
             },
             "permissions": {
-                "applied": restore_rules,
+                "applied": restore_settings,
                 "conversation_rule_count": rule_count,
             },
         }
@@ -391,6 +365,53 @@ class SessionActivationRepository:
             result["session_state"] = state_projection
             result["partial"] = bool(state_projection.get("partial"))
         return result
+
+    def _replace_session_switches(
+        self, root_frame_id: str, switches: list[dict[str, Any]], now: int
+    ) -> None:
+        self._connection.execute(
+            "DELETE FROM capability_states WHERE scope='session' AND scope_id=?",
+            (root_frame_id,),
+        )
+        for item in switches:
+            encoded = json.dumps(
+                item["metadata"], sort_keys=True, separators=(",", ":")
+            )
+            normalized = item["name"].casefold()
+            enabled = 1 if item["enabled"] else 0
+            self._connection.execute(
+                "INSERT INTO capability_states("
+                "kind,name,normalized_name,scope,scope_id,enabled,metadata,"
+                "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                (
+                    item["kind"],
+                    item["name"],
+                    normalized,
+                    "session",
+                    root_frame_id,
+                    enabled,
+                    encoded,
+                    now,
+                    now,
+                ),
+            )
+            self._connection.execute(
+                "INSERT INTO capability_events("
+                "event_id,kind,name,normalized_name,scope,scope_id,event,"
+                "enabled,metadata,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (
+                    f"ce-{uuid.uuid4().hex}",
+                    item["kind"],
+                    item["name"],
+                    normalized,
+                    "session",
+                    root_frame_id,
+                    "checkpoint_restored",
+                    enabled,
+                    encoded,
+                    now,
+                ),
+            )
 
     def _replace_conversation_rules(
         self, root_frame_id: str, rules: list[dict[str, str]], now: int
@@ -554,19 +575,24 @@ class SessionActivationRepository:
         return later
 
     @staticmethod
-    def _session_capabilities(
+    def _session_switches(
         raw: Any, root_frame_id: str, project_id: str
     ) -> list[dict[str, Any]]:
+        """The switches that the checkpoint recorded for the session itself.
+
+        It holds those of Settings and of the project as well, and one from before
+        migration 54 can hold copies of them. None of these is the session's: put
+        into it, they would hold there whatever is decided later.
+        """
         rows = raw.get("states") if isinstance(raw, Mapping) else []
         if not isinstance(rows, list):
             raise ValueError("checkpoint capability snapshot is invalid")
-        selected: dict[tuple[str, str], tuple[int, dict[str, Any]]] = {}
-        ranks = {"global": 1, "project": 2, "session": 3}
+        switches: dict[tuple[str, str], dict[str, Any]] = {}
         for row in rows:
             if not isinstance(row, Mapping):
                 raise ValueError("checkpoint capability row is invalid")
             scope = str(row.get("scope") or "")
-            if scope not in ranks:
+            if scope not in {"global", "project", "session"}:
                 continue
             scope_id = str(row.get("scope_id") or "")
             if scope == "session" and scope_id != root_frame_id:
@@ -580,20 +606,15 @@ class SessionActivationRepository:
             if not kind or not name:
                 raise ValueError("checkpoint capability row is incomplete")
             metadata = row.get("metadata")
-            value = {
+            if scope != "session" or is_copy_of_settings(metadata):
+                continue
+            switches[(kind, name.casefold())] = {
                 "kind": kind,
                 "name": name,
                 "enabled": bool(row.get("enabled")),
                 "metadata": dict(metadata) if isinstance(metadata, Mapping) else {},
             }
-            key = (kind, name.casefold())
-            previous = selected.get(key)
-            if previous is None or ranks[scope] >= previous[0]:
-                selected[key] = (ranks[scope], value)
-        # Materialize the checkpoint's effective values as conversation-local
-        # overrides. Project/global rows remain untouched and can continue to
-        # govern capabilities absent from the frozen snapshot.
-        return [selected[key][1] for key in sorted(selected)]
+        return [switches[key] for key in sorted(switches)]
 
     @staticmethod
     def _conversation_rules(raw: Any, root_frame_id: str) -> list[dict[str, str]]:
