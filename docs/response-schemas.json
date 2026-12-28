@@ -45739,7 +45739,26 @@
                       "type": "string"
                     },
                     "metadata": {
-                      "properties": {},
+                      "properties": {
+                        "directory": {
+                          "type": "string"
+                        },
+                        "origin": {
+                          "type": "string"
+                        },
+                        "sidecar_sha256": {
+                          "type": "null"
+                        },
+                        "source": {
+                          "type": "string"
+                        },
+                        "version": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        }
+                      },
                       "required": [],
                       "type": "object"
                     },

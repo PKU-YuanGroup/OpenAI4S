@@ -138,6 +138,25 @@ def _session_switches(checkpoint: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     ]
 
 
+def _switches_that_change(
+    current: Mapping[str, Any], target: Mapping[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The session's own switches that a revert changes, before and after it.
+
+    One that was used in between and is as it was does not change.
+    """
+
+    def value(item: Mapping[str, Any]) -> tuple[Any, ...]:
+        return item.get("kind"), item.get("name"), item.get("enabled")
+
+    before, after = _session_switches(current), _session_switches(target)
+    stay = {value(item) for item in before} & {value(item) for item in after}
+    return (
+        {"states": [item for item in before if value(item) not in stay]},
+        {"states": [item for item in after if value(item) not in stay]},
+    )
+
+
 def _opens_the_same(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
     """Whether a branch is the same when it is opened from either checkpoint.
 
@@ -455,10 +474,7 @@ class SessionBranchingService:
             "environment": self._mapping_diff(
                 current.get("environment_pins"), target.get("environment_pins")
             ),
-            "capabilities": self._mapping_diff(
-                {"states": _session_switches(current)},
-                {"states": _session_switches(target)},
-            ),
+            "capabilities": self._mapping_diff(*_switches_that_change(current, target)),
             "permissions": self._mapping_diff(
                 current.get("permission_state"), target.get("permission_state")
             ),

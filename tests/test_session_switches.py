@@ -147,9 +147,12 @@ def test_a_revert_brings_back_what_was_set_for_the_session(session):
         "specialist", "EXPLORE", False, scope="project", scope_id=PROJECT
     )
     not_this_session = others()
-    _options(session, PLAN=False)
+    _options(session, PLAN=False, GENERAL=False)
     target = session.checkpoint()
     _settings(session, False)
+    # Used since, and as it was: no change either.
+    _options(session, PLAN=True, GENERAL=False)
+    _options(session, PLAN=False)
     session.checkpoint()
     assert _would_change(session, target) == {}
     _options(session, PLAN=True, SCIENTIST=False)
@@ -163,15 +166,19 @@ def test_a_revert_brings_back_what_was_set_for_the_session(session):
     assert reverted["ok"] is True, reverted
     assert reverted["projection"]["capabilities"] == {
         "applied": True,
-        "session_override_count": 1,
+        "session_override_count": 2,
     }
-    assert _own(session.store, session.frame_id) == {"PLAN": False}
+    assert _own(session.store, session.frame_id) == {"PLAN": False, "GENERAL": False}
     assert others() == not_this_session == [{"PLAN": True}, {"EXPLORE": False}]
     assert _follows_settings(session)
 
     undone = branch_switch._undo(session, reverted["checkpoint"]["checkpoint_id"])
     assert undone["ok"] is True, undone
-    assert _own(session.store, session.frame_id) == {"PLAN": True, "SCIENTIST": False}
+    assert _own(session.store, session.frame_id) == {
+        "PLAN": True,
+        "SCIENTIST": False,
+        "GENERAL": False,
+    }
     assert others() == not_this_session
     assert _follows_settings(session)
 
