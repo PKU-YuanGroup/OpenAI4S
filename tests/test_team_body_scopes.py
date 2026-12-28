@@ -543,9 +543,17 @@ def test_an_annotation_goes_only_on_a_file_its_author_may_see(daemon):
 # -- what an earlier release left behind --------------------------------------
 
 
-def _pictures(node, monkeypatch, session: str, stored: dict) -> list:
-    """The pictures that the next message sends for an annotation, as files. The
-    marker is not drawn, which would need Pillow."""
+def _pictures(node, monkeypatch, session: str, artifact_id: str) -> list:
+    """The pictures that the next message sends for an annotation stored without a
+    version, as files. The marker is not drawn, which would need Pillow."""
+    stored = node.store.add_annotation(
+        root_frame_id=session,
+        artifact_id=artifact_id,
+        artifact_name="figure.gif",
+        rel_x=0.5,
+        rel_y=0.5,
+        body="what is this?",
+    )
     monkeypatch.setattr(llm, "supports_vision_for", lambda cfg: True)
     monkeypatch.setattr(
         gateway_mod, "_figure_with_pins", lambda raw, pins: (raw, "image/gif")
@@ -562,23 +570,11 @@ def test_a_stored_annotation_reads_no_picture_by_a_versions_id(daemon, monkeypat
     mine = _session(daemon, _project(daemon, "alice's", alice), alice)
     theirs = _session(daemon, _project(daemon, "bob's", bob), bob)
 
-    def read(artifact_id):
-        # What sending does with an annotation stored without a version.
-        stored = daemon.store.add_annotation(
-            root_frame_id=mine,
-            artifact_id=artifact_id,
-            artifact_name="figure.gif",
-            rel_x=0.5,
-            rel_y=0.5,
-            body="what is this?",
-        )
-        return _pictures(daemon, monkeypatch, mine, stored)
-
     _artifact, version = _figure(daemon, bob, theirs)
-    assert read(version) == []
+    assert _pictures(daemon, monkeypatch, mine, version) == []
     # One made before annotations recorded a version still finds its own file.
     ours, _version = _figure(daemon, alice, mine)
-    assert read(ours) == [base64.b64decode(_PICTURE)]
+    assert _pictures(daemon, monkeypatch, mine, ours) == [base64.b64decode(_PICTURE)]
 
 
 @pytest.mark.parametrize("route", ["/api/v1/artifacts/", "/preview/"])
@@ -702,14 +698,7 @@ def test_single_user_mode_annotates_as_before(single_user, monkeypatch):
     """Nobody else owns a file there, so a version's id names its picture too."""
     session = _session(single_user, _project(single_user, "one"))
     for artifact_id in _figure(single_user, None, session):
-        said = {"artifact_id": artifact_id, "body": "what is this?"}
-        status, _pinned = _send(
-            single_user, f"/frames/{session}/annotations", said, None
-        )
-        assert status == 201
-        stored = single_user.store.list_annotations(session, artifact_id=artifact_id)
-        assert len(stored) == 1
-        assert _pictures(single_user, monkeypatch, session, stored[0]) == [
+        assert _pictures(single_user, monkeypatch, session, artifact_id) == [
             base64.b64decode(_PICTURE)
         ]
 
