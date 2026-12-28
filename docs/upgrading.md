@@ -148,6 +148,20 @@ Four changes can need an edit in your own scripts:
 
 What else changes:
 
+- **Team servers.** Upgrade a server that several people share. In 1.0.4 a
+  signed-in member could write files into sessions and projects that are not
+  theirs, and elsewhere in the server's data directory. With the id of a
+  picture saved in someone else's session, they could also have the model read
+  it. An upload, and a DataPro result that the server keeps, now goes only into
+  a session the member controls, a project they could start a session in, or the
+  shared `default` project; an annotation goes only on a file they may see. If
+  an admin has listed members on `default`, anyone else who owns no session in
+  it can no longer put files there. Anything else is refused: 404 for what they
+  cannot see, 403 `owner_only` for a session they may only read. Uploads from
+  the page, admins and single-user installs work as before.
+- **A file asked for by name.** `GET /api/v1/artifacts/{name}` and
+  `/preview/{name}` return the latest saved version, as they do for an id. 1.0.4
+  returned the file as it stood in the workspace at that moment.
 - **The daemon no longer stops answering.** In 1.0.4 and earlier, uploading a
   file could stop it for good when, at the same moment, a session was created,
   deleted, or used for the first time since the daemon had started, or a project

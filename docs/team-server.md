@@ -72,11 +72,18 @@ permission decisions, plans, annotations and Artifacts, sharing, checkpoints,
 branch activation/Revert/recovery, deletion, and Notebook execution or
 lifecycle control. The D4 visibility toggle is deliberately stricter: only the
 owner, not an admin, decides whether their Session becomes project-readable.
-The POST-shaped Revert preview remains a read. Resource-id writes and
-body-addressed uploads inherit the same owner rule, so changing the URL shape
-cannot turn project visibility into write access. Releasing an interactive
-compute allocation is owner/admin-only. Requesting one is stricter — admin only —
-because the scheduler uses the daemon's identity and site credential.
+The POST-shaped Revert preview remains a read. Resource-id writes, and uploads
+and saved DataPro results that name their session in the request body, inherit
+the same owner rule, so changing the URL shape cannot turn project visibility
+into write access. When the body names no session, the project decides; a
+DataPro result then goes to the shared `default` project. A member may file in
+a project where they could start a session. `default` is open to every member
+until an admin lists some on it; then it takes files only from them and from
+whoever owns a session in it. Any other project answers 404 whether or not it
+exists. An annotation goes only on a file of a session its author may see.
+Releasing an interactive compute allocation is owner/admin-only. Requesting one
+is stricter — admin only — because the scheduler uses the daemon's identity and
+site credential.
 That authorization check is necessary but not sufficient: interactive
 placement is also refused unless the selected backend proves a
 per-allocation OS isolation boundary, as described below.
