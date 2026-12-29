@@ -10,15 +10,20 @@ import uuid
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Literal, Mapping, cast
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, cast
 
 from openai4s.agent.actions import CodeCell, FinalizeAction, NativeToolBatch
 from openai4s.agent.engine import AgentEngine
 from openai4s.agent.models import EngineStep, Message, ModelReply
 
+from .boundary import EnvironmentStateProvider
 from .models import Episode, Trajectory
 from .recorder import TrajectoryRecorder
 from .rollout import RolloutSession
+
+
+if TYPE_CHECKING:
+    from openai4s.storage.snapshots import WorkspaceCAS
 
 
 @dataclass(frozen=True)
@@ -70,6 +75,7 @@ class RolloutEnvironment:
         repository: Any | None = None,
         workspace_root: str | Path | None = None,
         default_max_turns: int = 32,
+        state_provider: Callable[[AgentEngine], EnvironmentStateProvider] | None = None,
         close_engine: Callable[[AgentEngine], None] | None = None,
         interrupt_engine: Callable[[AgentEngine], None] | None = None,
     ) -> None:
@@ -80,6 +86,7 @@ class RolloutEnvironment:
         ):
             raise ValueError("default_max_turns must be a non-negative integer")
         self.default_max_turns = default_max_turns
+        self.state_provider = state_provider
         self.engine_factory = engine_factory
         self.close_engine = close_engine
         self.interrupt_engine = interrupt_engine
@@ -208,6 +215,9 @@ class RolloutEnvironment:
                 )
             if self.close_engine is not None:
                 runtime_stack.callback(self.close_engine, engine)
+            provider = self.state_provider(engine) if self.state_provider else None
+            if self.state_provider is not None and provider is None:
+                raise TypeError("state_provider returned no provider")
             recorder = TrajectoryRecorder(effective_episode, repository=self.repository)
             recorder.owner_id = owner_id
             if request_id is not None:
@@ -224,6 +234,8 @@ class RolloutEnvironment:
                 repository=self.repository,
                 request_id=request_id,
             )
+            session._environment = self
+            session.state_provider = provider
             session.reset(
                 messages,
                 max_turns=max_turns,
@@ -289,6 +301,14 @@ class RolloutEnvironment:
     def active(self) -> bool:
         with self._lock:
             return self._active is not None
+
+    def _boundary_cas(self) -> WorkspaceCAS:
+        from openai4s.config import _default_data_dir
+        from openai4s.storage.snapshots import WorkspaceCAS
+
+        return WorkspaceCAS(
+            (self.workspace_root or _default_data_dir()) / ".rl-boundaries"
+        )
 
     def _new_workspace(self) -> Path:
         if self.workspace_root is None:
@@ -545,7 +565,9 @@ class RolloutEnvironmentAdapter:
             "status": (
                 "not_started"
                 if state == "accepted"
-                else "recovery_required" if state == "running" else "already_terminal"
+                else "recovery_required"
+                if state == "running"
+                else "already_terminal"
             ),
             "can_resume": state == "accepted",
             "result_available": self._runs().result(request_id) is not None,

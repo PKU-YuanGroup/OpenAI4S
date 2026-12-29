@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import inspect
+import threading
 from copy import deepcopy
 from dataclasses import replace
-from typing import Any, Callable, Iterable, Mapping, Protocol, cast
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Protocol, cast
 
 from openai4s.agent.engine import AgentEngine
 from openai4s.agent.events import RunFinished
@@ -18,8 +19,13 @@ from openai4s.agent.models import (
 )
 
 from .agent_sink import TrajectoryEventSink
+from .boundary import BoundaryCheckpoint, EnvironmentStateProvider, capture
 from .models import ExecutionEvent, RunReceipt, Trajectory
 from .recorder import TrajectoryRecorder
+
+
+if TYPE_CHECKING:
+    from .environment import RolloutEnvironment
 
 
 class PolicySampler(Protocol):
@@ -63,6 +69,10 @@ class RolloutSession:
     ) -> None:
         if request_id is not None and repository is None:
             raise ValueError("request_id requires a receipt repository")
+        self._environment: RolloutEnvironment | None = None
+        self.state_provider: EnvironmentStateProvider | None = None
+        self._boundary_lock = threading.Lock()
+        self._at_boundary = False
         self.engine = engine
         self.recorder = recorder
         self.repository = repository
@@ -168,14 +178,14 @@ class RolloutSession:
             self._pending_observation_turn == state.turn
             and self._pending_observation is not None
         ):
-            return tuple(dict(message) for message in self._pending_observation)
+            return deepcopy(self._pending_observation)
         prepared = tuple(
             dict(message) for message in self.engine.prepare_decision(state)
         )
+        self._pending_tools = tuple(self.engine.prepare_tools(state))
         self._pending_observation = prepared
         self._pending_observation_turn = state.turn
-        self._pending_tools = tuple(self.engine.prepare_tools(state))
-        return prepared
+        return deepcopy(prepared)
 
     @property
     def current_tools(self) -> tuple[Mapping[str, object], ...]:
@@ -183,7 +193,32 @@ class RolloutSession:
 
         return tuple(deepcopy(dict(tool)) for tool in self._pending_tools)
 
+    def capture_boundary(self, name: str | None = None) -> BoundaryCheckpoint:
+        """Freeze the next policy input after a successful, nonterminal step."""
+        if not self._boundary_lock.acquire(blocking=False):
+            raise RuntimeError("rollout operation in progress")
+        try:
+            return capture(self, name)
+        finally:
+            self._boundary_lock.release()
+
     def step(
+        self,
+        reply: ModelReply | Mapping[str, object],
+        *,
+        observation: Iterable[Mapping[str, object]] | None = None,
+    ) -> EngineStep:
+        if not self._boundary_lock.acquire(blocking=False):
+            raise RuntimeError("rollout operation in progress")
+        try:
+            self._at_boundary = False
+            result = self._step(reply, observation=observation)
+            self._at_boundary = not result.terminal
+            return result
+        finally:
+            self._boundary_lock.release()
+
+    def _step(
         self,
         reply: ModelReply | Mapping[str, object],
         *,
@@ -422,7 +457,9 @@ async def _sample_async(
     callback = (
         async_callback
         if callable(async_callback)
-        else sampler.sample if hasattr(sampler, "sample") else sampler
+        else sampler.sample
+        if hasattr(sampler, "sample")
+        else sampler
     )
     try:
         parameters: Mapping[str, inspect.Parameter] = inspect.signature(
