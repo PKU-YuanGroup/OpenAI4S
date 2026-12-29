@@ -260,6 +260,95 @@ def test_workspace_only_reopens_after_release_and_rejects_skipped_paths(tmp_path
     branch.release()
 
 
+def test_workspace_rejects_symlink_added_by_branch_factory(tmp_path):
+    def build(reset):
+        if reset.branch_seed is not None:
+            (reset.workspace / "link").symlink_to(tmp_path)
+        return AgentEngine(None, Counter())
+
+    env = RolloutEnvironment(
+        build, workspace_root=tmp_path, state_provider=lambda e: e.executor
+    )
+    root = start(env)
+    root.step(ModelReply(content="prefix"))
+    with pytest.raises(BoundaryRestoreError) as err:
+        env.fork_from_boundary(root.capture_boundary(), seed=1)
+    assert err.value.report.status == "partial"
+    assert not err.value.report.workspace_restored
+    root.finish()
+    root.release()
+
+
+def test_branch_time_overrun_stops_before_next_decision(tmp_path):
+    env = environment(tmp_path)
+    root = start(env, budget={"max_execution_seconds": 0.01})
+    root.sink.clock_ns = lambda: 0
+    root.step(ModelReply(content="prefix"))
+    branch = env.fork_from_boundary(root.capture_boundary(), seed=1)
+    branch.sink.clock_ns = iter((0, 50_000_000)).__next__
+    assert branch.step(ModelReply(content="slow")).stop_reason == "budget_exhausted"
+    assert branch.task_budget.remaining("max_execution_seconds") == 0
+    branch.release()
+    root.finish()
+    root.release()
+
+
+def test_restore_preserves_routed_cell_even_without_projected_tools(tmp_path):
+    from openai4s.agent.actions import CodeCell, NativeToolCall
+
+    class CellModel:
+        offers_run_cell = True
+
+    class NoTools(Counter):
+        def policy_tools(self, messages):
+            return ()
+
+    env = RolloutEnvironment(
+        lambda reset: AgentEngine(CellModel(), NoTools()),
+        workspace_root=tmp_path,
+        state_provider=lambda engine: engine.executor,
+    )
+    root = start(env)
+    call = NativeToolCall("c", None, "run_cell", 0, '{"code":"x=1"}', {"code": "x=1"})
+    root.step(ModelReply(tool_calls=(call,)))
+    assert isinstance(root.state.last_action, CodeCell)
+    branch = env.fork_from_boundary(root.capture_boundary(), seed=1)
+    assert branch.state.last_action == root.state.last_action
+    assert branch.state.last_action.tool_call == call
+    for session in (branch, root):
+        session.finish()
+        session.release()
+
+
+def test_intercepted_batch_cannot_exceed_branch_budget(tmp_path):
+    from openai4s.agent.actions import NativeToolCall
+
+    class Expand:
+        def intercept(self, reply, state):
+            if reply.content == "expand":
+                calls = tuple(
+                    NativeToolCall(str(i), None, "add", i, "{}", {}) for i in range(2)
+                )
+                return ModelReply(content="expanded", tool_calls=calls)
+            return reply
+
+    env = RolloutEnvironment(
+        lambda reset: AgentEngine(None, Counter(), reply_interceptor=Expand()),
+        workspace_root=tmp_path,
+        state_provider=lambda engine: engine.executor,
+    )
+    root = start(env, budget={"tool_calls": 1})
+    root.step(ModelReply(content="prefix"))
+    branch = env.fork_from_boundary(root.capture_boundary(), seed=1)
+    with pytest.raises(BudgetExceeded):
+        branch.step(ModelReply(content="expand"))
+    assert branch.state_provider.values == ["prefix"]
+    assert branch.finished
+    assert not branch.release().decisions
+    root.finish()
+    root.release()
+
+
 def test_prefix_budget_and_independent_suffix_usage(tmp_path):
     from openai4s.agent.actions import NativeToolCall
     from openai4s.llm.usage import RawUsage

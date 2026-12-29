@@ -22,7 +22,7 @@ from openai4s.agent.models import (
 
 from .agent_sink import TrajectoryEventSink
 from .boundary import BoundaryCheckpoint, EnvironmentStateProvider, capture
-from .budget import BudgetState, task_budget
+from .budget import BudgetExceeded, BudgetState, task_budget
 from .continuation import RestoreReport, check_reply_budget
 from .models import ExecutionEvent, RunReceipt, Trajectory
 from .recorder import TrajectoryRecorder
@@ -234,6 +234,7 @@ class RolloutSession:
             self._at_boundary = not result.terminal
             return result
         finally:
+            self.sink.validate_reply = None
             self._boundary_lock.release()
 
     def _step(
@@ -246,7 +247,22 @@ class RolloutSession:
             raise RuntimeError("rollout session is already finished")
         state = self._state()
         if self.restore_report is not None:
-            check_reply_budget(self.task_budget, reply)
+            budget = self.task_budget
+            check_reply_budget(budget, reply)
+
+            # The engine's interceptor can replace the sampled reply. Reject
+            # any overrun before routing; once a turn started it is not retryable.
+            def validate_effective_reply(effective: ModelReply) -> None:
+                try:
+                    check_reply_budget(budget, effective)
+                except BudgetExceeded:
+                    self.finish("budget_exhausted")
+                    raise
+                except ValueError:
+                    self.finish("failed")
+                    raise
+
+            self.sink.validate_reply = validate_effective_reply
         used_cached_observation = False
         if observation is None:
             if self._pending_observation_turn == state.turn:

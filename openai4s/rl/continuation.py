@@ -8,7 +8,13 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal, Mapping
 
-from openai4s.agent.actions import NativeToolCall, route_action
+from openai4s.agent.actions import (
+    CodeCell,
+    FinalizeAction,
+    NativeToolBatch,
+    NativeToolCall,
+    route_action,
+)
 from openai4s.agent.models import ModelReply
 from openai4s.agent.progress_circuit import ProgressCircuit, attach_progress_circuit
 
@@ -111,22 +117,24 @@ def restore_session(
         circuit.reminder = (a, b, count, target)
     attach_progress_circuit(state, circuit)
     last = data["last_reply"]
-    if last is not None:
-        last["tool_calls"] = tuple(
-            NativeToolCall(**call) for call in last["tool_calls"]
+    last["tool_calls"] = tuple(NativeToolCall(**call) for call in last["tool_calls"])
+    state.last_reply = ModelReply(**last)
+    # Restore the routed action, not a new interpretation of the reply. A
+    # model can offer run_cell even when the projected tool list is empty.
+    action = data["prefix"]["decisions"][-1]["action"]
+    if action["type"] == "code_cell":
+        calls = state.last_reply.tool_calls
+        state.last_action = CodeCell(
+            action["language"], action["code"], calls[0] if calls else None
         )
-        reply = state.last_reply = ModelReply(**last)
-        previous = data["prefix"]["observations"]
-        tools = next(
-            o.get("tools", [])
-            for o in previous
-            if o["decision_id"] == session.sink.parent_decision_id
+    elif action["type"] == "native_tool_batch":
+        state.last_action = NativeToolBatch(
+            tuple(NativeToolCall(**c) for c in action["calls"])
         )
-        state.last_action = route_action(
-            reply.content,
-            reply.tool_calls,
-            run_cell_offered=any(t["name"] == "run_cell" for t in tools),
-        )
+    elif action["type"] == "finalize":
+        state.last_action = FinalizeAction(NativeToolCall(**action["call"]))
+    elif action["type"] != "none":
+        raise ValueError("unknown boundary action")
     # The captured messages have *already* passed through the context policy.
     # Re-prepare only declarations, after restoring task and circuit state.
     tools_now = tuple(session.engine.prepare_tools(state))
