@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import itertools
 import json
+import random
 import shutil
 import tempfile
 import threading
 import uuid
+import weakref
 from contextlib import ExitStack
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, cast
 
@@ -16,11 +19,11 @@ from openai4s.agent.actions import CodeCell, FinalizeAction, NativeToolBatch
 from openai4s.agent.engine import AgentEngine
 from openai4s.agent.models import EngineStep, Message, ModelReply
 
-from .boundary import EnvironmentStateProvider
+from .boundary import BoundaryCheckpoint, EnvironmentStateProvider
+from .continuation import BoundaryRestoreError, RestoreReport, fork, restore_session
 from .models import Episode, Trajectory
 from .recorder import TrajectoryRecorder
 from .rollout import RolloutSession
-
 
 if TYPE_CHECKING:
     from openai4s.storage.snapshots import WorkspaceCAS
@@ -37,6 +40,9 @@ class EpisodeReset:
     initial_artifacts: Mapping[str, str]
     config: Mapping[str, Any]
     budget: Mapping[str, Any]
+
+    branch_seed: int | None = None
+    rng: random.Random = field(default_factory=random.Random, compare=False, repr=False)
 
     def public_metadata(self) -> dict[str, Any]:
         """Return reset facts safe to include in a trajectory envelope."""
@@ -107,6 +113,28 @@ class RolloutEnvironment:
         self._resetting = False
         self._active: tuple[RolloutSession, EpisodeReset] | None = None
 
+        self._sessions: weakref.WeakSet[RolloutSession] = weakref.WeakSet()
+        self._branch_indices = itertools.count()
+
+    def fork_from_boundary(
+        self,
+        boundary: BoundaryCheckpoint,
+        *,
+        seed: int,
+        branch_index: int | None = None,
+        sampling_config: Mapping[str, Any] | None = None,
+    ) -> RolloutSession:
+        """Restore into a new local owner without changing the active Episode."""
+        return fork(
+            self,
+            boundary,
+            seed=seed,
+            branch_index=(
+                next(self._branch_indices) if branch_index is None else branch_index
+            ),
+            sampling_config=sampling_config,
+        )
+
     def reset(
         self,
         episode: Episode,
@@ -117,6 +145,7 @@ class RolloutEnvironment:
         budget: Mapping[str, Any] | None = None,
         max_turns: int | None = None,
         request_id: str | None = None,
+        _continuation: tuple[dict[str, Any], RestoreReport] | None = None,
     ) -> RolloutSession:
         """Create and reset one isolated rollout session."""
         with self._lock:
@@ -172,11 +201,26 @@ class RolloutEnvironment:
                     created_at=int(admitted["payload"]["episode"]["created_at"]),
                 )
             workspace = self._new_workspace()
+            seed = None
+            if _continuation is not None:
+                data, report = _continuation
+                seed = episode.metadata["branch_seed"]
+                cas = self._boundary_cas()
+                tree = cas.get_tree(data["tree_id"])
+                if tree["skipped"]:
+                    report.status = "partial"
+                    raise BoundaryRestoreError(
+                        report, "workspace contains skipped paths"
+                    )
+                cas.materialize(tree["tree_id"], workspace)
+                report.workspace_restored = True
             reset = EpisodeReset(
                 episode=episode,
                 reset_id=reset_id,
                 workspace=workspace,
                 workspace_id=workspace_id,
+                branch_seed=seed,
+                rng=random.Random(seed),
                 initial_artifacts=artifacts,
                 config=reset_config,
                 budget=reset_budget,
@@ -213,9 +257,22 @@ class RolloutEnvironment:
                 raise TypeError(
                     "engine factory must return an AgentEngine or a context manager yielding one"
                 )
+            if _continuation is not None and any(
+                engine is other.engine or engine.executor is other.engine.executor
+                for other in self._sessions
+            ):
+                raise ValueError("branch factory reused a live engine or executor")
             if self.close_engine is not None:
                 runtime_stack.callback(self.close_engine, engine)
-            provider = self.state_provider(engine) if self.state_provider else None
+            provider = (
+                self.state_provider(engine) if self.state_provider is not None else None
+            )
+            if (
+                _continuation is not None
+                and provider is not None
+                and any(provider is other.state_provider for other in self._sessions)
+            ):
+                raise ValueError("branch factory reused a live provider")
             if self.state_provider is not None and provider is None:
                 raise TypeError("state_provider returned no provider")
             recorder = TrajectoryRecorder(effective_episode, repository=self.repository)
@@ -236,6 +293,8 @@ class RolloutEnvironment:
             )
             session._environment = self
             session.state_provider = provider
+            session.rng = reset.rng
+            session.workspace = workspace
             session.reset(
                 messages,
                 max_turns=max_turns,
@@ -244,6 +303,23 @@ class RolloutEnvironment:
             )
             assert session.state is not None
             session.state.metadata["rl_reset"] = reset.public_metadata()
+            if _continuation is not None:
+                session.sink.parent_decision_id = episode.metadata["parent_decision_id"]
+                try:
+                    restore_session(session, data, report)
+                    if (
+                        workspace.is_symlink()
+                        or cas.capture(workspace)["tree_id"] != tree["tree_id"]
+                    ):
+                        report.workspace_restored = False
+                        report.status = "partial"
+                        raise BoundaryRestoreError(
+                            report, "runtime modified restored workspace"
+                        )
+                except BaseException:
+                    session.finish("failed")
+                    raise
+            self._sessions.add(session)
             with self._lock:
                 self._active = (session, reset)
                 self._runtime_stack = runtime_stack
@@ -565,9 +641,7 @@ class RolloutEnvironmentAdapter:
             "status": (
                 "not_started"
                 if state == "accepted"
-                else "recovery_required"
-                if state == "running"
-                else "already_terminal"
+                else "recovery_required" if state == "running" else "already_terminal"
             ),
             "can_resume": state == "accepted",
             "result_available": self._runs().result(request_id) is not None,

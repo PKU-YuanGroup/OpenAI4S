@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import inspect
+import random
 import threading
 from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Protocol, cast
 
 from openai4s.agent.engine import AgentEngine
@@ -20,9 +22,10 @@ from openai4s.agent.models import (
 
 from .agent_sink import TrajectoryEventSink
 from .boundary import BoundaryCheckpoint, EnvironmentStateProvider, capture
+from .budget import BudgetState, task_budget
+from .continuation import RestoreReport, check_reply_budget
 from .models import ExecutionEvent, RunReceipt, Trajectory
 from .recorder import TrajectoryRecorder
-
 
 if TYPE_CHECKING:
     from .environment import RolloutEnvironment
@@ -71,6 +74,9 @@ class RolloutSession:
             raise ValueError("request_id requires a receipt repository")
         self._environment: RolloutEnvironment | None = None
         self.state_provider: EnvironmentStateProvider | None = None
+        self.workspace: Path | None = None
+        self.rng: random.Random | None = None
+        self.restore_report: RestoreReport | None = None
         self._boundary_lock = threading.Lock()
         self._at_boundary = False
         self.engine = engine
@@ -193,6 +199,16 @@ class RolloutSession:
 
         return tuple(deepcopy(dict(tool)) for tool in self._pending_tools)
 
+    @property
+    def task_budget(self) -> BudgetState:
+        """Task limits and local usage, never reservations from an external ledger."""
+        return task_budget(self.recorder.snapshot(), self._state().max_turns)
+
+    def release(self, *, cleanup: bool = True) -> Trajectory:
+        if self._environment is None:
+            raise RuntimeError("session has no rollout environment")
+        return self._environment.release(self, cleanup=cleanup)
+
     def capture_boundary(self, name: str | None = None) -> BoundaryCheckpoint:
         """Freeze the next policy input after a successful, nonterminal step."""
         if not self._boundary_lock.acquire(blocking=False):
@@ -227,6 +243,8 @@ class RolloutSession:
         if self._finished:
             raise RuntimeError("rollout session is already finished")
         state = self._state()
+        if self.restore_report is not None:
+            check_reply_budget(self.task_budget, reply)
         used_cached_observation = False
         if observation is None:
             if self._pending_observation_turn == state.turn:
@@ -258,6 +276,10 @@ class RolloutSession:
         # merely to discover ``max_turns``.
         if not result.terminal and state.turn >= state.max_turns:
             result = replace(result, stop_reason="max_turns")
+        if not result.terminal and self.restore_report is not None:
+            remaining = self.task_budget
+            if any(remaining.remaining(k) == 0 for k in remaining.limits):
+                result = replace(result, stop_reason="budget_exhausted")
         if result.terminal:
             self._emit_finished(result)
         return result
@@ -457,9 +479,7 @@ async def _sample_async(
     callback = (
         async_callback
         if callable(async_callback)
-        else sampler.sample
-        if hasattr(sampler, "sample")
-        else sampler
+        else sampler.sample if hasattr(sampler, "sample") else sampler
     )
     try:
         parameters: Mapping[str, inspect.Parameter] = inspect.signature(

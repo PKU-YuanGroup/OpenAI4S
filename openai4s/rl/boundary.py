@@ -14,6 +14,7 @@ from openai4s.agent.progress_circuit import (
     circuit_from_state,
 )
 
+from .budget import task_budget
 from .models import Trajectory
 from .requests import canonical_json, decode_trajectory
 
@@ -60,6 +61,9 @@ class BoundaryCheckpoint:
             or any(segment.status == "open" for segment in prefix.segments)
         ):
             raise ValueError("expected a stable nonterminal decision boundary")
+        budget = task_budget(prefix, data["max_turns"])
+        if data["remaining_budget"] != {k: budget.remaining(k) for k in budget.limits}:
+            raise ValueError("inconsistent remaining budget")
         if data["mode"] not in {"explicit_state", "workspace"}:
             raise ValueError("unknown boundary mode")
         if (data["mode"] == "explicit_state") != isinstance(data["environment"], dict):
@@ -126,6 +130,8 @@ def capture(session: RolloutSession, name: str | None) -> BoundaryCheckpoint:
     workspace = owner._active[1].workspace
     if workspace.is_symlink():
         raise ValueError("cannot checkpoint a symlink workspace")
+    prefix = session.recorder.snapshot()
+    budget = task_budget(prefix, state.max_turns)
     tree = owner._boundary_cas().capture(workspace)
     return BoundaryCheckpoint(
         canonical_json(
@@ -141,10 +147,11 @@ def capture(session: RolloutSession, name: str | None) -> BoundaryCheckpoint:
                 "tools": session.current_tools,
                 "metadata": metadata,
                 "circuit": asdict(circuit),
-                "last_reply": asdict(state.last_reply)
-                if state.last_reply is not None
-                else None,
-                "prefix": session.recorder.snapshot().to_dict(),
+                "last_reply": (
+                    asdict(state.last_reply) if state.last_reply is not None else None
+                ),
+                "prefix": prefix.to_dict(),
+                "remaining_budget": {k: budget.remaining(k) for k in budget.limits},
             }
         )
     )
