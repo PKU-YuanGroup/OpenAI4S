@@ -45,6 +45,7 @@ from openai4s.storage.background_cell_branches import (
     background_cell_branches,
     moved_checkpoints,
 )
+from openai4s.storage.capabilities import is_copy_of_settings
 from openai4s.storage.delivery import json_sha256 as delivery_json_sha256
 from openai4s.storage.memories import MemoryLimitError
 from openai4s.storage.permissions import NetworkRuleRefused
@@ -2790,6 +2791,8 @@ class SessionPackageService:
                     branch_id=active_branch,
                     checkpoint_id=active_checkpoint,
                     expected_current_branch_id=new_root,
+                    # ``_import_policies`` has written those of the package.
+                    restore_settings=False,
                 )
             if any(active_workspace.iterdir()):
                 raise SessionPackageError(
@@ -4859,6 +4862,8 @@ class SessionPackageService:
                 continue
             requested = bool(item.get("enabled"))
             metadata = dict(item.get("metadata") or {})
+            if source_scope == "session" and is_copy_of_settings(metadata):
+                continue  # from an older release; Settings decide here
             metadata.update(
                 {
                     "imported": True,

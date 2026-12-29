@@ -5613,10 +5613,7 @@ class SessionRunner:
         )
         canonical_root = str(scope.get("root_frame_id") or root_frame_id)
         canonical_project = str(scope.get("project_id") or fallback_project)
-        if (
-            self.store.get_frame(canonical_root) is None
-            and self._existing_state(canonical_root) is None
-        ):
+        if self.store.get_frame(canonical_root) is None:
             raise GatewayError(404, "session not found")
         # Branch activation deliberately replaces SessionState before its
         # recovery/event tail has finished.  During that publication window
@@ -5662,6 +5659,12 @@ class SessionRunner:
                 TRUSTED_CAPTURE_BUSY,
             )
         try:
+            if self.store.get_frame(canonical_root) is None:
+                # Deleted since the look above, and the write would file under
+                # the fallback project. State in memory says nothing: `_state`
+                # makes it afresh for a session that is gone. From here on a
+                # deletion waits for the turn lock.
+                raise GatewayError(404, "session not found")
             # Keep the global lock order aligned with Cell execution:
             # turn_lock -> trusted-capture coordinator. Neither path may ever
             # take these two in the reverse order.
@@ -11585,7 +11588,11 @@ class SessionRunner:
                 )
                 continue
             try:
-                raw, problem = _pinned_image_bytes(self.store, pins)
+                raw, problem = _pinned_image_bytes(
+                    self.store,
+                    pins,
+                    single_user=not getattr(self.cfg, "team_mode", False),
+                )
                 if problem:
                     dropped.append({"name": name, **problem})
                     continue
@@ -17178,6 +17185,45 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     "owner_only",
                 )
 
+        def _team_require_body_scope(
+            self, frame_id: Any, project_id: Any = None
+        ) -> str | None:
+            """Authorize a write to where the request *body* says.
+
+            None of the path-matching team guards ever sees that: they match
+            on `sub`, and `sub` is just "/uploads". So a route that writes
+            where its body says asks here, before anything else about that
+            place can show in the answer, and asks about whatever the body
+            names: neither leaving the session out nor adding one skips the
+            check of the project.
+
+            Returns the session's canonical root, because ownership is
+            recorded per session and a child frame id would otherwise resolve
+            to nothing and check nothing; None when the project decided.
+            """
+
+            identity = getattr(self, "_team_identity", None)
+            if not frame_id:
+                # The rule, and the 404, of starting a session there.
+                if not team_policy.may_file_in_project(store, identity, project_id):
+                    raise GatewayError(404, "project not found")
+                return None
+            frame = store.get_frame(str(frame_id)) or {}
+            root = str(frame.get("root_frame_id") or frame_id)
+            if identity is not None and not team_policy.may_use_session(
+                store, identity, root
+            ):
+                # 404, like every other cross-session refusal here:
+                # which sessions exist is itself protected.
+                raise GatewayError(404, "session not found")
+            self._team_require_session_control(root)
+            if project_id and project_id != frame.get("project_id"):
+                # The write refuses a project that contradicts the session, but
+                # files under it when the session is deleted meanwhile.
+                if not team_policy.may_file_in_project(store, identity, project_id):
+                    raise GatewayError(404, "project not found")
+            return root
+
         def _team_identity_dict(self) -> dict | None:
             identity = getattr(self, "_team_identity", None)
             if identity is None:
@@ -18886,7 +18932,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     else None
                 ) or store.artifact_by_unique_filename(decoded_ident)
                 if meta:
-                    path = meta.get("path")
+                    # What its id would serve: the saved copy. The row's own
+                    # `path` is a live file, and not surely this session's.
+                    path = store.resolve_artifact_path(str(meta["artifact_id"]))
             else:
                 # ident may be an artifact_id OR a version_id — fall back to the
                 # version row so a historical version serves its OWN content_type
@@ -21587,7 +21635,9 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 # not inert: `_pinned_image_bytes` reads the bound version off
                 # disk and inlines it into this session's next prompt, so
                 # pinning a colleague's figure had the model describe it back.
-                if bound and not team_policy.may_use_session(
+                # An id that is no Artifact's is refused too, not let through as
+                # harmless: a version's id is one, and names a file as well.
+                if not team_policy.may_use_session(
                     store,
                     getattr(self, "_team_identity", None),
                     str(bound.get("root_frame_id") or ""),
@@ -23148,6 +23198,7 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                     raise GatewayError(400, "Agent Plan Key is not configured")
 
                 frame_id = str(body.get("frame_id") or "").strip() or None
+                self._team_require_body_scope(frame_id)
                 if frame_id:
                     _require_canonical_session_root(frame_id)
                     _require_session_writable(frame_id, "saving a DataPro query result")
@@ -23296,6 +23347,7 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 frame_id = None
                 if c["connector_id"] == datapro.CONNECTOR_ID:
                     frame_id = str(b.get("frame_id") or "").strip() or None
+                    self._team_require_body_scope(frame_id)
                     if frame_id:
                         _require_canonical_session_root(frame_id)
                         _require_session_writable(frame_id, "indexing a DataPro result")
@@ -23331,6 +23383,13 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                             frame_id=frame_id,
                             secrets=(secret_before, secret_after),
                         )
+                        if frame_id and store.get_frame(frame_id) is None:
+                            # Deleted while the provider answered, which moved
+                            # the row to `default`. `/datapro/search` keeps
+                            # nothing then either.
+                            if receipt and receipt.get("batch_id"):
+                                store.delete_datapro_index_batch(receipt["batch_id"])
+                            raise GatewayError(404, "session not found")
                         if receipt is not None:
                             result["index"] = receipt
                     self._json(result)
@@ -24193,29 +24252,10 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
 
         def _upload(self, b: dict) -> dict:
             try:
-                frame_id = b.get("frame_id")
-                if frame_id:
-                    frame = store.get_frame(str(frame_id)) or {}
-                    root = str(frame.get("root_frame_id") or frame_id)
-                    # The session is named in the *body*, so none of the
-                    # path-matching team guards ever saw this route: they
-                    # match on `sub`, and `sub` is just "/uploads". The only
-                    # check here was `_require_session_writable`, whose whole
-                    # body is the import-quarantine test -- so a member could
-                    # POST a colleague's frame id and write bytes into their
-                    # workspace and an artifact row into their session.
-                    #
-                    # Resolved to the canonical root first, because ownership
-                    # is recorded per session and a child frame id would
-                    # otherwise resolve to nothing and check nothing.
-                    identity = getattr(self, "_team_identity", None)
-                    if identity is not None and not team_policy.may_use_session(
-                        store, identity, root
-                    ):
-                        # 404, like every other cross-session refusal here:
-                        # which sessions exist is itself protected.
-                        raise GatewayError(404, "session not found")
-                    self._team_require_session_control(root)
+                root = self._team_require_body_scope(
+                    b.get("frame_id"), b.get("project_id")
+                )
+                if root is not None:
                     _require_session_writable(
                         root,
                         "uploading a Session Artifact",
@@ -24970,7 +25010,9 @@ def _sniff_image_mime(raw: bytes) -> str | None:
     return None
 
 
-def _pinned_image_bytes(store, pins: list) -> tuple[bytes | None, dict | None]:
+def _pinned_image_bytes(
+    store, pins: list, *, single_user: bool = False
+) -> tuple[bytes | None, dict | None]:
     """Read the exact artifact VERSION a pin was taken against.
 
     A pin is a statement about one picture: the user clicked a point on the
@@ -24996,8 +25038,13 @@ def _pinned_image_bytes(store, pins: list) -> tuple[bytes | None, dict | None]:
     # nothing can reconstruct which version they meant. Refusing them would
     # discard a user's pending pins on upgrade, so they keep the old
     # artifact-latest resolution -- the only case where "whatever it holds now"
-    # is still the best available answer.
+    # is still the best available answer. On a team server that holds only for
+    # an Artifact's own id: a pin stored on a version's id carries no binding
+    # either, and was never checked against its owner. Where one person owns
+    # every file there is no owner to check, and it names its picture.
     ident = version_id or str((head or {}).get("artifact_id") or "")
+    if not version_id and not single_user:
+        ident = str((store.get_artifact(ident) or {}).get("latest_version_id") or "")
     if not ident:
         return None, {"reason": "not_found"}
     path = store.resolve_artifact_path(ident)

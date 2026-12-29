@@ -41,6 +41,7 @@ from openai4s.compute import states
 from openai4s.compute.manager import (
     ComputeError,
     ComputeManager,
+    _stage_write,
     hold_collected_jobs,
 )
 from openai4s.config import Config
@@ -651,7 +652,7 @@ def test_a_job_that_was_never_sent_costs_nothing(
     if sandbox != "to be made":
         _rent(agent)
     before = agent.status({})["live"]
-    write = Path.write_text
+    write = _stage_write
 
     def short_of_it(*_args, **_kw):
         raise OSError(35, "Resource temporarily unavailable")
@@ -663,11 +664,10 @@ def test_a_job_that_was_never_sent_costs_nothing(
             )
         else:
             monkeypatch.setattr(
-                Path,
-                "write_text",
-                lambda path, *args, **kw: (
-                    short_of_it if path.name == "req.json" else write
-                )(path, *args, **kw),
+                "openai4s.compute.manager._stage_write",
+                lambda stage, name, data: (
+                    short_of_it if name == "req.json" else write
+                )(stage, name, data),
             )
 
     if sandbox == "expired":

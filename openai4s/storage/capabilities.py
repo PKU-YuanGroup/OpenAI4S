@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from collections.abc import Mapping
 from typing import Any, Callable, Iterable
 
 _SCOPES = frozenset({"global", "project", "session"})
@@ -44,6 +45,31 @@ def _decode_json(raw: Any, fallback: Any) -> Any:
         return json.loads(raw)
     except (TypeError, ValueError):
         return fallback
+
+
+def is_copy_of_settings(metadata: Any) -> bool:
+    """Whether a session's switch with this metadata is only a copy.
+
+    When it opened a checkpoint, an older release copied into the session what was
+    recorded there for everyone and for the project. A switch notes who set it, and
+    a copy has the note of its original: the Skill catalogue notes the Skill's
+    sidecar, the list of specialists ``web``. The menu of one session notes
+    ``session_menu``.
+    """
+
+    return isinstance(metadata, Mapping) and (
+        "sidecar_sha256" in metadata or metadata.get("source") == "web"
+    )
+
+
+def drop_copies_of_settings(connection: sqlite3.Connection) -> None:
+    """Remove such copies from every session (migration 54)."""
+
+    for rowid, encoded in connection.execute(
+        "SELECT rowid,metadata FROM capability_states WHERE scope='session'"
+    ).fetchall():
+        if is_copy_of_settings(_decode_json(encoded, {})):
+            connection.execute("DELETE FROM capability_states WHERE rowid=?", (rowid,))
 
 
 class CapabilityStateRepository:

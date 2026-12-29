@@ -1838,6 +1838,10 @@ class Store:
                         self._apply_network_rules_stored_form,
                     ),
                     53: ("execution_log_branch", self._apply_execution_log_branch),
+                    54: (
+                        "session_switch_copies",
+                        self._apply_session_switch_copies,
+                    ),
                 },
                 created=created,
                 scrubs=self._SCRUBBING_MIGRATIONS,
@@ -2002,6 +2006,17 @@ class Store:
             if not _is_duplicate_column(error):
                 raise
         record_background_cell_branches(conn)
+
+    def _apply_session_switch_copies(self, conn: sqlite3.Connection) -> None:
+        """Version 54: a session follows the switches of Settings again.
+
+        Opening a checkpoint left copies of them in the session, for Skills and
+        for specialists. They are removed. What was set for the session itself
+        stays (``storage.capabilities.is_copy_of_settings``).
+        """
+        from openai4s.storage.capabilities import drop_copies_of_settings
+
+        drop_copies_of_settings(conn)
 
     def _say_what_network_rules_became(self) -> None:
         """One line on stderr for what migration 52 did, when it did anything.

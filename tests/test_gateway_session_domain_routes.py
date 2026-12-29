@@ -309,9 +309,9 @@ def test_branch_activation_restores_checkpoint_projection_and_runtime_binding(
             runner.store.capability_state(
                 project_id="project-domain", session_id=frame_id
             ).is_enabled("skill", "branch-skill")
-            is False
+            is True
         )
-        # The conversation's rules belong to the session, not to a branch.
+        # Its switches and rules belong to the session, not to a branch.
         assert (
             runner.store.resolve_permission(
                 root_frame_id=frame_id,

@@ -2,10 +2,12 @@
 
 [中文说明](upgrading_zh.md)
 
-An install that is already on 1.0.4 reads "Upgrading to the release after
-1.0.4" before the first start of that release; its first open migrates schema
-52 to 53. An install that is already on 1.0.3 reads "Upgrading to 1.0.4" before the
-first start of 1.0.4; 1.0.4 adds no migration. An install that is already
+An install that is already on 1.0.4 reads "Upgrading to 1.0.5" before the
+first start of 1.0.5; its first open migrates schema 52 to 54. An install that
+is already on 1.0.3 reads "Upgrading to 1.0.4" before the first start of 1.0.4;
+1.0.4 adds no migration. One that goes straight to 1.0.5 reads that section and
+"Upgrading to 1.0.5", and its first open migrates schema 52 to 54 as well. An
+install that is already
 on 1.0.2 reads "Upgrading to 1.0.3" before the first start of 1.0.3; one
 that goes straight to 1.0.4 reads that section and "Upgrading to 1.0.4",
 and its first open migrates schema 45 to 52. An install that is already on 1.0.1 reads "Upgrading
@@ -30,14 +32,14 @@ fixed earlier release, which may not be the one just before it; "How a release
 tests the upgrade" at the end of this page says which data and which channel
 that covers and how to roll back.
 
-## Upgrading to the release after 1.0.4 (schema 52 → 53)
+## Upgrading to 1.0.5 (schema 52 → 54)
 
 Stop the daemon (`openai4s stop`, then check `openai4s status`) and copy the
 whole data directory while nothing is running, including any
 `openai4s.db-wal` or `openai4s.db-journal` file:
 
 ```bash
-cp -aH ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.4
+cp -aH ~/.openai4s ~/.openai4s-before-1.0.5
 ```
 
 If `~/.openai4s` is itself a symbolic link, `-H` makes `cp` copy the directory
@@ -47,12 +49,20 @@ that is not a backup.
 Where the data directory is, and what to back up for a container, is the same
 as in "Upgrading to 1.0.1" below.
 
-The first command that opens the database migrates it from schema 52 to 53.
-The migration records itself in `schema_migrations`:
+1.0.5 requires Python 3.11 or newer, as 1.0.4 does. For an existing PyPI
+installation, activate its environment and run
+`python -m pip install --upgrade "openai4s[science]==1.0.5"`. For a source
+checkout, `git fetch --tags && git checkout v1.0.5 && git submodule update --init third_party/OpenMHS`,
+then run `./setup.sh` again. The macOS app, the Linux and Windows packages
+and the container image bring their own Python.
+
+The first command that opens the database migrates it from schema 52 to 54.
+Each step records itself in `schema_migrations`:
 
 | Version | Adds |
 | --- | --- |
 | 53 | `execution_log_branch`: a nullable `execution_log.branch_id`, the branch on which a background Cell ran. In a session with more than one branch, a background Cell that an earlier release recorded gets it if another record says which branch that was (see "Background Cells and branches" below). Every other Cell keeps NULL. A checkpoint says up to which Cell it covers its branch, and that number is corrected for the Cells that moved. No other row is changed |
+| 54 | `session_switch_copies`: a session follows the Skill and specialist switches of Settings and of its project. Where opening a checkpoint has left copies of them in a session, the copies are removed. A switch that was set in the session's own options stays |
 
 As in every upgrade, the migration first copies the database, here to
 `openai4s.db.v52.bak`. Once the upgrade succeeds, the copy is renamed
@@ -60,14 +70,19 @@ As in every upgrade, the migration first copies the database, here to
 left. "Upgrading to 1.0.3" below says what it holds and when to delete it. It
 is the database alone, so it does not replace the copy you made above.
 
-Downgrade is unsupported: 1.0.4 refuses a schema 53 database with
-`future_schema` before it writes anything. To go back to 1.0.4, stop the new
-daemon, move the upgraded directory aside (keep it: it is the only copy of
+As after every upgrade, a session keeps its messages, files and Cells, but not
+its variables: OpenAI4S brings variables back only in the version in which their
+Cells ran. "Restore checkpoint" and opening another branch leave out those from
+before the upgrade. Run the Cells again to have them back.
+
+Downgrade is unsupported: 1.0.4 refuses a schema 54 database with
+`future_schema` before it writes anything. To go back to 1.0.4, stop 1.0.5,
+move the upgraded directory aside (keep it: it is the only copy of
 anything created after the upgrade) and restore the copy you made:
 
 ```bash
 mv ~/.openai4s ~/.openai4s-after-upgrade
-cp -a ~/.openai4s-before-upgrade-from-1.0.4 ~/.openai4s
+cp -a ~/.openai4s-before-1.0.5 ~/.openai4s
 ```
 
 If `~/.openai4s` is a symbolic link, leave it in place: rename the directory it
@@ -77,7 +92,7 @@ credentials and remote jobs are tied to the real path of the data directory.
 Install 1.0.4 again before anything opens the restored copy: for PyPI,
 `python -m pip install "openai4s[science]==1.0.4"`.
 
-Before you stop the new daemon, refresh the open jobs of sandbox providers
+Before you stop 1.0.5 for that, refresh the open jobs of sandbox providers
 (`byoc:*`), and cancel those that are still running. The copy knows nothing of a
 job that was submitted after it was made, while its sandbox goes on billing.
 
@@ -134,6 +149,33 @@ Four changes can need an edit in your own scripts:
 
 What else changes:
 
+- **Team servers.** Upgrade a server that several people share. In 1.0.4 a
+  signed-in member could write files into sessions and projects that are not
+  theirs, and elsewhere in the server's data directory. With the id of a
+  picture saved in someone else's session, they could also have the model read
+  it. An upload, and a DataPro result that the server keeps, now goes only into
+  a session the member controls, a project they could start a session in, or the
+  shared `default` project; an annotation goes only on a file they may see. If
+  an admin has listed members on `default`, or a guest has redeemed an invite
+  for it, anyone else who owns no session in it can no longer put files there.
+  Anything else is refused: 404 for what they cannot see, 403 `owner_only` for a
+  session they may only read. Uploads from the page, admins and single-user
+  installs work as before. The upgrade does not undo what was written before it:
+  the advisory for this release, on the
+  [security page](https://github.com/PKU-YuanGroup/OpenAI4S/security/advisories),
+  tells an admin what to look for.
+- **Compute providers from someone else.** The helper process of a sandbox
+  provider (`byoc:*`) may write only in a folder that it shares with the daemon.
+  Up to 1.0.4 the daemon trusted what it found in there. A provider that you had
+  installed from somebody else, or a package that it uses, could leave a link in
+  that folder, and the daemon then read or wrote the file that the link led to. On
+  macOS it could also put a link in the place of the folder itself, and the next
+  helper then worked in the folder that the link led to. Neither follows such a
+  link any more. The providers that come with OpenAI4S leave no links there, and
+  you use them as before.
+- **A file asked for by name.** `GET /api/v1/artifacts/{name}` and
+  `/preview/{name}` return the latest saved version, as they do for an id. 1.0.4
+  returned the file as it stood in the workspace at that moment.
 - **The daemon no longer stops answering.** In 1.0.4 and earlier, uploading a
   file could stop it for good when, at the same moment, a session was created,
   deleted, or used for the first time since the daemon had started, or a project
@@ -328,10 +370,7 @@ What else changes:
   restored: neither "Restore checkpoint" nor a switch to the branch brought any
   variable of the session back. A Cell that used the same name could be marked out
   of date. The agent was told that a background Cell of yours had run in the kernel
-  that it shares with you. None of this happens now. A checkpoint that an earlier
-  release made still has the old steps, so the variables can be lost once more
-  after the upgrade. The next Cell or message on a branch makes a new checkpoint,
-  and so does a switch away from it. One thing is as before: a Cell that calls
+  that it shares with you. None of this happens now. One thing is as before: a Cell that calls
   `host.exec_background` and also assigns a variable, such as `job = ...` or
   `code = ...`, or has an import, a `def` or a `for` loop, is not run again, and a
   branch with such a Cell does not get its variables back. Print the id instead of
@@ -560,6 +599,25 @@ What else changes:
   .jpeg, .gif or .svg, within the usual size limits; other files are listed by
   name. The Markdown form calls each Cell by its number in the Notebook; on a
   branch, 1.0.4 counted them from 1.
+- **Check the permission rules of sessions in which you have switched branches.**
+  Up to 1.0.4, opening another branch of a session, also with "Branch from this
+  question", replaced the session's own permission rules with the ones saved in
+  that branch's last checkpoint. An allow that you had revoked since was in force
+  again, and a deny that you had added since was gone. Project and global rules
+  were not affected. Switching branches now leaves the rules alone; only a revert
+  to a checkpoint brings back the rules of that time. The upgrade does not correct
+  rules that a switch has already replaced: open each such session and go through
+  "This conversation" in Settings → Permissions.
+- **Skills and specialists follow Settings in every session.** Up to 1.0.4,
+  opening another branch of a session, or going back to a checkpoint, copied into
+  the session the switches that the checkpoint had on record. From then on, turning
+  one of those Skills or specialists on or off in Settings did not reach that
+  session, and Settings did not show it. Only those whose switch had been used
+  before were affected. Now a change of branch leaves every switch alone, and a
+  revert brings back only what was set for the session itself. The upgrade removes
+  the copies, in imported sessions too. It cannot bring back a choice from a
+  session's own options that a change of branch had replaced: if you had turned a
+  specialist off for one session, look at "Specialist" in its options.
 - **Switching branches and back.** A branch that you come back to is now as you
   left it. In 1.0.4, opening a branch went back to its last Cell or message. Files
   that an upload, or a refresh or cancel of a remote job, had added after that were
@@ -581,7 +639,9 @@ What else changes:
   each file there is a new copy with a new time, and a full path leads to the folder
   of the old branch. The page names the variables, and the files that were changed,
   went or came. Run the Cells again to have them back, and once more after each
-  later restart or switch: "Restore checkpoint" does not bring them back either. As
+  later restart or switch: "Restore checkpoint" does not bring them back either.
+  That is so also when you have corrected a data file and run the Cell that reads
+  it again; 1.0.4 could restore the variables there. As
   before, a value can come back different when a Cell read something that OpenAI4S
   does not compare: a file outside the session's folder, one that a library opens
   without Python, as RDKit and `sqlite3` do, one that another thread of the Cell
@@ -676,6 +736,10 @@ What else changes:
   when one of them was deleted. `dimensions.workspace` counts the changed ones,
   and `dimensions.artifacts.missing` names the deleted ones. `checkpoint_id` can
   be a checkpoint that the switch has just taken.
+  `dimensions.capabilities` and `dimensions.permissions` answer `applied: false`,
+  because a switch changes neither. In `POST /frames/{fid}/revert/preview`,
+  `capabilities` names only the Skills and specialists that were turned on or off
+  for the session itself.
   `GET` and `POST /artifacts/{id}/reproduction` have a new field,
   `script_outdated`. It is `true` when the stored `script` can have wrong values
   because of the Cells it was made from; `cells` has the right ones.
