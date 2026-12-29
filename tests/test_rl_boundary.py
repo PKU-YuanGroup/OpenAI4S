@@ -353,3 +353,71 @@ def test_partial_cost_row_cannot_stand_in_for_measured_usage(tmp_path):
         root.capture_boundary()
     root.finish()
     root.release()
+
+
+def test_compact_suffix_and_materialized_view_are_distinct(tmp_path):
+    from openai4s.rl import RewardAnnotation
+
+    env = environment(tmp_path)
+    root = start(env)
+    root.step(ModelReply(content="shared-only"))
+    b = root.capture_boundary()
+    other = root.capture_boundary()
+    root.step(ModelReply(content="never exported"))
+    root.finish()
+    root.release()
+    a = env.fork_from_boundary(b, seed=42, sampling_config={"temperature": 0.4})
+    a.run(lambda obs: ModelReply(content="fresh"))
+    a.recorder.add_reward(
+        RewardAnnotation("score", a.recorder.episode.episode_id, 1, "test", "v1", 2)
+    )
+    suffix = a.release()
+    before = suffix.canonical_json()
+    compact = b.export_suffix(suffix)
+    assert "shared-only" not in compact and "never exported" not in compact
+    assert b.load_suffix(compact).canonical_json() == before
+    with pytest.raises(ValueError, match="does not belong"):
+        other.load_suffix(compact)
+    changed = json.loads(compact)
+    changed["suffix"]["observations"][0]["shared_messages"] = 0
+    with pytest.raises(ValueError, match="prompt"):
+        b.load_suffix(json.dumps(changed))
+    full = b.materialize(suffix)
+    assert full.episode.metadata["shared_decisions"] == 1
+    assert full.episode.metadata["sampling_config"] == {"temperature": 0.4}
+    assert [d.turn for d in full.decisions] == [0, 1, 2]
+    assert [e.sequence for e in full.execution_events] == list(
+        range(1, len(full.execution_events) + 1)
+    )
+    assert full.execution_events[-1].payload["turns"] == 3
+    assert len(full.rewards) == 1 and len(full.costs) == 3
+    assert "never exported" not in full.canonical_json()
+    assert suffix.canonical_json() == before and len(suffix.costs) == 2
+    with pytest.raises(ValueError, match="does not belong"):
+        b.materialize(full)
+
+
+def test_nested_boundaries_require_ancestors(tmp_path):
+    env = environment(tmp_path)
+    root = start(env)
+    root.step(ModelReply(content="first"))
+    first = root.capture_boundary()
+    a = env.fork_from_boundary(first, seed=1)
+    a.step(ModelReply(content="second"))
+    second = a.capture_boundary()
+    b = env.fork_from_boundary(second, seed=2)
+    b.run(lambda obs: ModelReply(content="third"))
+    suffix = b.release()
+    assert suffix.episode.metadata["root_episode_id"] == "parent"
+    with pytest.raises(ValueError, match="ancestor"):
+        second.materialize(suffix)
+    full = second.materialize(suffix, ancestors={first.boundary_id: first})
+    assert full.episode.metadata["shared_decisions"] == 2
+    assert [d.assistant_message["content"] for d in full.decisions] == [
+        "first",
+        "second",
+        "third",
+    ]
+    for session in (a, root):
+        session.finish()
+        session.release()

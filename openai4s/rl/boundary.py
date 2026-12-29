@@ -6,7 +6,7 @@ import json
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Mapping, Protocol
 
 from openai4s.agent.progress_circuit import (
     METADATA_KEY,
@@ -82,6 +82,105 @@ class BoundaryCheckpoint:
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = json.loads(self._json)
         return data
+
+    def _check_suffix(self, suffix: Trajectory) -> None:
+        parent = self.prefix
+        episode = suffix.episode
+        if (
+            episode.parent_episode_id != parent.episode.episode_id
+            or episode.metadata.get("boundary_id") != self.boundary_id
+            or episode.metadata.get("parent_decision_id")
+            != parent.decisions[-1].decision_id
+            or "shared_decisions" in episode.metadata
+        ):
+            raise ValueError("suffix does not belong to this boundary")
+
+    def export_suffix(self, suffix: Trajectory) -> str:
+        """Compact export. Do not repeat the boundary prompt in each observation."""
+        self._check_suffix(suffix)
+        frozen = self.to_dict()
+        records = suffix.to_dict()
+        for observation in records["observations"]:
+            messages = observation["messages"]
+            shared = 0
+            for old, new in zip(frozen["messages"], messages):
+                if canonical_json(old) != canonical_json(new):
+                    break
+                shared += 1
+            observation["shared_messages"] = shared
+            observation["messages"] = messages[shared:]
+            if canonical_json(observation.get("tools", [])) == canonical_json(
+                frozen["tools"]
+            ):
+                observation.pop("tools", None)
+                observation["shared_tools"] = True
+        return canonical_json({"suffix": records})
+
+    def load_suffix(self, payload: str | bytes) -> Trajectory:
+        """Rehydrate a native suffix, verifying the exact sampled prompts."""
+        from .agent_sink import _prompt_hash
+
+        frozen = self.to_dict()
+        records = json.loads(payload)["suffix"]
+        for observation in records["observations"]:
+            count = observation.pop("shared_messages")
+            if type(count) is not int or not 0 <= count <= len(frozen["messages"]):
+                raise ValueError("invalid shared message count")
+            observation["messages"] = (
+                frozen["messages"][:count] + observation["messages"]
+            )
+            if observation.pop("shared_tools", False):
+                observation["tools"] = frozen["tools"]
+        suffix = decode_trajectory(records)
+        self._check_suffix(suffix)
+        prompts = {
+            o.observation_id: _prompt_hash(o.messages, o.tools)
+            for o in suffix.observations
+        }
+        if any(
+            prompts.get(d.observation_id) != d.prompt_hash for d in suffix.decisions
+        ):
+            raise ValueError("suffix prompt does not match decision")
+        return suffix
+
+    def materialize(
+        self,
+        suffix: Trajectory,
+        *,
+        ancestors: Mapping[str, BoundaryCheckpoint] | None = None,
+    ) -> Trajectory:
+        """Read-only full view; retain source IDs, rebase turns and event sequence."""
+        self._check_suffix(suffix)
+        prefix = self.prefix
+        previous = prefix.episode.metadata.get("boundary_id")
+        if previous is not None:
+            if ancestors is None or previous not in ancestors:
+                raise ValueError("missing ancestor boundary")
+            prefix = ancestors[previous].materialize(prefix, ancestors=ancestors)
+        history = prefix.to_dict()
+        view = suffix.to_dict()
+        episode = view["episode"]
+        shared = len(prefix.decisions)
+        episode["metadata"]["shared_decisions"] = shared
+        for decision in view["decisions"]:
+            decision["turn"] += shared
+        for event in view["execution_events"]:
+            if event["kind"] == "episode.finished":
+                event["payload"]["turns"] += shared
+        for key in (
+            "observations",
+            "decisions",
+            "segments",
+            "execution_events",
+            "rewards",
+            "costs",
+        ):
+            for record in history[key]:
+                record["episode_id"] = episode["episode_id"]
+            view[key] = history[key] + view[key]
+        for sequence, event in enumerate(view["execution_events"], start=1):
+            event["sequence"] = sequence
+        return decode_trajectory(view)
 
     def save(self, path: str | Path) -> None:
         from openai4s.storage.snapshots import WorkspaceCAS
