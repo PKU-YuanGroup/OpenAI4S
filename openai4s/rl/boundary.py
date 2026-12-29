@@ -64,8 +64,10 @@ class BoundaryCheckpoint:
         budget = task_budget(prefix, data["max_turns"])
         if data["remaining_budget"] != {k: budget.remaining(k) for k in budget.limits}:
             raise ValueError("inconsistent remaining budget")
-        if data["mode"] not in {"explicit_state", "workspace"}:
+        if data["mode"] not in {"explicit_state", "workspace", "kernel_replay"}:
             raise ValueError("unknown boundary mode")
+        if (data["mode"] == "kernel_replay") != isinstance(data.get("kernel"), dict):
+            raise ValueError("inconsistent kernel state")
         if (data["mode"] == "explicit_state") != isinstance(data["environment"], dict):
             raise ValueError("inconsistent environment state")
 
@@ -130,6 +132,11 @@ def capture(session: RolloutSession, name: str | None) -> BoundaryCheckpoint:
     workspace = owner._active[1].workspace
     if workspace.is_symlink():
         raise ValueError("cannot checkpoint a symlink workspace")
+    mode = "explicit_state" if provider is not None else "workspace"
+    kernel = None
+    if session.kernel_replay is not None:
+        kernel = session.kernel_replay.capture(workspace)
+        mode = "kernel_replay"
     prefix = session.recorder.snapshot()
     budget = task_budget(prefix, state.max_turns)
     tree = owner._boundary_cas().capture(workspace)
@@ -138,7 +145,8 @@ def capture(session: RolloutSession, name: str | None) -> BoundaryCheckpoint:
             {
                 "boundary_id": "boundary-" + uuid.uuid4().hex,
                 "name": name,
-                "mode": "explicit_state" if provider is not None else "workspace",
+                "mode": mode,
+                "kernel": kernel,
                 "tree_id": tree["tree_id"],
                 "environment": explicit,
                 "turn": state.turn,

@@ -29,6 +29,7 @@ from .recorder import TrajectoryRecorder
 
 if TYPE_CHECKING:
     from .environment import RolloutEnvironment
+    from .kernel_replay import KernelReplay
 
 
 class PolicySampler(Protocol):
@@ -74,6 +75,7 @@ class RolloutSession:
             raise ValueError("request_id requires a receipt repository")
         self._environment: RolloutEnvironment | None = None
         self.state_provider: EnvironmentStateProvider | None = None
+        self.kernel_replay: KernelReplay | None = None
         self.workspace: Path | None = None
         self.rng: random.Random | None = None
         self.restore_report: RestoreReport | None = None

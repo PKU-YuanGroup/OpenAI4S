@@ -50,6 +50,28 @@ def restore_session(
 ) -> None:
     state = session._state()
     provider = session.state_provider
+    binding = session.kernel_replay
+    if data["mode"] == "kernel_replay":
+        if binding is None or session.workspace is None:
+            report.kernel_restored = False
+            report.status = "unsupported"
+            raise BoundaryRestoreError(report, "no kernel replay binding")
+        if not data["kernel"]["recipe"]["steps"] and any(
+            d["action"]["type"] == "code_cell" for d in data["prefix"]["decisions"]
+        ):
+            report.kernel_restored = False
+            report.status = "partial"
+            raise BoundaryRestoreError(report, "missing replay history for prior cells")
+        binding.restore(
+            data["kernel"], session.workspace, session.recorder.episode, report
+        )
+    elif data["mode"] == "workspace" and (
+        binding is not None
+        or any(d["action"]["type"] == "code_cell" for d in data["prefix"]["decisions"])
+    ):
+        report.kernel_restored = False
+        report.status = "partial"
+        raise BoundaryRestoreError(report, "workspace does not recover kernel state")
     if data["mode"] == "explicit_state":
         report.environment_restored = False
         if provider is None:
@@ -172,6 +194,7 @@ def fork(
         repository=environment.repository,
         workspace_root=environment.workspace_root,
         state_provider=environment.state_provider,
+        kernel_replay=environment.kernel_replay,
         close_engine=environment.close_engine,
         interrupt_engine=environment.interrupt_engine,
     )

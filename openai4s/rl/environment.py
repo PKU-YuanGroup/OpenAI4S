@@ -28,6 +28,8 @@ from .rollout import RolloutSession
 if TYPE_CHECKING:
     from openai4s.storage.snapshots import WorkspaceCAS
 
+    from .kernel_replay import KernelReplay
+
 
 @dataclass(frozen=True)
 class EpisodeReset:
@@ -82,6 +84,7 @@ class RolloutEnvironment:
         workspace_root: str | Path | None = None,
         default_max_turns: int = 32,
         state_provider: Callable[[AgentEngine], EnvironmentStateProvider] | None = None,
+        kernel_replay: Callable[[AgentEngine], KernelReplay] | None = None,
         close_engine: Callable[[AgentEngine], None] | None = None,
         interrupt_engine: Callable[[AgentEngine], None] | None = None,
     ) -> None:
@@ -92,6 +95,9 @@ class RolloutEnvironment:
         ):
             raise ValueError("default_max_turns must be a non-negative integer")
         self.default_max_turns = default_max_turns
+        if state_provider is not None and kernel_replay is not None:
+            raise ValueError("choose either explicit state or kernel replay")
+        self.kernel_replay = kernel_replay
         self.state_provider = state_provider
         self.engine_factory = engine_factory
         self.close_engine = close_engine
@@ -275,6 +281,21 @@ class RolloutEnvironment:
                 raise ValueError("branch factory reused a live provider")
             if self.state_provider is not None and provider is None:
                 raise TypeError("state_provider returned no provider")
+            replay = (
+                self.kernel_replay(engine) if self.kernel_replay is not None else None
+            )
+            if self.kernel_replay is not None and replay is None:
+                raise TypeError("kernel_replay returned no binding")
+            if (
+                _continuation is not None
+                and replay is not None
+                and any(
+                    other.kernel_replay is not None
+                    and other.kernel_replay.orchestrator is replay.orchestrator
+                    for other in self._sessions
+                )
+            ):
+                raise ValueError("branch factory reused a live kernel orchestrator")
             recorder = TrajectoryRecorder(effective_episode, repository=self.repository)
             recorder.owner_id = owner_id
             if request_id is not None:
@@ -293,6 +314,7 @@ class RolloutEnvironment:
             )
             session._environment = self
             session.state_provider = provider
+            session.kernel_replay = replay
             session.rng = reset.rng
             session.workspace = workspace
             session.reset(
