@@ -119,7 +119,7 @@ host.save_artifact(plot(frames))             # ……上下文里只留 "<DataFr
 | **数据与检索** | 十个规范化公共数据库连接器（Zenodo · UniProt · RCSB PDB · Ensembl · ChEMBL · PubChem · arXiv · OpenAlex · STRING · BindingDB），外加三个由开关管控的数据源（ClinVar · PubMed · ClinicalTrials.gov），记录自带来源与时间 · 覆盖其中三个的每日金丝雀 · 以 Agent Plan Key 授权的**豆包搜索 Custom 版**作为联网搜索主选 · 可调整顺序的备用引擎：Tavily、You.com、内置免密钥引擎，以及需手动开启的匿名 Parallel、需 Key 的 SpecStream 和 TinyFish · 使用独立 Key 的 Ollama 联网搜索与抓取 · 托管的 DataPro 专业数据集检索 |
 | **实验室** | 自动发现的 OpenMHS 子模块 · 按 MHS/MCP 分组、带实时状态、急停锁存与回执图表的实验室标签页 · 799 台设备的设备市场（315 台硬件设备跑在 fake 后端上，484 个仿真；其中 221 个还可以跑在真实上游模拟器上）· `openai4s lab`（`setup`、`add`、`remove`、`search`、`show`、`list`、`status`、`up`、`down`、`reset`）· 自动维护的 **OpenMHS Lab** 项目 |
 | **工作台** | 实时流式 · Action Timeline · 默认只读的 Notebook · 分支 fork/激活/revert · 带明确 Partial/Failed 状态的验证式恢复 · 锁定到所指版本的 `@file` 引用 · 2D 化学/基因组/序列/MSA/LaTeX 渲染器 · Markdown 与 `.ipynb` 导出 |
-| **Agentic RL** | [决策边界捕获与独立续跑](openai4s/rl/README_zh.md#决策边界检查点与独立续跑) · 外部 Trainer 驱动真实的 Agent 循环 · 只追加的 Science Trajectory 记录 · 确定性 JSON/JSONL/ATIF（Harbor ATIF-v1.8）导出并带字节哈希 · 逐决策训练样本（含 prompt token ID 与 loss mask）· verifier、cost、准入与预算账本与执行事实分离 |
+| **Agentic RL** | 外部 Trainer 驱动真实的 Agent 循环 · 只追加的 Science Trajectory 记录 · 确定性 JSON/JSONL/ATIF（Harbor ATIF-v1.8）导出并带字节哈希 · 逐决策训练样本（含 prompt token ID 与 loss mask）· verifier、cost、准入与预算账本与执行事实分离 |
 | **共享与可移植** | 经由你自己运行的 relay 的只读会话共享 · 隔离的可移植 Session 包 · 可选的、接到同一批内核上的 Jupyter KernelSpec 桥 |
 | **运维、安全与发布** | `/api/v1` 与启动凭据 · Seatbelt/bubblewrap 沙箱适配器，降级与 fail-closed 状态显式呈现 · 无人值守时默认拒绝的持久审批 · 脱敏诊断 · 可撤销遥测 · 环境即事务 · 跑在真实 Store、内核与 dispatcher 上的 13 workflow/46 case 基准 · 公开前先验证产物的分阶段发布流水线 |
 
