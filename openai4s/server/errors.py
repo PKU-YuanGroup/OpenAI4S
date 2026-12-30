@@ -229,6 +229,22 @@ def _secret_store_unavailable(exc: BaseException) -> bool:
     return isinstance(exc, SecretStoreUnavailable)
 
 
+#: What a request is told that needs a checkpoint which cannot be read. Its id, and
+#: that of the damaged one, are in the log.
+CHECKPOINT_UNREADABLE_CODE = "checkpoint_unreadable"
+CHECKPOINT_UNREADABLE_MESSAGE = (
+    "a checkpoint that this needs cannot be read, because its record or an earlier "
+    "one that it builds on is damaged or missing; the session can go on, and its next "
+    "checkpoint does not need that one"
+)
+
+
+def _checkpoint_unreadable(exc: BaseException) -> bool:
+    from openai4s.storage.checkpoint_deltas import CheckpointUnreadable
+
+    return isinstance(exc, CheckpointUnreadable)
+
+
 #: What an unknown failure is allowed to say on a record that outlives the
 #: request. It says nothing about *this* failure on purpose: the pair
 #: (`surface`, `error_class`) is the identity, and the message is the part that
@@ -522,6 +538,12 @@ def public_exception(
             "code": "secret_store_unavailable",
         }
         return _enriched(body, 503, request_id), 503
+    if _checkpoint_unreadable(exc):
+        body = {
+            "error": CHECKPOINT_UNREADABLE_MESSAGE,
+            "code": CHECKPOINT_UNREADABLE_CODE,
+        }
+        return _enriched(body, 409, request_id), 409
     status = int(status)
     payload = {
         "error": INTERNAL_ERROR_MESSAGE,

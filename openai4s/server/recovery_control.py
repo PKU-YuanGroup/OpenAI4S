@@ -24,6 +24,7 @@ from openai4s.kernel.recovery import (
     RecoveryRecipe,
     RecoveryStep,
 )
+from openai4s.storage.checkpoint_deltas import CheckpointUnreadable
 from openai4s.storage.snapshots import revert_recovery_setting_key
 
 _STATUSES = frozenset(
@@ -263,12 +264,15 @@ class RecoveryControlService:
         branch = self.store.get_session_branch(branch_id)
         if branch is not None and branch.get("root_frame_id") != root_frame_id:
             raise PermissionError("branch belongs to another session")
-        checkpoint = (
-            self.store.get_session_checkpoint(branch.get("head_checkpoint_id"))
-            if branch and branch.get("head_checkpoint_id")
-            else None
-        )
-        restorable, unavailable = _restorable(checkpoint)
+        try:
+            checkpoint = (
+                self.store.get_session_checkpoint(branch.get("head_checkpoint_id"))
+                if branch and branch.get("head_checkpoint_id")
+                else None
+            )
+            restorable, unavailable = _restorable(checkpoint)
+        except CheckpointUnreadable as error:
+            checkpoint, restorable, unavailable = None, False, str(error)
         if restorable:
             try:
                 tree_exists = self._workspace_tree_exists(

@@ -299,7 +299,7 @@ contract.
   error", "code": "internal_error", "status", "request_id"}`, and the original
   goes to the redacted `unhandled_exception` diagnostic that
   `diagnostics.build_bundle` collects. A `GatewayError`'s message is
-  author-written and is passed through unchanged. Two kinds are
+  author-written and is passed through unchanged. Three kinds are
   known rather than unhandled: a secret broker that failed closed (no
   keychain, libsecret or DPAPI, and no environment backend) answers `503`
   with `"code": "secret_store_unavailable"` and a fixed sentence naming the
@@ -309,6 +309,10 @@ contract.
   "execution_cancelled"`. One that waited while the session switched to another
   branch is refused with `409 branch_changed`. A message or a Cell that was
   cancelled there is answered `200`, and its result says `status: "cancelled"`.
+  The third is a checkpoint that cannot be read, because an earlier one that it
+  builds on, or its own record of what changed since, is damaged or missing: `409`
+  with `"code": "checkpoint_unreadable"`. The session itself goes on, and its next
+  checkpoint does not need the damaged one.
   Quote `request_id` in a support report: it is this daemon's own correlation
   id, never an upstream provider's.
 - Some handlers still return errors **inside a 200 body** instead of an error

@@ -12,6 +12,7 @@ position, and checkpoint cursor key.
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Protocol, TypeVar
 
@@ -19,7 +20,9 @@ from typing import Any, Protocol, TypeVar
 class BranchProjectionStore(Protocol):
     def get_session_branch(self, branch_id: str) -> dict[str, Any] | None: ...
 
-    def get_session_checkpoint(self, checkpoint_id: str) -> dict[str, Any] | None: ...
+    def session_checkpoint_outlines(
+        self, root_frame_id: str
+    ) -> dict[str, dict[str, Any]]: ...
 
 
 Record = TypeVar("Record", bound=Mapping[str, Any])
@@ -83,16 +86,8 @@ def project_branch_records(
     local_cache: dict[str, list[Record]] = {}
     checkpoint_cache: dict[str, tuple[list[Record], int | None]] = {}
     get_branch = getattr(store, "get_session_branch", None)
-    read_checkpoint = getattr(store, "get_session_checkpoint", None)
-    checkpoint_rows: dict[str, dict[str, Any] | None] = {}
+    get_checkpoint = _checkpoint_reader(store, root_frame_id)
     warming: set[str] = set()
-
-    def get_checkpoint(checkpoint_id: str) -> dict[str, Any] | None:
-        # Checkpoints are immutable, and each one was read twice per call (as
-        # itself, then again as its child's parent). One read each.
-        if checkpoint_id not in checkpoint_rows:
-            checkpoint_rows[checkpoint_id] = read_checkpoint(checkpoint_id)
-        return checkpoint_rows[checkpoint_id]
 
     def warm_parent_chain(checkpoint_id: str) -> None:
         """Project a checkpoint's ancestors oldest-first, without recursion.
@@ -245,7 +240,7 @@ def project_branch_records(
         checkpoint_cache[checkpoint_id] = result
         return (list(result[0]), result[1])
 
-    if not callable(get_branch) or not callable(read_checkpoint):
+    if not callable(get_branch) or get_checkpoint is None:
         if branch_id != root_frame_id:
             raise ValueError("branch projection requires checkpoint repository access")
         return segment(branch_id, after=None, upto=as_of)
@@ -281,6 +276,24 @@ def project_branch_records(
         if str(head.get("branch_id") or "") != branch_id:
             resume = None  # where the branch began
     return [*base, *segment(branch_id, after=resume, upto=as_of)]
+
+
+def _checkpoint_reader(
+    store: Any, root_frame_id: str
+) -> Callable[[str], Mapping[str, Any] | None] | None:
+    """Reads where a checkpoint of the session stands; None if the store cannot.
+
+    A projection asks for each of its checkpoints twice, as itself and as the parent
+    of the next one, and they do not change. So they are read once, and all of them
+    together when the store can leave out the state that they hold.
+    """
+
+    read_outlines = getattr(store, "session_checkpoint_outlines", None)
+    if callable(read_outlines):
+        outlines = functools.cache(lambda: read_outlines(root_frame_id))
+        return lambda checkpoint_id: outlines().get(checkpoint_id)
+    read_one = getattr(store, "get_session_checkpoint", None)
+    return functools.cache(read_one) if callable(read_one) else None
 
 
 def _required_text(name: str, value: Any) -> str:

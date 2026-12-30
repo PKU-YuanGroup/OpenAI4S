@@ -940,10 +940,11 @@ def test_the_105_section_matches_the_migration_it_describes():
     named for schema 52 and kept as `openai4s.db.pre-upgrade.bak`, and 1.0.4
     refuses the upgraded database with `future_schema`. The install pins name
     1.0.5 and the 1.0.4 it rolls back to. Variables do not outlive the upgrade,
-    because a checkpoint asks for the version in which its Cells ran."""
+    because a checkpoint asks for the version in which its Cells ran. The section
+    after it starts at the schema at which this one ends."""
     from openai4s.kernel.recovery import BootstrapManifest
     from openai4s.server.recovery_recipe import build_recovery_recipe
-    from openai4s.storage.migrations import SCHEMA_VERSION, FutureSchemaError
+    from openai4s.storage.migrations import FutureSchemaError
 
     ran_in = BootstrapManifest(
         language="python",
@@ -968,12 +969,12 @@ def test_the_105_section_matches_the_migration_it_describes():
             re.M,
         )
     }
-    assert SCHEMA_VERSION == max(registered)
+    assert "(schema 54 → " in AFTER_105_EN and "（schema 54 → " in AFTER_105_ZH
     assert _migration_keeps_its_backup_on_success()
     english = " ".join(_section(UPGRADING, TO_105_EN).split())
     chinese = " ".join(_section(UPGRADING_ZH, TO_105_ZH).split())
     for text in (english, chinese):
-        for number in range(53, SCHEMA_VERSION + 1):
+        for number in (53, 54):
             assert f"| {number} | `{registered[number]}`" in text, number
         assert "`openai4s.db.v52.bak`" in text
         assert "`openai4s.db.pre-upgrade.bak`" in text
@@ -983,6 +984,53 @@ def test_the_105_section_matches_the_migration_it_describes():
         assert 'python -m pip install --upgrade "openai4s[science]==1.0.5"' in text
         assert "git checkout v1.0.5" in text
         assert 'python -m pip install "openai4s[science]==1.0.4"' in text
+    assert "but not its variables" in english
+    assert "但变量不会保留" in chinese
+    assert "Downgrade is unsupported" in english
+    assert "不支持降级" in chinese
+    assert "refuses a schema 54 database" in english
+    assert "遇到 schema 54 的数据库" in chinese
+
+
+# -- upgrading to the release after 1.0.5 (schema 54 → 55) ---------------------
+
+AFTER_105_EN = "## Upgrading to the release after 1.0.5 (schema 54 → 55)"
+AFTER_105_ZH = "## 升级到 1.0.5 之后的版本（schema 54 → 55）"
+
+
+def test_the_section_after_105_matches_the_migration_it_describes():
+    """Each claim is read from the code that makes it true: the table has the
+    step that the Store registers for 55, the copy that the migration makes is
+    named for schema 54 and kept as `openai4s.db.pre-upgrade.bak`, and 1.0.5
+    refuses the upgraded database with `future_schema`. The way back installs
+    1.0.5 again. What the section says of checkpoints names the column and
+    the code that the code has."""
+    from openai4s.server.errors import CHECKPOINT_UNREADABLE_CODE
+    from openai4s.storage.migrations import SCHEMA_VERSION, FutureSchemaError
+
+    registered = {
+        int(number): name
+        for number, name in re.findall(
+            r'^\s*(\d+): \(\s*"([a-z0-9_]+)"',
+            (ROOT / "openai4s" / "store.py").read_text("utf-8"),
+            re.M,
+        )
+    }
+    assert SCHEMA_VERSION == max(registered)
+    assert _migration_keeps_its_backup_on_success()
+    english = " ".join(_section(UPGRADING, AFTER_105_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, AFTER_105_ZH).split())
+    for text in (english, chinese):
+        for number in range(55, SCHEMA_VERSION + 1):
+            assert f"| {number} | `{registered[number]}`" in text, number
+        assert "`session_checkpoints.state_base_id`" in text
+        assert "`openai4s.db.v54.bak`" in text
+        assert "`openai4s.db.pre-upgrade.bak`" in text
+        assert f"`{FutureSchemaError.code}`" in text
+        assert "cp -aH ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.5" in text
+        assert "cp -a ~/.openai4s-before-upgrade-from-1.0.5 ~/.openai4s" in text
+        assert 'python -m pip install "openai4s[science]==1.0.5"' in text
+        assert f"`409 {CHECKPOINT_UNREADABLE_CODE}`" in text
     assert "but not its variables" in english
     assert "但变量不会保留" in chinese
     assert "Downgrade is unsupported" in english

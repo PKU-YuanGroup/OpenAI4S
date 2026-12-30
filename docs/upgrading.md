@@ -2,7 +2,9 @@
 
 [中文说明](upgrading_zh.md)
 
-An install that is already on 1.0.4 reads "Upgrading to 1.0.5" before the
+An install that is already on 1.0.5 reads "Upgrading to the release after
+1.0.5" before the first start of that release; its first open migrates schema
+54 to 55. An install that is already on 1.0.4 reads "Upgrading to 1.0.5" before the
 first start of 1.0.5; its first open migrates schema 52 to 54. An install that
 is already on 1.0.3 reads "Upgrading to 1.0.4" before the first start of 1.0.4;
 1.0.4 adds no migration. One that goes straight to 1.0.5 reads that section and
@@ -31,6 +33,84 @@ tested on one upgrade path before it is published. That path starts from a
 fixed earlier release, which may not be the one just before it; "How a release
 tests the upgrade" at the end of this page says which data and which channel
 that covers and how to roll back.
+
+## Upgrading to the release after 1.0.5 (schema 54 → 55)
+
+Stop the daemon (`openai4s stop`, then check `openai4s status`) and copy the
+whole data directory while nothing is running, including any
+`openai4s.db-wal` or `openai4s.db-journal` file:
+
+```bash
+cp -aH ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.5
+```
+
+If `~/.openai4s` is itself a symbolic link, `-H` makes `cp` copy the directory
+it points to.
+
+Where the data directory is, and what to back up for a container, is the same
+as in "Upgrading to 1.0.1" below.
+
+The first command that opens the database migrates it from schema 54 to 55.
+The migration records itself in `schema_migrations`:
+
+| Version | Adds |
+| --- | --- |
+| 55 | `checkpoint_state_base`: a nullable `session_checkpoints.state_base_id`, the earlier checkpoint on which a new one builds (see "Long sessions" below). The checkpoints that are there keep NULL, and no row is changed |
+
+As in every upgrade, the migration first copies the database, here to
+`openai4s.db.v54.bak`. Once the upgrade succeeds, the copy is renamed
+`openai4s.db.pre-upgrade.bak` and replaces the one that the upgrade before
+left. "Upgrading to 1.0.3" below says what it holds and when to delete it. It
+is the database alone, so it does not replace the copy you made above.
+
+As after every upgrade, a session keeps its messages, files and Cells, but not
+its variables: OpenAI4S brings variables back only in the version in which their
+Cells ran. "Restore checkpoint" and opening another branch leave out those from
+before the upgrade. Run the Cells again to have them back.
+
+Downgrade is unsupported: 1.0.5 refuses a schema 55 database with
+`future_schema` before it writes anything. To go back to 1.0.5, stop the new
+daemon, move the upgraded directory aside (keep it: it is the only copy of
+anything created after the upgrade) and restore the copy you made:
+
+```bash
+mv ~/.openai4s ~/.openai4s-after-upgrade
+cp -a ~/.openai4s-before-upgrade-from-1.0.5 ~/.openai4s
+```
+
+If `~/.openai4s` is a symbolic link, leave it in place: rename the directory it
+points to instead, and restore the copy at that directory's old path. Saved
+credentials and remote jobs are tied to the real path of the data directory.
+
+Install 1.0.5 again before anything opens the restored copy: for PyPI,
+`python -m pip install "openai4s[science]==1.0.5"`.
+
+Before you stop the new daemon for that, refresh the open jobs of sandbox
+providers (`byoc:*`), and cancel those that are still running. The copy knows
+nothing of a job that was submitted after it was made, while its sandbox goes on
+billing.
+
+What changes:
+
+- **Long sessions.** They take much less space, and are faster. OpenAI4S makes a
+  checkpoint after every Cell. It has the code of all Cells before it, so that a
+  restore can run them again. Up to 1.0.5 each checkpoint was stored whole, so twice
+  as many Cells took four times the space. Now it has only what changed since an
+  earlier one, and twice as many Cells take twice the space. In a test, the
+  database of a session of 400 Cells had 197 MB in 1.0.5 and has 6 MB now. What a
+  restore, a revert, its undo, a new branch and a switch between branches bring back
+  is the same as before.
+- **Checkpoints of earlier releases.** The upgrade leaves them as they are, so it does
+  not make the database smaller. A session goes on from them, and only its new
+  checkpoints are stored in the new form.
+- **A damaged checkpoint.** A checkpoint now needs the earlier one on which it builds. If
+  the record of one is damaged, those that build on it, directly or through others,
+  cannot be read either. That can be all the later ones of the session. What needs
+  one of them is refused with `409 checkpoint_unreadable`: a restore, a revert to it,
+  opening a branch that ends with it, the export of the session as a package, and
+  `GET /frames/{fid}/branches`. The session itself goes on. Its
+  messages, files and Cells do not need a checkpoint, and the next one that it makes does
+  not need the damaged one.
 
 ## Upgrading to 1.0.5 (schema 52 → 54)
 

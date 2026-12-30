@@ -40,6 +40,7 @@ from openai4s.server.session_package import (
     session_import_quarantine_key,
 )
 from openai4s.storage.branch_projection import project_branch_records
+from openai4s.storage.checkpoint_deltas import CheckpointUnreadable
 from openai4s.storage.snapshots import WorkspaceCAS, revert_recovery_setting_key
 
 WorkspaceResolver = Callable[[str, str], str | Path]
@@ -1197,9 +1198,12 @@ class SessionDomainService:
         )
         workspace = Path(self._workspace(root_frame_id, branch_id)).resolve()
         branch = self.store.get_session_branch(branch_id) or {}
-        head = self.store.get_session_checkpoint(
-            str(branch.get("head_checkpoint_id") or "")
-        )
+        try:
+            head = self.store.get_session_checkpoint(
+                str(branch.get("head_checkpoint_id") or "")
+            )
+        except CheckpointUnreadable:
+            head = None  # the new one does not need it, and can be read again
         latest, generation_cursor = self._latest_generations(
             root_frame_id, branch_id, head or {}, cells
         )

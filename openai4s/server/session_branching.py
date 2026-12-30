@@ -28,6 +28,7 @@ from typing import Any, Callable, Mapping, Protocol
 
 from openai4s.kernel.recovery import BootstrapManifest
 from openai4s.storage.capabilities import is_copy_of_settings
+from openai4s.storage.checkpoint_deltas import CheckpointUnreadable
 from openai4s.storage.snapshots import WorkspaceCAS, revert_recovery_setting_key
 
 
@@ -1404,9 +1405,12 @@ class SessionBranchingService:
             }
             if request.only_if_changed:
                 branch = self.repository.get_branch(request.branch_id) or {}
-                head = self.repository.get_checkpoint(
-                    str(branch.get("head_checkpoint_id") or "")
-                )
+                try:
+                    head = self.repository.get_checkpoint(
+                        str(branch.get("head_checkpoint_id") or "")
+                    )
+                except CheckpointUnreadable:
+                    head = None  # then this one is needed all the more
                 if (
                     head
                     and _opens_the_same(head, fields)

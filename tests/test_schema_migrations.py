@@ -211,6 +211,9 @@ def test_a_new_store_is_stamped_and_recorded(tmp_path):
         "execution_log_branch",
         # Copies of the switches of Settings, removed from the sessions.
         "session_switch_copies",
+        # The checkpoint that another one is stored as the difference from. One
+        # nullable column; existing checkpoints stay NULL and hold all of theirs.
+        "checkpoint_state_base",
     ]
     assert state["applied"][0]["checksum"]
     assert state["applied"][0]["applied_at"] > 0

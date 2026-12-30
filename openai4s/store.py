@@ -55,7 +55,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Collection, Iterable, Mapping
 
 from openai4s.capabilities import CapabilityStateService, SpecialistProfileService
 from openai4s.execution.dependencies import (
@@ -1408,6 +1408,7 @@ class Store:
             clock_ms=lambda: _now_ms(),
             get_branch=self._session_snapshots.get_branch,
             get_checkpoint=self._session_snapshots.get_checkpoint,
+            checkpoint_outlines=self._session_snapshots.checkpoint_outlines,
             checkpoint_is_restorable=lambda tree_id: WorkspaceCAS(
                 self.db_path.parent / "workspace-cas"
             ).verify_tree(tree_id),
@@ -1842,6 +1843,7 @@ class Store:
                         "session_switch_copies",
                         self._apply_session_switch_copies,
                     ),
+                    55: ("checkpoint_state_base", self._apply_checkpoint_state_base),
                 },
                 created=created,
                 scrubs=self._SCRUBBING_MIGRATIONS,
@@ -2017,6 +2019,12 @@ class Store:
         from openai4s.storage.capabilities import drop_copies_of_settings
 
         drop_copies_of_settings(conn)
+
+    def _apply_checkpoint_state_base(self, conn: sqlite3.Connection) -> None:
+        """Version 55: a checkpoint is stored as the difference from another one."""
+        from openai4s.storage.checkpoint_deltas import add_state_base
+
+        add_state_base(conn)
 
     def _say_what_network_rules_became(self) -> None:
         """One line on stderr for what migration 52 did, when it did anything.
@@ -4476,11 +4484,13 @@ class Store:
         *,
         branch_id: str | None = None,
         limit: int = 100,
+        without: Collection[str] = (),
     ) -> list[dict]:
         return self._session_snapshots.list_checkpoints(
             root_frame_id,
             branch_id=branch_id,
             limit=limit,
+            without=without,
         )
 
     def retained_workspace_tree_ids(self) -> tuple[str, ...]:
