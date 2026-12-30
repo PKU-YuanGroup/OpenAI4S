@@ -90,7 +90,6 @@ def restore_session(
         ) is not True or canonical_json(provider.capture_state()) != canonical_json(
             expected
         ):
-
             report.status = "partial"
             raise BoundaryRestoreError(report, "environment validation failed")
         report.environment_restored = True
@@ -201,6 +200,7 @@ def fork(
         environment.engine_factory,
         repository=environment.repository,
         workspace_root=environment.workspace_root,
+        enforce_task_budget=True,
         state_provider=environment.state_provider,
         kernel_replay=environment.kernel_replay,
         close_engine=environment.close_engine,

@@ -246,7 +246,8 @@ class RolloutSession:
         if self._finished:
             raise RuntimeError("rollout session is already finished")
         state = self._state()
-        if self.restore_report is not None:
+        strict = self._environment is not None and self._environment.enforce_task_budget
+        if strict:
             budget = self.task_budget
             check_reply_budget(budget, reply)
 
@@ -294,7 +295,7 @@ class RolloutSession:
         # merely to discover ``max_turns``.
         if not result.terminal and state.turn >= state.max_turns:
             result = replace(result, stop_reason="max_turns")
-        if not result.terminal and self.restore_report is not None:
+        if not result.terminal and strict:
             remaining = self.task_budget
             if any(remaining.remaining(k) == 0 for k in remaining.limits):
                 result = replace(result, stop_reason="budget_exhausted")
@@ -497,7 +498,9 @@ async def _sample_async(
     callback = (
         async_callback
         if callable(async_callback)
-        else sampler.sample if hasattr(sampler, "sample") else sampler
+        else sampler.sample
+        if hasattr(sampler, "sample")
+        else sampler
     )
     try:
         parameters: Mapping[str, inspect.Parameter] = inspect.signature(

@@ -20,6 +20,7 @@ from openai4s.agent.engine import AgentEngine
 from openai4s.agent.models import EngineStep, Message, ModelReply
 
 from .boundary import BoundaryCheckpoint, EnvironmentStateProvider
+from .budget import task_budget
 from .continuation import BoundaryRestoreError, RestoreReport, fork, restore_session
 from .models import Episode, Trajectory
 from .recorder import TrajectoryRecorder
@@ -83,6 +84,7 @@ class RolloutEnvironment:
         repository: Any | None = None,
         workspace_root: str | Path | None = None,
         default_max_turns: int = 32,
+        enforce_task_budget: bool = False,
         state_provider: Callable[[AgentEngine], EnvironmentStateProvider] | None = None,
         kernel_replay: Callable[[AgentEngine], KernelReplay] | None = None,
         close_engine: Callable[[AgentEngine], None] | None = None,
@@ -95,6 +97,9 @@ class RolloutEnvironment:
         ):
             raise ValueError("default_max_turns must be a non-negative integer")
         self.default_max_turns = default_max_turns
+        # Legacy roots may carry provider-specific budget metadata. Forks always
+        # use task-only limits; opt in here to enforce them on roots as well.
+        self.enforce_task_budget = enforce_task_budget
         if state_provider is not None and kernel_replay is not None:
             raise ValueError("choose either explicit state or kernel replay")
         self.kernel_replay = kernel_replay
@@ -252,6 +257,11 @@ class RolloutEnvironment:
             metadata = dict(episode.metadata)
             metadata["reset"] = reset.public_metadata()
             effective_episode = replace(episode, metadata=metadata)
+            if self.enforce_task_budget:
+                limits = task_budget(Trajectory(effective_episode), max_turns).limits
+                if 0 in limits.values():
+                    raise ValueError("task budget exhausted")
+                max_turns = int(limits["turns"] or 0)
             reset = replace(reset, episode=effective_episode)
             runtime = self.engine_factory(reset)
             engine = (
@@ -261,7 +271,8 @@ class RolloutEnvironment:
             )
             if not isinstance(engine, AgentEngine):
                 raise TypeError(
-                    "engine factory must return an AgentEngine or a context manager yielding one"
+                    "engine factory must return an AgentEngine "
+                    "or a context manager yielding one"
                 )
             if _continuation is not None and any(
                 engine is other.engine or engine.executor is other.engine.executor
@@ -663,7 +674,9 @@ class RolloutEnvironmentAdapter:
             "status": (
                 "not_started"
                 if state == "accepted"
-                else "recovery_required" if state == "running" else "already_terminal"
+                else "recovery_required"
+                if state == "running"
+                else "already_terminal"
             ),
             "can_resume": state == "accepted",
             "result_available": self._runs().result(request_id) is not None,

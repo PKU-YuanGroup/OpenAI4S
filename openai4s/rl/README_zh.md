@@ -154,9 +154,11 @@ with TemporaryDirectory() as folder:
 
 成功时 `branch.restore_report.status` 为 `complete`，只代表所声明的模式。否则 `BoundaryRestoreError.report` 区分 `partial`（覆盖不足或校验不通过）、`unsupported`（缺少绑定）和 `failed`（发生错误），不会交付降级会话。工厂不得复用可变资源、读取父工作区、覆盖已恢复的文件或重复提交外部任务。工厂可使用 `reset.workspace`、`reset.branch_seed` 和 `reset.rng`。框架只保证该本地随机流隔离，外部策略和评估器须独立设置种子。请使用不同种子；跨重启需要稳定编号时传入 `branch_index`。分叉时的 `sampling_config` 记录计划配置，实际策略信息来自回复。
 
+需要根轨迹和分支执行相同的任务预算规则时，使用 `RolloutEnvironment(..., enforce_task_budget=True)`。为兼容旧调用，根轨迹默认只记录 `budget`，分支始终执行继承的限制。两种模式都遵守 `max_turns` 参数。
+
 分支从第 0 轮开始，轮数上限为剩余轮数。`branch.task_budget` 把本分支的决策、工具调用、实测输入加输出 token 和每轮耗时投影为 `BudgetState`。支持的 reset 预算字段为 `turns`、`tool_calls`、`tokens`、`execution_seconds`（也可加 `max_` 前缀）和 `wall_time_ms`。不识别的配额或缺少必要的 token 计量证据时拒绝继续。分支在派发前检查采样回复中的调用和 token，在**步骤之间**检查耗时，不能抢占执行中的操作。硬超时、计费配额和训练预留由运行时或共享的 `BudgetLedger` / `DurableBudgetLedger` 管理，不复制外部额度。
 
-训练和计费使用原生后缀，其观测保留了完整的采样输入。`export_suffix` 省略共享消息前缀和未变化的工具声明，边界只需保存一次。`materialize` 提供重排轮次和事件序号后的检查视图，`metadata["shared_decisions"]` 表示复用的决策数。多级分支需传入 `ancestors={point.boundary_id: point, ...}`。见[谐振子跨进程测试](../../tests/test_rl_boundary_oscillator.py)。本版不支持批量调度、跨进程 RPC 或捕获尚在执行的异步任务。
+训练和计费使用原生后缀，其观测保留了完整的采样输入。`export_suffix` 省略共享消息前缀和未变化的工具声明，边界只需保存一次。`materialize` 提供重排轮次和事件序号后的检查视图，`metadata["shared_decisions"]` 表示复用的决策数。`RolloutDataset.from_trajectory` 默认跳过这些决策，不截断后续动作的输入上下文；显式传入 `include_shared_prefix=True` 才会把前缀也作为训练样本。Episode 级标注仍对应传入的视图。多级分支需传入 `ancestors={point.boundary_id: point, ...}`。见[谐振子跨进程测试](../../tests/test_rl_boundary_oscillator.py)。本版不支持批量调度、跨进程 RPC 或捕获尚在执行的异步任务。
 
 ### 通过 JSONL 为 Trainer 提供服务
 

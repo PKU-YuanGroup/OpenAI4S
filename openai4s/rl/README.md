@@ -183,6 +183,11 @@ local random stream is isolated; seed external actors and evaluators separately.
 Use distinct seeds and pass `branch_index` for stable numbering across restarts.
 `sampling_config` on fork records intent; the reply records actual policy data.
 
+For matched root and branch limits, set `enforce_task_budget=True` on
+`RolloutEnvironment`. Roots default to metadata-only task budgets for compatibility;
+branches always enforce their inherited limits. The `max_turns` argument still
+applies in both modes.
+
 Branch turns start at zero with the remaining limit. `branch.task_budget` projects
 local decisions, tool calls, measured input + output tokens and recorded turn
 wall time into `BudgetState`. Supported reset keys: `turns`, `tool_calls`, `tokens`,
@@ -196,6 +201,9 @@ Train and account on the native suffix, whose observations include the full
 sampled prompts. `export_suffix` omits shared prompt prefixes and unchanged tools;
 retain the boundary once. `materialize` is an inspection view with rebased turns
 and event sequence; `metadata["shared_decisions"]` counts reused decisions.
+`RolloutDataset.from_trajectory` skips those decisions by default without truncating
+prompts. Pass `include_shared_prefix=True` to project them as samples too.
+Episode-level annotations still describe the supplied view.
 For nested branches pass `ancestors={point.boundary_id: point, ...}`. The
 [oscillator test](../../tests/test_rl_boundary_oscillator.py) forks after process
 exit. Batch scheduling, cross-process RPC and live asynchronous capture are out of scope.

@@ -11,7 +11,9 @@ from openai4s.rl import (
     BoundaryCheckpoint,
     BoundaryRestoreError,
     BudgetExceeded,
+    DatasetSnapshot,
     Episode,
+    RolloutDataset,
     RolloutEnvironment,
 )
 
@@ -279,6 +281,57 @@ def test_workspace_rejects_symlink_added_by_branch_factory(tmp_path):
     root.release()
 
 
+@pytest.mark.parametrize("limit", ["tool_calls", "max_tokens", "execution_seconds"])
+def test_strict_root_and_fork_enforce_same_budget(tmp_path, limit):
+    from openai4s.agent.actions import NativeToolCall
+    from openai4s.llm.usage import RawUsage
+
+    def reply(n):
+        return ModelReply(
+            content="add",
+            tool_calls=tuple(
+                NativeToolCall(str(i), None, "add", i, "{}", {}) for i in range(n)
+            ),
+            usage=RawUsage({"input_tokens": 2, "output_tokens": n}, final=True),
+        )
+
+    env = environment(tmp_path, enforce_task_budget=True)
+    limits = {"tool_calls": 2, "max_tokens": 6, "execution_seconds": 0.02}
+    parent = start(env, budget={limit: limits[limit]})
+    parent.sink.clock_ns = iter((0, 10_000_000)).__next__
+    parent.step(reply(1))
+    child = env.fork_from_boundary(parent.capture_boundary(), seed=42)
+    assert child.task_budget.remaining(limit) == parent.task_budget.remaining(limit)
+    for session in (parent, child):
+        if limit != "execution_seconds":
+            with pytest.raises(BudgetExceeded):
+                session.step(reply(2))
+            assert session.state_provider.values == ["add"]
+        session.sink.clock_ns = iter((0, 20_000_000)).__next__
+        assert session.step(reply(1)).stop_reason == "budget_exhausted"
+        assert session.finished and session.task_budget.remaining(limit) == 0
+        assert session.state_provider.values == ["add", "add"]
+        session.release()
+
+
+def test_strict_root_rejects_exhausted_budget_before_dispatch(tmp_path):
+    env = environment(tmp_path, enforce_task_budget=True)
+    with pytest.raises(ValueError, match="exhausted"):
+        start(env, budget={"tool_calls": 0})
+    assert not env.active
+
+
+def test_strict_root_and_fork_use_the_tighter_turn_limit(tmp_path):
+    env = environment(tmp_path, enforce_task_budget=True)
+    root = start(env, budget={"turns": 2})
+    root.step(ModelReply(content="first"))
+    branch = env.fork_from_boundary(root.capture_boundary(), seed=1)
+    for session in (root, branch):
+        assert session.task_budget.remaining("turns") == 1
+        assert session.step(ModelReply(content="last")).stop_reason == "max_turns"
+        session.release()
+
+
 def test_branch_time_overrun_stops_before_next_decision(tmp_path):
     env = environment(tmp_path)
     root = start(env, budget={"max_execution_seconds": 0.01})
@@ -480,6 +533,19 @@ def test_compact_suffix_and_materialized_view_are_distinct(tmp_path):
     )
     assert full.execution_events[-1].payload["turns"] == 3
     assert len(full.rewards) == 1 and len(full.costs) == 3
+    snapshot = DatasetSnapshot.from_trajectory(full, "full", created_at=3)
+    dataset = RolloutDataset.from_trajectory(full, snapshot)
+    assert [s.decision_id for s in dataset.samples] == [
+        d.decision_id for d in suffix.decisions
+    ]
+    assert [s.turn for s in dataset.samples] == [1, 2]
+    assert dataset.samples[-1].terminal
+    assert len(dataset.episode_rewards) == 1
+    assert sum(len(s.costs) for s in dataset.samples) == len(suffix.costs)
+    all_samples = RolloutDataset.from_trajectory(
+        full, snapshot, include_shared_prefix=True
+    ).samples
+    assert [s.turn for s in all_samples] == [0, 1, 2]
     assert "never exported" not in full.canonical_json()
     assert suffix.canonical_json() == before and len(suffix.costs) == 2
     with pytest.raises(ValueError, match="does not belong"):
@@ -502,6 +568,9 @@ def test_nested_boundaries_require_ancestors(tmp_path):
         second.materialize(suffix)
     full = second.materialize(suffix, ancestors={first.boundary_id: first})
     assert full.episode.metadata["shared_decisions"] == 2
+    snapshot = DatasetSnapshot.from_trajectory(full, "nested", created_at=3)
+    (sample,) = RolloutDataset.from_trajectory(full, snapshot).samples
+    assert sample.decision_id == suffix.decisions[0].decision_id
     assert [d.assistant_message["content"] for d in full.decisions] == [
         "first",
         "second",
