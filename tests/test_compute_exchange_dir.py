@@ -14,12 +14,14 @@ inside the boundary, and the daemon it talks to does not.
 from __future__ import annotations
 
 import errno
+import io
 import json
 import os
 import shutil
 import socketserver
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -30,7 +32,14 @@ import pytest
 
 import openai4s_compute_provider
 from openai4s.compute import states
-from openai4s.compute.manager import ComputeError, ComputeManager, _exchange_dir
+from openai4s.compute.manager import (
+    ComputeError,
+    ComputeManager,
+    _exchange_dir,
+    _stage_open,
+    _stage_write,
+)
+from openai4s.compute.safe_archive import UnsafeArchiveError
 from openai4s.security import byoc_confinement
 from openai4s_compute_provider import STAGE_PREFIX
 from tests import test_compute_time_limits
@@ -411,14 +420,16 @@ def test_a_new_sandbox_is_not_lost_on_a_disk_that_is_full_by_then(folders):
 def test_no_sandbox_is_created_on_a_disk_that_is_full(
     folders, monkeypatch, no_room_for
 ):
-    write = Path.write_bytes
+    from openai4s.compute import manager as manager_module
 
-    def write_bytes(path, data):
-        if path.name == no_room_for:
-            raise OSError(errno.ENOSPC, "No space left on device", str(path))
-        return write(path, data)
+    write = _stage_write
 
-    monkeypatch.setattr(Path, "write_bytes", write_bytes)
+    def stage_write(stage, name, data):
+        if name == no_room_for:
+            raise OSError(errno.ENOSPC, "No space left on device", name)
+        return write(stage, name, data)
+
+    monkeypatch.setattr(manager_module, "_stage_write", stage_write)
     session = folders("ws")
 
     with pytest.raises(ComputeError, match="No space left") as refused:
@@ -653,3 +664,256 @@ def test_no_sandbox_without_a_place_for_its_id(helper, stage):
 
     assert (reply["ok"], reply["indeterminate"]) == (False, False), reply
     assert asked == []
+
+
+# --------------------------------------------------------------------------
+# what the host itself reads and writes there, not through the helper at all
+# --------------------------------------------------------------------------
+#
+# A confined operation's own helper is one thing it can leave in the stage
+# directory; a process it forked before exiting is another, still confined
+# by the same profile, free to act once the host believes the operation is
+# over. `_spawn_helper` stands in for either: from the host's own reads and
+# writes, the two are the same question -- is whatever is at a given name,
+# right now, still what `_exchange_dir` put there.
+
+
+@pytest.fixture
+def host_side(tmp_path):
+    """A manager with no real provider. Every test below calls `_run_helper`
+    directly, the way the direct-call tests above it in this file do, with
+    `_spawn_helper` replaced by whatever the test needs the confined side to
+    have done to the stage directory before the host next reads or writes it."""
+    (tmp_path / "skills").mkdir()
+    (tmp_path / "ws").mkdir()
+    cfg = SimpleNamespace(
+        data_dir=tmp_path / "data",
+        skills_dir=tmp_path / "skills",
+        db_path=tmp_path / "host-side.db",
+    )
+    manager = ComputeManager(cfg, workspace=tmp_path / "ws")
+    prov = {"provider_py": str(tmp_path / "provider" / "provider.py"), "meta": {}}
+    made = tmp_path / "stage"
+    made.mkdir()
+    return manager, prov, made
+
+
+def _fake_spawn_writing_ok(argv, creds, env, deadline, op, stage):
+    (stage / "reply.json").write_text(json.dumps({"ok": True}), encoding="utf-8")
+    return SimpleNamespace(returncode=0)
+
+
+@pytest.mark.parametrize("name", ["req.json", "reply.json", "sandbox_id"])
+def test_the_host_writes_through_no_link_left_in_the_stage(
+    host_side, tmp_path, monkeypatch, name
+):
+    """A ``Path.write_text`` there follows a link and puts the request -- JSON, with a
+    ``sandbox_id`` the provider chose -- into whatever that names."""
+    manager, prov, stage = host_side
+    outside = tmp_path / "outside.txt"
+    outside.write_text("the user's own file, untouched")
+    (stage / name).symlink_to(outside)
+
+    monkeypatch.setattr(manager, "_spawn_helper", _fake_spawn_writing_ok)
+    manager._run_helper(prov, "create", {}, {}, stage)
+
+    assert outside.read_text() == "the user's own file, untouched"
+    assert not (stage / name).is_symlink()
+    assert json.loads((stage / "req.json").read_text())["stage"] == str(stage)
+
+
+def test_a_request_is_written_whole_or_not_at_all(tmp_path):
+    """On a disk that is nearly full a write takes what still fits, and to the system
+    that is no error. The helper would be started on half a request."""
+    script = """
+import resource, sys
+from pathlib import Path
+from openai4s.compute.manager import _stage_write
+
+_, most = resource.getrlimit(resource.RLIMIT_FSIZE)
+resource.setrlimit(resource.RLIMIT_FSIZE, (100, most))
+try:
+    _stage_write(Path(sys.argv[1]), "req.json", b"x" * 1000)
+    print("written")
+except OSError:
+    print("refused")
+"""
+    ran = subprocess.run(
+        [sys.executable, "-c", script, tmp_path], capture_output=True, text=True
+    )
+    assert ran.stdout == "refused\n", ran.stderr
+
+
+def _archive(holding: str) -> bytes:
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz") as archive:
+        member = tarfile.TarInfo("answer.txt")
+        member.size = len(holding)
+        archive.addfile(member, io.BytesIO(holding.encode()))
+    return packed.getvalue()
+
+
+#: What the host would take, if it took it.
+_WOULD_DO = {
+    "reply.json": b'{"ok": true}',
+    "sandbox_id": b"not-really-created",
+    "out.tar.gz": _archive("not from the job"),
+}
+
+
+@pytest.mark.parametrize("instead", ["a link", "another name", "a pipe"])
+@pytest.mark.parametrize("name", list(_WOULD_DO))
+def test_the_host_reads_only_plain_files_there(
+    host_side, tmp_path, monkeypatch, name, instead
+):
+    """What a link or a second name leads to is some other file of the user. And a pipe
+    that nobody writes to held the host up for good."""
+    manager, prov, stage = host_side
+    outside = tmp_path / "outside"
+    outside.write_bytes(_WOULD_DO[name])
+
+    def leave_it(*_args):
+        if instead == "a link":
+            (stage / name).symlink_to(outside)
+        elif instead == "another name":
+            os.link(outside, stage / name)
+        else:
+            os.mkfifo(stage / name)
+        return SimpleNamespace(returncode=0)
+
+    raised: list[Exception] = []
+
+    def ask():
+        try:
+            if name == "out.tar.gz":
+                leave_it()
+                manager._harvest("job-1", stage)
+            else:
+                manager._run_helper(prov, "probe", {}, {}, stage)
+        except Exception as error:  # noqa: BLE001 - looked at below
+            raised.append(error)
+
+    monkeypatch.setattr(manager, "_spawn_helper", leave_it)
+    asking = threading.Thread(target=ask, daemon=True)
+    asking.start()
+    asking.join(20)
+
+    assert not asking.is_alive(), "the host waits for good"
+    [error] = raised
+    if name == "out.tar.gz":
+        # Which puts the job on record as failed, and not as one without any files.
+        assert isinstance(error, UnsafeArchiveError)
+        assert list(tmp_path.glob("data/hpc-staging/*")) == []
+    else:
+        assert (error.error_kind, error.sandbox_id) == ("unknown_state", None)
+
+
+def test_an_id_that_is_no_text_does_not_hide_what_happened(host_side, monkeypatch):
+    """Whoever called got a ``UnicodeDecodeError``, and not that a sandbox may be there."""
+    manager, prov, stage = host_side
+
+    def spawn(*_args):
+        (stage / "sandbox_id").write_bytes(b"\xff")
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(manager, "_spawn_helper", spawn)
+    with pytest.raises(ComputeError, match="without a reply") as told:
+        manager._run_helper(prov, "create", {}, {}, stage)
+    assert told.value.indeterminate
+
+
+def _with_a_job_that_is_over(folders):
+    session = folders("ws")
+    job_id = session.submit({**_JOB, "command": "echo 42 > out/answer.txt"})["job_id"]
+    [made] = folders.sandboxes.iterdir()
+    _until((made / "work" / job_id / ".phase").exists, "the job to end")
+    return session, job_id
+
+
+def test_results_that_cannot_be_opened_now_are_collected_later(folders, monkeypatch):
+    """Too many files are open at the moment, say. The job went on record as one that had
+    succeeded without any files, and nobody looked for them again."""
+    session, job_id = _with_a_job_that_is_over(folders)
+    open_ = os.open
+
+    def too_many(path, *args, **how):
+        if str(path).endswith("out.tar.gz"):
+            raise OSError(errno.EMFILE, os.strerror(errno.EMFILE), path)
+        return open_(path, *args, **how)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "open", too_many)
+        with pytest.raises(OSError, match=os.strerror(errno.EMFILE)):
+            session.result({"job_id": job_id})
+
+    result = session.result({"job_id": job_id})
+    assert result["status"] == states.SUCCEEDED
+    assert "answer.txt" in {Path(path).name for path in result["output_files"]}
+    session.close({"provider": "byoc:folders"})
+
+
+def _is_open_here(file: os.stat_result) -> bool:
+    """Whether this process has a descriptor of that file, which may be deleted."""
+    for fd in os.listdir("/dev/fd"):
+        try:
+            if os.path.samestat(os.fstat(int(fd)), file):
+                return True
+        except OSError:  # the one that they were listed with
+            pass
+    return False
+
+
+def test_a_look_that_fails_does_not_keep_the_archive_open(folders, monkeypatch):
+    """There is no room for the results, say. The next look tries again, so each would
+    take one more descriptor for good. A deleted file that is open keeps its room, too,
+    on a disk that is full."""
+    session, job_id = _with_a_job_that_is_over(folders)
+    files = {}
+
+    def opened(stage, name):
+        fd = _stage_open(stage, name)
+        files[name] = os.fstat(fd)
+        return fd
+
+    def no_room(_job_id):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    with monkeypatch.context() as patched:
+        patched.setattr("openai4s.compute.manager._stage_open", opened)
+        patched.setattr(session, "_host_staging_dir", no_room)
+        with pytest.raises(OSError, match=os.strerror(errno.ENOSPC)):
+            session.result({"job_id": job_id})
+
+    assert not _is_open_here(files["out.tar.gz"])
+    assert session.result({"job_id": job_id})["status"] == states.SUCCEEDED
+    session.close({"provider": "byoc:folders"})
+
+
+def test_a_stage_directory_swapped_for_a_symlink_is_refused_not_entered(
+    host_side, tmp_path, monkeypatch
+):
+    """Between one operation's helper exiting and the next one's starting, a
+    process the first left running can remove the stage directory and put a
+    symlink at its name. The second operation must not write where that leads,
+    nor delete there."""
+    manager, prov, stage = host_side
+    sensitive = tmp_path / "Documents"
+    sensitive.mkdir()
+    names = ("req.json", "reply.json", "sandbox_id")
+    mine = {name: f"PRIVATE {name}" for name in names}
+    for name, content in mine.items():
+        (sensitive / name).write_text(content)
+
+    monkeypatch.setattr(manager, "_spawn_helper", _fake_spawn_writing_ok)
+    manager._run_helper(prov, "probe", {}, {}, stage)  # an ordinary first operation
+
+    shutil.rmtree(
+        stage
+    )  # what a process the first operation's helper left running does
+    stage.symlink_to(sensitive)
+
+    with pytest.raises(ComputeError) as refused:
+        manager._run_helper(prov, "create", {}, {}, stage)
+
+    assert refused.value.indeterminate is False
+    assert {path.name: path.read_text() for path in sensitive.iterdir()} == mine

@@ -361,6 +361,23 @@ def build_profile(
         '    (literal "/dev/zero")',
         '    (literal "/dev/stdout")',
         '    (literal "/dev/stderr"))',
+        # Not what is in the stage directory -- that stays open, every job
+        # needs it -- but the directory's own entry. A process this helper
+        # leaves running (a fork that outlives the `oneshot` invocation, as
+        # `create_sandbox` may do before it has an id to return) is confined
+        # by the same profile, and the `subpath` allow above let it `rmdir`
+        # the stage and put a symlink at the name before the *next*
+        # operation's helper -- or the host reading back what this one wrote
+        # -- ever looked: the next profile is built from where the path
+        # resolves, by then into the user's documents. `literal`, never
+        # `subpath`: a deny of `file-write-create` on a subpath would also
+        # refuse making the ordinary files inside it, which is most of what
+        # a job does there. `tests/test_byoc_confinement_scope.py` tries the
+        # swap above under a real `sandbox-exec` profile, and ordinary work
+        # inside the directory alongside it.
+        # Ordinary submits and harvests are unaffected, since none of them
+        # touch the stage's own name.
+        f"(deny file-write-unlink file-write-create (literal {_quote(stage_dir)}))",
         # The invariant the helper verifies from inside.
         #
         # `file-read*`, not `file-read-data`. The narrow form was here because

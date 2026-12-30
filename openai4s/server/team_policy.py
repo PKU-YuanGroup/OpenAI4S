@@ -141,6 +141,28 @@ def may_create_session_in(store: Any, identity: Any, project_id: str | None) -> 
         return False
 
 
+def may_file_in_project(store: Any, identity: Any, project_id: Any) -> bool:
+    """May this caller put a file in a project without naming a session?
+
+    The rule for starting a session there, which is the other way to put a
+    file in a project. ``project_id`` is the raw value of a request body: left
+    out it is the shared ``default`` project, as it is for the write itself.
+    Any other project has to exist, so that an id nobody uses is answered like
+    one the caller may not know about. A value the lookup cannot take, such as
+    a list, names no project either.
+    """
+    if identity is None or identity.is_admin:
+        return True
+    project_id = project_id or "default"
+    try:
+        # `default` has no `projects` row; nothing ever creates one.
+        if project_id != "default" and store.get_project(project_id) is None:
+            return False
+    except Exception:  # noqa: BLE001 — undecidable is refused
+        return False
+    return may_create_session_in(store, identity, project_id)
+
+
 # --- sessions, shares, memory ----------------------------------------------
 
 
@@ -513,6 +535,7 @@ __all__ = [
     "may_change_instance_config",
     "may_control_session",
     "may_create_session_in",
+    "may_file_in_project",
     "may_overwrite_file",
     "may_write_permission_rule",
     "may_read_project",

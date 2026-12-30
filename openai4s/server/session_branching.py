@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol
 
 from openai4s.kernel.recovery import BootstrapManifest
+from openai4s.storage.capabilities import is_copy_of_settings
 from openai4s.storage.snapshots import WorkspaceCAS, revert_recovery_setting_key
 
 
@@ -122,18 +123,52 @@ _OPENED_FROM = (
 )
 
 
+def _session_switches(checkpoint: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The Skills and specialists that were turned on or off for the session itself.
+
+    A checkpoint records those of Settings and of the project as well. No revert
+    brings them back, so they are no difference between two checkpoints.
+    """
+
+    return [
+        item
+        for item in (checkpoint.get("capability_state") or {}).get("states") or []
+        if item.get("scope") == "session"
+        and not is_copy_of_settings(item.get("metadata"))
+    ]
+
+
+def _switches_that_change(
+    current: Mapping[str, Any], target: Mapping[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The session's own switches that a revert changes, before and after it.
+
+    One that was used in between and is as it was does not change.
+    """
+
+    def value(item: Mapping[str, Any]) -> tuple[Any, ...]:
+        return item.get("kind"), item.get("name"), item.get("enabled")
+
+    before, after = _session_switches(current), _session_switches(target)
+    stay = {value(item) for item in before} & {value(item) for item in after}
+    return (
+        {"states": [item for item in before if value(item) not in stay]},
+        {"states": [item for item in after if value(item) not in stay]},
+    )
+
+
 def _opens_the_same(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
     """Whether a branch is the same when it is opened from either checkpoint.
 
     The action history is not asked: a switch writes itself into it. Neither is
     which kernel it was: one that was restored is new, and is started the same.
-    Nor when a skill was turned on or off: opening a branch does it once more.
+    Nor when a Skill or a specialist was turned on or off for the session.
     """
 
     def parts(checkpoint: Mapping[str, Any]) -> list[Any]:
         switches = [
             {**item, "created_at": None, "updated_at": None}
-            for item in (checkpoint.get("capability_state") or {}).get("states") or []
+            for item in _session_switches(checkpoint)
         ]
         kernels = {}
         for language, ref in (checkpoint.get("generation_refs") or {}).items():
@@ -439,9 +474,7 @@ class SessionBranchingService:
             "environment": self._mapping_diff(
                 current.get("environment_pins"), target.get("environment_pins")
             ),
-            "capabilities": self._mapping_diff(
-                current.get("capability_state"), target.get("capability_state")
-            ),
+            "capabilities": self._mapping_diff(*_switches_that_change(current, target)),
             "permissions": self._mapping_diff(
                 current.get("permission_state"), target.get("permission_state")
             ),

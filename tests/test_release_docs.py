@@ -874,7 +874,7 @@ def test_the_104_section_matches_the_code_it_describes():
     from openai4s.tools.network_access import RequestNetworkAccessTool
 
     assert TO_103_EN.endswith("→ 52)") and TO_103_ZH.endswith("→ 52）")
-    assert "(schema 52 → " in AFTER_104_EN and "（schema 52 → " in AFTER_104_ZH
+    assert "(schema 52 → " in TO_105_EN and "（schema 52 → " in TO_105_ZH
 
     with tempfile.TemporaryDirectory() as directory:
         db = Path(directory) / "openai4s.db"
@@ -928,19 +928,37 @@ def test_the_104_section_matches_the_code_it_describes():
         assert "`host.stop_child error: 'str' object has no attribute 'get'`" in text
 
 
-# -- upgrading to the release after 1.0.4 (schema 52 → 53) ---------------------
+# -- upgrading to 1.0.5 (schema 52 → 54) ---------------------------------------
 
-AFTER_104_EN = "## Upgrading to the release after 1.0.4 (schema 52 → 53)"
-AFTER_104_ZH = "## 升级到 1.0.4 之后的版本（schema 52 → 53）"
+TO_105_EN = "## Upgrading to 1.0.5 (schema 52 → 54)"
+TO_105_ZH = "## 升级到 1.0.5（schema 52 → 54）"
 
 
-def test_the_section_after_104_matches_the_migration_it_describes():
+def test_the_105_section_matches_the_migration_it_describes():
     """Each claim is read from the code that makes it true: the table has the
-    step that the Store registers for 53, the copy that the migration makes is
+    steps that the Store registers for 53 and 54, the copy that the migration makes is
     named for schema 52 and kept as `openai4s.db.pre-upgrade.bak`, and 1.0.4
-    refuses the upgraded database with `future_schema`. The way back installs
-    1.0.4 again."""
+    refuses the upgraded database with `future_schema`. The install pins name
+    1.0.5 and the 1.0.4 it rolls back to. Variables do not outlive the upgrade,
+    because a checkpoint asks for the version in which its Cells ran."""
+    from openai4s.kernel.recovery import BootstrapManifest
+    from openai4s.server.recovery_recipe import build_recovery_recipe
     from openai4s.storage.migrations import SCHEMA_VERSION, FutureSchemaError
+
+    ran_in = BootstrapManifest(
+        language="python",
+        interpreter="/env/bin/python",
+        runtime_version="3.13",
+        working_directory="/workspace",
+        environment={},
+        sdk_version="1.0.4",
+    )
+    recipe = build_recovery_recipe(
+        [],
+        generation_refs={"python": {"bootstrap": ran_in.record()}},
+        artifact_hashes={},
+    )
+    assert recipe["environment_requirements"]["python"]["sdk_version"] == "1.0.4"
 
     registered = {
         int(number): name
@@ -952,17 +970,21 @@ def test_the_section_after_104_matches_the_migration_it_describes():
     }
     assert SCHEMA_VERSION == max(registered)
     assert _migration_keeps_its_backup_on_success()
-    english = " ".join(_section(UPGRADING, AFTER_104_EN).split())
-    chinese = " ".join(_section(UPGRADING_ZH, AFTER_104_ZH).split())
+    english = " ".join(_section(UPGRADING, TO_105_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_105_ZH).split())
     for text in (english, chinese):
         for number in range(53, SCHEMA_VERSION + 1):
             assert f"| {number} | `{registered[number]}`" in text, number
         assert "`openai4s.db.v52.bak`" in text
         assert "`openai4s.db.pre-upgrade.bak`" in text
         assert f"`{FutureSchemaError.code}`" in text
-        assert "cp -aH ~/.openai4s ~/.openai4s-before-upgrade-from-1.0.4" in text
-        assert "cp -a ~/.openai4s-before-upgrade-from-1.0.4 ~/.openai4s" in text
+        assert "cp -aH ~/.openai4s ~/.openai4s-before-1.0.5" in text
+        assert "cp -a ~/.openai4s-before-1.0.5 ~/.openai4s" in text
+        assert 'python -m pip install --upgrade "openai4s[science]==1.0.5"' in text
+        assert "git checkout v1.0.5" in text
         assert 'python -m pip install "openai4s[science]==1.0.4"' in text
+    assert "but not its variables" in english
+    assert "但变量不会保留" in chinese
     assert "Downgrade is unsupported" in english
     assert "不支持降级" in chinese
     assert f"refuses a schema {SCHEMA_VERSION} database" in english
@@ -1074,8 +1096,8 @@ def test_the_way_back_behind_a_link_keeps_the_real_path(tmp_path):
     shutil.copytree(copy, home / ".openai4s", symlinks=True)
     assert store_namespace(store) != filed_under
 
-    english = " ".join(_section(UPGRADING, AFTER_104_EN).split())
-    chinese = " ".join(_section(UPGRADING_ZH, AFTER_104_ZH).split())
+    english = " ".join(_section(UPGRADING, TO_105_EN).split())
+    chinese = " ".join(_section(UPGRADING_ZH, TO_105_ZH).split())
     assert "rename the directory it points to" in english
     assert "Saved credentials and remote jobs are tied to the real path" in english
     assert "把它指向的目录改名" in chinese
@@ -1617,13 +1639,13 @@ def test_no_install_doc_sends_a_mac_user_to_the_latest_release_for_a_dmg():
     assert not offenders, f"DMG download pointed at the latest release: {offenders}"
 
 
-#: The release the install docs present as current. v1.0.4 was published by
+#: The release the install docs present as current. v1.0.5 was published by
 #: `release.yml`, which omits macOS; its DMG was then built locally from the
 #: unchanged tag and attached by hand, ad-hoc signed and not notarized (its
-#: supplemental validation record says so), as v1.0.0's through v1.0.3's were.
+#: supplemental validation record says so), as v1.0.0's through v1.0.4's were.
 #: v0.3.1 had no image at all. A fact about a release that exists, so it is a
 #: constant rather than the tree's version.
-CURRENT_RELEASE = "1.0.4"
+CURRENT_RELEASE = "1.0.5"
 
 #: Per install doc, the words each of its language halves uses to say the
 #: current release's image is ad-hoc signed rather than notarized.
@@ -1678,7 +1700,7 @@ def test_install_docs_pin_every_dmg_to_its_own_release():
             ), f"{path.name} names the {version} image without its release"
             assert "ad-hoc" in text, path.name
     guide = _normalised(ROOT / "docs" / "startup-guide.md")
-    for older in ("v1.0.3", "v1.0.2", "v1.0.1", "v1.0.0", "v0.3.0", "v0.2.0"):
+    for older in ("v1.0.4", "v1.0.3", "v1.0.2", "v1.0.1", "v1.0.0", "v0.3.0", "v0.2.0"):
         assert f"/releases/tag/{older}" in guide, older
     assert (
         f"must not open a data directory that {CURRENT_RELEASE} has upgraded" in guide
@@ -1702,8 +1724,8 @@ def test_platforms_does_not_claim_a_notarized_dmg_ships():
     assert "No release has met that gate yet" in text
     assert f"{CURRENT_RELEASE}'s is ad-hoc signed" in text
     assert (
-        f"v0.2.0, v0.3.0, 1.0.0, 1.0.1, 1.0.2, 1.0.3 and {CURRENT_RELEASE} each "
-        "carry an ad-hoc-signed image" in text
+        f"v0.2.0, v0.3.0, 1.0.0, 1.0.1, 1.0.2, 1.0.3, 1.0.4 and {CURRENT_RELEASE} "
+        "each carry an ad-hoc-signed image" in text
     )
     assert "v0.3.0 publishes no DMG" not in text
 

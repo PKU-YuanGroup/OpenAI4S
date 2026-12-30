@@ -2608,12 +2608,12 @@ class ArtifactManager:
                 {
                     "filename": filename,
                     "frame_id": frame_id,
-                    "workspace_frame_id": workspace_frame_id,
                     "project_id": project_id,
                 },
                 raw_override=raw,
                 materialise_source_version_id=source_version_id,
                 producing_cell_id=producing_cell_id,
+                workspace_frame_id=workspace_frame_id,
             )
             artifact = self.store.get_artifact(uploaded["artifact_id"])
             version_id = str((artifact or {}).get("latest_version_id") or "")
@@ -3144,6 +3144,7 @@ class ArtifactManager:
         restore_source_version_id: str | None = None,
         materialise_source_version_id: str | None = None,
         producing_cell_id: str | None = None,
+        workspace_frame_id: str | None = None,
     ) -> dict:
         """Decode and register one JSON/base64 upload as a versioned artifact.
 
@@ -3175,7 +3176,9 @@ class ArtifactManager:
             if exact_artifact is not None
             else payload.get("frame_id")
         )
-        workspace_frame_id = payload.get("workspace_frame_id")
+        # The workspace is that of the session the upload names. Only trusted
+        # code may say otherwise, and only by argument: `payload` is a client's
+        # JSON, and its caller authorized `frame_id` and `project_id` alone.
         if workspace_frame_id is None and frame_id:
             scope = self.store.resolve_frame_scope(str(frame_id))
             workspace_frame_id = scope.get("root_frame_id") or frame_id
