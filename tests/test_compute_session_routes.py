@@ -22,9 +22,9 @@ from pathlib import Path
 
 import pytest
 
+from tests._ports import use_ephemeral_worker_port
 from tests.test_team_auth_routes import (  # noqa: F401  (fixture reuse)
     _fast_pbkdf2,
-    _free_port,
     _get,
     _login,
     _post,
@@ -198,11 +198,12 @@ def listening_daemon(tmp_path, monkeypatch):
     from openai4s.orchestration.slurm.profiles import EXAMPLE_CLUSTER_TOML
 
     (tmp_path / "cluster.toml").write_text(EXAMPLE_CLUSTER_TOML, encoding="utf-8")
-    monkeypatch.setenv("OPENAI4S_WORKER_LISTEN", f"127.0.0.1:{_free_port()}")
+    use_ephemeral_worker_port(monkeypatch)
     node = _TeamDaemon(tmp_path)
-    node.seed_user("root", "fake-pw-r", role="admin")
-    node.seed_user("alice", "fake-pw-a")
     try:
+        assert node.runner.compute_sessions is not None, "worker listener not ready"
+        node.seed_user("root", "fake-pw-r", role="admin")
+        node.seed_user("alice", "fake-pw-a")
         yield node
     finally:
         node.close()
@@ -213,9 +214,6 @@ def test_checkpoint_recovery_answers_501_not_400(listening_daemon):
     names; it is this version that cannot honour it. A 400 would tell the
     user they made a mistake."""
     daemon = listening_daemon
-    assert (
-        daemon.runner.compute_sessions is not None
-    ), "the listener did not come up, so this would be testing the 409 path"
     cookie = _login(daemon, "root", "fake-pw-r")
     session_id = _session_of(daemon, "root")
     status, raw = _put(

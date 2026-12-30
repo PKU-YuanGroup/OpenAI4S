@@ -50,20 +50,6 @@ class _Hub:
         return None
 
 
-def _free_port() -> int:
-    # Not used for the daemon's own bind any more (that goes through
-    # tests._ports.bound_gateway_server, which keeps the socket it probes).
-    # Still imported by test_compute_session_routes and
-    # test_cluster_session_production_wiring for OPENAI4S_WORKER_LISTEN,
-    # where the number goes into config and is never rebound.
-    sock = socket.socket()
-    try:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-    finally:
-        sock.close()
-
-
 class _TeamDaemon:
     """One running gateway with OPENAI4S_TEAM_MODE=1 and a seeded user.
 

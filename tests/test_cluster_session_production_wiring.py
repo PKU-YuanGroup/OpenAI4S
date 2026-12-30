@@ -21,7 +21,6 @@ import json
 import re
 import threading
 import time
-from pathlib import Path
 
 import pytest
 
@@ -31,9 +30,9 @@ from openai4s.orchestration.models import (
     WorkloadKind,
     WorkloadSpec,
 )
+from tests._ports import use_ephemeral_worker_port
 from tests.test_team_auth_routes import (  # noqa: F401  (fixture reuse)
     _fast_pbkdf2,
-    _free_port,
     _TeamDaemon,
 )
 
@@ -44,7 +43,7 @@ PROFILE = ResourceProfile(name="cpu-interactive", cpus=1)
 def daemon(tmp_path, monkeypatch):
     """A daemon with a worker listener, which is the only configuration in
     which any of this is reachable."""
-    monkeypatch.setenv("OPENAI4S_WORKER_LISTEN", f"127.0.0.1:{_free_port()}")
+    use_ephemeral_worker_port(monkeypatch)
     monkeypatch.setenv("OPENAI4S_RECONCILE_INTERVAL", "0.1")
     node = _TeamDaemon(tmp_path)
     # The local backend is a deliberate stand-in for a per-allocation-isolated
@@ -506,7 +505,7 @@ def test_startup_restores_stale_durable_session_cleanup(tmp_path, monkeypatch):
     )
     store.close()
 
-    monkeypatch.setenv("OPENAI4S_WORKER_LISTEN", f"127.0.0.1:{_free_port()}")
+    use_ephemeral_worker_port(monkeypatch)
     node = _TeamDaemon(tmp_path)
     try:
         assert _wait_for(

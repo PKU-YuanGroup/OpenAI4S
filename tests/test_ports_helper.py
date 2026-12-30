@@ -18,10 +18,13 @@ import socket
 import threading
 from http.server import BaseHTTPRequestHandler
 
-from tests._ports import bound_gateway_server
+import pytest
+
+from tests._ports import bound_gateway_server, use_ephemeral_worker_port
 
 
-def test_allocation_is_a_single_bind_of_port_zero(monkeypatch):
+@pytest.fixture
+def recorded_binds(monkeypatch):
     binds: list[tuple] = []
     real_bind = socket.socket.bind
 
@@ -30,6 +33,27 @@ def test_allocation_is_a_single_bind_of_port_zero(monkeypatch):
         return real_bind(self, address)
 
     monkeypatch.setattr(socket.socket, "bind", recording_bind)
+    return binds
+
+
+def test_worker_listener_binds_port_zero_once(monkeypatch, recorded_binds, tmp_path):
+    from openai4s.orchestration.bootstrap import BootstrapAuthority, load_or_mint_secret
+    from openai4s.orchestration.worker_gateway import gateway_from_environment
+
+    use_ephemeral_worker_port(monkeypatch)
+    authority = BootstrapAuthority(load_or_mint_secret(tmp_path))
+    gateway = gateway_from_environment(authority)
+    assert gateway is not None
+    try:
+        gateway.start()
+        assert recorded_binds == [("127.0.0.1", 0)]
+        assert gateway.address is not None and gateway.address[1] > 0
+    finally:
+        gateway.stop()
+
+
+def test_allocation_is_a_single_bind_of_port_zero(recorded_binds):
+    binds = recorded_binds
     httpd, port = bound_gateway_server()
     try:
         assert binds == [("127.0.0.1", 0)], (
