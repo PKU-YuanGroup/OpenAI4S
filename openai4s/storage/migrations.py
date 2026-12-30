@@ -58,7 +58,7 @@ from collections.abc import Callable, Collection
 from pathlib import Path
 
 # Bump when adding a numbered migration below.
-SCHEMA_VERSION = 53
+SCHEMA_VERSION = 54
 
 #: What the copy of the database from before the most recent successful
 #: upgrade is called, beside the database (``openai4s.db.pre-upgrade.bak``).

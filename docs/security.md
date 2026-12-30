@@ -1886,6 +1886,18 @@ reading a teammate's project-visible session would get 403, and the workbench's
 own session view calls those same routes. Which methods and paths count as
 control mutations is a closed list in `team_policy.is_session_control_mutation`.
 
+Both of these read the URL. An upload, and a DataPro result that is kept, go
+where the request **body** says: neither predicate sees that, so those routes
+ask `_team_require_body_scope`. For a session that puts the same two questions
+in the same order, and a project named beside the session is checked too. When
+the body names no session, the project decides, in
+`team_policy.may_file_in_project`. An annotation names its file in the body,
+and asks `may_use_session` about the session that file belongs to.
+`tests/test_team_body_scopes.py` pins these. Other routes that take an id from
+the body, such as `POST /memory`, `/permissions` and `/frames`, ask a check of
+their own, which other test files pin. A new one needs a check as well, and
+needs it outside any `if` on those fields or on whether the id was found.
+
 None of the above is load-bearing because it is written here. It is pinned by
 `tests/test_team_session_ownership.py::test_cross_user_read_is_404_not_403` (the
 scope guard, over a real socket),

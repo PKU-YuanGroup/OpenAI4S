@@ -36,7 +36,9 @@ def _service(tmp_path):
         "artifact_versions": [],
         "environment_pins": {"python": "science"},
         "generation_refs": {"python": "gen-0"},
-        "capability_state": {"skills": ["literature"]},
+        "capability_state": {
+            "states": [{"name": "literature", "scope": "session", "enabled": False}]
+        },
         "permission_state": {"network": "ask"},
         "recovery_recipe": {"required_symbols": ["data"]},
     }
@@ -124,7 +126,7 @@ def test_revert_preview_reports_all_state_dimensions_without_writing(tmp_path):
         )
         state["artifact_versions"] = ["v-new"]
         state["environment_pins"] = {"python": "gpu"}
-        state["capability_state"] = {"skills": []}
+        state["capability_state"] = {"states": []}
         state["permission_state"] = {"network": "allow"}
         (workspace / "analysis.txt").write_text("v2", encoding="utf-8")
         (workspace / "old.txt").unlink()

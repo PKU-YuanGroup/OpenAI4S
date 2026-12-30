@@ -824,7 +824,7 @@ class SessionDomainService:
             branch_id=branch_id,
             checkpoint_id=checkpoint_id,
             expected_current_branch_id=expected_current_branch_id,
-            restore_rules=False,
+            restore_settings=False,
             workspace=self._workspace(root_frame_id, branch_id),
         )
         artifacts = result["artifacts"]
