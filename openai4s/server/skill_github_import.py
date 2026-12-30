@@ -14,8 +14,9 @@ The archive is untrusted, so:
   ``MAX_ARCHIVE_BYTES``;
 * it is read in memory with the extraction rules of ``tools/skills-installer``
   before anything is written: an absolute path, a ``..`` segment, a drive
-  letter or a NUL refuses the member, and a link member (symlink or hard link)
-  aborts the whole archive; member count and per-file / total sizes are capped;
+  letter or a NUL refuses the whole archive, and so do a backslash (which the
+  installer reads as ``/``) and a link member (symlink or hard link); member
+  count and per-file / total sizes are capped;
 * nothing in it is executed. A ``kernel.py`` sidecar is compile-checked by the
   version store's install gate (``compile()``, never import) and an import
   whose sidecar does not compile is refused;

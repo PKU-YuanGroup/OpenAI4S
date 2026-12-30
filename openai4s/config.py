@@ -540,20 +540,23 @@ class SecurityConfig:
         injection_scan (OPENAI4S_INJECTION_SCAN, default on):
             screen tool-returned content (web/pdf/mcp) for prompt injection.
 
-    Also carries the network egress fence. ``egress_mode``
-    mirrors the enforcement mode read by :mod:`openai4s.egress`:
+    Also carries the network egress fence. ``egress_mode`` here is only the text
+    of ``OPENAI4S_EGRESS`` when this object was built, ``off`` when the variable
+    was unset. It is not the mode in force. :func:`openai4s.egress.egress_mode`
+    decides that on each call: the variable, else the mode saved on Settings →
+    Network, else ``ask``. The modes:
 
-    * ``off`` (default) — fail-open; no allowlist enforcement, so an install that
-      relies on "networking is ON" is unaffected;
+    * ``ask`` (the default in force) — the agent's web_fetch / web_download to a
+      host outside the enabled categories, and a Cell's request to one through
+      the kernel egress proxy, wait on the domain approval card;
     * ``allowlist`` — host.web_fetch / host.web_search / host.bash outbound calls
-      are checked against ``egress_allowlist``; a blocked domain returns a
-      proxy-403 soft error and the agent must call ``request_network_access``.
+      are checked against the allowlist; a blocked domain returns a proxy-403
+      soft error and the agent must call ``request_network_access``;
+    * ``off`` — no allowlist enforcement.
 
     ``egress_allowlist`` is the grouped, host-owned base allowlist (the canonical
-    ``egress.EGRESS_GROUPS``); the gateway's Settings → Network panel renders it.
-    The hot-path check in :mod:`openai4s.egress` reads ``OPENAI4S_EGRESS``
-    fresh on each call so a UI toggle or a test takes effect without rebuilding
-    this singleton — this dataclass is the declarative surface, egress.py the
+    ``egress.EGRESS_GROUPS``); the gateway's Settings → Network panel renders the
+    same groups. This dataclass is the declarative surface, egress.py the
     enforcement engine.
     """
 
@@ -587,9 +590,9 @@ class SecurityConfig:
     def use_llm_classifier(self) -> bool:
         return self.safety_mode == "llm"
 
-    # Read at construction (not class-definition) time so a UI toggle / test that
-    # sets OPENAI4S_EGRESS is reflected without reloading the module — matching
-    # the fresh-env read in egress.egress_mode().
+    # Read at construction (not class-definition) time, so a test that sets
+    # OPENAI4S_EGRESS is reflected without reloading the module. The mode in
+    # force is egress.egress_mode(); see the class docstring.
     egress_mode: str = field(
         default_factory=lambda: os.environ.get("OPENAI4S_EGRESS", "off").strip().lower()
     )

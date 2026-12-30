@@ -28,4 +28,4 @@ python3 -m zipfile -c remote-compute-ssh.zip remote-compute-ssh
 
 | 文件 | 职责 |
 | --- | --- |
-| [`SKILL.md`](SKILL.md) | `host.compute` 与控制内核的 runbook：为什么这些调用要走 `repl` 工具而不是 `python` 工具、怎么读 compute details 文档并判断还剩多少东西要摸、怎么找到一条能用的环境激活方式、输入怎么 stage、直接执行还是走 SLURM 提交、怎么轮询 `.result()` 等到终态、怎么 harvest、怎么取消和恢复，以及事后怎么更新主机笔记。 |
+| [`SKILL.md`](SKILL.md) | 用 `host.compute` 经 SSH 跑作业的 runbook：怎么在 Python Cell 里调用它、怎么读 compute details 文档并判断还剩多少东西要摸、怎么找到一条能用的环境激活方式、输入怎么 stage、怎么提交作业脚本（不经过调度器）、怎么轮询 `.result()` 等到终态、怎么 harvest、怎么取消和恢复，以及事后怎么更新主机笔记。 |

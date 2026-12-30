@@ -357,7 +357,10 @@ there. If the record names a sandbox, a poll can settle it, as described above.
 
 ### Job states
 
-Terminal states are mutually exclusive and never optimistic:
+The first four states below are terminal, mutually exclusive and never
+optimistic. `unknown` is not terminal: the record stays open, holds its slot and
+is picked up again after a restart, until a later poll, a cancel or `close`
+settles it.
 
 | state | meaning |
 |---|---|

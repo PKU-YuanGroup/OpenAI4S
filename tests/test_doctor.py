@@ -1125,7 +1125,7 @@ def test_enforce_with_a_failing_self_test_fails(cfg, monkeypatch):
 
 def test_the_real_network_kill_switch_is_what_decides_connector_reach(cfg, monkeypatch):
     """The global switch is OPENAI4S_ALLOW_NETWORK. OPENAI4S_EGRESS selects
-    whether an *allowlist* is enforced, and its default `off` means fail-open —
+    whether an *allowlist* is enforced, and its `off` means fail-open —
     so reading `off` as "offline" inverted both answers at once."""
     monkeypatch.setenv("OPENAI4S_ALLOW_NETWORK", "0")
     check = _by_name(doctor.report(cfg))["connectors"]
@@ -1135,8 +1135,8 @@ def test_the_real_network_kill_switch_is_what_decides_connector_reach(cfg, monke
 
 
 def test_the_default_egress_mode_is_not_reported_as_offline(cfg, monkeypatch):
-    """`OPENAI4S_EGRESS=off` is the default and means the allowlist is not
-    enforced — everything is reachable."""
+    """`OPENAI4S_EGRESS=off` means the allowlist is not enforced — everything
+    is reachable."""
     monkeypatch.setenv("OPENAI4S_EGRESS", "off")
     monkeypatch.delenv("OPENAI4S_ALLOW_NETWORK", raising=False)
     check = _by_name(doctor.report(cfg))["connectors"]

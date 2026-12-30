@@ -79,9 +79,13 @@ model settings can be supplied through environment variables or the UI; see
 the configuration table below. To confirm the installed version, run
 `docker exec openai4s openai4s --version`.
 
-The last line prints a sign-in link. In single-user mode the link carries the
-token; container logs do not. In team mode open `http://<host>:<port>/login`
-instead — a `?token=` link is not a browser login there.
+The last line prints a sign-in link. In single-user mode it is
+`…/signin?code=…`; if it is not, the daemon was probably still starting, so run
+it again once `docker logs openai4s` says `openai4s listening`. The link works
+for one sign-in within three minutes and does not contain the token;
+`openai4s url --token` prints the long-lived form that does. Container logs
+contain neither. In team mode open `http://<host>:<port>/login` instead — a
+`?token=` link is not a browser login there.
 
 ### Build from source instead
 
@@ -415,8 +419,11 @@ docker exec openai4s openai4s url
 没有 Key 时守护进程仍可启动；请在调用模型前配置凭据。供应商与模型可通过环境变量
 或 UI 设置，见下方配置表。运行 `docker exec openai4s openai4s --version` 可确认版本。
 
-最后一行会打印登录链接。单人模式下这条链接带着令牌；容器日志里没有。团队模式请
-打开 `http://<host>:<port>/login`——`?token=` 链接在那里不是浏览器登录。
+最后一行会打印登录链接。单人模式下它是 `…/signin?code=…`；如果不是，多半是守护进程
+还没启动好，等 `docker logs openai4s` 里出现 `openai4s listening` 后再运行一次。
+这条链接只能登录一次，三分钟内有效，不带令牌；
+`openai4s url --token` 打印带令牌的长期链接。容器日志里两者都没有。团队模式请打开
+`http://<host>:<port>/login`——`?token=` 链接在那里不是浏览器登录。
 
 ### 从源码构建
 

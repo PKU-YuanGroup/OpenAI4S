@@ -852,8 +852,8 @@ What changes:
   outside its list, the version tools `skill_status`, `skill_history` and
   `rollback_skill_version` (`host.skills.status`, `.history` and `.rollback`
   in a Cell) included. `search_skills` no longer hands over the recipe or
-  import line of a Skill whose load would be refused; the hit says why the
-  load is refused.
+  import line of a Skill whose load is refused over a network manifest; the hit
+  says why the load is refused.
 - **Session packages.** A record that names a withheld file is exported
   without its payload, however deeply the name is nested and however long the
   text around it is. A workspace file whose name holds a backslash is left

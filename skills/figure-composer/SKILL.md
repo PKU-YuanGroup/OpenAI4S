@@ -70,7 +70,7 @@ sub-agent gets: the figure claim, the full neighbour list, its panel spec, exact
 pixel dimensions (`panel_px`), and the instruction to load `figure-style`
 and render at exactly w×h px with `transparent=True` and **no** `bbox_inches`.
 
-In the **repl tool**:
+In a Python cell:
 ```python
 requests = [{"name": f"panel-{L}", "task": tasks[L],
              "output_schema": {"type":"object","properties":{"figure_filename":{"type":"string"}},
@@ -89,7 +89,7 @@ onto the grid and stamps bold panel letters (case per venue) at each panel's
 
 The reviewer in section 4 is expensive; a panel-letter stamped over a y-axis label or
 a leader line crossing a neighbour's title is a wasted round. After compose,
-**crop each panel from the saved PNG and look at it** in the REPL before
+**crop each panel from the saved PNG and look at it** in a Python cell before
 dispatching the reviewer:
 
 ```python

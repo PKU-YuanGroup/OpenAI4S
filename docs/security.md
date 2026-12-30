@@ -75,24 +75,43 @@ docker CLI row under
 A Cell cannot make a directory of that name either, so no `byoc:*` provider runs
 from inside a Cell there.
 
-On Linux the bubblewrap command of a Cell masks a file only if it exists when
-the command is built, which is why the Store keeps an empty
-`openai4s.db-journal` beside the database. Except where a team Cell hides the
-configured data directory, a kernel still starts with one of these files
-unmasked:
+On Linux a bubblewrap Cell sees each of these two data directories through an
+empty mount, if the directory exists when the sandbox of its kernel is set up.
+Only the entries that hold no credential are bound back over it: read-only, or
+writable where the directory lies in the workspace. A credential is therefore
+not there for the Cell whenever it is written, and neither are the database's
+journal, `-wal`, `-shm` and upgrade copies. In return, any other entry that
+first appears at the top of a data directory shows only in a kernel started
+later, and the Cell cannot add one there itself. Setting up the sandbox also
+creates any missing `shares` and `cluster-workspaces` folder in such a directory
+(empty, owner only). From a team Cell the whole configured data directory is
+hidden, as described above.
 
-- the journal, when the kernel starts after a write in SQLite's DELETE mode
-  deleted it and before a Store of this build next opened or wrote the
-  database. Such a write comes from an external tool, a build of this schema
-  that does not keep the journal, or OpenAI4S 0.1.0 or 0.2.0, which do not
-  refuse a newer schema;
-- another instance's journal, created after the kernel started;
-- the journal, when the kernel starts before any Store of this build has
-  opened that data directory, as the Jupyter bridge, which opens no Store, can
-  do right after an upgrade (read in the code, not run);
-- `-wal` and `-shm` of a database another tool switched to WAL, which the
-  Store leaves in WAL with no journal, when the kernel starts after the last
-  connection to it closed and deleted them.
+Two cases are weaker:
+
+- A data directory that does not exist when a kernel's sandbox is set up, such
+  as `~/.openai4s` while `OPENAI4S_DATA_DIR` points elsewhere, is neither created
+  nor hidden. That kernel's Cells can read what a daemon started later on that
+  directory writes there.
+- Where the data directory is itself the workspace, its credential files are
+  masked one by one, and so are the database files where `openai4s.db` is a
+  symbolic link to a file elsewhere. Such a mask covers only a file that exists
+  when the kernel starts, which is why the Store keeps an empty
+  `openai4s.db-journal` beside the database. A kernel can still start with one
+  of these files unmasked:
+
+  - the journal, when the kernel starts after a write in SQLite's DELETE mode
+    deleted it and before a Store of this build next opened or wrote the
+    database. Such a write comes from an external tool, a build of this schema
+    that does not keep the journal, or OpenAI4S 0.1.0 or 0.2.0, which do not
+    refuse a newer schema;
+  - another instance's journal, created after the kernel started;
+  - the journal, when the kernel starts before any Store of this build has
+    opened that data directory, as the Jupyter bridge, which opens no Store, can
+    do right after an upgrade (read in the code, not run);
+  - `-wal` and `-shm` of a database another tool switched to WAL, which the
+    Store leaves in WAL with no journal, when the kernel starts after the last
+    connection to it closed and deleted them.
 
 **macOS — reading the daemon's exec-time environment.** On macOS a process's
 argument and environment block is reachable through `sysctl(CTL_KERN,

@@ -147,8 +147,8 @@ class _ComputeJob:
     def cancel(self) -> Any:
         """Terminate the running job (on ssh SIGTERM to its processes, then
         SIGKILL; for byoc the end of its sandbox). This is the ONLY thing that
-        kills a job — the user's Stop button, a kernel crash, or exiting the
-        ``repl`` cell never auto-cancel; the remote work keeps running and
+        kills a job — the user's Stop button, a kernel crash, or the end of
+        the cell never auto-cancel; the remote work keeps running and
         keeps billing until you poll it terminal or cancel it. Call this (or
         ``c.close()``) when you actually want to stop the remote work.
 
@@ -176,8 +176,9 @@ class _ComputeJob:
 
 
 class _ComputeInstance:
-    """Dispatch to one provider. Bind once with create(); each method's
-    approval modal still gates the actual remote exec. For byoc:* providers,
+    """Dispatch to one provider. Bind once with create(). Only submit_job()
+    has an approval modal of its own; call_command(), upload() and download()
+    have none. For byoc:* providers,
     pass provider_params to create() — e.g.
     create('byoc:nvidia', provider_params={'nvidia': {'model': 'boltz2',
     'gpu': 'A100'}}). ``timeout`` (container lifetime, seconds) is optional;
@@ -403,7 +404,8 @@ class _ComputeInstance:
         login_shell=False,
         timeout_seconds=60,
     ) -> dict:
-        """One synchronous command on the host (60s, 64KB cap). Approval-gated.
+        """One synchronous command on the host (60s, 64KB cap). It has no
+        approval modal of its own.
         For introspection — not job dispatch (use .submit_job()). Set
         login_shell=True when you need module/conda on PATH.
         Returns {stdout, stderr, exit_code}, plus stdout_truncated=True and a
@@ -421,10 +423,10 @@ class _ComputeInstance:
         )
 
     def download(self, remote, local=None) -> Any:
-        """Copy one file from the host to your workspace. ``remote`` is ANY
-        readable absolute path on the host. Paths inside scratch_root/
-        data_roots transfer silently; any other path raises an approval card
-        the user clicks Allow/Deny on. local=None saves as the basename."""
+        """Copy one file from the host to your workspace (ssh only, 512MB
+        cap). ``remote`` is ANY readable absolute path on the host. It has no
+        approval card of its own, whatever the path. local=None saves as the
+        basename."""
         return self._compute_call(
             "scp",
             {
@@ -482,8 +484,8 @@ class _ComputeInstance:
 
 class _Compute:
     """host.compute — remote compute dispatch. host.compute.create(target) ->
-    ComputeInstance. Lifecycle: prepare input files in a ``python`` cell ->
-    switch to the ``repl`` tool -> c = host.compute.create("<provider>")
+    ComputeInstance. Lifecycle, all from Python cells: prepare input files ->
+    c = host.compute.create("<provider>")
     (e.g. "ssh:myhost", "byoc:nvidia") -> c.submit_job(command=..., intent=...,
     inputs=[{src, dst_filename}, ...]) or c.call_command(cmd, intent=...).
     submit_job is keyword-only and ``command`` is required. Jobs run remotely

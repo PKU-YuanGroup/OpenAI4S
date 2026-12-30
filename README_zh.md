@@ -104,7 +104,7 @@ host.save_artifact(plot(frames))             # ……上下文里只留 "<DataFr
 - **🔬 618 个内置 Skill** —— 57 份由 OpenAI4S 筛选维护的 GPU/模型科学、科研工作流与平台操作配方，加上固定版本、MIT 许可的 GPTomics/bioSkills 全部 561 份配方。Skill 是**代码配方**,不是 JSON schema；大型第三方集合按需搜索，在常驻 prompt 中只占一行。用户自撰的 Skill 只落在数据目录里，无法顶替内置 Skill 的信任等级。
 - **☁️ BYOC 远程计算** —— 在 provider 已配置且可达时，可通过 `ssh:<alias>` 或内置 **NVIDIA NIM** 集成投送 GPU 作业。通用远程计算仍属 Prototype；`host.fold` 遵守严格的不伪造策略。
 - **🔗 只读会话共享** —— 把一个会话发布成快照，拿到链接的人可以查看并导入自己的本地实例，全程经由**你自己运行**的 relay。守护进程从不监听公网端口，只向外拨号。记忆、权限状态与 Key 一律不外流，残留密钥会让发布 fail closed。→ [Web 共享](docs/webshare.md)
-- **🔎 带来源的科学检索** —— 十个规范化的公共数据库连接器（Zenodo · UniProt · RCSB PDB · Ensembl · ChEMBL · PubChem · arXiv · OpenAlex · STRING · BindingDB），另有三个由功能开关管控（ClinVar · PubMed · ClinicalTrials.gov）。检索到的记录自带来源与时间，但不带取回它的 API Key。
+- **🔎 带来源的科学检索** —— 十八个规范化的公共数据库连接器（Zenodo · UniProt · RCSB PDB · Ensembl · ChEMBL · PubChem · arXiv · OpenAlex · STRING · BindingDB · Crossref · Europe PMC · bioRxiv · medRxiv · GEO · ClinVar · PubMed · ClinicalTrials.gov）。检索到的记录自带来源与时间，但不带取回它的 API Key。
 - **🧰 不止能跑，还能运维** —— 带版本的 `/api/v1`（keyset 分页、统一错误信封、correlation ID、可续传的 WebSocket 游标）、启动即要求本地凭据、脱敏的 `doctor` / `diagnostics` 支持包，以及默认关闭、一撤销就连同身份一起销毁的遥测。
 
 ---
@@ -117,7 +117,7 @@ host.save_artifact(plot(frames))             # ……上下文里只留 "<DataFr
 |---|---|
 | **控制与编排** | 基于类的原生 `Tool` · 追加式 Action Ledger · 带持久状态机的 plan/review · 会归档原始切片的上下文压缩 · 可中途叫停的并发子代理委派（fanout 48、depth 4）· 子代理无法自行放宽的 Specialist 白名单 · MCP 连接器 · 跨会话记忆 |
 | **科学执行** | 持久的 Python **与** R 内核 · cell 执行中途的同步 `host` RPC · 对象级数据血缘 · 版本化 Artifact · 按内核 *generation* 记录的环境溯源（绝不借用守护进程的）· 后台执行 · 618 个 Skill（57 个精选维护 + 561 个固定版本 bioSkills）· 带 ABA 安全看门狗恢复的 FIFO 执行协调器 |
-| **数据与检索** | 十个规范化公共数据库连接器（Zenodo · UniProt · RCSB PDB · Ensembl · ChEMBL · PubChem · arXiv · OpenAlex · STRING · BindingDB），外加三个由开关管控的数据源（ClinVar · PubMed · ClinicalTrials.gov），记录自带来源与时间 · 覆盖其中三个的每日金丝雀 · 以 Agent Plan Key 授权的**豆包搜索 Custom 版**作为联网搜索主选 · 可调整顺序的备用引擎：Tavily、You.com、内置免密钥引擎，以及需手动开启的匿名 Parallel、需 Key 的 SpecStream 和 TinyFish · 使用独立 Key 的 Ollama 联网搜索与抓取 · 托管的 DataPro 专业数据集检索 |
+| **数据与检索** | 十八个规范化公共数据库连接器（Zenodo · UniProt · RCSB PDB · Ensembl · ChEMBL · PubChem · arXiv · OpenAlex · STRING · BindingDB · Crossref · Europe PMC · bioRxiv · medRxiv · GEO · ClinVar · PubMed · ClinicalTrials.gov），记录自带来源与时间 · 覆盖其中三个的每日金丝雀 · 以 Agent Plan Key 授权的**豆包搜索 Custom 版**作为联网搜索主选 · 可调整顺序的备用引擎：Tavily、You.com、内置免密钥引擎，以及需手动开启的匿名 Parallel、需 Key 的 SpecStream 和 TinyFish · 使用独立 Key 的 Ollama 联网搜索与抓取 · 托管的 DataPro 专业数据集检索 |
 | **实验室** | 自动发现的 OpenMHS 子模块 · 按 MHS/MCP 分组、带实时状态、急停锁存与回执图表的实验室标签页 · 799 台设备的设备市场（315 台硬件设备跑在 fake 后端上，484 个仿真；其中 221 个还可以跑在真实上游模拟器上）· `openai4s lab`（`setup`、`add`、`remove`、`search`、`show`、`list`、`status`、`up`、`down`、`reset`）· 自动维护的 **OpenMHS Lab** 项目 |
 | **工作台** | 实时流式 · Action Timeline · 默认只读的 Notebook · 分支 fork/激活/revert · 带明确 Partial/Failed 状态的验证式恢复 · 锁定到所指版本的 `@file` 引用 · 2D 化学/基因组/序列/MSA/LaTeX 渲染器 · Markdown 与 `.ipynb` 导出 |
 | **Agentic RL** | 外部 Trainer 驱动真实的 Agent 循环 · 只追加的 Science Trajectory 记录 · 确定性 JSON/JSONL/ATIF（Harbor ATIF-v1.8）导出并带字节哈希 · 逐决策训练样本（含 prompt token ID 与 loss mask）· verifier、cost、准入与预算账本与执行事实分离 |
@@ -173,7 +173,7 @@ git clone --recursive --branch v1.0.5 https://github.com/PKU-YuanGroup/OpenAI4S 
 ./start.sh     # 启动 Web UI(http://127.0.0.1:8760/)
 ```
 
-`setup.sh` 用 **uv** 创建轻量控制面 `.venv`。如需完整的 Python + R 科学计算内核，请先安装 `micromamba`、`mamba` 或 `conda`，然后改用 `./setup.sh --with-kernel-envs`；已有环境可用 `./setup.sh --update-kernel-envs` 同步，且不会删除用户自行安装的包。`start.sh` 从环境中启动守护进程 + Web UI，并打印实际监听的地址。`setup.sh` 把 `openai4s` 命令装在 `.venv` 里，不在 `PATH` 上：在本目录下用 `uv run openai4s <命令>` 运行（例如用 `uv run openai4s url` 获取登录链接），或先 `source .venv/bin/activate`。启动无需 API Key —— **在 UI 里设置你的模型**（侧栏 **设置**，或左下角 ⚙ → **模型**）。不启动 UI 跑单个任务:`uv run openai4s run "Compute the mean of [4,8,15,16,23,42] and submit it." -v`。
+`setup.sh` 用 **uv** 创建轻量控制面 `.venv`。如需完整的 Python + R 科学计算内核，请先安装 `micromamba`、`mamba` 或 `conda`，然后改用 `./setup.sh --with-kernel-envs`；已有环境可用 `./setup.sh --update-kernel-envs` 同步，且不会删除用户自行安装的包。`start.sh` 从环境中启动守护进程 + Web UI，并打印实际监听的地址。`setup.sh` 会把 `openai4s` 命令链接到 `~/.local/bin`，除非加了 `--no-link`，或那里已有不是它创建的同名文件。这个目录在 `PATH` 上时，任何终端里都能直接运行 `openai4s <命令>`（例如用 `openai4s url` 获取登录链接）；否则在本目录下用 `uv run openai4s <命令>` 运行，或先 `source .venv/bin/activate`。启动无需 API Key —— **在 UI 里设置你的模型**（侧栏 **设置**，或左下角 ⚙ → **模型**）。不启动 UI 跑单个任务:`uv run openai4s run "Compute the mean of [4,8,15,16,23,42] and submit it." -v`。
 
 ### macOS
 
@@ -259,7 +259,7 @@ docker run -d --name openai4s --platform linux/amd64 \
   -v openai4s-data:/data \
   -e OPENAI4S_SECRET_LLM_LLM_API_KEY="$OPENAI4S_LLM_API_KEY" \
   ghcr.io/pku-yuangroup/openai4s:1.0.5
-docker exec openai4s openai4s url   # 带令牌、可直接打开的 URL
+docker exec openai4s openai4s url   # 登录链接：只能用一次，三分钟内有效
 ```
 
 镜像包含 Debian-slim 上的 CPython、wheel 与 `science` extra，以非特权用户运行，只有一个挂在 `/data` 的卷。命令把当前 shell 的 `OPENAI4S_LLM_API_KEY` 传给容器的 `OPENAI4S_SECRET_LLM_LLM_API_KEY`；供应商和模型配置见[容器指南](docs/docker.md#zh)。凭据从环境读取。需要从检出的源码构建时，使用 `docker compose up -d --build`。使用 Kubernetes 时，先把 `deploy/kubernetes.yaml` 中的 `image: openai4s:local` 改为 `image: ghcr.io/pku-yuangroup/openai4s:1.0.5`，再部署到 amd64 节点；Secret、持久卷和访问 URL 也见指南。镜像既不含 OpenMHS 也不含 Git；要在容器里使用实验室，请挂载一份 OpenMHS 检出，并把 `OPENAI4S_OPENMHS` 指向它。
@@ -308,7 +308,7 @@ npx github:PKU-YuanGroup/OpenAI4S install --collection bioskills # 561 个固定
 | [**Skill 开发记录**](docs/skill-development_zh.md) | 我们开发的实证分析 Skill、方法选择、实现与验证记录 |
 | [**研究实验**](experiments/README_zh.md) | 独立保存数据与结果，使用面板预处理 Skill 复现范围明确的 DiD 官方示例 |
 | [**远程计算**](docs/compute.md) | BYOC GPU 作业、`host.fold`、自动预置 |
-| [**科学连接器**](docs/science-connectors.md) | 十个默认公共数据库与三个由开关管控的数据源、各自的过滤条件与检索溯源 |
+| [**科学连接器**](docs/science-connectors.md) | 十八个公共数据库、各自的过滤条件与检索溯源 |
 | [**Web 应用**](docs/webapp.md) | UI 功能、Action Timeline、只读 Notebook、Artifact 与实现状态 |
 | [**Web 共享**](docs/webshare.md) | 只读会话共享、信任模型，以及如何运行自己的 relay |
 | [**Jupyter 适配器**](docs/jupyter.md) | 可选的独立 Python/R KernelSpec、安装命令与兼容边界 |

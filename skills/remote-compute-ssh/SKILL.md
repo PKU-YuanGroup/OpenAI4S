@@ -22,20 +22,13 @@ provider so the next session goes straight to the job.
 
 ## Workflow
 
-Every `host.compute.*` call in this skill runs via the **`repl` tool**
-(the control-plane kernel), not the `python` tool. Job submission opens the
-user's approval modal and the SSH connection from the orchestrator's own
-process; that has to happen outside the sandboxed data workspace, so
-`host.compute` simply isn't attached in the `python` tool (you'd see
-`host has no method 'compute'`). The two kernels share your workspace
-directory but not memory, so the rhythm is: prepare inputs in a `python`
-cell (write `./in.dat`, pickle what the job needs), run
-`create → submit_job` in a `repl` cell and let the cell return — the
-kernel never blocks on compute. Then poll `.result()` from a later `repl`
-cell until the status is terminal — that call is what probes the remote and
-harvests — and return to the `python` tool to read the harvested
-`hpc/<jobId>/` files. The `repl` tool is stdlib-only (`python -I -S`) —
-keep pandas/numpy work in the `python` tool and pass data through files.
+Run every `host.compute.*` call in this skill from a Python cell. The host, not
+the cell, opens the user's approval modal and the SSH connection. So the rhythm
+is: prepare inputs in one cell (write `./in.dat`, pickle what the job needs),
+run `create → submit_job` in the next and let the cell return — the kernel never
+blocks on compute. Then poll `.result()` from a later cell until the status is
+terminal — that call is what probes the remote and harvests — and read the
+harvested `hpc/<jobId>/` files.
 
 Start with the `compute_details({provider, mode:'read'})` tool, then bind once:
 `c = host.compute.create(provider)`. The doc's shape tells you how much
@@ -64,7 +57,7 @@ background afterwards. `.result()` is what probes the remote and harvests
 everything the job wrote into your workspace under `hpc/<jobId>/`, so a job you
 never poll is never harvested.
 
-Poll it from a later `repl` cell — `r = c.attach_job(job_id).result()`, or
+Poll it from a later cell — `r = c.attach_job(job_id).result()`, or
 `job.result()` while that binding is still live. Each call is one probe:
 while the job is still running it returns `{'status': 'running',...}`, and
 the right response is to end the cell and call it again later, not to wait
@@ -93,12 +86,11 @@ remote-resident output via the path in `r['left_on_remote_files'][i]['uri']`.
 After the harvest you can still `c.download(f"{job.workdir}/<file>")` for
 anything it missed.
 `c.download('/any/absolute/host/path')` works for **any readable file on
-the host**, not just job outputs — paths outside scratch/data_roots raise an
-approval card the user clicks Allow on. When the user asks you to
-fetch a host file, call `c.download` with the path they gave; the approval
-card is the authorization gate, so don't refuse on their behalf and don't
-`cp` into scratch first to dodge it. Dotfiles / paths under a dot-directory
-(`~/.ssh/*`, `.gitconfig`, `.env`, …) get a hardened per-file confirmation.
+the host** of up to 512 MB, not just job outputs, and it has no approval card of
+its own, whatever the path. When the user asks you to fetch a host file, call
+`c.download` with the path they gave. Ask first before you take a dotfile or
+anything under a dot-directory (`~/.ssh/*`, `.gitconfig`, `.env`, …) that they
+did not name.
 `c.close()` once you've confirmed. The job workdirs stay on the host. Hand back
 the result verbatim.
 
@@ -172,8 +164,7 @@ daemon, a container) won't be reached, so don't daemonize inside the
 script. cwd is a fresh per-job workdir. Only files under it are harvested; if
 your tool takes an `--output-dir`, point it at `./out` or `.`, not an
 absolute path under your home or scratch — anything outside the workdir
-isn't auto-harvested (pull it afterward with `c.download('/abs/path')`; see
-the Workflow section for how the approval gate works).
+isn't auto-harvested (pull it afterward with `c.download('/abs/path')`).
 If the tool insists on a subdir, end the script with a
 flatten-to-root step (`cp ./out/*.<ext> ./ 2>/dev/null || true`) so your
 `outputs:` globs match, plus an `ls -lh` of the expected files so the log
@@ -197,9 +188,9 @@ it's link-rate-slow and the file is already where the next job needs it.
 The caps are fixed for now; there is no per-job `harvest:{...}` override.
 
 ```python
-# repl tool — host.compute isn't attached in the `python` tool
+# cell 1 — submits and RETURNS
 c = host.compute.create('ssh:<cluster>')
-c.upload('in.dat', '<scratch>/in.dat')  # workspace-relative (prepared in a `python` cell)
+c.upload('in.dat', '<scratch>/in.dat')  # workspace-relative (prepared in an earlier cell)
 job = c.submit_job(
     intent='<tool> on <input> — 1 GPU, ~10 min',
     command='''set -eo pipefail
@@ -220,7 +211,7 @@ Then poll from a later cell — one probe per call, re-run until the status is
 terminal:
 
 ```python
-# repl tool — one non-blocking probe; harvests once the job is terminal
+# cell 2 — one non-blocking probe; harvests once the job is terminal
 r = c.attach_job(job_id).result()
 # r → {status, exit_code, output_files, featured_files, left_on_remote_files,
 #      remote_workdir, stdout_tail,...}, or {'status':'running',...} while
@@ -236,14 +227,15 @@ for path in r['featured_files']:
     host.save_artifact(path)  # publish with provenance
 ```
 
-then `c.close()` in a `repl` cell once you've confirmed the harvest.
+then `c.close()` once you've confirmed the harvest.
 
 `output_files` is the complete list (uncapped), ordered featured-first;
 the same files are on disk at `hpc/<job_id>/`.
 
-Each `.submit_job`/`.call_command` that isn't Always-Allowed shows one
-approval modal; max 10 — batch fan-out into one job script, or have the user
-click Always-Allow if you're looping.
+Each `.submit_job` that no standing permission rule allows shows one approval
+modal — batch fan-out into one job script, or have the user allow it for the
+whole conversation on that modal if you're looping. `.call_command`, `.upload`
+and `.download` have none of their own.
 
 ## When the user gives you a budget
 
@@ -282,7 +274,7 @@ reports it terminal, and a terminal `.result()` is cached — so re-polling
 the whole list costs a probe only for the jobs still live.
 
 ```python
-# repl tool — submit, print ids, end the cell
+# cell 1 — submit, print ids, end the cell
 c = host.compute.create("ssh:gpu-cluster")
 c.upload("input.fasta", "<scratch>/input.fasta")
 jobs = [
@@ -301,7 +293,7 @@ terminal since your last pass, so iterate the whole list each time; you're
 done when nothing is left pending.
 
 ```python
-# repl tool — one poll pass; end the cell and re-run it until none are left
+# cell 2 — one poll pass; end the cell and re-run it until none are left
 TERMINAL = {'succeeded', 'failed', 'timed_out', 'cancelled'}
 for j in jobs:
     r = j.result()   # probes only the jobs still live; terminal ones are cached
