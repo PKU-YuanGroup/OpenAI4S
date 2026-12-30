@@ -498,9 +498,7 @@ async def _sample_async(
     callback = (
         async_callback
         if callable(async_callback)
-        else sampler.sample
-        if hasattr(sampler, "sample")
-        else sampler
+        else sampler.sample if hasattr(sampler, "sample") else sampler
     )
     try:
         parameters: Mapping[str, inspect.Parameter] = inspect.signature(

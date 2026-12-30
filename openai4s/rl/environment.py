@@ -674,9 +674,7 @@ class RolloutEnvironmentAdapter:
             "status": (
                 "not_started"
                 if state == "accepted"
-                else "recovery_required"
-                if state == "running"
-                else "already_terminal"
+                else "recovery_required" if state == "running" else "already_terminal"
             ),
             "can_resume": state == "accepted",
             "result_available": self._runs().result(request_id) is not None,
