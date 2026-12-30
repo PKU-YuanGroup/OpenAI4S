@@ -1238,7 +1238,7 @@ class SessionSnapshotRepository:
         :data:`CHECKPOINT_STATE`).
         """
 
-        limit = max(1, min(int(limit), 1000))
+        limit = max(1, int(limit))
         where = "root_frame_id=?"
         params: list[Any] = [root_frame_id]
         if branch_id is not None:

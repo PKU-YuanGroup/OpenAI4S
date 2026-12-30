@@ -21,6 +21,7 @@ import pytest
 
 from openai4s.server import gateway as gateway_mod
 from openai4s.server.errors import public_exception
+from openai4s.server.session_package import SessionPackageError
 from openai4s.storage.checkpoint_deltas import (
     STATE_COLUMNS,
     CheckpointStates,
@@ -29,6 +30,7 @@ from openai4s.storage.checkpoint_deltas import (
 from openai4s.storage.snapshots import CHECKPOINT_STATE, SessionSnapshotRepository
 from openai4s.store import Store
 from tests import test_cell_numbers
+from tests.test_session_package import _canonical, _repack, _source, _unpack
 
 PROJECT = test_cell_numbers.PROJECT
 session = test_cell_numbers.session
@@ -425,3 +427,108 @@ def test_the_page_can_ask_for_the_branches_without_what_is_large(session):
         for name in CHECKPOINT_STATE:
             del checkpoint[name]
     assert outline == whole
+
+
+# --- a session package
+
+
+def _checkpoints(package) -> dict[str, dict]:
+    snapshots = json.loads(_unpack(package)["snapshots.json"])
+    return {item["checkpoint_id"]: item for item in snapshots["checkpoints"]}
+
+
+def test_a_package_has_all_checkpoints_and_one_recipe_for_each_branch(tmp_path):
+    """It had the newest thousand of them. No import accepts a part of a branch."""
+
+    store, domain, _project, root, *_ = _source(tmp_path)
+    try:
+        for n in range(1001):
+            store.create_session_checkpoint(
+                root_frame_id=root,
+                reason="cell",
+                workspace_tree_id=None,
+                recovery_recipe={"version": 1, "steps": [{"code": f"x = {n}"}]},
+                generation_refs={"python": {"generation_id": f"g-{n}"}},
+            )
+        held = store.list_session_checkpoints(root, limit=2000)
+        assert len(held) == 1002
+        package = domain.session_export(root)["data"]
+        exported = _checkpoints(package)
+        assert exported.keys() == {item["checkpoint_id"] for item in held}
+
+        heads = {
+            branch["head_checkpoint_id"] for branch in store.list_session_branches(root)
+        }
+        assert len(heads) == 2
+        for key, checkpoint in exported.items():
+            assert ("recovery_recipe" in checkpoint) is (key in heads)
+            assert ("generation_refs" in checkpoint) is (key in heads)
+        head = store.get_session_branch(root)["head_checkpoint_id"]
+        assert exported[head]["recovery_recipe"]["steps"] == [{"code": "x = 1000"}]
+
+        imported = domain.session_import(package)["root_frame_id"]
+        assert len(store.list_session_checkpoints(imported, limit=2000)) == 1002
+    finally:
+        store.close()
+
+
+def test_a_session_that_is_deleted_during_its_export_is_a_refusal(
+    tmp_path, monkeypatch
+):
+    """The last checkpoints of its branches are read after the list of all of them."""
+
+    store, domain, _project, root, *_ = _source(tmp_path)
+    listed = store.list_session_checkpoints
+
+    def list_and_delete(*args, **options):
+        checkpoints = listed(*args, **options)
+        store.delete_frame(root)
+        return checkpoints
+
+    monkeypatch.setattr(store, "list_session_checkpoints", list_and_delete)
+    try:
+        with pytest.raises(SessionPackageError, match="changed during export"):
+            domain.session_export(root)
+    finally:
+        store.close()
+
+
+def test_a_package_of_an_older_release_is_imported_as_before(tmp_path):
+    """It has a recipe and the generations in every checkpoint. They are not used."""
+
+    store, domain, _project, root, *_ = _source(tmp_path)
+    try:
+        for n in range(3):
+            store.create_session_checkpoint(
+                root_frame_id=root,
+                reason="cell",
+                workspace_tree_id=None,
+                recovery_recipe={"version": 1, "steps": [{"code": f"x = {n}"}]},
+                generation_refs={"python": {"generation_id": f"g-{n}"}},
+            )
+        package = domain.session_export(root)["data"]
+        files = _unpack(package)
+        snapshots = json.loads(files["snapshots.json"])
+        for item in snapshots["checkpoints"]:
+            whole = store.get_session_checkpoint(item["checkpoint_id"])
+            for name in ("recovery_recipe", "generation_refs"):
+                item[name] = whole[name]
+        files["snapshots.json"] = _canonical(snapshots)
+
+        names = ("reason", "cell_cursor", "recovery_recipe", "generation_refs")
+        seen = []
+        for data in (package, _repack(files)):
+            imported = domain.session_import(data)["root_frame_id"]
+            checkpoints = store.list_session_checkpoints(imported)
+            # Those of one millisecond can come in any order.
+            seen.append(
+                sorted(
+                    [[item[name] for name in names] for item in checkpoints], key=repr
+                )
+            )
+        assert seen[0] == seen[1] and len(seen[0]) == 4
+        for *_, recipe, generations in seen[1]:
+            assert recipe["status"] == "quarantined_import" and recipe["steps"] == []
+            assert generations == {}
+    finally:
+        store.close()

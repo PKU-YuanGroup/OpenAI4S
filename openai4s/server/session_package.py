@@ -88,6 +88,11 @@ _RECORD_LIMITS = {
     "activity_steps": 25_000,
 }
 
+#: What a package has only in the last checkpoint of each branch. No import reads it.
+#: The recovery recipe has the code of every Cell before its checkpoint, so with one in
+#: each of them a session of some 200 Cells made a package that no import accepts.
+_ONLY_OF_THE_LAST_CHECKPOINT = ("generation_refs", "recovery_recipe")
+
 _REQUIRED_JSON = (
     "session.json",
     "ledger.json",
@@ -1141,9 +1146,18 @@ class SessionPackageService:
         checkpoints = self._bounded_records(
             "checkpoints",
             self.store.list_session_checkpoints(
-                root_frame_id, limit=_RECORD_LIMITS["checkpoints"] + 1
+                root_frame_id,
+                limit=_RECORD_LIMITS["checkpoints"] + 1,
+                without=_ONLY_OF_THE_LAST_CHECKPOINT,
             ),
         )
+        heads = {branch.get("head_checkpoint_id") for branch in branches}
+        for checkpoint in checkpoints:
+            if checkpoint["checkpoint_id"] in heads:
+                whole = self.store.get_session_checkpoint(checkpoint["checkpoint_id"])
+                if whole is not None:  # else it was deleted: the last guard refuses
+                    for name in _ONLY_OF_THE_LAST_CHECKPOINT:
+                        checkpoint[name] = whole[name]
         checkpoint_states = self._bounded_records(
             "checkpoint_states",
             [

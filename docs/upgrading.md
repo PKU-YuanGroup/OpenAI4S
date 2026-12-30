@@ -103,6 +103,16 @@ What changes:
 - **Checkpoints of earlier releases.** The upgrade leaves them as they are, so it does
   not make the database smaller. A session goes on from them, and only its new
   checkpoints are stored in the new form.
+- **Packages of long sessions.** 1.0.5 exported a session of more than some 200 Cells,
+  or of more than 1,000 checkpoints, but the package was refused on import, in every
+  release. Such a session can now be exported and imported, also into 1.0.5. A package
+  that 1.0.5 made of it is still refused, so export the session again. A package has
+  all checkpoints of the session, but `recovery_recipe` and `generation_refs` in
+  `snapshots.json` only in the last one of each branch. No release reads either when it
+  imports a package. Packages of earlier releases are imported as before. One limit
+  stays: an import takes 100,000 file entries, counted over the workspaces of all
+  checkpoints. A session that has more, such as one in which 450 Cells each write a new
+  file, is still exported and then refused.
 - **The list of branches.** `GET /frames/{fid}/branches?outline=1` leaves out what the
   session held at each checkpoint, and the page asks with it. For the session of 400
   Cells the answer is 74 KB in place of 71 MB. Without the parameter it is as before.

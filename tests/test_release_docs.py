@@ -1003,9 +1003,10 @@ def test_the_section_after_105_matches_the_migration_it_describes():
     step that the Store registers for 55, the copy that the migration makes is
     named for schema 54 and kept as `openai4s.db.pre-upgrade.bak`, and 1.0.5
     refuses the upgraded database with `future_schema`. The way back installs
-    1.0.5 again. What the section says of checkpoints names the column and
-    the code that the code has."""
+    1.0.5 again. What the section says of checkpoints and packages names the
+    column, the code and the fields that the code has."""
     from openai4s.server.errors import CHECKPOINT_UNREADABLE_CODE
+    from openai4s.server.session_package import _ONLY_OF_THE_LAST_CHECKPOINT
     from openai4s.storage.migrations import SCHEMA_VERSION, FutureSchemaError
 
     registered = {
@@ -1032,6 +1033,8 @@ def test_the_section_after_105_matches_the_migration_it_describes():
         assert 'python -m pip install "openai4s[science]==1.0.5"' in text
         assert f"`409 {CHECKPOINT_UNREADABLE_CODE}`" in text
         assert "`GET /frames/{fid}/branches?outline=1`" in text
+        for field in _ONLY_OF_THE_LAST_CHECKPOINT:
+            assert f"`{field}`" in text, field
     assert "but not its variables" in english
     assert "但变量不会保留" in chinese
     assert "Downgrade is unsupported" in english
