@@ -48,7 +48,15 @@ def _store(tmp_path):
 def test_a_fresh_install_keeps_the_pre_setting_chain(tmp_path):
     st = _store(tmp_path)
     assert search_settings.load(st) == {
-        "order": ["tavily", "you", "builtin", "parallel", "specstream", "tinyfish"],
+        "order": [
+            "tavily",
+            "you",
+            "builtin",
+            "parallel",
+            "specstream",
+            "tinyfish",
+            "searchapi",
+        ],
         "enabled": {
             "tavily": True,
             "you": True,
@@ -56,6 +64,7 @@ def test_a_fresh_install_keeps_the_pre_setting_chain(tmp_path):
             "parallel": False,
             "specstream": False,
             "tinyfish": False,
+            "searchapi": False,
         },
     }
     assert search_settings.engine_chain(st) == webtools.SEARCH_ENGINES
@@ -78,7 +87,15 @@ def test_a_row_from_another_version_is_repaired(tmp_path):
         json.dumps({"order": ["gone", "you", "you"], "enabled": {"you": False}}),
     )
     assert search_settings.load(st) == {
-        "order": ["you", "tavily", "builtin", "parallel", "specstream", "tinyfish"],
+        "order": [
+            "you",
+            "tavily",
+            "builtin",
+            "parallel",
+            "specstream",
+            "tinyfish",
+            "searchapi",
+        ],
         "enabled": {
             "tavily": True,
             "you": False,
@@ -86,6 +103,7 @@ def test_a_row_from_another_version_is_repaired(tmp_path):
             "parallel": False,
             "specstream": False,
             "tinyfish": False,
+            "searchapi": False,
         },
     }
 
@@ -149,6 +167,7 @@ def test_specstream_counts_only_with_a_key_and_mirrors_it(tmp_path):
         "parallel": False,
         "specstream": True,
         "tinyfish": False,
+        "searchapi": False,
     }
     order = list(webtools.AVAILABLE_SEARCH_ENGINES)
     with pytest.raises(search_settings.SearchSettingsError, match="SpecStream"):
@@ -183,11 +202,20 @@ def test_a_client_without_specstream_keeps_it_behind_the_engines_above_it(tmp_pa
         "parallel": False,
         "specstream": True,
         "tinyfish": False,
+        "searchapi": False,
     }
     legacy_on = {"tavily": True, "you": True, "builtin": True, "parallel": False}
     search_settings.save(
         st,
-        order=["specstream", "you", "tavily", "builtin", "parallel", "tinyfish"],
+        order=[
+            "specstream",
+            "you",
+            "tavily",
+            "builtin",
+            "parallel",
+            "tinyfish",
+            "searchapi",
+        ],
         enabled=every_on,
     )
     stored = search_settings.save(
@@ -200,12 +228,21 @@ def test_a_client_without_specstream_keeps_it_behind_the_engines_above_it(tmp_pa
         "tavily",
         "parallel",
         "tinyfish",
+        "searchapi",
     ]
     assert stored["enabled"]["specstream"] is True
     # Not its old index: behind every engine that outranked it, and no further.
     search_settings.save(
         st,
-        order=["tavily", "specstream", "you", "builtin", "parallel", "tinyfish"],
+        order=[
+            "tavily",
+            "specstream",
+            "you",
+            "builtin",
+            "parallel",
+            "tinyfish",
+            "searchapi",
+        ],
         enabled=every_on,
     )
     stored = search_settings.save(
@@ -218,6 +255,7 @@ def test_a_client_without_specstream_keeps_it_behind_the_engines_above_it(tmp_pa
         "specstream",
         "parallel",
         "tinyfish",
+        "searchapi",
     ]
 
 
@@ -531,6 +569,7 @@ _ONLY_TAVILY = {
     "parallel": False,
     "specstream": False,
     "tinyfish": False,
+    "searchapi": False,
 }
 
 
@@ -804,6 +843,7 @@ def test_route_reports_the_list_and_keeps_the_tavily_fields(route):
         "parallel",
         "specstream",
         "tinyfish",
+        "searchapi",
     ]
     assert [e["id"] for e in body["engines"]] == [
         "tavily",
@@ -812,6 +852,7 @@ def test_route_reports_the_list_and_keeps_the_tavily_fields(route):
         "parallel",
         "specstream",
         "tinyfish",
+        "searchapi",
     ]
     assert body["doubao_configured"] is False
 
@@ -827,7 +868,15 @@ def test_route_saves_a_specstream_key_and_the_engine_becomes_usable(route):
     status, body = route(
         "PUT",
         {
-            "order": ["specstream", "tavily", "you", "builtin", "parallel", "tinyfish"],
+            "order": [
+                "specstream",
+                "tavily",
+                "you",
+                "builtin",
+                "parallel",
+                "tinyfish",
+                "searchapi",
+            ],
             "enabled": {
                 "tavily": True,
                 "you": True,
@@ -835,6 +884,7 @@ def test_route_saves_a_specstream_key_and_the_engine_becomes_usable(route):
                 "parallel": False,
                 "specstream": True,
                 "tinyfish": False,
+                "searchapi": False,
             },
         },
     )
@@ -866,6 +916,7 @@ def test_route_saves_order_switches_and_a_you_key(route):
         "parallel",
         "specstream",
         "tinyfish",
+        "searchapi",
     ]
     status, body = route("POST", {"engine": "you", "api_key": "ydc-route-secret"})
     assert status == 200
@@ -1051,6 +1102,7 @@ def test_tinyfish_counts_only_with_a_key_and_mirrors_it(tmp_path):
         "parallel": False,
         "specstream": False,
         "tinyfish": True,
+        "searchapi": False,
     }
     order = list(webtools.AVAILABLE_SEARCH_ENGINES)
     with pytest.raises(search_settings.SearchSettingsError, match="TinyFish"):
@@ -1097,7 +1149,15 @@ def test_route_saves_a_tinyfish_key_and_the_engine_becomes_usable(route):
     status, body = route(
         "PUT",
         {
-            "order": ["tinyfish", "tavily", "you", "builtin", "parallel", "specstream"],
+            "order": [
+                "tinyfish",
+                "tavily",
+                "you",
+                "builtin",
+                "parallel",
+                "specstream",
+                "searchapi",
+            ],
             "enabled": {
                 "tavily": True,
                 "you": True,
@@ -1105,6 +1165,7 @@ def test_route_saves_a_tinyfish_key_and_the_engine_becomes_usable(route):
                 "parallel": False,
                 "specstream": False,
                 "tinyfish": True,
+                "searchapi": False,
             },
         },
     )
@@ -1126,3 +1187,101 @@ def test_route_refuses_removing_tinyfish_key_as_the_last_usable_engine(route):
     _, body = route("GET")
     tinyfish = next(e for e in body["engines"] if e["id"] == "tinyfish")
     assert tinyfish["api_key_configured"] is True
+
+
+def test_searchapi_counts_only_with_a_key_and_mirrors_it(tmp_path):
+    import os
+
+    st = _store(tmp_path)
+    only_searchapi = {
+        "tavily": False,
+        "you": False,
+        "builtin": False,
+        "parallel": False,
+        "specstream": False,
+        "tinyfish": False,
+        "searchapi": True,
+    }
+    order = list(webtools.AVAILABLE_SEARCH_ENGINES)
+    with pytest.raises(search_settings.SearchSettingsError, match="SearchApi"):
+        search_settings.save(st, order=order, enabled=only_searchapi)
+    # Not a first-run choice, as in the wizard and `openai4s init --search`:
+    # it is set up from Settings → Network, and nothing is stored here.
+    assert "searchapi" not in search_settings.SETUP_CHOICES
+    with pytest.raises(search_settings.SearchSettingsError, match="must be one of"):
+        search_settings.apply_setup_choice(st, "searchapi", "sa-secret-value")
+    assert not search_settings.has_key(st, "searchapi")
+    search_settings.set_key(st, "searchapi", "sa-secret-value")
+    assert os.environ["SEARCHAPI_API_KEY"] == "sa-secret-value"
+    search_settings.choose_primary(st, "searchapi")
+    view = search_settings.project(st)
+    assert view["order"][0] == "searchapi"
+    assert "sa-secret-value" not in json.dumps(view)
+    engine = next(e for e in view["engines"] if e["id"] == "searchapi")
+    assert engine["needs_key"] is True
+    assert engine["usable"] is True
+    assert engine["endpoint"] == "https://www.searchapi.io/api/v1/search"
+    search_settings.save(st, order=order, enabled=only_searchapi)
+    assert search_settings.engine_chain(st) == ("searchapi",)
+
+
+def test_a_keyless_searchapi_is_not_offered_on_the_quota_card(tmp_path):
+    st = _store(tmp_path)
+    broker = _Broker()
+    assert _confirm(st, broker, engines=("searchapi", "builtin")) is None
+    assert [c["id"] for c in broker.gates[0]["choices"]] == ["builtin"]
+    search_settings.set_key(st, "searchapi", "sa-test")
+    broker = _Broker()
+    _confirm(st, broker, engines=("searchapi", "builtin"))
+    assert [c["id"] for c in broker.gates[0]["choices"]] == ["searchapi", "builtin"]
+
+
+def test_route_saves_a_searchapi_key_and_the_engine_becomes_usable(route):
+    status, body = route("POST", {"engine": "searchapi", "api_key": "sa-route-secret"})
+    assert status == 200
+    engine = next(e for e in body["engines"] if e["id"] == "searchapi")
+    assert engine["api_key_configured"] is True
+    assert engine["needs_key"] is True
+    assert engine["usable"] is False  # saved, but still switched off
+    assert "sa-route-secret" not in json.dumps(body)
+    status, body = route(
+        "PUT",
+        {
+            "order": [
+                "searchapi",
+                "tavily",
+                "you",
+                "builtin",
+                "parallel",
+                "specstream",
+                "tinyfish",
+            ],
+            "enabled": {
+                "tavily": True,
+                "you": True,
+                "builtin": True,
+                "parallel": False,
+                "specstream": False,
+                "tinyfish": False,
+                "searchapi": True,
+            },
+        },
+    )
+    assert status == 200 and body["order"][0] == "searchapi"
+    engine = next(e for e in body["engines"] if e["id"] == "searchapi")
+    assert engine["usable"] is True
+
+
+def test_route_refuses_removing_searchapi_key_as_the_last_usable_engine(route):
+    # SearchApi needs its key as Tavily does, so removing it while it is the
+    # only usable engine is refused the same way.
+    only_searchapi = {**_ONLY_TAVILY, "tavily": False, "searchapi": True}
+    order = list(webtools.AVAILABLE_SEARCH_ENGINES)
+    route("POST", {"engine": "searchapi", "api_key": "sa-route"})
+    status, _ = route("PUT", {"order": order, "enabled": only_searchapi})
+    assert status == 200
+    status, body = route("POST", {"engine": "searchapi", "clear_api_key": True})
+    assert status == 400 and "switch another engine on first" in body["error"]
+    _, body = route("GET")
+    searchapi = next(e for e in body["engines"] if e["id"] == "searchapi")
+    assert searchapi["api_key_configured"] is True

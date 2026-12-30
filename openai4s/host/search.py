@@ -26,6 +26,7 @@ ENGINE_LABELS = {
     "parallel": "Parallel",
     "specstream": "SpecStream",
     "tinyfish": "TinyFish",
+    "searchapi": "SearchApi",
     "builtin": "DuckDuckGo / Bing / Mojeek",
 }
 
@@ -43,12 +44,13 @@ def confirm_quota_fallback(
     """Return the approved backup chain starting at the chosen engine.
 
     ``engines`` is the switched-on chain in the user's order; Tavily,
-    SpecStream or TinyFish without a key is left out because it cannot answer. Engines are checked against
-    remembered rules first (an ``allow`` picks that engine, a ``deny`` removes
-    it from the offer); only then, and only with a person present, is the user
-    asked. After the chosen engine the chain only continues through engines
-    that carry their own ``allow`` rule: approving one provider is not consent
-    to send the query to the ones behind it.
+    SpecStream, TinyFish or SearchApi without a key is left out because it
+    cannot answer. Engines are checked against remembered rules first (an
+    ``allow`` picks that engine, a ``deny`` removes it from the offer); only
+    then, and only with a person present, is the user asked. After the chosen
+    engine the chain only continues through engines that carry their own
+    ``allow`` rule: approving one provider is not consent to send the query to
+    the ones behind it.
     """
 
     candidates = [

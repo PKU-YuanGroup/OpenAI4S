@@ -4,7 +4,7 @@ These give the Code-as-Action agent the same online reach opencode's `websearch`
 and `webfetch` tools provide, implemented over the stdlib + (optionally) requests
 and BeautifulSoup, which the kernel ships preinstalled. No API key is required:
 search walks an ordered list of engines — Tavily (keyed), the You.com Search
-API (keyless free tier), opt-in Parallel (keyless), SpecStream and TinyFish (keyed), and a chain of keyless scrapers (DuckDuckGo → Bing →
+API (keyless free tier), opt-in Parallel (keyless), SpecStream, TinyFish and SearchApi (keyed), and a chain of keyless scrapers (DuckDuckGo → Bing →
 DuckDuckGo lite → Mojeek) — with scholarly fast paths (a DOI resolves via
 Crossref, an arXiv id via the arXiv API); fetch downloads a URL and converts
 HTML to readable markdown/text.
@@ -2275,7 +2275,7 @@ def _tinyfish_search(query: str, num_results: int, timeout: float) -> list[dict]
     return out
 
 
-def _tinyfish_reason(error: BaseException, key: str) -> str:
+def _status_reason(error: BaseException, key: str, meanings: dict[int, str]) -> str:
     """A short reason for the note: the HTTP status and what it means, else
     the exception text, capped and with ``key`` removed."""
     from openai4s.mcp_protocol import redact_reflected_secret
@@ -2284,7 +2284,7 @@ def _tinyfish_reason(error: BaseException, key: str) -> str:
     if not isinstance(status, int):
         status = getattr(getattr(error, "response", None), "status_code", None)
     if isinstance(status, int):
-        meaning = _TINYFISH_STATUS.get(status)
+        meaning = meanings.get(status)
         reason = f"HTTP {status}: {meaning}" if meaning else f"HTTP {status}"
         with contextlib.suppress(Exception):
             error.close()  # type: ignore[attr-defined]
@@ -2294,6 +2294,96 @@ def _tinyfish_reason(error: BaseException, key: str) -> str:
     if len(reason) > _SPECSTREAM_REASON_MAX:
         reason = reason[: _SPECSTREAM_REASON_MAX - 1] + "…"
     return reason
+
+
+_SEARCHAPI_URL = "https://www.searchapi.io/api/v1/search"
+_SEARCHAPI_STATUS = {
+    401: "API key rejected",
+    403: "request refused",
+    429: "rate limited",
+}
+#: The one ``error`` that means the search worked and found nothing.
+_SEARCHAPI_NO_RESULTS = "didn't return any results"
+
+
+def _searchapi_key() -> str:
+    """SearchApi API key from ``SEARCHAPI_API_KEY``; a key saved in the
+    Search settings is mirrored into it, as for Tavily."""
+    return os.environ.get("SEARCHAPI_API_KEY", "").strip()
+
+
+def _is_google_goto(url: str) -> bool:
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    host = (parts.hostname or "").removeprefix("www.")
+    return parts.path == "/goto" and host.startswith("google.")
+
+
+def _searchapi_search(query: str, num_results: int, timeout: float) -> list[dict]:
+    """SearchApi's Google engine (https://www.searchapi.io/docs/google). Opt-in
+    and keyed like TinyFish: a GET through `_http_get` with the key in
+    `bound_headers`, so it is sent to ``www.searchapi.io`` only, no redirect is
+    followed, and a failure raises so the note can name the reason.
+
+    Only the title, link and snippet are read. A row also carries its favicon
+    and thumbnail as base64 ``data:`` images, which must not reach the model.
+    A Google ``/goto`` link is kept as it comes, with the row's ``domain``
+    added to the title because the link itself does not name the site."""
+    key = _searchapi_key()
+    if not key or timeout <= 0:
+        return []
+    if not all("!" <= ch <= "~" for ch in key):
+        raise ValueError("SEARCHAPI_API_KEY contains a space or an invalid character")
+    url = (
+        _SEARCHAPI_URL + "?" + urllib.parse.urlencode({"engine": "google", "q": query})
+    )
+    host = urllib.parse.urlsplit(_SEARCHAPI_URL).hostname or ""
+    with bound_headers({host: {"Authorization": f"Bearer {key}"}}):
+        raw, _final, _ctype = _http_get(
+            url,
+            timeout=timeout,
+            headers={"Accept": "application/json"},
+            _max_redirects=0,
+        )
+    try:
+        payload = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        raise ValueError("SearchApi returned a reply that is not JSON") from None
+    metadata = payload.get("search_metadata") if isinstance(payload, dict) else None
+    succeeded = isinstance(metadata, dict) and metadata.get("status") == "Success"
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if succeeded and isinstance(error, str) and _SEARCHAPI_NO_RESULTS in error:
+        return []
+    if error or not succeeded:
+        raise ValueError("SearchApi reported that the search failed")
+    rows = payload.get("organic_results")
+    if rows is None:
+        return []
+    if not isinstance(rows, list):
+        raise ValueError("SearchApi returned no results list")
+    out: list[dict] = []
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        link = r.get("link")
+        link = link.strip() if isinstance(link, str) else ""
+        if not link.startswith(("https://", "http://")):
+            continue
+        title, snippet, site = r.get("title"), r.get("snippet"), r.get("domain")
+        title = title.strip() if isinstance(title, str) else ""
+        snippet = snippet.strip() if isinstance(snippet, str) else ""
+        site = site.strip() if isinstance(site, str) else ""
+        title = title or link
+        if site and _is_google_goto(link):
+            title = f"{title} ({site})"
+        out.append({"title": title, "url": link, "snippet": snippet[:500]})
+        if len(out) >= num_results:
+            break
+    if rows and not out:
+        raise ValueError("SearchApi returned no usable result")
+    return out
 
 
 _YOU_FREE_URL = "https://api.you.com/v1/agents/search"
@@ -2389,13 +2479,19 @@ def _you_search(query: str, num_results: int, timeout: float) -> list[dict]:
 #: `openai4s.search_settings` stores the user's order and on/off choices.
 SEARCH_ENGINES = ("tavily", "you", "builtin")
 # Available in settings, but opt-in so working keyless defaults stay unchanged.
-AVAILABLE_SEARCH_ENGINES = SEARCH_ENGINES + ("parallel", "specstream", "tinyfish")
+AVAILABLE_SEARCH_ENGINES = SEARCH_ENGINES + (
+    "parallel",
+    "specstream",
+    "tinyfish",
+    "searchapi",
+)
 _ENGINE_LABELS = {
     "tavily": "Tavily",
     "you": "You.com",
     "parallel": "Parallel",
     "specstream": "SpecStream",
     "tinyfish": "TinyFish",
+    "searchapi": "SearchApi",
     "builtin": "DuckDuckGo/Bing/Mojeek",
 }
 #: Engines that never answer without their own key, so they are not counted
@@ -2404,6 +2500,7 @@ _KEY_REQUIRED = {
     "tavily": _tavily_key,
     "specstream": _specstream_key,
     "tinyfish": _tinyfish_key,
+    "searchapi": _searchapi_key,
 }
 #: The hosts each engine connects to. A loaded Skill's ``host_only`` manifest
 #: refuses every other host, so an engine none of whose hosts it declares
@@ -2433,6 +2530,8 @@ def _engine_hosts(engine: str) -> tuple[str, ...]:
         return (urllib.parse.urlsplit(_SPECSTREAM_URL).hostname or "",)
     if engine == "tinyfish":
         return (urllib.parse.urlsplit(_TINYFISH_URL).hostname or "",)
+    if engine == "searchapi":
+        return (urllib.parse.urlsplit(_SEARCHAPI_URL).hostname or "",)
     if engine == "builtin":
         return _BUILTIN_SEARCH_HOSTS
     return ()
@@ -2562,9 +2661,23 @@ def web_search(
                     _tinyfish_search(query, num_results, _req_timeout(deadline))
                 )
             except Exception as error:  # noqa: BLE001 - any failure → next engine
-                failures.append(f"TinyFish: {_tinyfish_reason(error, key)}")
+                reason = _status_reason(error, key, _TINYFISH_STATUS)
+                failures.append(f"TinyFish: {reason}")
                 results = []
             source = "tinyfish"
+        elif engine == "searchapi":
+            key = _searchapi_key()
+            if not key:
+                continue
+            try:
+                results = _dedupe(
+                    _searchapi_search(query, num_results, _req_timeout(deadline))
+                )
+            except Exception as error:  # noqa: BLE001 - any failure → next engine
+                reason = _status_reason(error, key, _SEARCHAPI_STATUS)
+                failures.append(f"SearchApi: {reason}")
+                results = []
+            source = "searchapi"
         elif engine == "builtin":
             results, source, note = _builtin_search(query, num_results, deadline)
         else:

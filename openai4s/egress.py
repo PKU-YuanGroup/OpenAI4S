@@ -127,6 +127,7 @@ EGRESS_GROUPS: list[dict] = [
             "api.tavily.com",
             "api.specstream.ai",
             "api.search.tinyfish.ai",
+            "www.searchapi.io",
         ],
         "domains": [
             # Exact authenticated Doubao Search upstream.  Keep this narrower
@@ -144,6 +145,8 @@ EGRESS_GROUPS: list[dict] = [
             "api.specstream.ai",
             # TinyFish's fixed endpoint; it receives TINYFISH_API_KEY.
             "api.search.tinyfish.ai",
+            # SearchApi's fixed endpoint; it receives SEARCHAPI_API_KEY.
+            "www.searchapi.io",
             "bing.com",
             "duckduckgo.com",
             "html.duckduckgo.com",

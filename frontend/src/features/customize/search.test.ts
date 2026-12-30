@@ -166,3 +166,16 @@ it("keeps a keyed TinyFish engine and describes its key state", () => {
   expect(engineDescription(tinyfish)).toMatch(/TinyFish/);
   expect(engineDescription({ ...tinyfish, keyConfigured: true })).not.toEqual(engineDescription(tinyfish));
 });
+
+it("keeps a keyed SearchApi engine and describes its key state", () => {
+  const config = readSearchConfig({
+    engines: [
+      { id: "builtin", enabled: true, usable: true },
+      { id: "searchapi", enabled: true, needs_key: true, accepts_key: true, api_key_configured: false, usable: false },
+    ],
+  });
+  expect(config.engines.map((e) => e.id)).toEqual(["builtin", "searchapi"]);
+  const searchapi = config.engines[1]!;
+  expect(engineDescription(searchapi)).toMatch(/SearchApi/);
+  expect(engineDescription({ ...searchapi, keyConfigured: true })).not.toEqual(engineDescription(searchapi));
+});
