@@ -398,3 +398,30 @@ def test_the_checkpoints_of_an_older_release_stay_as_they_are(session):
             assert _held(made) == state
         finally:
             store.close()
+
+
+# --- what lists the checkpoints
+
+
+@pytest.mark.stubbed_backend
+def test_the_page_can_ask_for_the_branches_without_what_is_large(session):
+    for _ in range(3):
+        session.run()
+    replies = []
+    handler_class = gateway_mod.make_handler(
+        session.runner.cfg, session.runner.hub, session.runner
+    )
+    handler = object.__new__(handler_class)
+    handler._json = lambda value, code=200: replies.append((code, value))
+    for query in ({}, {"outline": ["0"]}, {"outline": ["1"]}):
+        handler._query = lambda query=query: query
+        handler._api("GET", f"/frames/{session.frame_id}/branches")
+    (_, whole), (_, also_whole), (code, outline) = replies
+
+    assert code == 200 and also_whole == whole
+    [checkpoints] = [branch["checkpoints"] for branch in whole["branches"]]
+    assert len(checkpoints) == 3 and checkpoints[0]["recovery_recipe"]["steps"]
+    for checkpoint in checkpoints:
+        for name in CHECKPOINT_STATE:
+            del checkpoint[name]
+    assert outline == whole

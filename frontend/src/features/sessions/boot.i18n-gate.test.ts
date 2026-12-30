@@ -218,7 +218,7 @@ describe("bindWorkbench and the locale chunks", () => {
     expect(asked.mock.calls.map(([path]) => String(path))).toEqual([
       "/api/v1/frames?limit=100",
       "/api/v1/frames/f-open",
-      "/api/v1/frames/f-open/branches",
+      "/api/v1/frames/f-open/branches?outline=1",
     ]);
   });
 

@@ -92,5 +92,5 @@ it("branch_deleted re-reads the branch list of the open session", async () => {
   }));
   onEvent({ type: "branch_deleted", root_frame_id: "f", branch_id: "b", ok: true });
   await vi.advanceTimersByTimeAsync(200);
-  expect(urls.some((url) => url.endsWith("/frames/f/branches"))).toBe(true);
+  expect(urls.some((url) => url.endsWith("/frames/f/branches?outline=1"))).toBe(true);
 });

@@ -183,7 +183,7 @@ function branchPlace(state: BranchState): string {
 export async function followBranch(): Promise<void> {
   const fid = S.currentId;
   if (!fid) return;
-  const now = await api(`/frames/${fid}/branches`).then(sanitizeBranches, () => null);
+  const now = await api(`/frames/${fid}/branches?outline=1`).then(sanitizeBranches, () => null);
   if (!now || S.currentId !== fid || !S.branchState || branchPlace(now) === branchPlace(S.branchState)) return;
   noteBranchMove(now.branch_id, "");
   startOver(fid);

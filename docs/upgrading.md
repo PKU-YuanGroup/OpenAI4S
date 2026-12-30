@@ -103,12 +103,15 @@ What changes:
 - **Checkpoints of earlier releases.** The upgrade leaves them as they are, so it does
   not make the database smaller. A session goes on from them, and only its new
   checkpoints are stored in the new form.
+- **The list of branches.** `GET /frames/{fid}/branches?outline=1` leaves out what the
+  session held at each checkpoint, and the page asks with it. For the session of 400
+  Cells the answer is 74 KB in place of 71 MB. Without the parameter it is as before.
 - **A damaged checkpoint.** A checkpoint now needs the earlier one on which it builds. If
   the record of one is damaged, those that build on it, directly or through others,
   cannot be read either. That can be all the later ones of the session. What needs
   one of them is refused with `409 checkpoint_unreadable`: a restore, a revert to it,
   opening a branch that ends with it, the export of the session as a package, and
-  `GET /frames/{fid}/branches`. The session itself goes on. Its
+  `GET /frames/{fid}/branches` without `outline=1`. The session itself goes on. Its
   messages, files and Cells do not need a checkpoint, and the next one that it makes does
   not need the damaged one.
 

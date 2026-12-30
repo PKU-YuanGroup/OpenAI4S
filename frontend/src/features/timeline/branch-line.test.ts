@@ -116,7 +116,7 @@ function serve(path: string, method: string): Answer | Promise<Answer> {
     if (path.endsWith("/branches/fork")) return ok({ branch_id: ALT, name: "Fit" });
     return ok({ ok: true });
   }
-  if (path.endsWith("/branches")) return ok(projection());
+  if (path.endsWith("/branches?outline=1")) return ok(projection());
   if (path.endsWith("/artifacts")) return ok(files.map((name) => ({ id: name, filename: name })));
   if (path.includes("/messages?")) {
     reads += 1;
@@ -452,7 +452,7 @@ describe("files that were deleted", () => {
     });
 
     it("and another session is open before the page knows of it: what is said there stays", async () => {
-      answers["/frames/f-1/branches"] = async () => {
+      answers["/frames/f-1/branches?outline=1"] = async () => {
         const there = ok(projection());
         await openTimeline("f-2");
         lost = [];
@@ -466,8 +466,8 @@ describe("files that were deleted", () => {
 
     it("and this window has just switched the branch itself: what it says of that stays", async () => {
       let read = (_answer: Answer): void => undefined;
-      answers["/frames/f-1/branches"] = async () => {
-        delete answers["/frames/f-1/branches"];
+      answers["/frames/f-1/branches?outline=1"] = async () => {
+        delete answers["/frames/f-1/branches?outline=1"];
         answers["/feedback"] = () => new Promise((resolve) => { read = resolve; });
         await press(t("branch.activate")); // and the session is still being read again
         return ok(projection());
@@ -481,7 +481,7 @@ describe("files that were deleted", () => {
     it.each([
       ["nobody did anything", () => {}],
       ["a Cell has run there", ran],
-      ["the server cannot say", () => { answers["/branches"] = () => ({ status: 500, body: {} }); }],
+      ["the server cannot say", () => { answers["/branches?outline=1"] = () => ({ status: 500, body: {} }); }],
     ])("%s: all stays as it was", async (_what, elsewhere) => {
       await revert();
       const was = both();

@@ -441,7 +441,7 @@ class SessionDomainService:
             )
             return None
 
-    def branches(self, root_frame_id: str) -> dict[str, Any]:
+    def branches(self, root_frame_id: str, *, outline: bool = False) -> dict[str, Any]:
         # Pure projection: do not create the root branch from a GET. The first
         # checkpoint call owns that mutation; until then the UI must still be
         # able to offer "Create checkpoint".
@@ -456,7 +456,7 @@ class SessionDomainService:
                 "not_a_session_root",
             )
         current_branch_id = self.store.active_session_branch(root_frame_id)
-        projection = self.branching.projection(root_frame_id)
+        projection = self.branching.projection(root_frame_id, outline=outline)
         branches = projection.get("branches") or []
         for branch in branches:
             active = branch.get("branch_id") == current_branch_id

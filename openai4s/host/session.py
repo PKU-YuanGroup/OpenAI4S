@@ -12,6 +12,8 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any, Protocol
 
+from openai4s.storage.snapshots import CHECKPOINT_STATE
+
 
 class SessionControlStore(Protocol):
     """The narrow durable Store projection required by this service."""
@@ -34,7 +36,9 @@ class SessionControlStore(Protocol):
 class SessionDomain(Protocol):
     """Filesystem-aware session-domain API supplied by the Web runtime."""
 
-    def branches(self, root_frame_id: str) -> dict[str, Any]: ...
+    def branches(
+        self, root_frame_id: str, *, outline: bool = False
+    ) -> dict[str, Any]: ...
 
     def create_checkpoint(self, root_frame_id: str, **options: Any) -> dict: ...
 
@@ -108,7 +112,7 @@ class SessionControlService:
             root, project_id, frame = self._current()
             domain = self._domain()
             if domain is not None:
-                projection = domain.branches(root)
+                projection = domain.branches(root, outline=True)
                 raw_branches = projection.get("branches") or []
                 capabilities = projection.get("capabilities") or {}
                 current_branch_id = str(projection.get("current_branch_id") or root)
@@ -120,7 +124,9 @@ class SessionControlService:
                 capabilities = self._fallback_capabilities(bool(raw_branches))
                 current_branch_id = root
                 recovery = {"state": "unavailable"}
-            checkpoints = self.store.list_session_checkpoints(root, limit=limit)
+            checkpoints = self.store.list_session_checkpoints(
+                root, limit=limit, without=CHECKPOINT_STATE
+            )
             permissions = self.store.list_permission_requests(
                 root_frame_id=root,
                 state="pending",

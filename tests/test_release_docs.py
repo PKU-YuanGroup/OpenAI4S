@@ -1031,6 +1031,7 @@ def test_the_section_after_105_matches_the_migration_it_describes():
         assert "cp -a ~/.openai4s-before-upgrade-from-1.0.5 ~/.openai4s" in text
         assert 'python -m pip install "openai4s[science]==1.0.5"' in text
         assert f"`409 {CHECKPOINT_UNREADABLE_CODE}`" in text
+        assert "`GET /frames/{fid}/branches?outline=1`" in text
     assert "but not its variables" in english
     assert "但变量不会保留" in chinese
     assert "Downgrade is unsupported" in english
