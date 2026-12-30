@@ -318,6 +318,7 @@ def test_legacy_save_keeps_parallel_behind_engines_that_outranked_it(tmp_path):
             "you",
             "specstream",
             "tinyfish",
+            "searchapi",
         ]
     finally:
         host.store.close()

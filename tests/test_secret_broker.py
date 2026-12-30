@@ -570,6 +570,7 @@ def test_empty_settings_are_skipped(store, broker):
         "you_api_key",
         "specstream_api_key",
         "tinyfish_api_key",
+        "searchapi_api_key",
         "agent_plan_key",
         "ollama_web_api_key",
     }

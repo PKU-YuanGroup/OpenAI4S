@@ -20,6 +20,7 @@ const COPY: CopyTable = {
     "search.engine.parallel": "Parallel",
     "search.engine.specstream": "SpecStream",
     "search.engine.tinyfish": "TinyFish",
+    "search.engine.searchapi": "SearchApi",
     "search.engine.builtin": "内置免 key 引擎",
     "search.desc.tavily.set": "已保存 API Key。",
     "search.desc.tavily.unset": "保存 API Key 后才会使用。",
@@ -31,11 +32,14 @@ const COPY: CopyTable = {
     "search.desc.specstream.unset": "保存 API Key 后才会使用。查询会发送给 SpecStream。",
     "search.desc.tinyfish.set": "已保存 API Key。查询会发送给 TinyFish，请求会表明来自 OpenAI4S。",
     "search.desc.tinyfish.unset": "保存 API Key 后才会使用。查询会发送给 TinyFish，请求会表明来自 OpenAI4S。",
+    "search.desc.searchapi.set": "已保存 API Key。查询会发送给 SearchApi。",
+    "search.desc.searchapi.unset": "保存 API Key 后才会使用。查询会发送给 SearchApi。",
     "search.desc.builtin": "DuckDuckGo / Bing / Mojeek，无需 key，可能被限流。",
     "search.keyPh.tavily": "输入 Tavily API Key",
     "search.keyPh.you": "输入 You.com API Key（可选）",
     "search.keyPh.specstream": "输入 SpecStream API Key",
     "search.keyPh.tinyfish": "输入 TinyFish API Key",
+    "search.keyPh.searchapi": "输入 SearchApi API Key",
     "search.saveKey": "保存",
     "search.keySaved": "API Key 已保存",
     "search.removeKey": "移除 Key",
@@ -73,6 +77,7 @@ const COPY: CopyTable = {
     "search.engine.parallel": "Parallel",
     "search.engine.specstream": "SpecStream",
     "search.engine.tinyfish": "TinyFish",
+    "search.engine.searchapi": "SearchApi",
     "search.engine.builtin": "Built-in keyless engines",
     "search.desc.tavily.set": "API key saved.",
     "search.desc.tavily.unset": "Used only once an API key is saved.",
@@ -86,11 +91,14 @@ const COPY: CopyTable = {
     "search.desc.tinyfish.set": "API key saved. Queries go to TinyFish, and requests identify OpenAI4S.",
     "search.desc.tinyfish.unset":
       "Used only once an API key is saved. Queries go to TinyFish, and requests identify OpenAI4S.",
+    "search.desc.searchapi.set": "API key saved. Queries go to SearchApi.",
+    "search.desc.searchapi.unset": "Used only once an API key is saved. Queries go to SearchApi.",
     "search.desc.builtin": "DuckDuckGo / Bing / Mojeek. No key needed; may be rate-limited.",
     "search.keyPh.tavily": "Enter Tavily API key",
     "search.keyPh.you": "Enter You.com API key (optional)",
     "search.keyPh.specstream": "Enter SpecStream API key",
     "search.keyPh.tinyfish": "Enter TinyFish API key",
+    "search.keyPh.searchapi": "Enter SearchApi API key",
     "search.saveKey": "Save",
     "search.keySaved": "API key saved",
     "search.removeKey": "Remove key",
@@ -122,7 +130,7 @@ const COPY: CopyTable = {
 
 export const searchT = copyLookup(COPY);
 
-export const SEARCH_ENGINE_IDS = ["tavily", "you", "builtin", "parallel", "specstream", "tinyfish"] as const;
+export const SEARCH_ENGINE_IDS = ["tavily", "you", "builtin", "parallel", "specstream", "tinyfish", "searchapi"] as const;
 export type SearchEngineId = (typeof SEARCH_ENGINE_IDS)[number];
 
 export type SearchEngine = {
@@ -232,6 +240,9 @@ export function engineDescription(e: SearchEngine): string {
   }
   if (e.id === "tinyfish") {
     return searchT(e.keyConfigured ? "search.desc.tinyfish.set" : "search.desc.tinyfish.unset");
+  }
+  if (e.id === "searchapi") {
+    return searchT(e.keyConfigured ? "search.desc.searchapi.set" : "search.desc.searchapi.unset");
   }
   if (e.id === "you") return searchT(e.keyConfigured ? "search.desc.you.keyed" : "search.desc.you");
   return searchT("search.desc.builtin");

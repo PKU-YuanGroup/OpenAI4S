@@ -522,6 +522,8 @@ def isolated_openai4s_home(tmp_path, monkeypatch):
         "SPECSTREAM_API_KEY",
         # And a real TinyFish key would reach api.search.tinyfish.ai.
         "TINYFISH_API_KEY",
+        # And a real SearchApi key would reach www.searchapi.io.
+        "SEARCHAPI_API_KEY",
     ):
         monkeypatch.delenv(var, raising=False)
     # The BYOC confinement self-test caches its verdict process-wide, keyed by

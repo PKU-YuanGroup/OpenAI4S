@@ -33,6 +33,7 @@ capabilities:
       - mcp.parallel.ai
       - api.specstream.ai
       - api.search.tinyfish.ai
+      - www.searchapi.io
       - duckduckgo.com
       - bing.com
       - mojeek.com

@@ -515,7 +515,7 @@ for what the gate stands in front of.
 
 The model client (the calls to your LLM provider) reads these variables by a different, narrower rule; the two are not one setting. It uses urllib's own proxy discovery: `HTTP_PROXY` / `HTTPS_PROXY` are used as HTTP proxies and `NO_PROXY` sends a host directly, as above, but `ALL_PROXY` is ignored, so a model request goes out directly when only `ALL_PROXY` is set, and a `socks5://` (or other SOCKS) `HTTPS_PROXY` is sent an HTTP `CONNECT` it cannot answer, so the request fails with a connection error rather than a sentence naming the variable. Behind a proxy that only `ALL_PROXY` names, also set `HTTPS_PROXY` to the same `http://` proxy; behind a SOCKS-only proxy, the model client cannot be used. Its trust store is the Host's: `SSL_CERT_FILE` / `SSL_CERT_DIR` and `REQUESTS_CA_BUNDLE` / `CURL_CA_BUNDLE` apply to it as described above, refusal by name included. Pinned by `tests/test_r1_net_model_client_proxies.py`.
 
-**Web search engines.** With an Agent Plan key configured, Doubao Search always answers first. Behind it, `web_search` tries the backup engines in the order set in Settings → Network: Tavily (only with a key), You.com and the built-in keyless engines (DuckDuckGo → Bing → DuckDuckGo lite → Mojeek). All three are on by default; each can be reordered or switched off, but at least one usable engine stays on. A saved Tavily, You.com, SpecStream or TinyFish key can be removed on its row; like switching the engine off, that is refused while the key keeps the last usable engine working, and a key supplied through the server's environment can only be changed there. Saved keys reach every process that searches, `openai4s run` included, not only the daemon. You.com without a key uses the free tier at `api.you.com` (100 searches a day per IP); with a key (`YDC_API_KEY`, the Network tab, or `OPENAI4S_SECRET_SEARCH_YOU_API_KEY` through the env broker) it uses `ydc-index.io`. Both hosts are on the built-in egress allowlist, `ydc-index.io` as an exact host because it receives the key (as is `api.tavily.com`; both keyed engines POST through the same egress, SSRF and no-redirect guards as `web_fetch`). After a 429 from You.com it is skipped for the server's `Retry-After` or an hour, and one You.com request is capped at 5 s. When Doubao's quota or rate limit is spent, the user is asked on an approval card whether to fall back and to which switched-on engine; after that engine the search continues only through engines that carry their own remembered approval, so approving one provider never sends the query to the ones behind it. A remembered answer applies later without asking, and with nobody to ask (a delegated child, a run with no UI, an active Auto Mode run) the search returns the quota error. A rejected Agent Plan key never falls back.
+**Web search engines.** With an Agent Plan key configured, Doubao Search always answers first. Behind it, `web_search` tries the backup engines in the order set in Settings → Network: Tavily (only with a key), You.com and the built-in keyless engines (DuckDuckGo → Bing → DuckDuckGo lite → Mojeek). All three are on by default; each can be reordered or switched off, but at least one usable engine stays on. A saved Tavily, You.com, SpecStream, TinyFish or SearchApi key can be removed on its row; like switching the engine off, that is refused while the key keeps the last usable engine working, and a key supplied through the server's environment can only be changed there. Saved keys reach every process that searches, `openai4s run` included, not only the daemon. You.com without a key uses the free tier at `api.you.com` (100 searches a day per IP); with a key (`YDC_API_KEY`, the Network tab, or `OPENAI4S_SECRET_SEARCH_YOU_API_KEY` through the env broker) it uses `ydc-index.io`. Both hosts are on the built-in egress allowlist, `ydc-index.io` as an exact host because it receives the key (as is `api.tavily.com`; both keyed engines POST through the same egress, SSRF and no-redirect guards as `web_fetch`). After a 429 from You.com it is skipped for the server's `Retry-After` or an hour, and one You.com request is capped at 5 s. When Doubao's quota or rate limit is spent, the user is asked on an approval card whether to fall back and to which switched-on engine; after that engine the search continues only through engines that carry their own remembered approval, so approving one provider never sends the query to the ones behind it. A remembered answer applies later without asking, and with nobody to ask (a delegated child, a run with no UI, an active Auto Mode run) the search returns the quota error. A rejected Agent Plan key never falls back.
 
 **Parallel (opt-in, keyless).** Enable Parallel in Settings → Network and move
 it before the other backup engines, or run `openai4s init --search parallel`.
@@ -599,6 +599,41 @@ TinyFish 一行保存 API Key（或设置 `TINYFISH_API_KEY`，或通过环境�
 照常映射为标题、URL 和摘要，摘要截断为 500 个字符。key 被拒（401）、账户没有额度（402）、请求被拒（403）
 或限流（429；所有受保护的 GET 在没有 `Retry-After` 或其不超过 10 秒时会先重试一次）时交给下一个已开启的引擎；所有引擎都没有结果时，结果的 note 写明状态码（已去掉 key）。
 提交的引擎列表里没有 `tinyfish` 的旧客户端，会保留它已保存的开关状态。
+
+**SearchApi (opt-in, keyed).** Save a SearchApi API key on the SearchApi row in
+Settings → Network (or set `SEARCHAPI_API_KEY`, or
+`OPENAI4S_SECRET_SEARCH_SEARCHAPI_API_KEY` through the env broker), switch the
+engine on and place it in the list. It starts off, and like the other keyed
+engines it counts as usable, and is offered on the Doubao quota card, only once
+a key is set. Queries are sent as a GET to
+`https://www.searchapi.io/api/v1/search` with `engine=google`
+([reference](https://www.searchapi.io/docs/google)) through `web_fetch`'s
+guarded path (network switch, egress, SSRF); the key is a bearer token bound to
+that exact host, and no redirect is followed. That exact host is on the
+built-in Web search allowlist. One page of organic results is requested, cut to
+the requested number and mapped to the usual title, URL and snippet, capped at
+500 characters; no other field of the reply is passed on, so the inline images
+it carries never reach the model. Some links come back as Google redirects
+(`google.com/goto?...`). They are kept as they come, and the source site is
+added to the title, as in `Title (example.org)`, when the reply names it;
+`web_fetch` on such a link may not reach the page. A refused key (401), a rate
+limit (429, after the one retry every guarded GET makes when `Retry-After` is
+absent or 10 s or less) or a search the API reports as failed hands over to the
+next switched-on engine, and when no engine answers the result's note gives the
+reason, with the key removed. Clients that submit an engine list without
+`searchapi` keep its saved on/off state.
+
+**SearchApi（可选，需要 key）。** 在设置 → 网络的 SearchApi 一行保存 API Key（或设置
+`SEARCHAPI_API_KEY`，或通过环境变量凭证代理设置 `OPENAI4S_SECRET_SEARCH_SEARCHAPI_API_KEY`），
+打开开关并调整位置。默认关闭；与其他需要 key 的引擎一样，只有保存 key 后才算可用，也才会出现在豆包额度回退的审批卡片上。
+查询以 GET 发送到 `https://www.searchapi.io/api/v1/search`，参数为 `engine=google`
+（[接口文档](https://www.searchapi.io/docs/google)），走 `web_fetch` 的受保护路径（网络开关、出口、SSRF）；
+key 作为 Bearer token 只绑定到这个精确主机，也不跟随重定向。该精确主机已在内置的 Web search 出口白名单中。
+只请求一页自然搜索结果，按请求的条数截取，照常映射为标题、URL 和摘要，摘要截断为 500 个字符；响应的其他字段不会传出，
+因此其中的内嵌图片不会进入模型。部分链接是 Google 跳转链接（`google.com/goto?...`），会原样保留；响应给出来源网站时，
+会把它加到标题后面，例如 `Title (example.org)`。对这类链接使用 `web_fetch` 可能打不开原网页。key 被拒（401）、
+限流（429；所有受保护的 GET 在没有 `Retry-After` 或其不超过 10 秒时会先重试一次）或接口报告搜索失败时，交给下一个已开启的引擎；
+所有引擎都没有结果时，结果的 note 写明原因（已去掉 key）。提交的引擎列表里没有 `searchapi` 的旧客户端，会保留它已保存的开关状态。
 
 `OPENAI4S_KERNEL_SANDBOX` (`auto`) — `enforce` fails closed when Seatbelt or bubblewrap cannot prove the boundary; `auto` warns and continues unsandboxed; `off` disables the OS boundary. Under `OPENAI4S_EGRESS=allowlist`, Cell admission needs the enforced, self-tested, `network_policy=blocked` posture. `OPENAI4S_KERNEL_ALLOW_RAW_NETWORK=1` reports `raw_allowed` and is refused while allowlist is on.
 

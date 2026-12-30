@@ -3,16 +3,17 @@
 Doubao (the Agent Plan key) is not in this list: when it is configured it always
 answers first, and `host/search.py` decides what happens when its quota runs
 out. Behind it sit the engines `webtools.web_search` knows by id — ``tavily``,
-``you`` (You.com), opt-in ``parallel``, ``specstream`` and ``tinyfish``, and ``builtin`` (the keyless DuckDuckGo/Bing/Mojeek chain) —
+``you`` (You.com), opt-in ``parallel``, ``specstream``, ``tinyfish`` and
+``searchapi``, and ``builtin`` (the keyless DuckDuckGo/Bing/Mojeek chain) —
 which the user can reorder and switch on or off.
 
 One rule is enforced here and in the UI alike: at least one engine must stay
-*usable*, meaning on and able to answer. Tavily, SpecStream and TinyFish count
-only with a key; the other engines need none. Without the rule a user could switch every
-engine off and every search would come back empty with no hint why. Removing a
-key is held to the same rule as switching its engine off. A key the server's
-environment still holds is not removed, so that clear does not count as
-emptying the chain.
+*usable*, meaning on and able to answer. Tavily, SpecStream, TinyFish and
+SearchApi count only with a key; the other engines need none. Without the rule
+a user could switch every engine off and every search would come back empty
+with no hint why. Removing a key is held to the same rule as switching its
+engine off. A key the server's environment still holds is not removed, so that
+clear does not count as emptying the chain.
 
 The stored setting is a JSON object under ``search_engines``. An install that
 never saved one gets the default order with the legacy engines on — the same chain
@@ -47,9 +48,10 @@ ENGINE_KEYS: dict[str, tuple[str, str]] = {
     "you": ("you_api_key", "YDC_API_KEY"),
     "specstream": ("specstream_api_key", "SPECSTREAM_API_KEY"),
     "tinyfish": ("tinyfish_api_key", "TINYFISH_API_KEY"),
+    "searchapi": ("searchapi_api_key", "SEARCHAPI_API_KEY"),
 }
 #: Engines that cannot answer without their key (You.com has a keyless tier).
-KEY_REQUIRED = ("tavily", "specstream", "tinyfish")
+KEY_REQUIRED = ("tavily", "specstream", "tinyfish", "searchapi")
 ENGINE_ENDPOINTS = {
     "tavily": "https://api.tavily.com/search",
     "you": "https://api.you.com/v1/agents/search",
@@ -57,6 +59,7 @@ ENGINE_ENDPOINTS = {
     "parallel": "https://mcp.parallel.ai/mcp",
     "specstream": "https://api.specstream.ai/v1/web-search",
     "tinyfish": "https://api.search.tinyfish.ai",
+    "searchapi": "https://www.searchapi.io/api/v1/search",
 }
 #: You.com answers keyed requests from a different host.
 _YOU_KEYED_ENDPOINT = "https://ydc-index.io/v1/search"
@@ -81,8 +84,8 @@ def load(store) -> dict[str, Any]:
 
     A row written by another version may name an engine this one dropped or
     miss one it added; unknown ids are discarded and missing ones appended in
-    default order. Parallel, SpecStream and TinyFish are opt-in; missing legacy engines
-    stay switched on.
+    default order. Parallel, SpecStream, TinyFish and SearchApi are opt-in;
+    missing legacy engines stay switched on.
     """
 
     raw = store.get_setting(SETTING_KEY)
@@ -173,8 +176,8 @@ def _key_after_clear(store, engine: str) -> str:
 
     Empty when the clear removes every copy. This process's mirror goes with
     it. Two copies do not: an operator export of the engine's variable
-    (``OPENAI4S_TAVILY_API_KEY``, ``YDC_API_KEY``, ``SPECSTREAM_API_KEY`` or
-    ``TINYFISH_API_KEY``;
+    (``OPENAI4S_TAVILY_API_KEY``, ``YDC_API_KEY``, ``SPECSTREAM_API_KEY``,
+    ``TINYFISH_API_KEY`` or ``SEARCHAPI_API_KEY``;
     `load_keys_into_env` leaves it alone, and a saved key only overrode it),
     and a secret the env broker keeps because its delete does nothing.
     """
@@ -259,7 +262,7 @@ def save(
     ):
         raise SearchSettingsError(
             "at least one search engine must stay on and usable "
-            "(Tavily, SpecStream and TinyFish count only with an API key)"
+            "(Tavily, SpecStream, TinyFish and SearchApi count only with an API key)"
         )
     if persist:
         store.set_setting(SETTING_KEY, json.dumps(config))
@@ -367,8 +370,8 @@ def update(
 
 #: First-run setup's one search decision: Doubao, or a backup engine first.
 #: The same choices as the Web wizard and ``openai4s init --search``. Listed,
-#: not derived from AVAILABLE_SEARCH_ENGINES: SpecStream and TinyFish are switched
-#: on from Settings → Network and are not offered at setup.
+#: not derived from AVAILABLE_SEARCH_ENGINES: SpecStream, TinyFish and SearchApi
+#: are switched on from Settings → Network and are not offered at setup.
 SETUP_CHOICES = ("doubao", "tavily", "you", "builtin", "parallel")
 
 
