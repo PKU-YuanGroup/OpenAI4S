@@ -6152,11 +6152,8 @@ class SessionRunner:
             status = str((recovery_result or {}).get("status") or "active").lower()
             if status not in {"active", "partial", "failed", "cancelled"}:
                 status = "failed"
-            metadata = checkpoint.get("metadata") or {}
-            plans = metadata.get("plans") if isinstance(metadata, Mapping) else None
-            memories = (
-                metadata.get("memories") if isinstance(metadata, Mapping) else None
-            )
+            # What an older checkpoint has no copy of stays as it is.
+            restored = projection["session_state"]
             dimensions = {
                 "workspace": {
                     "applied": True,
@@ -6168,20 +6165,12 @@ class SessionRunner:
                 "permissions": projection["permissions"],
                 "provider_history": {"applied": True},
                 "plans": {
-                    "applied": not bool(plans),
-                    "reason": (
-                        "checkpoint stores plan identities only; plan bodies are not versioned"
-                        if plans
-                        else None
-                    ),
+                    "applied": restored["plans"]["applied"],
+                    "reason": restored.get("reason"),
                 },
                 "memories": {
-                    "applied": not bool(memories),
-                    "reason": (
-                        "checkpoint stores memory hashes only; memory bodies are project-scoped"
-                        if memories
-                        else None
-                    ),
+                    "applied": restored["memory"]["applied"],
+                    "reason": restored.get("reason"),
                 },
                 "namespace": {
                     "applied": status == "active",
@@ -6196,10 +6185,7 @@ class SessionRunner:
                     ),
                 },
             }
-            if status == "active" and (
-                not dimensions["plans"]["applied"]
-                or not dimensions["memories"]["applied"]
-            ):
+            if status == "active" and restored["partial"]:
                 status = "partial"
             self.executions.mark_finalizing(
                 execution, reason="publishing active branch runtime"
