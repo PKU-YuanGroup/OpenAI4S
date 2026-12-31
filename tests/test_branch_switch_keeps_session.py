@@ -1099,7 +1099,8 @@ def test_a_revert_says_what_an_older_checkpoint_has_no_copy_of(daemon):
 
 
 def test_a_failed_kernel_is_said_to_have_failed(daemon, monkeypatch):
-    """A checkpoint without a copy of the plans does not make that `partial`."""
+    """A checkpoint without a copy of the plans does not make that `partial`. Asked
+    of what the route calls: the record of its answers has no such failure in it."""
 
     def fails(*args, **kwargs):
         raise RuntimeError("no kernel")
@@ -1109,7 +1110,7 @@ def test_a_failed_kernel_is_said_to_have_failed(daemon, monkeypatch):
     branch = daemon.fork(checkpoint)
     _without_their_text(daemon, checkpoint)
     monkeypatch.setattr(daemon.runner.session_domain.recovery, "prepare_action", fails)
-    body = _opened(daemon, branch)
+    body = daemon.runner.activate_session_branch(daemon.frame_id, PROJECT, branch)
     assert body["status"] == body["dimensions"]["namespace"]["status"] == "failed"
     assert body["dimensions"]["plans"] == {"applied": False, "reason": NO_COPY}
 
