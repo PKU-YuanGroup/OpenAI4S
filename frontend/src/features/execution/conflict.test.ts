@@ -34,6 +34,7 @@ import {
   recoveryActionWords,
   restoreBranchKernel,
   setMessageForkRefresh,
+  stateGapText,
   switchedText,
 } from "./branch";
 import { branchT } from "./copy";
@@ -520,6 +521,42 @@ describe("kernel outcome after a branch switch", () => {
     expect(outcome).toEqual({ status: "partial", missing: ["total"], message: "", changedFiles: ["a.csv", "b.csv"] });
     expect(changedFilesText(outcome)).toBe(branchT("branch.kernelGapChanged", "a.csv, b.csv"));
     expect(changedFilesText(kernelOutcome({ status: "active" }))).toBe("");
+  });
+
+  const NO_COPY = "legacy_checkpoint_without_domain_state_snapshot";
+  /** As the server answers: what came of the variables, and of the plans and memories. */
+  const switchedTo = (kernel: string, kept: boolean) => {
+    const item = { applied: kept, reason: kept ? null : NO_COPY };
+    return {
+      status: kernel === "active" && !kept ? "partial" : kernel,
+      dimensions: {
+        plans: item,
+        memories: item,
+        namespace: { applied: kernel === "active", status: kernel, issues: [] },
+      },
+    };
+  };
+
+  it.each([
+    ["everything came back", "active", true, "branch.switched", ""],
+    ["an older checkpoint has no copy of the plans and memories", "active", false, "branch.switched", "branch.stateGap"],
+    ["variables are missing", "partial", true, "branch.switchedGapAll", ""],
+    ["both", "failed", false, "branch.switchedGapAll", "branch.stateGap"],
+  ])("speaks of variables only when they did not come back: %s", (_what, kernel, kept, says, gap) => {
+    const answer = switchedTo(kernel, kept);
+    expect(switchedText("Q2", kernelOutcome(answer))).toBe(branchT(says, "Q2"));
+    expect(stateGapText(answer)).toBe(gap && branchT(gap));
+  });
+
+  it("reads the same from a revert, and says nothing where a server does not", () => {
+    const session_state = { partial: true, reason: NO_COPY, plans: { applied: false }, memory: { applied: false } };
+    expect(stateGapText({ ok: true, projection: { session_state } })).toBe(branchT("branch.stateGap"));
+    expect(stateGapText({ ok: true, projection: { session_state: { partial: false, plans: { applied: true } } } })).toBe("");
+    expect(stateGapText({ ok: true, status: "active", already_active: true })).toBe("");
+    expect(stateGapText(undefined)).toBe("");
+    // The server before this one said so of plans that were restored.
+    const plans = { applied: false, reason: "checkpoint stores plan identities only; plan bodies are not versioned" };
+    expect(stateGapText({ status: "partial", dimensions: { plans, namespace: { status: "active" } } })).toBe("");
   });
 
   it("names the files that were deleted since the branch was left, or says how many", () => {

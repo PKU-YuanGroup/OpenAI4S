@@ -292,11 +292,13 @@ function issueLists(result: Record<string, unknown>): unknown[] {
 /**
  * Read an activation result (`dimensions.namespace`, `recovery.results`) or a
  * recovery result (`results[].issues`) as one outcome: which variables did
- * not come back, and the first error when nothing ran.
+ * not come back, and the first error when nothing ran. An activation's own
+ * `status` is of the plans and memories as well (`stateGapText`).
  */
 export function kernelOutcome(result: unknown): KernelOutcome {
   const rec = record(result);
-  const status = publicText(rec.status, 32).toLowerCase() || "failed";
+  const namespace = record(record(rec.dimensions).namespace);
+  const status = publicText(namespace.status || rec.status, 32).toLowerCase() || "failed";
   const missing: string[] = [];
   const changedFiles: string[] = [];
   let message = "";
@@ -329,6 +331,21 @@ export function missingNames(outcome: KernelOutcome): string {
 /** Why a cell was not replayed, when that is a file it read; "" otherwise. */
 export function changedFilesText(outcome: KernelOutcome): string {
   return outcome.changedFiles ? branchT("branch.kernelGapChanged", listedNames(outcome.changedFiles)) : "";
+}
+
+/** Why the server did not restore the plans, annotations and memories: all of them or none. */
+const NO_STATE_COPY = "legacy_checkpoint_without_domain_state_snapshot";
+
+/**
+ * That a switch or a revert left the plans, annotations and memories as they
+ * were, since the checkpoint has no copy of them. "" when they were restored. A
+ * switch gives the reason in `dimensions`, a revert and its undo in
+ * `projection.session_state`.
+ */
+export function stateGapText(result: unknown): string {
+  const answer = record(result);
+  const told = [record(answer.dimensions).plans, record(answer.projection).session_state];
+  return told.some((part) => record(part).reason === NO_STATE_COPY) ? branchT("branch.stateGap") : "";
 }
 
 /**
