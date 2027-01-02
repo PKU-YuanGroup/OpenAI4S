@@ -1429,6 +1429,11 @@ def test_external_mutation_refuses_activation_after_candidate_publication(
             "artifacts": {"applied": True},
             "capabilities": {"applied": True},
             "permissions": {"applied": True},
+            "session_state": {
+                "partial": False,
+                "plans": {"applied": True},
+                "memory": {"applied": True},
+            },
         },
     )
 
