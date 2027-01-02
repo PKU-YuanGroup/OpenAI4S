@@ -29,6 +29,22 @@ from __future__ import annotations
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
+def use_ephemeral_worker_port(monkeypatch) -> None:
+    """Let the real WorkerGateway bind once, without reserving a port up front."""
+    from openai4s.orchestration import worker_gateway
+
+    # Production config rejects port zero. Allow only this test-only loopback
+    # spec, keeping the daemon's environment lookup, startup and socket real.
+    spec = "127.0.0.1:0"
+    parse = worker_gateway.parse_listen
+    monkeypatch.setenv(worker_gateway.LISTEN_ENV, spec)
+    monkeypatch.setattr(
+        worker_gateway,
+        "parse_listen",
+        lambda value: ("127.0.0.1", 0) if value == spec else parse(value),
+    )
+
+
 def bound_gateway_server() -> tuple[ThreadingHTTPServer, int]:
     """A ThreadingHTTPServer already bound and listening on a fresh loopback
     port, and that port.

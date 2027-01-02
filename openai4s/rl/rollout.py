@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import inspect
+import random
+import threading
 from copy import deepcopy
 from dataclasses import replace
-from typing import Any, Callable, Iterable, Mapping, Protocol, cast
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Protocol, cast
 
 from openai4s.agent.engine import AgentEngine
 from openai4s.agent.events import RunFinished
@@ -18,8 +21,15 @@ from openai4s.agent.models import (
 )
 
 from .agent_sink import TrajectoryEventSink
+from .boundary import BoundaryCheckpoint, EnvironmentStateProvider, capture
+from .budget import BudgetExceeded, BudgetState, task_budget
+from .continuation import RestoreReport, check_reply_budget
 from .models import ExecutionEvent, RunReceipt, Trajectory
 from .recorder import TrajectoryRecorder
+
+if TYPE_CHECKING:
+    from .environment import RolloutEnvironment
+    from .kernel_replay import KernelReplay
 
 
 class PolicySampler(Protocol):
@@ -63,6 +73,14 @@ class RolloutSession:
     ) -> None:
         if request_id is not None and repository is None:
             raise ValueError("request_id requires a receipt repository")
+        self._environment: RolloutEnvironment | None = None
+        self.state_provider: EnvironmentStateProvider | None = None
+        self.kernel_replay: KernelReplay | None = None
+        self.workspace: Path | None = None
+        self.rng: random.Random | None = None
+        self.restore_report: RestoreReport | None = None
+        self._boundary_lock = threading.Lock()
+        self._at_boundary = False
         self.engine = engine
         self.recorder = recorder
         self.repository = repository
@@ -168,14 +186,14 @@ class RolloutSession:
             self._pending_observation_turn == state.turn
             and self._pending_observation is not None
         ):
-            return tuple(dict(message) for message in self._pending_observation)
+            return deepcopy(self._pending_observation)
         prepared = tuple(
             dict(message) for message in self.engine.prepare_decision(state)
         )
+        self._pending_tools = tuple(self.engine.prepare_tools(state))
         self._pending_observation = prepared
         self._pending_observation_turn = state.turn
-        self._pending_tools = tuple(self.engine.prepare_tools(state))
-        return prepared
+        return deepcopy(prepared)
 
     @property
     def current_tools(self) -> tuple[Mapping[str, object], ...]:
@@ -183,7 +201,43 @@ class RolloutSession:
 
         return tuple(deepcopy(dict(tool)) for tool in self._pending_tools)
 
+    @property
+    def task_budget(self) -> BudgetState:
+        """Task limits and local usage, never reservations from an external ledger."""
+        return task_budget(self.recorder.snapshot(), self._state().max_turns)
+
+    def release(self, *, cleanup: bool = True) -> Trajectory:
+        if self._environment is None:
+            raise RuntimeError("session has no rollout environment")
+        return self._environment.release(self, cleanup=cleanup)
+
+    def capture_boundary(self, name: str | None = None) -> BoundaryCheckpoint:
+        """Freeze the next policy input after a successful, nonterminal step."""
+        if not self._boundary_lock.acquire(blocking=False):
+            raise RuntimeError("rollout operation in progress")
+        try:
+            return capture(self, name)
+        finally:
+            self._boundary_lock.release()
+
     def step(
+        self,
+        reply: ModelReply | Mapping[str, object],
+        *,
+        observation: Iterable[Mapping[str, object]] | None = None,
+    ) -> EngineStep:
+        if not self._boundary_lock.acquire(blocking=False):
+            raise RuntimeError("rollout operation in progress")
+        try:
+            self._at_boundary = False
+            result = self._step(reply, observation=observation)
+            self._at_boundary = not result.terminal
+            return result
+        finally:
+            self.sink.validate_reply = None
+            self._boundary_lock.release()
+
+    def _step(
         self,
         reply: ModelReply | Mapping[str, object],
         *,
@@ -192,6 +246,24 @@ class RolloutSession:
         if self._finished:
             raise RuntimeError("rollout session is already finished")
         state = self._state()
+        strict = self._environment is not None and self._environment.enforce_task_budget
+        if strict:
+            budget = self.task_budget
+            check_reply_budget(budget, reply)
+
+            # The engine's interceptor can replace the sampled reply. Reject
+            # any overrun before routing; once a turn started it is not retryable.
+            def validate_effective_reply(effective: ModelReply) -> None:
+                try:
+                    check_reply_budget(budget, effective)
+                except BudgetExceeded:
+                    self.finish("budget_exhausted")
+                    raise
+                except ValueError:
+                    self.finish("failed")
+                    raise
+
+            self.sink.validate_reply = validate_effective_reply
         used_cached_observation = False
         if observation is None:
             if self._pending_observation_turn == state.turn:
@@ -223,6 +295,10 @@ class RolloutSession:
         # merely to discover ``max_turns``.
         if not result.terminal and state.turn >= state.max_turns:
             result = replace(result, stop_reason="max_turns")
+        if not result.terminal and strict:
+            remaining = self.task_budget
+            if any(remaining.remaining(k) == 0 for k in remaining.limits):
+                result = replace(result, stop_reason="budget_exhausted")
         if result.terminal:
             self._emit_finished(result)
         return result

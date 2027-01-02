@@ -83,6 +83,83 @@ print(worker.export(trajectory, "jsonl").sha256)
 `worker.run()` 返回终态 `Trajectory`。导出是确定性的，并带有 schema 版本和字节哈希，
 所以训练分片无需重跑即可校验。
 
+### 决策边界检查点与独立续跑
+
+**一次 step 执行完成后、下一次决策前**可捕获边界。父轨迹可以继续执行；每条分支有独立的环境、引擎、记录器和可写工作区。这是本地接口，不恢复旧的运行回执，也不改变 `DatasetSnapshot` 仅面向终态的语义。示例使用固定动作，无需模型。
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from openai4s.agent.engine import AgentEngine
+from openai4s.agent.models import ExecutionOutcome, ModelReply
+from openai4s.rl import BoundaryCheckpoint, Episode, RolloutEnvironment
+
+class Motion:
+    def __init__(self):
+        self.position = 0
+
+    def execute(self, action, reply, state):
+        self.position += int(reply.content)
+        return ExecutionOutcome(
+            observation=self.position,
+            history_messages=({"role": "user", "content": str(self.position)},),
+        )
+
+    def capture_state(self):
+        return {"position": self.position}
+
+    def restore_state(self, state):
+        self.position = state["position"]
+
+    def validate_state(self, state):
+        return {"valid": self.position == state["position"]}
+
+with TemporaryDirectory() as folder:
+    env = RolloutEnvironment(
+        lambda reset: AgentEngine(None, Motion()),
+        state_provider=lambda engine: engine.executor,
+        workspace_root=folder,
+    )
+    root = env.reset(Episode("root", "Move", "session", 1),
+                     [{"role": "user", "content": "Start at zero"}], max_turns=3)
+    root.step(ModelReply(content="2"))
+    path = Path(folder) / "point.json"
+    root.capture_boundary(name="after first move").save(path)
+    root.run(lambda obs: ModelReply(content="1"))
+    root.release()
+
+    point = BoundaryCheckpoint.load(path)
+    for seed in (101, 102):
+        branch = env.fork_from_boundary(point, seed=seed)
+        try:
+            assert branch.observe()[-1]["content"] == "2"
+            suffix = branch.run(lambda obs: ModelReply(content="3"))
+            compact = point.export_suffix(suffix)
+            full = point.materialize(point.load_suffix(compact))
+            assert len(suffix.decisions) == 2 and len(full.decisions) == 3
+        finally:
+            if not branch.finished:
+                branch.finish("cancelled")
+            branch.release()
+```
+
+`capture_boundary()` 只准备并缓存一次下一轮输入。初始、终态、执行中、已取消或仍有未闭合 segment 时拒绝捕获。请由单一调用方同步操作，并自行停止后台任务和文件写入。JSON 包含提示、任务状态和执行记录，仅对受信任的本地数据使用 `to_dict`、`save` 和 `load`。请同时保留 JSON 和 `workspace_root` 下的 `.rl-boundaries` CAS（未指定根目录时 CAS 位于 OpenAI4S 数据目录）。重启时使用等价的工厂和同一 CAS，不要把检查点放在会被释放的 Episode 工作区内。
+
+| 模式 | 适用范围与前提 |
+| --- | --- |
+| `explicit_state` | 如上提供 `state_provider`，用 JSON 完整表示任务状态。`validate_state(expected)` 必须返回 `{"valid": True}`，再次捕获的状态也须一致。 |
+| `workspace` | 默认用于无状态或文件任务。创建引擎前通过 WorkspaceCAS 恢复普通文件，不恢复空目录、进程内存或外部资源。存在跳过的路径或已执行的代码单元时不能判为完整恢复。Artifact 引用必须仍可解析。 |
+| `kernel_replay` | 不使用状态提供器，改为配置 `kernel_replay=lambda engine: ...` 并返回新的 `KernelReplay`。本地 `BootstrapManifest` 须绑定子工作区，捕获已验证的 `RecoveryRecipe`，按本地策略明确批准整个配方，并由 `KernelRecoveryOrchestrator` 创建和发布独立候选内核。仅允许单一 Python 或 R 语言的安全单元。不自动重放外部操作，不反序列化任意对象，不做进程快照。见 [Python 内核测试](../../tests/test_rl_boundary_kernel.py)。 |
+
+成功时 `branch.restore_report.status` 为 `complete`，只代表所声明的模式。否则 `BoundaryRestoreError.report` 区分 `partial`（覆盖不足或校验不通过）、`unsupported`（缺少绑定）和 `failed`（发生错误），不会交付降级会话。工厂不得复用可变资源、读取父工作区、覆盖已恢复的文件或重复提交外部任务。工厂可使用 `reset.workspace`、`reset.branch_seed` 和 `reset.rng`。框架只保证该本地随机流隔离，外部策略和评估器须独立设置种子。请使用不同种子；跨重启需要稳定编号时传入 `branch_index`。分叉时的 `sampling_config` 记录计划配置，实际策略信息来自回复。
+
+需要根轨迹和分支执行相同的任务预算规则时，使用 `RolloutEnvironment(..., enforce_task_budget=True)`。为兼容旧调用，根轨迹默认只记录 `budget`，分支始终执行继承的限制。两种模式都遵守 `max_turns` 参数。
+
+分支从第 0 轮开始，轮数上限为剩余轮数。`branch.task_budget` 把本分支的决策、工具调用、实测输入加输出 token 和每轮耗时投影为 `BudgetState`。支持的 reset 预算字段为 `turns`、`tool_calls`、`tokens`、`execution_seconds`（也可加 `max_` 前缀）和 `wall_time_ms`。不识别的配额或缺少必要的 token 计量证据时拒绝继续。分支在派发前检查采样回复中的调用和 token，在**步骤之间**检查耗时，不能抢占执行中的操作。硬超时、计费配额和训练预留由运行时或共享的 `BudgetLedger` / `DurableBudgetLedger` 管理，不复制外部额度。
+
+训练和计费使用原生后缀，其观测保留了完整的采样输入。`export_suffix` 省略共享消息前缀和未变化的工具声明，边界只需保存一次。`materialize` 提供重排轮次和事件序号后的检查视图，`metadata["shared_decisions"]` 表示复用的决策数。`RolloutDataset.from_trajectory` 默认跳过这些决策，不截断后续动作的输入上下文；显式传入 `include_shared_prefix=True` 才会把前缀也作为训练样本。Episode 级标注仍对应传入的视图。多级分支需传入 `ancestors={point.boundary_id: point, ...}`。见[谐振子跨进程测试](../../tests/test_rl_boundary_oscillator.py)。本版不支持批量调度、跨进程 RPC 或捕获尚在执行的异步任务。
+
 ### 通过 JSONL 为 Trainer 提供服务
 
 如果 Trainer 在另一个进程、另一台机器或 GPU 主机上，就用 stdin/stdout 启动 worker，
@@ -156,6 +233,9 @@ reward 不会进入逐决策样本：把它们拆成逐 token 目标属于归属
 | `recorder.py` | 线程安全的追加式 recorder，幂等写入，确定性 JSON/JSONL 导出。 |
 | `segments.py` | Segment 生命周期：每个路由动作一个机械 Segment，另支持跨决策的显式科学阶段。 |
 | `verifier.py` | 与 Provider 无关的 `RewardVerifier` 协议和 `apply_verifier()`；校验身份、范围、关联与证据。 |
+| `boundary.py` | 非终态捕获、显式状态协议、紧凑后缀和完整视图。 |
+| `continuation.py` | 独立续跑、状态校验、恢复报告与分支预算检查。 |
+| `kernel_replay.py` | 将明确批准的配方接入候选内核恢复流程。 |
 | `snapshot.py` | `DatasetSnapshot`：内容寻址的终态视图，冻结轨迹哈希与事件边界。 |
 | `dataset.py` | `RolloutDataset` 与 `TrainingSample`：逐决策样本，带 token ID、loss mask 和显式 reward 关联。 |
 | `requests.py` | 严格请求规范化、幂等 step 语义和持久终态 receipt。 |

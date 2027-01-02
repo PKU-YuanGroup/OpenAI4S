@@ -18,7 +18,6 @@ from typing import Any, Mapping
 from .models import (
     CostRecord,
     ExecutionEvent,
-    PolicyDecision,
     RewardAnnotation,
     Trajectory,
 )
@@ -149,7 +148,9 @@ class RolloutDataset:
         *,
         verifier: str | None = None,
         verifier_version: str | None = None,
+        include_shared_prefix: bool = False,
     ) -> "RolloutDataset":
+        """Project new decisions by default, retaining full prompts and turn IDs."""
         if not isinstance(trajectory, Trajectory):
             raise TypeError("trajectory must be a Trajectory")
         if not isinstance(snapshot, DatasetSnapshot):
@@ -162,6 +163,11 @@ class RolloutDataset:
             raise ValueError("trajectory does not match the dataset snapshot")
 
         decisions = tuple(trajectory.decisions)
+        shared = trajectory.episode.metadata.get("shared_decisions", 0)
+        if type(shared) is not int or not 0 <= shared <= len(decisions):
+            raise ValueError("invalid shared_decisions count")
+        # Validate joins against the entire snapshot, even when the trainer
+        # receives only the new decisions from a materialized branch.
         known_decisions = {item.decision_id for item in decisions}
         known_segments = {item.segment_id for item in trajectory.segments}
         observations = {item.observation_id: item for item in trajectory.observations}
@@ -243,12 +249,15 @@ class RolloutDataset:
                 )
 
         samples: list[TrainingSample] = []
-        for decision in decisions:
+        for index, decision in enumerate(decisions):
             observation = observations.get(decision.observation_id)
             if observation is None:
                 raise ValueError(
-                    f"decision {decision.decision_id!r} references a missing observation"
+                    f"decision {decision.decision_id!r} references "
+                    "a missing observation"
                 )
+            if index < shared and not include_shared_prefix:
+                continue
             samples.append(
                 TrainingSample(
                     episode_id=trajectory.episode.episode_id,

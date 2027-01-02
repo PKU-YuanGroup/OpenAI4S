@@ -125,6 +125,7 @@ class TrajectoryEventSink:
     ) -> None:
         self.recorder = recorder
         self.delegate = delegate
+        self.validate_reply: Callable[[ModelReply], None] | None = None
         self.policy_name = policy_name or recorder.episode.policy_name or "unknown"
         self.policy_version = (
             policy_version or recorder.episode.policy_version or "unknown"
@@ -183,6 +184,8 @@ class TrajectoryEventSink:
         return observation
 
     def emit(self, event: Any) -> None:
+        if isinstance(event, ReplyReceived) and self.validate_reply is not None:
+            self.validate_reply(event.reply)
         if self.delegate is not None:
             self.delegate.emit(event)
         if isinstance(event, ReplyReceived):

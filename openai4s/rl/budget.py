@@ -19,7 +19,10 @@ import threading
 import time
 from dataclasses import dataclass, field
 from fractions import Fraction
-from typing import Any, Callable, Iterable, Literal, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, Mapping
+
+if TYPE_CHECKING:
+    from .models import Trajectory
 
 BudgetMode = Literal["hard", "soft"]
 BudgetReservationState = Literal["reserved", "committed", "released", "unknown"]
@@ -186,6 +189,59 @@ class BudgetState:
             "remaining": {name: self.remaining(name) for name in self.limits},
             "reservations": [item.to_dict() for item in self.reservations],
         }
+
+
+def task_budget(trajectory: Trajectory, max_turns: int) -> BudgetState:
+    """Project task-only limits against this Episode's measured (suffix) facts.
+
+    Do not copy a provider ledger, reservations, or unrecognized quota fields.
+    Missing token evidence is unknown, not a free generation.
+    """
+    limits = dict(trajectory.episode.metadata["reset"]["budget"])
+    decisions = trajectory.decisions
+    costs = trajectory.costs
+    policy = [c for c in costs if c.source == "policy_reply"]
+    elapsed = sum(c.wall_time_ms or 0 for c in costs if c.source == "turn_wall")
+    usage = {
+        "turns": len(decisions),
+        "tool_calls": sum(
+            (
+                len(d.action.get("calls", ()))
+                if d.action["type"] == "native_tool_batch"
+                else int(d.action["type"] != "none")
+            )
+            for d in decisions
+        ),
+        "tokens": sum(
+            (c.prompt_tokens or 0) + (c.completion_tokens or 0) for c in policy
+        ),
+        "execution_seconds": elapsed / 1000,
+        "wall_time_ms": elapsed,
+    }
+    used = {}
+    turns = max_turns
+    for key, limit in limits.items():
+        field_name = key.removeprefix("max_")
+        if field_name not in usage:
+            raise ValueError(f"unsupported fork budget: {key}")
+        if limit is not None:
+            amount = _amount(key, limit)
+            if field_name == "turns":
+                if not amount.is_integer():
+                    raise ValueError("turns must be integral")
+                turns = min(turns, int(amount))
+            if field_name == "tokens" and (
+                any(
+                    c.prompt_tokens is None or c.completion_tokens is None
+                    for c in policy
+                )
+                or {c.decision_id for c in policy} != {d.decision_id for d in decisions}
+            ):
+                raise ValueError("token budget requires measured policy usage")
+        used[key] = usage[field_name]
+    limits["turns"] = turns
+    used["turns"] = len(decisions)
+    return BudgetState(limits, {key: "hard" for key in limits}, used, {}, ())
 
 
 class BudgetExceeded(ValueError):
