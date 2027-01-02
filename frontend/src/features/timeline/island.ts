@@ -19,6 +19,7 @@ import {
   kernelOutcome,
   recoveryActionWords,
   restoreBranchKernel,
+  stateGapText,
   switchedText,
   type KernelOutcome,
 } from "../execution/branch";
@@ -3265,8 +3266,8 @@ let branchAt = "";
 /** Those that the events have told of since this window's last request: they may be ahead of its answer. */
 const toldMoves = new Set<string>();
 
-/** The answer of this window's last switch, revert or undo, while it names files that were deleted. */
-let branchDeleted: { branchId: string; at: string; since: number; result: unknown } | null = null;
+/** The answer of this window's last switch, revert or undo. `filesBack`: no file that it names is gone now. */
+let branchAnswer: { branchId: string; at: string; since: number; result: unknown; filesBack: boolean } | null = null;
 
 /** What is said of the open branch may have changed: on the status line, and in the panel. */
 function sayBranchAgain(): void {
@@ -3275,15 +3276,15 @@ function sayBranchAgain(): void {
 }
 [artifacts, artifactsFrameGeneration].forEach((list) =>
   (list as { subscribe(changed: () => void): unknown }).subscribe(() => {
-    if (!branchDeleted) return;
+    if (!branchAnswer || branchAnswer.filesBack) return;
     // Once all are back the sentence is over: who deletes one of them again knows that.
-    if (!branchDeletedText(1)) branchDeleted = null;
+    if (!branchDeletedText(1)) branchAnswer.filesBack = true;
     sayBranchAgain();
   }),
 );
 // It goes with the session, like the line: what is done to the branch meanwhile is not told here.
 currentId.subscribe(() => {
-  branchDeleted = null;
+  branchAnswer = null;
 });
 
 /** The server says that the branch was switched or reverted, here or in another window. */
@@ -3291,7 +3292,7 @@ export function noteBranchMove(branchId: string, checkpointId: string): void {
   branchAt = branchId + "/" + checkpointId;
   toldMoves.add(branchAt);
   // For good: a branch that nobody changed has the same checkpoint when it is opened again.
-  if (branchDeleted?.at !== branchAt) branchDeleted = null;
+  if (branchAnswer?.at !== branchAt) branchAnswer = null;
   sayBranchAgain();
 }
 
@@ -3299,9 +3300,7 @@ export function noteBranchMove(branchId: string, checkpointId: string): void {
 function ownBranchMove(branchId: string, checkpointId: string, result: unknown): string {
   const at = branchId + "/" + checkpointId;
   if (!toldMoves.has(at)) branchAt = at;
-  branchDeleted = deletedFilesText(result, 1)
-    ? { branchId, at, since: _openGen.value, result }
-    : null;
+  branchAnswer = { branchId, at, since: _openGen.value, result, filesBack: !deletedFilesText(result, 1) };
   return at;
 }
 
@@ -3315,15 +3314,25 @@ const PANEL_DELETED_FILES = 8;
  * once the branch was put elsewhere.
  */
 function branchDeletedText(most: number): string {
-  const gone = branchDeleted;
-  if (!gone || gone.at !== branchAt) return "";
+  const gone = branchAnswer;
+  if (!gone || gone.filesBack || gone.at !== branchAt) return "";
   const read = artifactsFrameId.value === S.currentId && artifactsFrameGeneration.value > gone.since;
   const listed = read ? (artifacts.value as any[]) : [];
   return deletedFilesText(gone.result, most, listed.map((row) => row && row.filename));
 }
 
+/** The same about what the checkpoint has no copy of. */
+function branchStateText(): string {
+  return branchAnswer?.at === branchAt ? stateGapText(branchAnswer.result) : "";
+}
+
 function sentences(...parts: string[]): string {
   return parts.filter(Boolean).join(LANG === "zh" ? "" : " ");
+}
+
+/** What the status line says of both. */
+function branchGapsText(): string {
+  return sentences(branchStateText(), branchDeletedText(HINT_DELETED_FILES));
 }
 
 /**
@@ -3403,7 +3412,7 @@ export async function activateSessionBranch(
     await Promise.resolve(laneCall("openConversation", frameId, S.project, { resetHistory: true }));
     // The switch happened: not an error, and no "inspect Recovery" errand.
     if (S.currentId === frameId)
-      sayOfBranch(at, () => sentences(switchedText(name(), outcome), branchDeletedText(HINT_DELETED_FILES)));
+      sayOfBranch(at, () => sentences(switchedText(name(), outcome), branchGapsText()));
   } catch (error) {
     if (S.currentId === frameId) branchActionFailed(error, switched ? undefined : options && options.refused);
   } finally {
@@ -3476,7 +3485,7 @@ async function applySessionRevert(): Promise<void> {
       S.branchUndo = undo;
       renderActionTimeline();
     }
-    if (S.currentId === frameId) sayOfBranch(at, () => branchDeletedText(HINT_DELETED_FILES));
+    if (S.currentId === frameId) sayOfBranch(at, branchGapsText);
   } catch (error) {
     if (S.currentId === frameId) branchActionFailed(error);
   } finally {
@@ -3515,8 +3524,8 @@ async function undoSessionRevert(): Promise<void> {
     if (S.currentId === frameId)
       sayOfBranch(at, () => {
         const undone = t("branch.undone"),
-          deleted = branchDeletedText(HINT_DELETED_FILES);
-        return deleted ? sentences(undone + (LANG === "zh" ? "。" : "."), deleted) : undone;
+          gaps = branchGapsText();
+        return gaps ? sentences(undone + (LANG === "zh" ? "。" : "."), gaps) : undone;
       });
   } catch (error) {
     if (S.currentId === frameId) branchActionFailed(error);
@@ -3654,11 +3663,12 @@ export function renderBranchPanel(): HTMLElement {
       branchKernel.branchId === branch.branch_id
     )
       row.appendChild(branchKernelNotice(branchKernel));
-    const deleted =
-      branch.branch_id === state.branch_id && branchDeleted?.branchId === state.branch_id
-        ? branchDeletedText(PANEL_DELETED_FILES)
-        : "";
-    if (deleted) row.appendChild(silentNote("branch-files-gone", deleted));
+    if (branch.branch_id === state.branch_id && branchAnswer?.branchId === state.branch_id) {
+      const gap = branchStateText(),
+        deleted = branchDeletedText(PANEL_DELETED_FILES);
+      if (gap) row.appendChild(silentNote("branch-state-gap", gap));
+      if (deleted) row.appendChild(silentNote("branch-files-gone", deleted));
+    }
     const cps = el("div", "checkpoint-list"),
       allCheckpoints = branch.checkpoints || [];
     const checkpointRow = (cp: any) => {
@@ -5066,6 +5076,7 @@ export function renderActionTimeline(): void {
         S._branchActionLoading || "",
         S._recoveryActionLoading || "",
         errorWords("branchAction"),
+        branchStateText(),
         branchDeletedText(PANEL_DELETED_FILES),
         branchKernel ? identityKey(branchKernel.outcome) + branchKernel.restoring : "",
         onChildFrame() ? "child" : "",

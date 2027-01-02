@@ -184,6 +184,16 @@ def _before_a_port(text: str) -> tuple[str, int | None]:
         return text, None
 
 
+def _is_bare_address(text: str) -> bool:
+    """Whether ``text`` is an IPv6 address written without brackets."""
+
+    try:
+        ipaddress.IPv6Address(text)
+    except ValueError:
+        return False
+    return True
+
+
 def _address_in_brackets_as_text(pattern: str) -> str:
     """``pattern`` with an address in brackets at its head read as that text.
 
@@ -222,6 +232,12 @@ def _names_the_host_of(pattern: str, target: str) -> bool:
     names a port is one for that port: another port is another service. A
     target holds no port where the URL asks on its scheme's own, so a rule
     typed with 80 or 443 is one for it too.
+
+    An address typed without brackets names no port: ``::100:0`` is an
+    address. Typed in full width but for its last colon, it was read as
+    ``::100`` on port 0, and the deny answered for no request. It is read as
+    the address as well. No other text is: a URL has a colon after its
+    scheme too, and typed with that one in full width it still names a port.
     """
 
     from openai4s.egress import (
@@ -229,17 +245,20 @@ def _names_the_host_of(pattern: str, target: str) -> bool:
         asked_readings,
         deny_readings,
         domain_of,
+        spelled_in_ascii,
     )
 
     named, port = _before_a_port(pattern)
     asked, asked_port = _before_a_port(target)
-    if port is not None and port != asked_port:
-        if asked_port is not None or port not in (80, 443):
-            return False
+    names = []
+    if port in (None, asked_port) or (asked_port is None and port in (80, 443)):
+        names.append(named)
+    if port is not None and _is_bare_address(spelled_in_ascii(pattern).strip()):
+        names.append(pattern)
     host = domain_of(asked)
-    if not host:
+    if not (host and names):
         return False
-    readings = [named, *deny_readings(named)]
+    readings = [read for name in names for read in (name, *deny_readings(name))]
     # The target is a host without ``www.``; a name typed with it is read so.
     readings += [
         read[4:]

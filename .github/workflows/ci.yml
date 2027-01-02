@@ -876,6 +876,18 @@ jobs:
           # not claim to prove Linux network isolation.
           OPENAI4S_KERNEL_ALLOW_RAW_NETWORK: "1"
         run: uv run python -m harness.smoke.linux_bwrap_interrupt
+      # The smoke stops R once, asleep, in the team sandbox. These tests also stop
+      # it while it prints, between two expressions and between two Cells, in the
+      # single-user sandbox. The runners of the offline suite have no R, so there
+      # the tests that need one are skipped. Without an R they would be skipped
+      # here too, so the first line fails where there is none.
+      - name: Run the tests of the real R worker in the single-user sandbox
+        env:
+          OPENAI4S_KERNEL_SANDBOX: enforce
+          OPENAI4S_KERNEL_ALLOW_RAW_NETWORK: "1"
+        run: |
+          uv run python -c 'from openai4s.kernel.r_kernel import resolve_r_interpreter; rscript = resolve_r_interpreter(); print(rscript); raise SystemExit(rscript is None)'
+          uv run python -m pytest tests/test_r_kernel.py
 
   # Independent of the interrupt job above. That job deliberately sets
   # OPENAI4S_KERNEL_ALLOW_RAW_NETWORK=1, so a green interrupt check is not

@@ -1025,6 +1025,10 @@ def _denies_and_urls(draw) -> tuple[str, str]:
     )
 
 
+# In full width but for the last colon: `0` is the address's last group, not a port.
+@example(
+    case=("\uff1a\uff1a\uff11\uff10\uff10:0", "http://[::100:0]"), tool="web_fetch"
+)
 @given(_denies_and_urls(), st.sampled_from(["web_fetch", "web_download"]))
 def test_a_deny_for_a_fetch_answers_for_every_url_of_its_host(
     case: tuple[str, str], tool: str
