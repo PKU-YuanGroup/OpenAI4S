@@ -699,7 +699,7 @@ export async function loadWorkbenchState(
     ] = await Promise.all([
       read("timeline", [base + `/action-timeline?limit=${ACTION_TIMELINE_PAGE_SIZE}`]),
       read("execution", [base + "/execution-queue", base + "/execution"]),
-      read("branches", [base + "/branches"]),
+      read("branches", [base + "/branches?outline=1"]),
       read("context", [base + "/context"]),
       read("security", [base + "/security"]),
       read("delegations", [base + "/delegations"]),

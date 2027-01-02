@@ -975,7 +975,7 @@ describe("revert preview", () => {
 
   it("survives a workbench refresh while the branch head has not moved", async () => {
     previewed();
-    stubApi((path) => (path === "/frames/frame-r/branches" ? branches("cp-head") : undefined));
+    stubApi((path) => (path === "/frames/frame-r/branches?outline=1" ? branches("cp-head") : undefined));
     await loadWorkbenchState("frame-r", true);
     expect(S.branchState.revert_preview).toEqual(preview);
     expect(revertButton()).not.toBeNull();
@@ -990,7 +990,7 @@ describe("revert preview", () => {
 
   it("is dropped once the head moved, because its diff no longer describes the branch", async () => {
     previewed();
-    stubApi((path) => (path === "/frames/frame-r/branches" ? branches("cp-next") : undefined));
+    stubApi((path) => (path === "/frames/frame-r/branches?outline=1" ? branches("cp-next") : undefined));
     await loadWorkbenchState("frame-r", true);
     expect(S.branchState.revert_preview).toBeNull();
     expect(revertButton()).toBeNull();
@@ -1007,7 +1007,7 @@ describe("notebook-driven workbench refresh", () => {
     // notebook_cell_finished / kernel_status call the notebook's scheduler.
     notebookScheduleWorkbenchRefresh(0);
     await vi.advanceTimersByTimeAsync(5);
-    expect(calls.map((call) => call.path)).toContain("/frames/frame-w/branches");
+    expect(calls.map((call) => call.path)).toContain("/frames/frame-w/branches?outline=1");
   });
 });
 
@@ -1255,7 +1255,7 @@ describe("workbench refresh", () => {
     const base = "/frames/" + frameId;
     const payloads: Record<string, unknown> = {
       [base + "/action-timeline?limit=500"]: { root_frame_id: frameId, branch_id: "main", groups },
-      [base + "/branches"]: { branch_id: "main", branches: [{ branch_id: "main", checkpoints: [] }] },
+      [base + "/branches?outline=1"]: { branch_id: "main", branches: [{ branch_id: "main", checkpoints: [] }] },
       [base + "/context"]: { token_count: 12, layers: [{ name: "system", token_count: 12 }] },
       [base + "/security"]: { sandbox: { state: "active", enforced: true } },
       [base + "/delegations"]: { children: [] },
@@ -1452,7 +1452,7 @@ describe("scheduled workbench refresh", () => {
     const reads = recordReads();
     onEvent({ type: "checkpoint_created", frame_id: "frame-q", checkpoint_id: "cp-9" });
     await vi.advanceTimersByTimeAsync(100);
-    expect(reads.paths.sort()).toEqual(["/frames/frame-q/branches", "/frames/frame-q/recovery/actions"]);
+    expect(reads.paths.sort()).toEqual(["/frames/frame-q/branches?outline=1", "/frames/frame-q/recovery/actions"]);
   });
 
   it("does not start a read while one is in flight, and reads what was asked for after it", async () => {
@@ -2453,7 +2453,7 @@ describe("Insert at next step (G-48)", () => {
 describe("a sub-agent's page offers none of the session's branch or recovery controls (R1-UIA-22)", () => {
   const KID = "f-r1uia22-kid";
   const ROOT = "f-r1uia22-root";
-  const ROOT_ONLY = ["/branches", "/context", "/security", "/delegations"];
+  const ROOT_ONLY = ["/branches?outline=1", "/context", "/security", "/delegations"];
 
   afterEach(async () => {
     await setLang("en");
@@ -2471,7 +2471,7 @@ describe("a sub-agent's page offers none of the session's branch or recovery con
         if (!tail) return json({ id: fid, parent_frame_id: fid === KID ? ROOT : null });
         if (fid === KID && ROOT_ONLY.includes(tail)) return json({ code: "not_a_session_root", status: 404 }, 404);
         if (tail.startsWith("/action-timeline")) return json({ root_frame_id: fid, branch_id: fid, groups: [group("g-1", 1)] });
-        if (tail === "/branches")
+        if (tail === "/branches?outline=1")
           return json({
             root_frame_id: fid,
             branch_id: fid,

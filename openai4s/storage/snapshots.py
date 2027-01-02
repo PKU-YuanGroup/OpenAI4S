@@ -26,10 +26,11 @@ import threading
 import uuid
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Iterable, Mapping, TypedDict
+from typing import Any, Callable, Collection, Iterable, Mapping, TypedDict
 
 from openai4s.artifact_paths import ARRIVING_DIR, UPLOAD_COPY_NAME
 from openai4s.security.fsprobe import unlink_file_nofollow, write_file_nofollow
+from openai4s.storage.checkpoint_deltas import STATE_COLUMNS, CheckpointStates
 
 SNAPSHOT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS session_branches (
@@ -67,7 +68,8 @@ CREATE TABLE IF NOT EXISTS session_checkpoints (
     permission_state      TEXT NOT NULL,
     recovery_recipe       TEXT NOT NULL,
     metadata              TEXT NOT NULL,
-    created_at            INTEGER NOT NULL
+    created_at            INTEGER NOT NULL,
+    state_base_id         TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_session_checkpoint_branch
     ON session_checkpoints(root_frame_id, branch_id, created_at);
@@ -88,6 +90,9 @@ CREATE TABLE IF NOT EXISTS snapshot_operations (
 CREATE INDEX IF NOT EXISTS ix_snapshot_operation_branch
     ON snapshot_operations(root_frame_id, branch_id, created_at);
 """
+
+#: The columns that say what the session was like, and not only where it stood.
+CHECKPOINT_STATE = ("environment_pins", *STATE_COLUMNS)
 
 
 _DEFAULT_EXCLUDED_DIRS = frozenset(
@@ -851,6 +856,7 @@ class SessionSnapshotRepository:
         self._clock_ms = clock_ms
         self._checkpoint_state = checkpoint_state
         self._revert_commit_hook = revert_commit_hook
+        self._states = CheckpointStates(connection, lock)
         with self._lock:
             self._connection.executescript(SNAPSHOT_SCHEMA)
             self._migrate_cursor_checkpoints()
@@ -1006,15 +1012,31 @@ class SessionSnapshotRepository:
                 parent_checkpoint_id = current_head
             elif parent_checkpoint_id != current_head:
                 raise ValueError("parent checkpoint must be the branch's current head")
+            safe_metadata = metadata if isinstance(metadata, Mapping) else {}
+            reverted_to = safe_metadata.get("reverted_to")
             try:
+                state_base_id, state = self._states.encode(
+                    checkpoint_id,
+                    {
+                        "artifact_versions": self._json(artifact_versions or []),
+                        "generation_refs": self._json(generation_refs or {}),
+                        "capability_state": self._json(capability_state or {}),
+                        "permission_state": self._json(permission_state or {}),
+                        "recovery_recipe": self._json(recovery_recipe or {}),
+                    },
+                    root_frame_id=root_frame_id,
+                    # A revert has the state of the checkpoint that it goes back to.
+                    candidates=(reverted_to, parent_checkpoint_id),
+                )
                 self._connection.execute(
                     "INSERT INTO session_checkpoints("
                     "checkpoint_id,root_frame_id,branch_id,parent_checkpoint_id,"
                     "source_kind,source_id,internal,reason,action_cursor,message_cursor,"
                     "cell_cursor,auto_event_cursor,workspace_tree_id,"
                     "artifact_versions,environment_pins,generation_refs,capability_state,"
-                    "permission_state,recovery_recipe,metadata,created_at) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "permission_state,recovery_recipe,metadata,created_at,"
+                    "state_base_id) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         checkpoint_id,
                         root_frame_id,
@@ -1033,38 +1055,33 @@ class SessionSnapshotRepository:
                             else self._cursor(auto_event_cursor)
                         ),
                         workspace_tree_id,
-                        self._json(artifact_versions or []),
+                        state["artifact_versions"],
                         self._json(environment_pins or {}),
-                        self._json(generation_refs or {}),
-                        self._json(capability_state or {}),
-                        self._json(permission_state or {}),
-                        self._json(recovery_recipe or {}),
+                        state["generation_refs"],
+                        state["capability_state"],
+                        state["permission_state"],
+                        state["recovery_recipe"],
                         self._json(metadata or {}),
                         now,
+                        state_base_id,
                     ),
                 )
                 if self._checkpoint_state is not None:
-                    safe_metadata = metadata if isinstance(metadata, Mapping) else {}
                     # Imported packages are intentionally quarantined and add
                     # plans/reviews/memories only after their checkpoint graph
                     # is rebuilt.  Do not manufacture an empty "exact" state
                     # snapshot for them.  Missing state remains an explicit
                     # backward-compatible Partial projection.
                     if not safe_metadata.get("imported"):
-                        source_checkpoint_id = safe_metadata.get("reverted_to")
                         self._checkpoint_state.capture_checkpoint(
                             checkpoint_id=checkpoint_id,
                             root_frame_id=root_frame_id,
                             branch_id=branch_id,
                             source_checkpoint_id=(
-                                str(source_checkpoint_id)
-                                if source_checkpoint_id
-                                else None
+                                str(reverted_to) if reverted_to else None
                             ),
                             commit=False,
                         )
-                safe_metadata = metadata if isinstance(metadata, Mapping) else {}
-                reverted_to = safe_metadata.get("reverted_to")
                 if self._revert_commit_hook is not None and isinstance(
                     reverted_to, str
                 ):
@@ -1142,7 +1159,7 @@ class SessionSnapshotRepository:
                 "SELECT * FROM session_checkpoints WHERE checkpoint_id=?",
                 (checkpoint_id,),
             ).fetchone()
-        return self._decode_checkpoint(row) if row else None
+            return self._decode_checkpoint(row) if row else None
 
     def get_checkpoint_for_source(
         self,
@@ -1162,7 +1179,7 @@ class SessionSnapshotRepository:
                 "AND source_kind=? AND source_id=?",
                 (root_frame_id, source_kind, source_id),
             ).fetchone()
-        return self._decode_checkpoint(row) if row else None
+            return self._decode_checkpoint(row) if row else None
 
     def checkpoint_source_map(
         self,
@@ -1194,8 +1211,8 @@ class SessionSnapshotRepository:
         with self._lock:
             rows = self._connection.execute(
                 "SELECT checkpoint_id,root_frame_id,branch_id,parent_checkpoint_id,"
-                "action_cursor,message_cursor,cell_cursor,auto_event_cursor,metadata "
-                "FROM session_checkpoints WHERE root_frame_id=?",
+                "action_cursor,message_cursor,cell_cursor,auto_event_cursor,metadata,"
+                "created_at FROM session_checkpoints WHERE root_frame_id=?",
                 (root_frame_id,),
             ).fetchall()
         return {
@@ -1212,18 +1229,43 @@ class SessionSnapshotRepository:
         *,
         branch_id: str | None = None,
         limit: int = 100,
+        without: Collection[str] = (),
     ) -> list[dict[str, Any]]:
-        limit = max(1, min(int(limit), 1000))
-        sql = "SELECT * FROM session_checkpoints WHERE root_frame_id=?"
+        """The newest checkpoints of a session or of one branch, newest first.
+
+        ``without`` names columns to leave out: a list of whole checkpoints is large,
+        and most callers only want to know which ones there are (they leave out
+        :data:`CHECKPOINT_STATE`).
+        """
+
+        limit = max(1, int(limit))
+        where = "root_frame_id=?"
         params: list[Any] = [root_frame_id]
         if branch_id is not None:
-            sql += " AND branch_id=?"
+            where += " AND branch_id=?"
             params.append(branch_id)
-        sql += " ORDER BY created_at DESC, checkpoint_id DESC LIMIT ?"
         params.append(limit)
         with self._lock:
-            rows = self._connection.execute(sql, params).fetchall()
-        return [self._decode_checkpoint(row) for row in rows]
+            columns = [
+                row["name"]
+                for row in self._connection.execute(
+                    "PRAGMA table_info(session_checkpoints)"
+                )
+                if row["name"] not in without
+            ]
+            rows = self._connection.execute(
+                f"SELECT {','.join(columns)} FROM session_checkpoints WHERE {where} "
+                "ORDER BY created_at DESC, checkpoint_id DESC LIMIT ?",
+                params,
+            ).fetchall()
+        states = CheckpointStates(
+            self._connection,
+            self._lock,
+            [name for name in STATE_COLUMNS if name in columns],
+        )
+        # From the oldest on: each one mostly builds on the one before it.
+        checkpoints = [self._decode_checkpoint(row, states) for row in reversed(rows)]
+        return checkpoints[::-1]
 
     def retained_tree_ids(self) -> tuple[str, ...]:
         """Return every workspace tree referenced by a durable checkpoint."""
@@ -1418,10 +1460,13 @@ class SessionSnapshotRepository:
         except (TypeError, ValueError):
             return default
 
-    @classmethod
-    def _decode_checkpoint(cls, row: sqlite3.Row) -> dict[str, Any]:
+    def _decode_checkpoint(
+        self, row: sqlite3.Row, states: CheckpointStates | None = None
+    ) -> dict[str, Any]:
         result = dict(row)
         result["internal"] = bool(result.get("internal"))
+        builds_on_another = result.pop("state_base_id", None) is not None
+        state = (states or self._states).read(row) if builds_on_another else {}
         for key, default in (
             ("artifact_versions", []),
             ("environment_pins", {}),
@@ -1431,7 +1476,10 @@ class SessionSnapshotRepository:
             ("recovery_recipe", {}),
             ("metadata", {}),
         ):
-            result[key] = cls._load(result.get(key), default)
+            if key in state:
+                result[key] = state[key]
+            elif key in result:
+                result[key] = self._load(result[key], default)
         return result
 
     @classmethod
@@ -1442,6 +1490,7 @@ class SessionSnapshotRepository:
 
 
 __all__ = [
+    "CHECKPOINT_STATE",
     "SNAPSHOT_SCHEMA",
     "SessionSnapshotRepository",
     "TreeEntry",

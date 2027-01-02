@@ -24,11 +24,16 @@ import threading
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Callable, Collection, Mapping, Protocol
 
 from openai4s.kernel.recovery import BootstrapManifest
 from openai4s.storage.capabilities import is_copy_of_settings
-from openai4s.storage.snapshots import WorkspaceCAS, revert_recovery_setting_key
+from openai4s.storage.checkpoint_deltas import CheckpointUnreadable
+from openai4s.storage.snapshots import (
+    CHECKPOINT_STATE,
+    WorkspaceCAS,
+    revert_recovery_setting_key,
+)
 
 
 class SnapshotRepository(Protocol):
@@ -51,7 +56,12 @@ class SnapshotRepository(Protocol):
     def delete_branch(self, **fields: Any) -> dict[str, Any] | None: ...
 
     def list_checkpoints(
-        self, root_frame_id: str, *, branch_id: str | None = None, limit: int = 100
+        self,
+        root_frame_id: str,
+        *,
+        branch_id: str | None = None,
+        limit: int = 100,
+        without: Collection[str] = (),
     ) -> list[dict[str, Any]]: ...
 
     def record_operation(self, **fields: Any) -> dict[str, Any]: ...
@@ -900,7 +910,15 @@ class SessionBranchingService:
             baseline_tree_id=before.get("workspace_tree_id"),
         )
 
-    def projection(self, root_frame_id: str) -> dict[str, Any]:
+    def projection(
+        self, root_frame_id: str, *, outline: bool = False
+    ) -> dict[str, Any]:
+        """The branches of a session, each with its newest checkpoints.
+
+        ``outline`` leaves out what the session was like at each of them. That is
+        nearly all of the answer: every checkpoint has the code of the Cells before it.
+        """
+
         # A deleted branch (M-73) is listed nowhere; its rows stay for the
         # branches that inherit them. The tombstone column says nothing about
         # a listed branch, so it is not part of this view.
@@ -918,6 +936,7 @@ class SessionBranchingService:
                         root_frame_id,
                         branch_id=branch["branch_id"],
                         limit=100,
+                        without=CHECKPOINT_STATE if outline else (),
                     ),
                 }
                 for branch in branches
@@ -1404,9 +1423,12 @@ class SessionBranchingService:
             }
             if request.only_if_changed:
                 branch = self.repository.get_branch(request.branch_id) or {}
-                head = self.repository.get_checkpoint(
-                    str(branch.get("head_checkpoint_id") or "")
-                )
+                try:
+                    head = self.repository.get_checkpoint(
+                        str(branch.get("head_checkpoint_id") or "")
+                    )
+                except CheckpointUnreadable:
+                    head = None  # then this one is needed all the more
                 if (
                     head
                     and _opens_the_same(head, fields)

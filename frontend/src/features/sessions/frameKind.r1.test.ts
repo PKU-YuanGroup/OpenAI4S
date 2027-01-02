@@ -21,7 +21,7 @@ import { showContextUsage } from "./actions";
 import { childFrameIfAsked, isChildFrame } from "./frameKind";
 
 const PARENTS: Record<string, string> = { "f-kid": "f-root", "f-kid2": "f-root" };
-const ROOT_ONLY = ["branches", "context", "security", "delegations"];
+const ROOT_ONLY = ["branches?outline=1", "context", "security", "delegations"];
 let paths: string[] = [];
 let hold: Promise<void> | null = null;
 

@@ -40,6 +40,7 @@ from openai4s.server.session_package import (
     session_import_quarantine_key,
 )
 from openai4s.storage.branch_projection import project_branch_records
+from openai4s.storage.checkpoint_deltas import CheckpointUnreadable
 from openai4s.storage.snapshots import WorkspaceCAS, revert_recovery_setting_key
 
 WorkspaceResolver = Callable[[str, str], str | Path]
@@ -440,7 +441,7 @@ class SessionDomainService:
             )
             return None
 
-    def branches(self, root_frame_id: str) -> dict[str, Any]:
+    def branches(self, root_frame_id: str, *, outline: bool = False) -> dict[str, Any]:
         # Pure projection: do not create the root branch from a GET. The first
         # checkpoint call owns that mutation; until then the UI must still be
         # able to offer "Create checkpoint".
@@ -455,7 +456,7 @@ class SessionDomainService:
                 "not_a_session_root",
             )
         current_branch_id = self.store.active_session_branch(root_frame_id)
-        projection = self.branching.projection(root_frame_id)
+        projection = self.branching.projection(root_frame_id, outline=outline)
         branches = projection.get("branches") or []
         for branch in branches:
             active = branch.get("branch_id") == current_branch_id
@@ -1197,9 +1198,12 @@ class SessionDomainService:
         )
         workspace = Path(self._workspace(root_frame_id, branch_id)).resolve()
         branch = self.store.get_session_branch(branch_id) or {}
-        head = self.store.get_session_checkpoint(
-            str(branch.get("head_checkpoint_id") or "")
-        )
+        try:
+            head = self.store.get_session_checkpoint(
+                str(branch.get("head_checkpoint_id") or "")
+            )
+        except CheckpointUnreadable:
+            head = None  # the new one does not need it, and can be read again
         latest, generation_cursor = self._latest_generations(
             root_frame_id, branch_id, head or {}, cells
         )

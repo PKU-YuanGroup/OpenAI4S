@@ -27,6 +27,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Callable
 
 from openai4s.storage.capabilities import is_copy_of_settings
+from openai4s.storage.checkpoint_deltas import with_state
 from openai4s.storage.permissions import normalise_network_rules
 
 ACTIVATION_SCHEMA = """
@@ -208,6 +209,7 @@ class SessionActivationRepository:
                 raise ValueError(
                     "activation requires the selected branch head checkpoint"
                 )
+            checkpoint = with_state(self._connection, self._lock, checkpoint)
 
             current = self._connection.execute(
                 "SELECT current_branch_id FROM session_branch_selection "
@@ -481,7 +483,7 @@ class SessionActivationRepository:
 
     def _deleted_names(
         self,
-        checkpoint: sqlite3.Row,
+        checkpoint: Mapping[str, Any],
         heads: Mapping[str, str],
         deleted: Sequence[str],
     ) -> list[str]:

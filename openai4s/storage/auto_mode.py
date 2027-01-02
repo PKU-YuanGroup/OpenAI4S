@@ -845,16 +845,10 @@ class _BranchStore:
     def __init__(
         self,
         get_branch: Callable[[str], dict[str, Any] | None],
-        get_checkpoint: Callable[[str], dict[str, Any] | None],
+        checkpoint_outlines: Callable[[str], dict[str, dict[str, Any]]],
     ) -> None:
-        self._get_branch = get_branch
-        self._get_checkpoint = get_checkpoint
-
-    def get_session_branch(self, branch_id: str) -> dict[str, Any] | None:
-        return self._get_branch(branch_id)
-
-    def get_session_checkpoint(self, checkpoint_id: str) -> dict[str, Any] | None:
-        return self._get_checkpoint(checkpoint_id)
+        self.get_session_branch = get_branch
+        self.session_checkpoint_outlines = checkpoint_outlines
 
 
 class AutoModeRepository:
@@ -868,6 +862,7 @@ class AutoModeRepository:
         clock_ms: Callable[[], int],
         get_branch: Callable[[str], dict[str, Any] | None] | None = None,
         get_checkpoint: Callable[[str], dict[str, Any] | None] | None = None,
+        checkpoint_outlines: Callable[[str], dict[str, dict[str, Any]]] | None = None,
         checkpoint_is_restorable: Callable[[str], bool] | None = None,
         get_action_group: Callable[[str], Mapping[str, Any] | None] | None = None,
     ) -> None:
@@ -876,6 +871,7 @@ class AutoModeRepository:
         self._clock_ms = clock_ms
         self._get_branch = get_branch
         self._get_checkpoint = get_checkpoint
+        self._checkpoint_outlines = checkpoint_outlines
         self._checkpoint_is_restorable = checkpoint_is_restorable
         self._get_action_group = get_action_group
 
@@ -4769,12 +4765,12 @@ class AutoModeRepository:
             projected = [self._decode_event(row) for row in rows]
         else:
             branch_id = _text("branch_id", branch_id)
-            if self._get_branch is None or self._get_checkpoint is None:
+            if self._get_branch is None or self._checkpoint_outlines is None:
                 projected = local(branch_id)
             else:
                 projected = list(
                     project_branch_records(
-                        _BranchStore(self._get_branch, self._get_checkpoint),
+                        _BranchStore(self._get_branch, self._checkpoint_outlines),
                         root_frame_id,
                         branch_id,
                         list_local=local,

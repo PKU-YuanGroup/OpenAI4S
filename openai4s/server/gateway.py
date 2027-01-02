@@ -398,7 +398,7 @@ from openai4s.storage.permissions import (
     NetworkRuleRefused,
     RuleChangeRefused,
 )
-from openai4s.storage.snapshots import revert_recovery_setting_key
+from openai4s.storage.snapshots import CHECKPOINT_STATE, revert_recovery_setting_key
 from openai4s.store import Store, get_store
 from openai4s.tools import control_tool_specs, get_tool
 
@@ -14028,6 +14028,7 @@ class SessionRunner:
             st.root_frame_id,
             branch_id=st.branch_id,
             limit=1,
+            without=CHECKPOINT_STATE,
         )
         checkpoint = checkpoints[0] if checkpoints else None
         statuses = st.kernels.status()
@@ -22031,7 +22032,8 @@ def make_handler(cfg: Config, hub: WSHub, runner: SessionRunner):
                 return
             m = re.fullmatch(r"/frames/([^/]+)/branches", sub)
             if m and method == "GET":
-                self._json(runner.session_domain.branches(m.group(1)))
+                outline = (q.get("outline") or ["0"])[0] in ("1", "true", "yes")
+                self._json(runner.session_domain.branches(m.group(1), outline=outline))
                 return
             m = re.fullmatch(r"/frames/([^/]+)/branches/([^/]+)/activate", sub)
             if m and method == "POST":
