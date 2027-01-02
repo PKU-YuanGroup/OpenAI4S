@@ -47,6 +47,9 @@ let files: string[] = [];
 let reverts = 0;
 /** Files that a branch lost: every change of the branch names them, as the server does. */
 let lost: string[] = [];
+/** Whether the checkpoint has a copy of the plans, annotations and memories: an older one has none. */
+let kept = true;
+const NO_COPY = "legacy_checkpoint_without_domain_state_snapshot";
 /** How often the conversation was read. */
 let reads = 0;
 /** What a test answers itself, by the end of the path. */
@@ -55,10 +58,8 @@ let answers: Record<string, () => Answer | Promise<Answer>> = {};
 const ok = (body: unknown): Answer => ({ body });
 const cancelled: Answer = { status: 409, body: { error: "cancelled", code: "execution_cancelled" } };
 const why = () => actionErrorText({ code: "execution_cancelled" });
-const dimensions = (namespace: unknown = {}) => ({
-  artifacts: { applied: true, missing: lost, missing_count: lost.length },
-  namespace,
-});
+const artifacts = () => ({ applied: true, missing: lost, missing_count: lost.length });
+const state = () => ({ applied: kept, reason: kept ? null : NO_COPY });
 
 function projection(): unknown {
   const on = { enabled: true };
@@ -90,14 +91,20 @@ function reverted(): Answer {
   const at = { frame_id: "f-1", branch_id: branch, checkpoint_id: head };
   onEvent({ type: "branch_projection_restored", ...at });
   onEvent({ type: "branch_reverted", ...at, root_frame_id: "f-1", ok: true });
-  return ok({ ok: true, checkpoint: { branch_id: branch, checkpoint_id: head }, projection: dimensions() });
+  const own = { applied: kept };
+  const session_state = { partial: !kept, ...(kept ? {} : { reason: NO_COPY }), plans: own, review: own, memory: own };
+  return ok({ ok: true, checkpoint: { branch_id: branch, checkpoint_id: head }, projection: { artifacts: artifacts(), session_state } });
 }
-function switched(id: string, status = "active", namespace: unknown = {}): Answer {
+/** `kernel` and `issues`: what came of its variables. */
+function switched(id: string, kernel = "active", issues: { issues?: unknown[] } = {}): Answer {
+  const status = kernel === "active" && !kept ? "partial" : kernel;
   branch = id;
   before = [];
   head = id === ALT ? "cp-alt" : "cp-main";
   onEvent({ type: "branch_activation_state", frame_id: "f-1", branch_id: id, checkpoint_id: head, status });
-  return ok({ ok: status === "active", status, current_branch_id: id, checkpoint_id: head, dimensions: dimensions(namespace) });
+  const namespace = { applied: kernel === "active", status: kernel, issues: [], ...issues };
+  const dimensions = { artifacts: artifacts(), plans: state(), memories: state(), namespace };
+  return ok({ ok: status === "active", status, current_branch_id: id, checkpoint_id: head, dimensions });
 }
 /** A Cell ran on the open branch: the last revert cannot be undone any more. */
 function ran(): void {
@@ -180,6 +187,7 @@ beforeEach(async () => {
   before = [];
   files = [];
   lost = [];
+  kept = true;
   answers = {};
   narrow = false;
   dialogs.notices = [];
@@ -519,6 +527,91 @@ describe("files that were deleted", () => {
     await openTimeline("f-2");
     await openTimeline("f-1");
     expect([shown(), panelSays("branch-files-gone")]).toEqual(["", ""]);
+  });
+});
+
+// The plans, annotations and memories stay as they are then. That is no matter of the kernel.
+describe("what an older checkpoint has no copy of", () => {
+  const stays = () => branchT("branch.stateGap");
+  const to = () => branchT("branch.switched", "Fit");
+  const both = () => [shown(), panelSays("branch-state-gap")];
+  beforeEach(() => {
+    kept = false;
+  });
+
+  it("is said of a switch, by the line and the panel, and no variable is said to be gone", async () => {
+    await press(t("branch.activate"));
+    expect(both()).toEqual([to() + " " + stays(), stays()]);
+    expect(announced(panel().querySelector(".branch-state-gap"))).toBe(false); // the line is
+    expect(panelSays("branch-kernel-gap")).toBe("");
+    expect(button(branchT("branch.restoreKernel"))).toBeUndefined();
+  });
+
+  it("is said beside the variables that did not come back either", async () => {
+    answers["/activate"] = () => switched(ALT, "partial", { issues: [{ type: "missing_symbols", names: ["df"] }] });
+    await press(t("branch.activate"));
+    expect(both()).toEqual([branchT("branch.switchedGap", "Fit", "df") + " " + stays(), stays()]);
+    expect(panelSays("branch-kernel-gap")).toContain(branchT("branch.kernelGap", "df"));
+  });
+
+  it.each([
+    ["not of its undo, which goes back to a newer one", true, () => [t("branch.undone"), ""]],
+    ["of its undo too, when that goes back to such a one", false, () => [t("branch.undone") + ". " + stays(), stays()]],
+  ])("is said of a revert, and %s", async (_what, newer, says) => {
+    await revert();
+    expect(both()).toEqual([stays(), stays()]);
+    kept = newer;
+    await press(t("branch.undo"));
+    expect(both()).toEqual(says());
+  });
+
+  it("is not said when another window was faster than the answer", async () => {
+    answers["/branches/revert"] = () => {
+      const own = reverted();
+      reverted();
+      return own;
+    };
+    await revert();
+    expect(both()).toEqual(["", ""]);
+  });
+
+  it("goes from both at once when another window opens a branch, not with the re-read", async () => {
+    await press(t("branch.activate"));
+    reads = 0;
+    switched("f-1");
+    await vi.advanceTimersByTimeAsync(20); // the next frame
+    expect([...both(), reads]).toEqual(["", "", 0]);
+  });
+
+  it("is still so when the deleted files are back, which are another matter", async () => {
+    lost = ["a.csv"];
+    await press(t("branch.activate"));
+    expect(both()).toEqual([[to(), stays(), deleted("a.csv")].join(" "), stays()]);
+    files = ["a.csv"];
+    await loadArtifacts("f-1");
+    await settle();
+    expect(both()).toEqual([to() + " " + stays(), stays()]);
+    expect(panelSays("branch-files-gone")).toBe("");
+  });
+
+  it.each([
+    ["another window has gone from the branch and back to it", async () => void [switched("f-1"), switched(ALT)]],
+    ["another session was open", async () => (await openTimeline("f-2"), await openTimeline("f-1"))],
+  ])("is said no longer once %s", async (_what, elsewhere) => {
+    await press(t("branch.activate"));
+    await elsewhere();
+    await settle();
+    expect(both()).toEqual(["", ""]);
+  });
+
+  // Reviews are not named: those that are shown are always the open branch's.
+  it("follows the language", async () => {
+    await press(t("branch.activate"));
+    expect(stays()).toMatch(/^Plans, annotations and memories stay as they were/);
+    await setLang("zh");
+    await settle();
+    expect(both()).toEqual([to() + stays(), stays()]);
+    expect(stays()).toMatch(/^计划、标注和记忆保持原样/);
   });
 });
 

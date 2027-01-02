@@ -976,6 +976,145 @@ def test_what_was_added_beside_the_files_is_there_again(two_branches, add):
         assert seen() == left
 
 
+def _project_memory(daemon, scope=PROJECT):
+    daemon.store.add_memory(content="Plates are read at 450 nm", project_id=scope)
+    return lambda: [
+        memory["content"] for memory in daemon.store.list_memories(project_id=PROJECT)
+    ]
+
+
+def _global_memory(daemon):
+    return _project_memory(daemon, "global")
+
+
+def _checkpoint(daemon):
+    """What the route calls: the record of its answer has no plan or memory in it."""
+
+    return daemon.runner.mutate_session_domain(
+        daemon.frame_id,
+        PROJECT,
+        operation="create_checkpoint",
+        mutate=lambda: daemon.runner.session_domain.create_checkpoint(
+            daemon.frame_id, reason="manual"
+        ),
+    )["checkpoint_id"]
+
+
+def _opened(daemon, branch):
+    """The answer of a switch, which is also what every window is told."""
+
+    daemon.hub.events.clear()
+    code, body = daemon.open(branch)
+    assert code == 200, body
+    told = [
+        event["status"]
+        for event in daemon.hub.events
+        if event["type"] == "branch_activation_state"
+    ]
+    assert told == [body["status"]]
+    assert body["ok"] is (body["status"] == "active")
+    assert body["activation_state"] == body["status"].title()
+    return body
+
+
+@pytest.mark.parametrize(
+    "add", [_project_memory, _global_memory, _plan], ids=lambda f: f.__name__.strip("_")
+)
+def test_a_switch_that_brought_everything_back_says_so(daemon, add):
+    """With a plan or a memory in the session the answer was `partial`: it went by
+    the list of them in the checkpoint, and not by what was restored."""
+
+    daemon.cell("x = 41 + 1\n")
+    seen = add(daemon)
+    left = seen()
+    assert left
+    branch = daemon.fork(_checkpoint(daemon))
+    for opened in (branch, daemon.frame_id):
+        body = _opened(daemon, opened)
+        assert body["status"] == "active", body["dimensions"]
+        for item in ("plans", "memories"):
+            assert body["dimensions"][item] == {"applied": True, "reason": None}
+        assert seen() == left
+        assert daemon.cell("print(x)")["stdout"].strip() == "42"
+
+
+NO_COPY = "legacy_checkpoint_without_domain_state_snapshot"
+
+
+def _without_their_text(daemon, checkpoint_id):
+    """A checkpoint as it was before it had the text of plans, reviews and memories."""
+
+    with daemon.store._lock:
+        daemon.store._conn.execute(
+            "DELETE FROM checkpoint_state_snapshots WHERE checkpoint_id=?",
+            (checkpoint_id,),
+        )
+        daemon.store._conn.commit()
+
+
+@pytest.mark.parametrize("added", ["before it", "after it"])
+def test_a_switch_says_what_an_older_checkpoint_has_no_copy_of(daemon, added):
+    """Also when it names no plan and no memory: those that the person has now are
+    not the ones that the branch had."""
+
+    daemon.cell("x = 41 + 1\n")
+    checkpoint = _checkpoint(daemon) if added == "after it" else None
+    looks = [add(daemon) for add in (_plan, _project_memory)]
+    left = [seen() for seen in looks]
+    checkpoint = checkpoint or _checkpoint(daemon)
+    branch = daemon.fork(checkpoint)
+    _without_their_text(daemon, checkpoint)
+
+    body = _opened(daemon, branch)
+    assert body["status"] == "partial"
+    for item in ("plans", "memories"):
+        assert body["dimensions"][item] == {"applied": False, "reason": NO_COPY}
+    # They stay as they were, and nothing else is missing.
+    assert [seen() for seen in looks] == left
+    assert body["dimensions"]["namespace"]["status"] == "active"
+    assert daemon.cell("print(x)")["stdout"].strip() == "42"
+
+    # The next checkpoint of a branch has them, also the one that leaving it makes.
+    for opened in (daemon.frame_id, branch):
+        assert _opened(daemon, opened)["status"] == "active"
+        assert [seen() for seen in looks] == left
+
+
+def test_a_revert_says_what_an_older_checkpoint_has_no_copy_of(daemon):
+    """The page reads it from this answer, and from the one of the undo."""
+
+    seen = _plan(daemon)
+    left = seen()
+    target = _checkpoint(daemon)
+    _without_their_text(daemon, target)
+    daemon.upload("late.txt", "uploaded\n")
+
+    reverted = _revert(daemon, target)
+    undone = _undo(daemon, reverted["checkpoint"]["checkpoint_id"])
+    for answer, reason in ((reverted, NO_COPY), (undone, None)):
+        state = answer["projection"]["session_state"]
+        assert state.get("reason") == reason
+        assert state["plans"]["applied"] is state["memory"]["applied"] is (not reason)
+    assert seen() == left
+
+
+def test_a_failed_kernel_is_said_to_have_failed(daemon, monkeypatch):
+    """A checkpoint without a copy of the plans does not make that `partial`. Asked
+    of what the route calls: the record of its answers has no such failure in it."""
+
+    def fails(*args, **kwargs):
+        raise RuntimeError("no kernel")
+
+    daemon.cell("x = 41 + 1\n")
+    checkpoint = _checkpoint(daemon)
+    branch = daemon.fork(checkpoint)
+    _without_their_text(daemon, checkpoint)
+    monkeypatch.setattr(daemon.runner.session_domain.recovery, "prepare_action", fails)
+    body = daemon.runner.activate_session_branch(daemon.frame_id, PROJECT, branch)
+    assert body["status"] == body["dimensions"]["namespace"]["status"] == "failed"
+    assert body["dimensions"]["plans"] == {"applied": False, "reason": NO_COPY}
+
+
 def test_a_step_is_on_the_branch_that_was_open(two_branches):
     """A review and a Notebook Cell need no question on their branch."""
 
