@@ -573,8 +573,10 @@ jobs:
     env:
       # Use Playwright's hermetic cache for install and launch despite isolated HOME.
       PLAYWRIGHT_BROWSERS_PATH: "0"
-      # The previous stable Linux bundle the upgrade scenario starts from. This
-      # is the only place it is pinned: the smoke step checks the download
+      # The baseline: the fixed earlier stable Linux bundle the upgrade
+      # scenario starts from. The steps and receipts call it the previous
+      # bundle; it need not be the release just before this one. This is the
+      # only place it is pinned: the smoke step checks the download
       # against this digest before unpacking anything, and
       # scripts/release_receipts.py reads these three lines to verify the
       # receipt's upgrade_readback. Move all three together, to a published

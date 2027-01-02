@@ -12,8 +12,9 @@ transition, then appends a new checkpoint whose recovery cursors point at the
 selected historical state.  If external files changed after the current head,
 the operation is recorded as ``conflict`` and no bytes are modified.  The undo
 of a revert is not previewed, so the checkpoints that a switch between branches
-takes do not count as that head: a file changed since the revert is a conflict
-after a switch as well.
+takes do not count as that head: until a message, a Cell or a manual checkpoint
+adds a newer one, a file changed since the revert is a conflict after a switch
+as well.
 """
 
 from __future__ import annotations

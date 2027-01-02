@@ -55,15 +55,15 @@ sandbox.
 
 ## Workflow
 
-Every `host.compute.*` call here runs via the **`repl` tool** (the
-control-plane kernel), not the `python` tool — job submission opens the
-approval modal and talks to Docker from the orchestrator's own process, which
-must happen outside the sandboxed data workspace. The two kernels share your
-workspace directory but not memory, so the rhythm is: prepare inputs in a
-`python` cell, run `create → submit_job` in a `repl` cell and let the cell
-return (the kernel never blocks on compute), then poll `.result()` from a
-later `repl` cell until the status is terminal, and read the harvested
-`hpc/<jobId>/` files back in the `python` tool.
+Run every `host.compute.*` call here from a Python cell. The host, not the
+cell, opens the approval modal and talks to Docker. So the rhythm is:
+
+1. prepare inputs in one cell;
+2. run `create → submit_job` in the next and let the cell return (the kernel
+   never blocks on compute);
+3. poll `.result()` from a later cell, one probe per call, until the status is
+   terminal;
+4. read the harvested `hpc/<jobId>/` files.
 
 `host.compute.create('byoc:nvidia', provider_params={'nvidia': {...}})` is a
 stateless constructor — the tier card and the actual container creation both
@@ -77,7 +77,7 @@ poll is never harvested.
 ### Hosted form — call the managed API
 
 ```python
-# repl tool — cell ① submits and RETURNS
+# cell ① submits and RETURNS
 c = host.compute.create('byoc:nvidia', provider_params={'nvidia': {
     'mode': 'hosted',
 }})
@@ -110,7 +110,7 @@ curl -sS -X POST "$OPENAI4S_NIM_URL/v1/biology/nvidia/esmfold2/predict" \
 ### Self-hosted form — run a NIM container on your GPU
 
 ```python
-# repl tool — cell ① submits and RETURNS
+# cell ① submits and RETURNS
 c = host.compute.create('byoc:nvidia', provider_params={'nvidia': {
     'mode': 'self_hosted',
     'image': 'nvcr.io/nim/meta/esmfold2:1.0.0',   # the nvcr.io NIM image
@@ -154,7 +154,7 @@ stderr_tail, ...}` once the job is terminal; while it's still running you get
 than waiting inside the cell.
 
 ```python
-# repl tool — cell ② polls; re-run this cell until the status is terminal
+# cell ② polls; re-run this cell until the status is terminal
 r = c.attach_job('<JOB_ID>').result()  # one probe — harvests when terminal
 print(r['status'])
 if r['status'] == 'succeeded':

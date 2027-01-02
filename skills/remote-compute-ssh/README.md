@@ -48,4 +48,4 @@ installer refuses to do:
 
 | File | Responsibility |
 | --- | --- |
-| [`SKILL.md`](SKILL.md) | The runbook for `host.compute` and the control kernel: why these calls belong in the `repl` tool rather than the `python` tool, how to read the compute details doc and how much discovery is left, finding a working environment activation, staging inputs, submitting directly or through SLURM, polling `.result()` until the job is terminal, harvesting, cancellation and recovery, and updating the host notes afterwards. |
+| [`SKILL.md`](SKILL.md) | The runbook for `host.compute` over SSH: calling it from Python cells, how to read the compute details doc and how much discovery is left, finding a working environment activation, staging inputs, submitting a job script (no scheduler is asked), polling `.result()` until the job is terminal, harvesting, cancellation and recovery, and updating the host notes afterwards. |

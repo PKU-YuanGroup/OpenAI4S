@@ -534,11 +534,11 @@ JSON 响应会被完整解析后放在 `result["json"]` 下（响应体最多 2 
 调用连接器上的一个工具，返回 `{is_error, text, raw}`。
 
 ## host.compute
-<!-- en: 36bb7604bf -->
+<!-- en: 83d2365a6d -->
 
 `host.compute` 负责远程计算的分派，`host.compute.create(target)` 返回 `ComputeInstance`。
 
-生命周期：在 `python` Cell 中准备输入文件 → 切换到 `repl` 工具 → `c = host.compute.create("<provider>")`（例如 `"ssh:myhost"`、`"byoc:nvidia"`）→ `c.submit_job(command=..., intent=..., inputs=[{src, dst_filename}, ...])` 或 `c.call_command(cmd, intent=...)`。`submit_job` 只接受关键字参数，且 `command` 必填。作业在远程运行，Cell 会立即返回；要在之后的 Cell 中轮询 `.result()`，才会把输出收取到你的工作区。输出不会自动收取。
+生命周期（都在 Python Cell 里）：准备输入文件 → `c = host.compute.create("<provider>")`（例如 `"ssh:myhost"`、`"byoc:nvidia"`）→ `c.submit_job(command=..., intent=..., inputs=[{src, dst_filename}, ...])` 或 `c.call_command(cmd, intent=...)`。`submit_job` 只接受关键字参数，且 `command` 必填。作业在远程运行，Cell 会立即返回；要在之后的 Cell 中轮询 `.result()`，才会把输出收取到你的工作区。输出不会自动收取。
 
 ## host.compute.create
 <!-- en: 05ae0cf7e8 -->
@@ -788,11 +788,11 @@ JSON 响应会被完整解析后放在 `result["json"]` 下（响应体最多 2 
 `host.lineage[vid]` 的返回类型：一个支持属性访问的 dict。
 
 ## host.ComputeInstance
-<!-- en: ff07f92297 -->
+<!-- en: d1c77a0911 -->
 
 面向单个提供方的分派句柄。
 
-用 `create()` 绑定一次即可；每个方法的审批弹窗仍会把关实际的远程执行。对 `byoc:*` 提供方，请向 `create()` 传入 `provider_params`，例如 `create('byoc:nvidia', provider_params={'nvidia': {'model': 'boltz2', 'gpu': 'A100'}})`。`timeout`（容器存活时间，单位秒）可选；省略时取该提供方在设置中的默认值。
+用 `create()` 绑定一次即可。只有 `submit_job()` 自带审批弹窗；`call_command()`、`upload()` 和 `download()` 都没有。对 `byoc:*` 提供方，请向 `create()` 传入 `provider_params`，例如 `create('byoc:nvidia', provider_params={'nvidia': {'model': 'boltz2', 'gpu': 'A100'}})`。`timeout`（容器存活时间，单位秒）可选；省略时取该提供方在设置中的默认值。
 
 ## host.ComputeInstance.submit_job
 <!-- en: 488d306cac -->
@@ -818,18 +818,18 @@ JSON 响应会被完整解析后放在 `result["json"]` 下（响应体最多 2 
 - `resource_request` —— 可选，与提供方无关的准入请求，包含 `cpu_cores`、`gpu_count`、`gpu_memory_gb`、`max_wall_time_ms`、`priority` 和 `budget_group`。当会话提供了持久化的资源准入控制器时，放不下的请求会在提交给提供方之前被拒绝。
 
 ## host.ComputeInstance.call_command
-<!-- en: 49543d84a7 -->
+<!-- en: 7e438dc7a7 -->
 
 在远程主机上同步执行一条命令（60 秒，64KB 上限）。
 
-需要审批。用于查看远程主机的情况，而不是分派作业（分派请用 `.submit_job()`）。需要 `module`/`conda` 出现在 `PATH` 上时，设置 `login_shell=True`。返回 `{stdout, stderr, exit_code}`；当远程主机产生的输出超过读取端保留的量时，还会附带 `stdout_truncated=True` 和一条 `hint`——被截断的是输出，而不是命令本身；请把输出写到文件里再收取。
+本身没有审批弹窗。用于查看远程主机的情况，而不是分派作业（分派请用 `.submit_job()`）。需要 `module`/`conda` 出现在 `PATH` 上时，设置 `login_shell=True`。返回 `{stdout, stderr, exit_code}`；当远程主机产生的输出超过读取端保留的量时，还会附带 `stdout_truncated=True` 和一条 `hint`——被截断的是输出，而不是命令本身；请把输出写到文件里再收取。
 
 ## host.ComputeInstance.download
-<!-- en: 9a1d4ee63c -->
+<!-- en: 869ced59cb -->
 
-把远程主机上的一个文件复制到你的工作区。
+把远程主机上的一个文件复制到你的工作区（仅限 ssh，上限 512MB）。
 
-`remote` 可以是远程主机上任意可读的绝对路径。位于 `scratch_root`/`data_roots` 之内的路径直接传输；其他路径会弹出审批卡片，由用户点击允许或拒绝。`local=None` 时以文件的 basename 保存。
+`remote` 可以是远程主机上任意可读的绝对路径。不论是什么路径，下载本身都没有审批卡片。`local=None` 时以文件的 basename 保存。
 
 ## host.ComputeInstance.upload
 <!-- en: 5a6722c95d -->
@@ -891,11 +891,11 @@ ssh 主机上的作业就是这样得到输入的；对 byoc，由 `submit_job(i
 作业仍在运行时返回 `{'status': 'running', ...}`。到达终态后返回 `{status, exit_code, output_files, featured_files, left_on_remote, left_on_remote_files?, remote_workdir, stdout_tail?, stderr_tail?, job_wall_s?, ...}`。在 `status='failed'` 或 `status='timed_out'` 时不会抛出异常——请读取 `exit_code` / `error_kind`。
 
 ## host.ComputeJob.cancel
-<!-- en: 467d759e2a -->
+<!-- en: 489298ca20 -->
 
 终止正在运行的作业（在 ssh 主机上，先向它的进程发 `SIGTERM`，再发 `SIGKILL`；对 byoc，是销毁它的沙箱）。
 
-这是唯一能杀掉作业的操作——用户的 Stop 按钮、内核崩溃或退出 `repl` Cell 都不会自动取消作业；远程工作会继续运行并持续计费，直到你轮询到它的终态或取消它。当你确实想停止远程工作时，调用它（或 `c.close()`）。
+这是唯一能杀掉作业的操作——用户的 Stop 按钮、内核崩溃或 Cell 结束都不会自动取消作业；远程工作会继续运行并持续计费，直到你轮询到它的终态或取消它。当你确实想停止远程工作时，调用它（或 `c.close()`）。
 
 已经结束的作业不会被取消，而是先收取它的输出：`status` 是它的真实结局，并带有 `conflict`，之后 `.result()` 会返回这些文件。没有留下退出码的作业记为 `failed`，结局未知。
 

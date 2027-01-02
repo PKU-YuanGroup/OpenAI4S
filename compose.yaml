@@ -1,7 +1,7 @@
 # OpenAI4S — single-node container deployment.
 #
 #   docker compose up -d --build
-#   docker compose exec openai4s openai4s url    # the URL, with its token
+#   docker compose exec openai4s openai4s url    # a single-use sign-in link
 #   docker compose logs -f openai4s
 #
 # Full guide, including what this exposes and what it does not:

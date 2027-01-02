@@ -452,13 +452,13 @@ def egress_mode_source() -> str:
 
 
 def egress_mode() -> str:
-    """Current enforcement mode: ``"allowlist"`` or ``"off"``.
+    """Current enforcement mode: ``"off"``, ``"ask"`` or ``"allowlist"``.
 
     ``OPENAI4S_EGRESS``, when set, wins; otherwise the mode saved on the
-    Network page (G-88); otherwise :data:`DEFAULT_EGRESS_MODE`. Both are read
-    on every call, so a switch on the page or a test that flips the variable
-    takes effect at the next request without a restart. An unrecognised
-    environment value degrades to ``off`` (fail-open)."""
+    Network page (G-88); otherwise :data:`DEFAULT_EGRESS_MODE`, which is
+    ``"ask"``. Both are read on every call, so a switch on the page or a test
+    that flips the variable takes effect at the next request without a restart.
+    An unrecognised environment value degrades to ``off`` (fail-open)."""
     return env_egress_mode() or stored_egress_mode() or DEFAULT_EGRESS_MODE
 
 

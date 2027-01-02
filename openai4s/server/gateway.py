@@ -16034,8 +16034,8 @@ _CONNECTOR_DIRECTORY = [
 # reach). This is the SAME canonical allowlist that openai4s.egress ENFORCES
 # when OPENAI4S_EGRESS=allowlist — one source of truth for both
 # the display here and the fence in webtools/host.bash. The on/off master switch
-# for networking is OPENAI4S_ALLOW_NETWORK; the allowlist-vs-off egress mode is
-# OPENAI4S_EGRESS (default off → fail-open, unchanged behaviour).
+# for networking is OPENAI4S_ALLOW_NETWORK; the egress mode (off, ask or
+# allowlist) is OPENAI4S_EGRESS, else the page's own setting, else ask.
 from openai4s.egress import EGRESS_GROUPS as _NETWORK_GROUPS
 
 

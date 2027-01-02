@@ -479,7 +479,7 @@ class ScienceConnectorService:
         """Note what came back, before anything interprets it.
 
         Every adapter reaches upstream through `_json`/`_text`, so hashing here
-        covers all seven sources without one of them having to remember to.
+        covers every source without one of them having to remember to.
 
         The hash is of the **response body as received**, which is not what the
         string reaching this function contains. `web_fetch` decodes with
